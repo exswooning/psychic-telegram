@@ -489,6 +489,31 @@ Done when a dry plan for N users passes P4.5 and its estimate fits the window of
 - [ ] P5.2 b. is emptied (the operator's press, or P0.7(a)) and is empty by counts.
 - [ ] P5.3 Seed a. up to N users with the profile (`--create-users`), added to the cohort. Run
   `coverage_audit.py` again.
+- [ ] P5.3a The scan report is checked against the seeder's own inventory (operator, 28 Nov: CloudM gives a free
+  pre-migration scan; Bitport's must be provably exact). The seeder knows what it put on a. three ways: the
+  deterministic plan (`profile_plan.plan(profile, 290, seed)` + the mail scale: the same plan in every process),
+  each user's result (`per_user` in `sandbox_manifest.json`, written only when the whole seed ends), and its
+  "found present" counts on a rerun. Steps, after the seed ends and before b. is emptied:
+  1. Make the inventory survive a stop: the seeder appends each user's result to `seed_inventory.jsonl` as the user
+     finishes (the manifest alone is lost if the run dies on its last user). The running seed keeps its code; the
+     plan is the fallback ground truth for it.
+  2. Make the scan cover what CloudM's does: today it counts Drive (files by type, folders, shortcuts, bytes,
+     depth, hand-work types, shared drives) and mail (messages, threads, labels). Add calendar events, contacts and
+     tasks per user, reusing `tally.count_calendar/count_contacts/count_tasks` on the source only, read-only.
+  3. Run the scan the product way: Discovery from the UI for the account (`main.py discover --include-mail`,
+     whole tenant), then `scan_report.py` (HTML). Record its duration for 300 users: a scan's cost is part of the
+     claim.
+  4. `scan_vs_seed.py` (new) compares per user and in total: owned files and each type (docs, sheets, slides,
+     binaries, shortcuts), folders, binary bytes, messages, drafts, labels, events, secondary calendars, contacts,
+     tasks, shared drives and their members. Users the seed did not make (admin, the cohort t01-t20 and c*, the
+     legacy ten) are listed apart, never compared.
+  5. Offsets are measured, never assumed: Google's own items (the two welcome mails, the default task list), the
+     seeder's spam/trash mail and storage filler, pool files shared to a user but not owned. Each offset is named
+     with its count and why; anything left is a scan bug (fixed with a test) or a seed bug (said, and the plan
+     corrected).
+  6. Pass: every seeded user equal on every compared count after the named offsets, the totals equal, and the
+     report's hand-work list matches what the seed made (none, unless the profile adds some). A scan-versus-tally
+     cross-check on 5 users keeps the scan and the run's own counting in agreement.
 - [ ] P5.4 Start the full run from the UI by click: all services, split mail, DMS after,
   server-side, ordered. The autopilot and the parity loop run for this account.
 - [ ] P5.5 Row 8: during the run cause a SIGKILL in the Drive pass, an API restart in the mail pass,
