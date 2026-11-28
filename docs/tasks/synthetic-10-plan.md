@@ -589,6 +589,13 @@ rebuilt layouts (its slides render identical).
 - 27 Nov 2026, 12:20 pm NPT (Claude): **`fp:gmail.inserted:lost` PASS** (`fp2-vm-gmail-lost-t16-20261127c`, VM,
   06:01-06:35Z): the fault fired, the delivered copy was adopted, the complete check equalled the control, nothing
   landed twice. F-kill started on t16 (`fp2-vm-fkill-t16-20261127`).
+- 28 Nov 2026, 7:00 pm NPT (Claude): reruns stage: F-api FAIL = the same late re-stamp (a link-rewritten Doc re-stamped
+  at its 12:14:39 write time after the 12:18:51 check; that migrate started before 4b4fcba was installed). F-webui FAIL
+  = 403, seeding was off for account 3 on the VM (seed_enabled, opt-in): enabled (operator GO for seeding a.).
+  **Owed re-runs after the chain: F-lost, F-api, F-webui, F-disk, F-reboot.** Keep and domain shared contacts
+  field-proven a. -> b. with a separate test key (3/3 notes, 2/2 contacts, rerun 0 new, ledger wiped -> all adopted,
+  0 duplicates); test data, key, service account and both delegation entries removed; Keep and Contacts APIs left
+  enabled on a.'s project for the wiring.
 - 28 Nov 2026, 6:20 pm NPT (Claude): F-lost's remaining failure was not the lost reply: Drive re-stamped a commented
   PDF 8 min after its comment, after the single late check (4b4fcba: rounds until nothing moved, 3 max; on the VM).
   The seeder's 308 crash fixed (all nine clients). F-disk hung four hours on a Start that never ran (7ec38e2: such a
