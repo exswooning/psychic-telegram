@@ -819,6 +819,49 @@ def retry_unreadable_reads(auth, db, settings, apply: bool = False) -> dict:
     return out
 
 
+def recheck_reset_leftovers(auth, db, settings, apply: bool = False) -> dict:
+    """Compare again every message held as "Existing destination Message-ID has different content" (a person's call,
+    so no retry touches it) and adopt the target copy when the comparison now reads it identical or equivalent.
+
+    dharan, 26-27 Nov 2026: 923 such messages on 14 users were Bitport's own October copies -- the source message
+    byte for byte plus the trace headers Gmail adds on insert (Delivered-To, Received, X-Received) -- that a stricter
+    comparison of the day refused. Read-only on both mailboxes: the only writes are the ledger's mapping and status.
+    A copy in Trash, more than one copy, or a real difference stays for a person."""
+    import base64
+    import email
+
+    from config import GMAIL_RECOVERY_DIFFERENT
+    from verify_sample import compare_message
+    rows = db.conn.execute("SELECT source_user, item_id FROM audit_log WHERE item_type='message' AND status='FAILED' "
+                           "AND error_message LIKE ?", (GMAIL_RECOVERY_DIFFERENT + "%",)).fetchall()
+    out = {"candidates": len(rows), "adopted": 0, "left": 0, "errors": []}
+    if not apply or not rows:
+        return out
+    decode = lambda r: base64.urlsafe_b64decode(r + "=" * (-len(r) % 4))      # noqa: E731
+    for user, sid in rows:
+        try:
+            target = db.resolve_identity(user)
+            raw = decode(auth.source_gmail(user).users().messages().get(userId="me", id=sid, format="raw").execute()["raw"])
+            mid = (email.message_from_bytes(raw).get("Message-ID") or "").strip().strip("<>")
+            tgt = auth.target_gmail(target)
+            hits = tgt.users().messages().list(userId="me", q=f"rfc822msgid:{mid}", includeSpamTrash=True,
+                                               maxResults=3).execute().get("messages", []) if mid and target else []
+            if len(hits) != 1:
+                out["left"] += 1
+                continue
+            got = tgt.users().messages().get(userId="me", id=hits[0]["id"], format="raw").execute()
+            verdict, _ = compare_message(raw, decode(got.get("raw", "")))
+            if "TRASH" in (got.get("labelIds") or []) or verdict not in ("identical", "equivalent"):
+                out["left"] += 1
+                continue
+            db.record_mapping(user, sid, hits[0]["id"], "message")
+            db.log_audit(user, sid, "message", "SUCCESS", f"compared again: the target copy is the same message ({verdict})")
+            out["adopted"] += 1
+        except Exception as exc:      # noqa: BLE001 - one message never stops the rest
+            out["errors"].append(f"{user} {sid}: {str(exc)[:160]}")
+    return out
+
+
 def unmapped_source_users(db) -> list[str]:
     """Source users the one-to-one check found a source Drive file with no copy for, still
     open. Not a failure row: the walk never saw it (live, dharan: files personal accounts
@@ -1664,6 +1707,12 @@ def run_all(db, auth, settings, apply: bool = False,
         out["errors"].extend(rf["errors"])
     except Exception as exc:          # noqa: BLE001
         out["errors"].append(f"stranded retry: {str(exc)[:160]}")
+    try:
+        rl = recheck_reset_leftovers(auth, db, settings, apply=apply)
+        out["reset_leftovers"] = rl
+        out["errors"].extend(rl["errors"])
+    except Exception as exc:          # noqa: BLE001
+        out["errors"].append(f"reset leftovers: {str(exc)[:160]}")
 
     # Reconciling answers "is this grant actually missing?" and stops there.
     # Re-applying the ones that ARE missing is a separate pass, and leaving
