@@ -611,6 +611,13 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 3:00 am NPT (Claude): my two 1 KB cap probes on a. tripped the VM guard (19:39-20:11Z: it stopped
+  every campaign job; err:drive.native_structure, gmail.labels_missing, drive.mtime and drive.content_changed read
+  "reset target exited -2"): baseline retaken 20:15Z, clean, #34/#35 closed themselves. errors 30/66:
+  drive.missing_on_target and drive.grant_missing PASS; err:contacts.unmapped_source FAIL = the repair scope held
+  only drive and gmail (written only beside automatic repairs), so the contacts finding closed OUT_OF_SCOPE: every
+  real run now records its services (main.run_batch; VM install waits for a gap). **Owed re-runs add those five.**
+
 - 29 Nov 2026, 1:30 am NPT (Claude): **the 300-user seed hit Drive's daily byte cap** (403 userRateLimitExceeded "User
   rate limit exceeded.", from ~13:56Z 28 Nov; 9+ users failed, every pool copy refused). Measured with the seed key:
   a user who had copied nothing was refused a 1.27 GB copy of info@'s pool file (1 KB passed), and judy@ was refused
