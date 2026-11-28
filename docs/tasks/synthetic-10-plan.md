@@ -611,6 +611,12 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 3:30 am NPT (Claude): err:contacts.missing_on_target and err:tasks.list_missing FAIL: the repair did
+  put the deleted contact and task list back (recopy_gone), but finished_user's tally and recheck set left it out,
+  so it read "no supported repair applies", rechecked nothing and made its own check stale: fixed, and both kinds
+  are automatic in known_issues (88fc9ea; VM install waits for a gap). The repair-scope fix (7e25d77) is live:
+  contacts and tasks are in the scope now. **Owed re-runs add both.**
+
 - 29 Nov 2026, 3:00 am NPT (Claude): my two 1 KB cap probes on a. tripped the VM guard (19:39-20:11Z: it stopped
   every campaign job; err:drive.native_structure, gmail.labels_missing, drive.mtime and drive.content_changed read
   "reset target exited -2"): baseline retaken 20:15Z, clean, #34/#35 closed themselves. errors 30/66:
