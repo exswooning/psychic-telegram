@@ -95,6 +95,30 @@ def test_verdict_flip_explained_by_a_run_is_not_found(db, tmp_path):
     assert O.watch_verdict_flip(ctx(db, tmp_path, state=state, run_events=ran)) == []
 
 
+def test_verdict_flip_explained_by_a_modified_time_repair_is_dropped(db, tmp_path):
+    """l3novo account 5, 24 Nov 2026: a One-to-one run checked t11 (DIFFERENCES), repair.fix_modified_times checked
+    it a second later, the re-check read IDENTICAL -- and the flip stayed open for four days."""
+    state = {}
+    _verdict(db, "DIFFERENCES", "2026-11-07T09:00:05Z")
+    O.watch_verdict_flip(ctx(db, tmp_path, state=state))
+    _verdict(db, "IDENTICAL", "2026-11-07T09:01:58Z")
+    assert len(O.watch_verdict_flip(ctx(db, tmp_path, state=state, run_events=lambda since: []))) == 1
+    db.record_mtime_check(SRC_USER, "2026-11-07T09:00:06Z")      # on the record now: the next sweep drops it
+    assert O.watch_verdict_flip(ctx(db, tmp_path, state=state, run_events=lambda since: [])) == []
+
+
+def test_verdict_flip_whose_check_was_cleared_is_dropped(db, tmp_path):
+    """A target reset clears the user's verdicts: a flip kept "until checked again" would then stay open forever."""
+    state = {}
+    _verdict(db, "IDENTICAL", "2026-11-07T08:00:00Z")
+    O.watch_verdict_flip(ctx(db, tmp_path, state=state))
+    _verdict(db, "DIFFERENCES", "2026-11-07T09:00:00Z")
+    assert len(O.watch_verdict_flip(ctx(db, tmp_path, state=state, run_events=lambda since: []))) == 1
+    with db.write() as c:
+        c.execute("DELETE FROM user_verification")
+    assert O.watch_verdict_flip(ctx(db, tmp_path, state=state, run_events=lambda since: [])) == []
+
+
 # -- failures nobody has named --------------------------------------------------------------------------
 def test_unclassified_failures_are_found_known_ones_are_not(db, tmp_path):
     db.log_audit(SRC_USER, "i1", "file", "FAILED", "a brand-new way to fail 77")
@@ -366,3 +390,22 @@ def test_one_day_or_long_gone_is_not(db, tmp_path):
     assert O.watch_recurring(ctx(db, tmp_path)) == []
     _migrate_log(tmp_path, [w.format(d="2026-10-01"), w.format(d="2026-10-02")])     # not seen lately
     assert O.watch_recurring(ctx(db, tmp_path)) == []
+
+
+def test_a_finding_the_repair_handed_to_a_person_is_not_a_loop(db, tmp_path):
+    """dharan, 28 Nov 2026: every hourly repair ended NEEDS_ATTENTION (an outside owner must share the original), and
+    the watcher still read 13 users as "not converging"."""
+    verification_repairs.ensure(db)
+    with db.write() as c:
+        c.execute("INSERT INTO verification_repair_queue(source_user,service,finding_key,category,item_id,state,"
+                  "detail,first_seen,last_seen,issue) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                  (SRC_USER, "drive", "k1", "differences", "f1", "NEEDS_ATTENTION", "{}", "2026-11-01T00:00:00Z",
+                   "2026-11-07T00:00:00Z", "drive.external_copy"))
+        for i in range(4):
+            c.execute("INSERT INTO verification_repairs VALUES(?,?,?,?,?,?,?)",
+                      (SRC_USER, f"fp{i}", "NEEDS_ATTENTION", None, "x", f"2026-11-0{i + 2}T01:00:00Z", ""))
+    assert O.watch_repair_loop(ctx(db, tmp_path)) == []
+    with db.write() as c:      # the same finding queued again for a repair that has not run: counted
+        c.execute("UPDATE verification_repair_queue SET state='QUEUED'")
+    [f] = O.watch_repair_loop(ctx(db, tmp_path))
+    assert f["key"] == SRC_USER

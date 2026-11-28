@@ -450,6 +450,11 @@ def collect_facts(db, settings, *, kind: str = "migration", run: dict | None = N
         "busyWorkers": busy,
         "itemsPerMinPerWorker": (per_min / busy) if per_min and busy else None,
     }
+    if (run or {}).get("job") == "delta":
+        # A delta spends its time finding what changed; what it writes is how much changed on the source, not how fast
+        # it copies (dharan's hourly Drive deltas: 2 items in 20 minutes, "0.1/min", a FAIL every hour -- #354).
+        facts["perf"]["itemsPerMinPerWorker"] = None
+        facts["perf"]["notJudged"] = "a delta's speed is set by how much changed on the source"
 
     facts["paths"] = {"ledger": getattr(settings, "db_path", None)}
     facts["config"] = {k: getattr(settings, k, None) for k in CONFIG_KEYS

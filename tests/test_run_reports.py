@@ -178,6 +178,16 @@ class TestFacts:
         r = B.evaluate(f)
         assert next(x for x in r["results"] if x["id"] == "items_per_min_per_worker")["status"] != "fail"
 
+    def test_a_deltas_speed_is_not_judged(self, settings, db):
+        """dharan's hourly Drive deltas wrote 2 items in 20 minutes and failed the speed bar every hour (#354)."""
+        _users(db)
+        _seed(db, [("u0@a.com", "file", "SUCCESS", None)] * 2)
+        run = {"returnCode": 0, "startedAt": "2026-09-25T00:00:00Z", "finishedAt": "2026-09-25T00:20:00Z"}
+        assert RR.collect_facts(db, settings, run=run)["perf"]["itemsPerMinPerWorker"] is not None
+        f = RR.collect_facts(db, settings, run={**run, "job": "delta"})
+        assert f["perf"]["itemsPerMinPerWorker"] is None and f["perf"]["notJudged"]
+        assert next(x for x in B.evaluate(f)["results"] if x["id"] == "items_per_min_per_worker")["status"] == "unknown"
+
     def test_a_tally_taken_before_the_run_is_not_used_to_judge_it(self, settings, db):
         db.record_fidelity({"countParity": 1.0, "checksumFailures": 0, "aclFidelity": 1.0, "extraGrants": 0})
         db.conn.execute("UPDATE run_fidelity SET recorded_at='2026-09-01T00:00:00Z'")

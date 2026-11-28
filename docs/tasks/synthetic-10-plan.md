@@ -586,6 +586,34 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 28 Nov 2026, 9:15 pm NPT (Claude): reruns: F-source-delete PASS. F-suspend FAIL, three causes, all fixed: (1) the
+  acceptance repair wrote the 41 comments the suspension had refused (finding_repairs) and never put the files'
+  modifiedTime back, so its own re-check failed t08 on 5 moved times and held mail and calendar -- it now restores
+  with the late check, as repair.retry_unreadable_reads now does too; (2) 9 unmapped "Campaign Added..." contacts on
+  t08's target outlived every reset (contacts 34 for 25) -- reset_target now also deletes contacts carrying Bitport's
+  marker or the campaign's fixture name; (3) pass_retry's incident used severity "warning", which the table refuses.
+  l3novo verdict flips #300/#301 explained: the One-to-one run's own mtime repair (mtime_checks) between its checks;
+  oversight reads it now and drops a flip whose verdict row a reset cleared (staged 2 -> 0, deploy awaits the word).
+  **Owed re-runs: F-lost, F-api, F-webui, F-rate, F-suspend, F-disk, F-reboot.**
+
+- 28 Nov 2026, 8:45 pm NPT (Claude): l3novo #375/#376/#352/#353 (source writes that were the VM seed and my 27 Nov
+  probe) and #287/#310 (the superseded 24 Nov account-5 run) resolved by hand on the operator's word. The 13 dharan
+  `watch_repair_loop` incidents: every hourly repair ends NEEDS_ATTENTION (41 originals owned by outside Gmail
+  accounts, OWNER_ACTION_REQUIRED), and the watcher counted those rows as not converging. It now skips a finding the
+  repair handed to a person; the staged watcher read 13 -> 0 on account 7's ledger. Deployed to l3novo on the
+  operator's word (oversight.py only, 14:54Z, between hourly deltas, api restart, rollback kept): all 13 closed
+  themselves on the next sweep.
+
+- 28 Nov 2026, 8:15 pm NPT (Claude): reruns stage: F-lost FAIL = one PDF re-stamped at 11:51Z, a run begun before
+  4b4fcba reached the VM (12:29Z): no evidence against it, owed again. F-rate UNVERIFIED = its second twin (t06) was
+  never checked or tallied, and every twin is judged: F-rate now finishes both twins, and a test holds every multi-twin
+  row to it. F-scope FAIL = dwd_helper could not sign in to the Admin console (no Chrome on the ARM VM): exit 2 now
+  reads UNVERIFIED (the fault was never made). Keep (`keep`, in `all`, last pass) and shared contacts (once per
+  whole-tenant run that moves contacts) wired into runs; ungranted scopes switch them off, readiness names them
+  without "not ready". Seed fine (5.8 MB/s, 157 GB written); its log lagged on pipe buffering (`-u`, `sed -u` next
+  start). l3novo #375/#376 (account 5): the VM seed's writes to a., which l3novo's guard cannot attribute.
+  **Owed re-runs: F-lost, F-api, F-webui, F-rate, F-disk, F-reboot.**
+
 - 27 Nov 2026, 12:20 pm NPT (Claude): **`fp:gmail.inserted:lost` PASS** (`fp2-vm-gmail-lost-t16-20261127c`, VM,
   06:01-06:35Z): the fault fired, the delivered copy was adopted, the complete check equalled the control, nothing
   landed twice. F-kill started on t16 (`fp2-vm-fkill-t16-20261127`).

@@ -113,7 +113,8 @@ class Context:
 
 # -- checks ------------------------------------------------------------------------------------------
 def watch_repair_loop(ctx: Context) -> list[dict]:
-    """Only findings a repair is MEANT to clear count: a kind with an automatic fix (known_issues.ISSUES).
+    """Only findings a repair is MEANT to clear count: a kind with an automatic fix (known_issues.ISSUES), and
+    not one the last repair handed to a person (NEEDS_ATTENTION).
     Duplicates kept by policy, documented exceptions and unnamed kinds are never cleared by a repair,
     so counting them read every user with one as a loop (first live sweep, 7 Nov 2026: 10 of 10)."""
     import known_issues
@@ -127,8 +128,11 @@ def watch_repair_loop(ctx: Context) -> list[dict]:
             if "issue" not in cols:
                 continue
             per: dict[str, dict] = {}
+            # NEEDS_ATTENTION is the repair's own verdict that a person must act (dharan, 28 Nov 2026: 41 originals
+            # owned by outside Gmail accounts, OWNER_ACTION_REQUIRED): converged on a person, not a loop. Counted,
+            # it kept 13 incidents open while every hourly repair said exactly that.
             for r in c.execute("SELECT source_user u, first_seen, issue FROM verification_repair_queue "
-                               "WHERE resolved_at IS NULL"):
+                               "WHERE resolved_at IS NULL AND state != 'NEEDS_ATTENTION'"):
                 if r["issue"] not in automatic:
                     continue
                 p = per.setdefault(r["u"], {"first": r["first_seen"], "n": 0, "issues": set()})
@@ -208,6 +212,13 @@ def _activity_between(ctx: Context, aid, user, start: str, end: str, conn) -> bo
             "SELECT 1 FROM finding_repair_actions WHERE source_user=? AND checked_at BETWEEN ? AND ? LIMIT 1",
             (user, start, end)).fetchone():
         return True
+    # repair.fix_modified_times puts target times back and records each user it checked: the One-to-one run's own
+    # repair between its two checks (l3novo account 5, t08/t11, 24 Nov 2026: DIFFERENCES -> mtime check one second
+    # later -> IDENTICAL, read as "no recorded intervening run" for days).
+    if "mtime_checks" in t and conn.execute(
+            "SELECT 1 FROM mtime_checks WHERE source_user=? AND checked_at BETWEEN ? AND ? LIMIT 1",
+            (user, start, end)).fetchone():
+        return True
     return False
 
 
@@ -234,6 +245,13 @@ def watch_verdict_flip(ctx: Context) -> list[dict]:
                     acct_flips.pop(key, None)
                     continue
                 acct_flips[key] = {"from": old[0], "to": r["verdict"], "was": old[1], "now": r["verified_at"]}
+            # A flip is kept until the user is checked again, so re-ask: its verdict row is gone (a reset cleared it:
+            # nothing left to be unstable), or the activity that explains it is now on the record.
+            current = {f"{r['source_user']}|{r['service']}" for r in c.execute(
+                "SELECT source_user, service FROM user_verification")}
+            for key, f in list(acct_flips.items()):
+                if key not in current or _activity_between(ctx, aid, key.split("|", 1)[0], f["was"], f["now"], c):
+                    acct_flips.pop(key, None)
     out = []
     for aid, acct in flips.items():
         for key, f in acct.items():
