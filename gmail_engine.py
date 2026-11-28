@@ -1301,6 +1301,8 @@ class GmailMigrator:
         query = ("" if redo else
                  f"newer_than:{since_epoch_days}d"
                  if delta and since_epoch_days else "")
+        import scope_filter      # the account's date window, if one was chosen (the same one tally and verify apply)
+        query = scope_filter.gmail_query(query, scope_filter.load(self.db.conn))
 
         # Messages are the largest item count in the system and each one is
         # two round trips (get + insert) that spend nearly all their time

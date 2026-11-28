@@ -989,6 +989,10 @@ def run_batch(auth: AuthManager, db: MigrationDB, settings: Settings,
               services: set[str], delta: bool, delta_days: int,
               only: list[str] | None = None) -> list[dict]:
     """Fan out across users with a bounded thread pool."""
+    import scope_filter      # a date window chosen for this account (MIGRATE_SINCE/UNTIL) is saved for every reader
+    window = scope_filter.save_from_env(db.conn) or scope_filter.load(db.conn)
+    if scope_filter.describe(window):
+        log.info("scope: %s", scope_filter.describe(window))
     pairs = _pass_user_pairs(db, settings, services, delta, only)
     # One process of a pass split across several (_run_pass_in_processes): a
     # disjoint, stable slice of the users, so no two processes ever hold one.

@@ -136,6 +136,8 @@ class CalendarMigrator:
                       showDeleted=False, pageToken=token)
             if updated_min:
                 kw["updatedMin"] = updated_min
+            import scope_filter      # the account's date window, if one was chosen
+            kw.update(scope_filter.calendar_kwargs(scope_filter.load(self.db.conn)))
             resp = self._retry(lambda kw=kw: self.src.events().list(**kw).execute())
             token = next_page_token(resp, token, seen, "Calendar event inventory")
             for e in resp.get("items", []):

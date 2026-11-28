@@ -141,11 +141,12 @@ NOT_GOOGLE_WELCOME = ('-from:mail-noreply@google.com -(from:notify-noreply@googl
                       'subject:"Google Cloud Organization is now available")')
 
 
-def count_mail(gmail, retry=lambda f: f, keep: set | None = None) -> int:
+def count_mail(gmail, retry=lambda f: f, keep: set | None = None, window: dict | None = None) -> int:
     total, token, seen = 0, None, set()
     while True:
         resp = retry(lambda t=token: gmail.users().messages().list(
-            userId="me", maxResults=500, pageToken=t, includeSpamTrash=True, q=NOT_GOOGLE_WELCOME,
+            userId="me", maxResults=500, pageToken=t, includeSpamTrash=True,
+            q=__import__("scope_filter").gmail_query(NOT_GOOGLE_WELCOME, window or {}),
             fields="messages/id,nextPageToken").execute())()
         total += len(resp.get("messages", []))
         if keep is not None:
@@ -170,13 +171,14 @@ def list_drafts(gmail, retry=lambda f: f) -> dict[str, str]:
             return out
 
 
-def count_calendar(cal, retry=lambda f: f, keep: set | None = None) -> int:
+def count_calendar(cal, retry=lambda f: f, keep: set | None = None, window: dict | None = None) -> int:
     # singleEvents=False, as the engine lists: a recurring meeting is one event.
     total, token, seen = 0, None, set()
     while True:
         resp = retry(lambda t=token: cal.events().list(
             calendarId="primary", maxResults=250, singleEvents=False, showDeleted=False,
-            pageToken=t, fields="items(id),nextPageToken").execute())()
+            pageToken=t, fields="items(id),nextPageToken",
+            **__import__("scope_filter").calendar_kwargs(window or {})).execute())()
         total += len(resp.get("items", []))
         if keep is not None:
             keep.update(e["id"] for e in resp.get("items", []))
@@ -219,6 +221,19 @@ def count_tasks(tasks, retry=lambda f: f, keep: set | None = None) -> int:
             return total
 
 
+def _window(settings) -> dict:
+    import sqlite3
+    import scope_filter
+    try:
+        conn = sqlite3.connect(f"file:{settings.db_path}?mode=ro", uri=True)
+        try:
+            return scope_filter.load(conn)
+        finally:
+            conn.close()
+    except Exception:      # noqa: BLE001 - no ledger: no window
+        return {}
+
+
 def count_side(auth, settings, side: str, user: str, retry=lambda f: f,
                keep: dict | None = None, ids: dict | None = None) -> dict:
     """Every service's count for one user on one side. A service that errors is
@@ -240,8 +255,9 @@ def count_side(auth, settings, side: str, user: str, retry=lambda f: f,
     go(("drive_files", "drive_folders"), lambda: count_drive(pick("drive")(user), settings,
                                                              keep=keep))
     kept = (lambda svc: None) if ids is None else (lambda svc: ids.setdefault(svc, set()))
-    go(("mail",), lambda: count_mail(pick("gmail")(user), retry, kept("mail")))
-    go(("calendar",), lambda: count_calendar(pick("calendar")(user), retry, kept("calendar")))
+    window = _window(settings)      # the account's date window: counted on both sides exactly as the run copied
+    go(("mail",), lambda: count_mail(pick("gmail")(user), retry, kept("mail"), window))
+    go(("calendar",), lambda: count_calendar(pick("calendar")(user), retry, kept("calendar"), window))
     go(("contacts",), lambda: count_contacts(pick("people")(user), retry, kept("contacts")))
     go(("tasks",), lambda: count_tasks(pick("tasks")(user), retry, kept("tasks")))
     if ids is not None:

@@ -2440,8 +2440,10 @@ class Verifier:
             page += 1
             operation = f"Gmail {side} inventory"
             self._report_progress(operation, total, item=f"page {page}")
+            window_q = __import__("scope_filter").gmail_query("", __import__("scope_filter").load(self.db.conn))
             r = self._x(lambda t=token: svc.users().messages().list(
-                userId="me", maxResults=500, pageToken=t, includeSpamTrash=True).execute(),
+                userId="me", maxResults=500, pageToken=t, includeSpamTrash=True,
+                **({"q": window_q} if window_q else {})).execute(),
                 operation=operation)
             messages = r.get("messages", [])
             total += len(messages)
