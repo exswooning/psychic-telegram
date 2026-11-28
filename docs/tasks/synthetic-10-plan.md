@@ -589,6 +589,13 @@ rebuilt layouts (its slides render identical).
 - 27 Nov 2026, 12:20 pm NPT (Claude): **`fp:gmail.inserted:lost` PASS** (`fp2-vm-gmail-lost-t16-20261127c`, VM,
   06:01-06:35Z): the fault fired, the delivered copy was adopted, the complete check equalled the control, nothing
   landed twice. F-kill started on t16 (`fp2-vm-fkill-t16-20261127`).
+- 28 Nov 2026, 6:20 pm NPT (Claude): F-lost's remaining failure was not the lost reply: Drive re-stamped a commented
+  PDF 8 min after its comment, after the single late check (4b4fcba: rounds until nothing moved, 3 max; on the VM).
+  The seeder's 308 crash fixed (all nine clients). F-disk hung four hours on a Start that never ran (7ec38e2: such a
+  Start now fails at once); F-disk itself still to be diagnosed and re-run. **Owed re-runs after the chain:** F-lost,
+  F-disk, F-reboot (pinned VM, after the seed). Verify at scale field-proven on dharan: suchanaadhikari@'s over-large
+  Sheet compared (38 files, 0 unverified, 0 errors; 10 known-kind differences). Seed uploads at ~5.9 MB/s (plan
+  assumed 1.84): seeding done ~2 Dec, Drive-bound.
 - 28 Nov 2026, 3:30 pm NPT (Claude): **Incremental verify field-proven on dharan** (l3novo, 7b3dc33, read-only, no
   repair): finance@ Gmail one-to-one 1,953 s on 24 Nov -> 398 s (run 1 builds the inventory) -> 7 s (run 2, history
   only), the same verdict both times (3,926/3,927 identical, the same 1 difference). Also: the 300-user seed's writes
