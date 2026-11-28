@@ -611,6 +611,15 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 5:05 am NPT (Claude): **the chain finished** (22:37Z). Reruns 11: 2 PASS, 8 FAIL, 1 UNVERIFIED; errors 66:
+  18 PASS, 21 COVERED, 18 UNVERIFIED, 9 FAIL; benchmarks 42 and watchers 42 read existing reports (seconds each): their
+  6 FAILs are the last error act's provoked report, not a benchmark run (P5.4's report is the reading). New: err:
+  run.reply_lost FAIL = pass_retry sorted the lost-reply comment "explained" and never re-ran it (now a RERUN kind,
+  6909ac1). l3novo #380 (account 5) = the guard skipped its checks through the seed, so its audit cursor stayed
+  behind 177,727 seed writes: a running writer now leaves a WRITER row and the next look re-baselines (834aa48; VM
+  installed; l3novo awaits the word). **Owed re-runs started** as fp2-reruns2 (23:15Z): F-lost, F-api, F-webui,
+  F-rate, F-suspend, F-tamper, F-double, F-disk and 13 error acts. F-reboot after the seed.
+
 - 29 Nov 2026, 3:30 am NPT (Claude): err:contacts.missing_on_target and err:tasks.list_missing FAIL: the repair did
   put the deleted contact and task list back (recopy_gone), but finished_user's tally and recheck set left it out,
   so it read "no supported repair applies", rechecked nothing and made its own check stale: fixed, and both kinds
