@@ -661,3 +661,11 @@ def test_a_run_paused_for_memory_is_not_idle_while_its_resume_may_come(monkeypat
     assert not d._resume_pending()
     runs[:] = [{"jobName": "migrate", "running": False, "rc": 0, "finishedAt": now}]
     assert not d._resume_pending()
+
+
+def test_a_lost_reply_is_run_again_at_the_end_of_the_pass():
+    """err:run.reply_lost (VM, 28 Nov 2026): the failed comment was sorted "explained" and left FAILED; re-running the
+    pass reconciles its earlier attempt (never a blind second write)."""
+    import pass_retry
+    assert pass_retry.classify("comment", "failpoint drive.comment.created@1: reply lost") == "transient"
+    assert pass_retry.classify("file", "Connection reset by peer") == "transient"

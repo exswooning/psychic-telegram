@@ -50,7 +50,10 @@ STALL_ROUNDS = 2
 
 
 # known_issues kinds whose own fix is "run it again" (its `fix` text says so): retried here, not left.
-RERUN_KINDS = {"run.backend_500", "run.coverage_incomplete"}
+# run.reply_lost: a write whose reply never came back is never repeated blindly -- a copy that landed is adopted, a
+# comment's earlier attempt reconciled -- but only a re-run of the pass does that; left as "explained", the comment
+# stayed FAILED (err:run.reply_lost, VM, 28 Nov 2026).
+RERUN_KINDS = {"run.backend_500", "run.coverage_incomplete", "run.reply_lost"}
 
 
 def classify(item_type: str, text: str | None) -> str:
