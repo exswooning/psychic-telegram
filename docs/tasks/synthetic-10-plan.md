@@ -611,6 +611,15 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 1:00 am NPT (Claude): errors stage 15 of 66: 8 Drive acts PASS (shortcut target, item absent, group
+  grant, embedded images, form rebuild, comments, comment differs, comments unreadable). The Gmail acts on fixture
+  users c04-c08 FAIL on what earlier runs left on their targets (c04: 69 unmatched messages): a seeded act now
+  clears its fixture user first (be22415, VM install waits for a gap); err:run.mail_owed_to_dms and
+  err:gmail.no_message_id UNVERIFIED (no DMS login on the VM; fixture not made). l3novo: the reset-leftover
+  recheck adopted 919 of 923 (ledger only); 4 info@dharan.gov.np messages stay for a person, which holds
+  #316/#332/#343 open. **Owed re-runs add: err:gmail.labels_added, err:gmail.body_link_copy,
+  err:gmail.link_owner_not_migrated, err:gmail.link_scan_encrypted.**
+
 - 28 Nov 2026, 11:20 pm NPT (Claude): reruns stage done; errors stage started 17:09Z. New: F-double FAIL = a memory
   pause, not a double start (the seed holds 1.5-1.9 GB of the VM's 2.9 GB; the drive pass ended paused, exit 3, and
   the scenario finished before the API's own resume): wait_idle now waits out the resume window (f4e2192).
