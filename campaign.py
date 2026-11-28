@@ -103,6 +103,7 @@ class Unautomated(Exception):
 class Driver:
     """What a scenario needs from the live system. LiveDriver is the box; tests use a fake."""
     def take_twin(self) -> str: raise NotImplementedError
+    def fresh(self, user: str) -> None: return None                 # clear a user's target copies and ledger rows
     def fixture_user(self, name: str) -> str: return name          # a cohort user (c03) as an address
     def source_has(self, kind: str, user: str): return None        # a source-side probe; None = there is none
     def change(self, kind: str, user: str) -> str: raise Unautomated(f"no change is written for {kind}")
@@ -321,6 +322,10 @@ class LiveDriver(Driver):
         self.started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         self._fresh(user)
         return user
+
+    def fresh(self, user: str) -> None:
+        self.started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        self._fresh(user)
 
     def _fresh(self, user: str) -> None:
         """A twin a whole-tenant run already migrated copies nothing new: a failpoint at copy.landed is never reached
@@ -1048,6 +1053,11 @@ def run_scenario(sc: S.Scenario, driver: Driver, name: str, allow: set, wait: in
         if sc.inject:
             driver.inject(sc.inject)       # a fault is armed (or found unmakeable) before a twin and a run are spent
         user = None if sc.how == "check_only" else driver.fixture_user(sc.fixtures[0]) if sc.fixtures else driver.take_twin()
+        if sc.how == "seeded" and sc.fixtures and user:
+            # A fixture user is reused by every campaign; its target kept what earlier runs left (c04: 69 unmatched
+            # messages, c05 the same) and no act could read IDENTICAL (VM errors group, 28 Nov 2026). Cleared the way
+            # a twin is: target copies and ledger rows, the mailbox confirmed empty.
+            driver.fresh(user)
         driver.prepare(sc.seed_fixtures or sc.fixtures, user)
         since = row["started_at"]      # a fixture user and a twin both have a history older than this scenario (fp2-live, 24 Nov 2026)
         for _ in range(int(sc.act.get("tries", 1))):

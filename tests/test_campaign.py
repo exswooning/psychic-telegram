@@ -828,3 +828,13 @@ def test_a_fault_settled_by_bitport_passes_only_when_it_fired():
     d.armed = lambda: [s.inject["env"]["BITPORT_FAULT"]]   # still armed: never reached
     r = C.run_scenario(s, d, "n", set())
     assert r["status"] == "UNVERIFIED" and "never reached" in r["reason"]
+
+
+def test_a_seeded_act_clears_its_fixture_users_target_before_it_runs():
+    """VM errors group, 28 Nov 2026: c04 and c05 kept what earlier runs left on the target (69 unmatched messages),
+    and no act on them could read IDENTICAL. The fixture user is cleared the way a twin is, then prepared."""
+    d = FakeDriver(facts={"findings": {"gmail.duplicate"}})
+    d.fresh = lambda user: d.calls.append(("fresh", user))
+    C.run_scenario(sc(fixtures=("c04",)), d, "t", set())
+    kinds = [c[0] if isinstance(c, tuple) else c for c in d.calls]
+    assert kinds.index("fresh") < kinds.index("prepare") and ("fresh", "c04") in d.calls and "twin" not in d.calls
