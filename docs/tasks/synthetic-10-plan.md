@@ -611,6 +611,17 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 1:30 am NPT (Claude): **the 300-user seed hit Drive's daily byte cap** (403 userRateLimitExceeded "User
+  rate limit exceeded.", from ~13:56Z 28 Nov; 9+ users failed, every pool copy refused). Measured with the seed key:
+  a user who had copied nothing was refused a 1.27 GB copy of info@'s pool file (1 KB passed), and judy@ was refused
+  on its first upload: the cap is shared on this tenant (per tenant or per Cloud project), not per copier. Both seed
+  processes stopped; the seed resumes by timer fp2-seed300d at 29 Nov 12:00Z (5:45 pm NPT), idempotent, info@'s pool
+  kept. Planned in-tenant copies are 1,008 GB, more than one day's cap. Before P5.4: measure whether the cap is per
+  project -- the 300-user run's copies use the same project. errors stage 19/66: err:drive.sheet_too_large and
+  err:gmail.link_scan_fixed PASS; err:tasks.untitled FAIL = 2 leftover duplicate tasks on c07 (started 24 s before
+  be22415 was installed); err:run.malware_flag UNVERIFIED (the EICAR file was never made). **Owed re-runs add
+  err:tasks.untitled.**
+
 - 29 Nov 2026, 1:00 am NPT (Claude): errors stage 15 of 66: 8 Drive acts PASS (shortcut target, item absent, group
   grant, embedded images, form rebuild, comments, comment differs, comments unreadable). The Gmail acts on fixture
   users c04-c08 FAIL on what earlier runs left on their targets (c04: 69 unmatched messages): a seeded act now
