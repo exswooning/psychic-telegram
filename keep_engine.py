@@ -50,10 +50,13 @@ def _new_body(note: dict, extra_lines: list[str]) -> dict:
     if "list" in body:
         items = (body.get("list") or {}).get("listItems") or []
 
-        def clean(it):
-            c = {"text": {"text": ((it.get("text") or {}).get("text") or "")}, "checked": bool(it.get("checked"))}
+        def clean(it, parent_checked=False):
+            # Keep refuses a checked item with an unchecked child ("Child list items must be checked if parent is
+            # checked", field test 28 Nov 2026): a checked parent checks its children, as Keep itself shows them.
+            checked = bool(it.get("checked")) or parent_checked
+            c = {"text": {"text": ((it.get("text") or {}).get("text") or "")}, "checked": checked}
             if it.get("childListItems"):
-                c["childListItems"] = [clean(x) for x in it["childListItems"]]
+                c["childListItems"] = [clean(x, checked) for x in it["childListItems"]]
             return c
         items = [clean(i) for i in items]
         if tail:
