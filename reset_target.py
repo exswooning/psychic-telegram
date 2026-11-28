@@ -286,7 +286,27 @@ def _delete_ledger_contacts(settings: Settings, auth: AuthManager, target_user: 
     people, n = auth.target_people(target_user), 0
     delete = retry_on_google_error(label="reset.contacts.delete")(
         lambda rn: people.people().deleteContact(resourceName=rn).execute())
-    for rn in ids:
+    # And what a lost mapping hides: a contact carrying Bitport's own marker (contacts_engine.MARKER_KEY, written on
+    # every create since 28 Nov), or the campaign's own fixture copied before the marker existed. Mapping lost, nine
+    # "Campaign Added..." copies sat on t08 through every reset and failed F-suspend's count (VM, 28 Nov 2026).
+    from contacts_engine import MARKER_KEY
+    ids = list(ids)
+    try:
+        tok = None
+        while True:
+            page = people.people().connections().list(resourceName="people/me", pageSize=1000, pageToken=tok,
+                                                       personFields="names,clientData").execute()
+            for c in page.get("connections", []):
+                name = (c.get("names") or [{}])[0]
+                if any(d.get("key") == MARKER_KEY for d in c.get("clientData") or []) or (
+                        name.get("givenName") == "Campaign" and str(name.get("familyName", "")).startswith("Added")):
+                    ids.append(c["resourceName"])
+            tok = page.get("nextPageToken")
+            if not tok:
+                break
+    except Exception:  # noqa: BLE001 - the listing is tidying; the ledger's own contacts are handled below
+        pass
+    for rn in dict.fromkeys(ids):
         if not str(rn).startswith("people/"):
             continue
         try:

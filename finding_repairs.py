@@ -703,6 +703,7 @@ def repair_drive(auth, db, settings, user, result, apply=False):
     src, tgt = auth.source_drive(user), auth.target_drive(target)
     out = {"candidates": 0, "changed": 0, "verified": 0, "errors": [], "needsPerson": []}
     repaired_structures = set()
+    dm = None      # one Drive migrator for every comment repair, so the late modifiedTime check runs once at the end
     for item in result.get("differences", []):
         sid, tid = item.get("source"), item.get("target")
         diffs = item.get("diffs", [])
@@ -744,8 +745,16 @@ def repair_drive(auth, db, settings, user, result, apply=False):
             if comments:
                 from drive_engine import DriveMigrator
                 from resilience import DailyQuotaGuard
-                dm=DriveMigrator(auth,db,settings,user,target,DailyQuotaGuard(db,target,settings.effective_upload_cap()))
-                out["changed"]+=dm._sync_comments(sid,tid)
+                if dm is None:
+                    dm=DriveMigrator(auth,db,settings,user,target,DailyQuotaGuard(db,target,settings.effective_upload_cap()))
+                n = dm._sync_comments(sid,tid)
+                if n:
+                    # A comment moves the file's modifiedTime (at once, and again minutes later): put the source's
+                    # back and have the late check watch it. Left out, F-suspend's acceptance repair wrote 5 comments
+                    # and its own re-check then failed the user on 5 moved times (VM, 28 Nov 2026).
+                    dm._restore_modified_time(tid, {"id": sid, "modifiedTime": db.last_synced_modified_time(user, sid, "file")},
+                                              n, late_bump=True)
+                out["changed"]+=n
                 out["verified"]+=1
                 record(db,user,"drive",sid,"RECHECK_REQUIRED",{"scope":"comment threads"})
                 continue
@@ -804,6 +813,8 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                 "NEEDS_ATTENTION",
                 {"target": tid, "error": message},
             )
+    if dm is not None:
+        dm._verify_modified_times()
     # Previous automatic attempts surfaced the Sheet blocker as a saved error, without a
     # current differences row. Re-read the exact mapped Sheet and repair only if the sole
     # structural drift is target-only protected-range editors.

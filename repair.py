@@ -807,13 +807,15 @@ def retry_unreadable_reads(auth, db, settings, apply: bool = False) -> dict:
                 n = m._sync_comments(sid, tid)
                 if n:
                     mtime = db.last_synced_modified_time(user, sid, "file")
-                    m._restore_modified_time(tid, {"id": sid, "modifiedTime": mtime}, n)
+                    m._restore_modified_time(tid, {"id": sid, "modifiedTime": mtime}, n, late_bump=True)
             latest = db.get_audit(user, item_id, kind)
             if latest is None or latest["status"] == "FAILED":
                 db.log_audit(user, item_id, kind, "SUCCESS", "re-read with the file's resource key")
             out["fixed"] += 1
         except Exception as exc:      # noqa: BLE001 - one item never stops the rest
             out["errors"].append(f"{user} {sid} {kind}: {str(exc)[:160]}")
+    for m in migrators.values():      # a comment re-stamps its file minutes later: the same late check the Drive pass runs
+        m._verify_modified_times()
     return out
 
 

@@ -83,7 +83,7 @@ def failures(db, users: list[str], services) -> dict[str, list[tuple[str, str]]]
 def _incident(settings, kind: str, title: str, summary: str, fingerprint: str) -> None:
     try:
         import run_watch
-        run_watch.open_incident(kind=kind, title=title, summary=summary, severity="warning",
+        run_watch.open_incident(kind=kind, title=title, summary=summary, severity="warn",
                                 account_id=getattr(settings, "account_id", None), job_name="migrate",
                                 fingerprint=fingerprint)
     except Exception as exc:      # noqa: BLE001 - an incident that cannot be written must not stop the run

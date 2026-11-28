@@ -537,3 +537,27 @@ def test_the_contacts_the_ledger_maps_are_deleted_marker_or_not(tmp_path):
     auth = SimpleNamespace(target_people=lambda who: SimpleNamespace(people=lambda: SimpleNamespace(deleteContact=delete)))
     assert reset_target._delete_ledger_contacts(SimpleNamespace(db_path=str(path)), auth, "u@b.example.com") == 1
     assert set(deleted) == {"people/c1", "people/c2"}
+
+
+def test_reset_deletes_marked_and_fixture_contacts_whose_mapping_was_lost(tmp_path):
+    """F-suspend (VM, 28 Nov 2026): nine "Campaign Added..." copies with no mapping survived every reset of t08."""
+    import sqlite3
+    from types import SimpleNamespace
+    import reset_target
+    path = tmp_path / "l.db"
+    c = sqlite3.connect(path)
+    c.execute("CREATE TABLE id_mapping (source_user, source_id, target_id, type)")
+    c.execute("CREATE TABLE identity_map (source_email, target_email)")
+    c.commit(); c.close()
+    people_on_target = [
+        {"resourceName": "people/m1", "clientData": [{"key": "bitport.source", "value": "people/s9"}]},
+        {"resourceName": "people/f1", "names": [{"givenName": "Campaign", "familyName": "Added1795088064"}]},
+        {"resourceName": "people/keep", "names": [{"givenName": "Someone", "familyName": "Real"}]},
+    ]
+    deleted = []
+    people = SimpleNamespace(
+        deleteContact=lambda resourceName: deleted.append(resourceName) or SimpleNamespace(execute=lambda: {}),
+        connections=lambda: SimpleNamespace(list=lambda **k: SimpleNamespace(execute=lambda: {"connections": people_on_target})))
+    auth = SimpleNamespace(target_people=lambda who: SimpleNamespace(people=lambda: people))
+    assert reset_target._delete_ledger_contacts(SimpleNamespace(db_path=str(path)), auth, "u@b.example.com") == 2
+    assert deleted == ["people/m1", "people/f1"]

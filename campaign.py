@@ -288,6 +288,8 @@ class LiveDriver(Driver):
         scopes = [s for s in verify_scopes.migrate_source_scopes(st) if s != drop_scope]
         proc = subprocess.run([sys.executable, "dwd_helper.py", "--tenant", tenant, "--client-id", client_id, "--scopes", ",".join(scopes),
                                "--no-merge", "--account-id", str(self.account_id)], cwd=HERE, capture_output=True, text=True, timeout=1500)
+        if proc.returncode == 2:      # the console never opened (nobody signed in): the fault was never made, so nothing is judged
+            raise Unautomated("the Admin console could not be signed in to here, so the scope was never dropped")
         if proc.returncode:
             raise RuntimeError(f"dwd_helper exited {proc.returncode}: {(proc.stdout + proc.stderr)[-200:]}")
 

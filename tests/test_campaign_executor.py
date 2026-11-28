@@ -552,3 +552,45 @@ def test_a_start_accepted_but_neither_started_nor_queued_fails_at_once():
             return super().api(method, path, body)
     row = C.run_scenario(S.by_id()["fail:F-disk"], Silent(), "n", {"net", "reboot"})
     assert row["status"] in ("FAIL", "UNVERIFIED") and "nothing started or was queued" in row["reason"], row
+
+
+def test_every_twin_a_failure_row_takes_is_checked_and_tallied():
+    """campaign._run_steps judges every twin a row takes and keeps the worst verdict, so a twin with no check and no
+    tally of its own makes the row UNVERIFIED ("could not read"), as F-rate's second twin did (28 Nov 2026)."""
+    import json
+    import campaign_failures as CF
+    for rid, row in CF.ROWS.items():
+        twins, steps = row[1], row[2]
+        if twins < 2 or not steps:
+            continue
+        current, done = 1, {"/api/v2/one-to-one/run": set(), "/api/v2/tally/run": set()}
+        for st in steps:
+            if st.get("do") == "twin":
+                current = st["n"]
+            elif st.get("path") in done:
+                body = json.dumps(st.get("body"))
+                done[st["path"]] |= ({current} if "<twin>" in body else set()) | ({2} if "<second twin>" in body else set())
+        for path, got in done.items():
+            assert got >= set(range(1, twins + 1)), (rid, path, got)
+
+
+def test_a_delegation_change_nobody_could_sign_in_for_is_not_a_fail(monkeypatch, tmp_path):
+    """dwd_helper exits 2 when the Admin console never opened: F-scope's fault was never made (VM, 28 Nov 2026)."""
+    import json
+    import subprocess
+    import types
+    import pytest
+    import campaign
+    import campaign_changes
+    import config
+    import verify_scopes
+    key = tmp_path / "k.json"
+    key.write_text(json.dumps({"client_id": "1"}))
+    monkeypatch.setattr(config, "Settings", lambda **k: types.SimpleNamespace(source_domain="a.test", source_sa_key=str(key)))
+    monkeypatch.setattr(campaign_changes, "_guard", lambda *a: None)
+    monkeypatch.setattr(verify_scopes, "migrate_source_scopes", lambda st: ["s1", "s2"])
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=2, stdout="", stderr=""))
+    d = campaign.LiveDriver.__new__(campaign.LiveDriver)
+    d.account_id = 3
+    with pytest.raises(campaign.Unautomated):
+        d.dwd("source", "s2")

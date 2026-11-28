@@ -160,7 +160,9 @@ ROWS = {
     "F-rate": ("Google pushes back (per_user_qps 40, mail_workers 16)", 2, [
         start(per_user_qps=40, mail_workers=16), IDLE, *FINISH,
         {"do": "shell", "cmd": "sqlite3 data/accounts/<account>/migration.db 'select tenant,ceiling from rate_limiter_ceiling'"},
-        start(per_user_qps=40, mail_workers=16, users=["<second twin>"]), IDLE], BASE,
+        # The second twin is judged like the first (campaign._run_steps judges every twin), so it is finished too:
+        # without its own check and tally it read "could not read", and the row UNVERIFIED (28 Nov 2026).
+        start(per_user_qps=40, mail_workers=16, users=["<second twin>"]), IDLE, *finish(["<second twin>"])], BASE,
         "the limiter backs off and saves its ceiling (rate_limiter_ceiling has a row); 0 failed items; the next run starts "
         "at the saved ceiling"),
     "F-scope": ("A scope is gone from a.'s delegation between two runs", 1, [

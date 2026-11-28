@@ -324,3 +324,35 @@ def test_external_parent_mapping_failure_is_named_and_kept_for_a_person(auth, db
     assert got["external_access"]["needsPerson"] == [{"source": sid,
         "reason": "Map the visible source parent folder to the target, then rerun shortcut placement."}]
     assert not [f for f in target.store.values() if f.get("mimeType") == "application/vnd.google-apps.shortcut"]
+
+
+def test_a_comment_repair_puts_the_modified_time_back_and_checks_it_late(auth, db, settings, identity, monkeypatch):
+    """F-suspend (VM, 28 Nov 2026): the acceptance repair wrote the comments a suspension had refused, moved five
+    files' times, and its own re-check then failed the user -- holding their mail and calendar."""
+    import drive_engine
+    settings.source_read_only = True
+    calls = []
+    monkeypatch.setattr(drive_engine.DriveMigrator, "_sync_comments", lambda self, s, t: 2)
+    monkeypatch.setattr(drive_engine.DriveMigrator, "_restore_modified_time",
+                        lambda self, t, item, n, late_bump=False: calls.append(("restore", t, item["modifiedTime"], late_bump)))
+    monkeypatch.setattr(drive_engine.DriveMigrator, "_verify_modified_times", lambda self: calls.append(("late",)))
+    source, target = auth._get("source", "drive", SRC_USER), auth.target_drive(TGT_USER)
+    pairs = []
+    for name in ("a", "b"):
+        sid, tid = source.add_native(name, kind="document"), target.add_native(name, kind="document")
+        db.record_mapping(SRC_USER, sid, tid, "file")
+        pairs.append((sid, tid))
+    diffs = [{"source": s, "target": t, "scope": "drive-comments", "diffs": ["comment thread missing"]} for s, t in pairs]
+    got = F.repair_drive(auth, db, settings, SRC_USER, _drive_result(differences=diffs), apply=True)
+    assert got["changed"] == 4
+    assert [c[0] for c in calls] == ["restore", "restore", "late"]       # one late check, after every write
+    assert all(c[3] is True for c in calls if c[0] == "restore")
+
+
+def test_the_pass_retry_incident_uses_a_severity_the_table_accepts(settings, monkeypatch):
+    import pass_retry
+    import run_watch
+    seen = {}
+    monkeypatch.setattr(run_watch, "open_incident", lambda **k: seen.update(k) or (1, True))
+    pass_retry._incident(settings, "pass_unexplained", "t", "s", "f")
+    assert seen["severity"] in ("info", "warn", "error")
