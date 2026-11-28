@@ -586,6 +586,13 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 28 Nov 2026, 9:35 pm NPT (Claude): VM: 2ea8387's 26 files installed in a gap (15:46Z). l3novo, on the operator's
+  word each: the delta speed check, the verdict-flip watcher (#300/#301 closed themselves 15:25Z) and the domain
+  rename check (unreachable Google is no observation; #305/#315/#320 closed themselves 15:45Z) deployed between
+  deltas. The 923 "different content" messages behind #316/#332/#343 are Bitport's own October copies plus Gmail's
+  trace headers (12/12 equivalent today): repair now compares them again and adopts (7aafbd9, ledger writes only);
+  deploy to l3novo awaits the word.
+
 - 28 Nov 2026, 9:15 pm NPT (Claude): reruns: F-source-delete PASS. F-suspend FAIL, three causes, all fixed: (1) the
   acceptance repair wrote the 41 comments the suspension had refused (finding_repairs) and never put the files'
   modifiedTime back, so its own re-check failed t08 on 5 moved times and held mail and calendar -- it now restores
