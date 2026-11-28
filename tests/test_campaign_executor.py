@@ -641,3 +641,23 @@ def test_a_start_refused_for_want_of_a_dms_login_is_unmade_not_a_fail(monkeypatc
     body = b'{"detail": "Not started: readiness failed"}'
     with pytest.raises(urllib.error.HTTPError):
         d._call("http://x", "POST", "/api/v2/migrate/start", {})
+
+
+def test_a_run_paused_for_memory_is_not_idle_while_its_resume_may_come(monkeypatch):
+    """F-double (VM, 28 Nov 2026): the drive pass ended paused for memory (exit 3); read as idle, the scenario ran its
+    delta and checks over a migration that never reached mail."""
+    import time as T
+    import campaign
+    import run_watch
+    now = T.strftime("%Y-%m-%dT%H:%M:%SZ", T.gmtime())
+    old = T.strftime("%Y-%m-%dT%H:%M:%SZ", T.gmtime(T.time() - 4000))
+    runs = []
+    monkeypatch.setattr(run_watch, "list_runs", lambda aid, limit=20: runs)
+    d = campaign.LiveDriver.__new__(campaign.LiveDriver)
+    d.account_id = 3
+    runs[:] = [{"jobName": "migrate", "running": False, "rc": 3, "finishedAt": now}]
+    assert d._resume_pending()
+    runs[:] = [{"jobName": "migrate", "running": False, "rc": 3, "finishedAt": old}]      # the resume gave up long ago
+    assert not d._resume_pending()
+    runs[:] = [{"jobName": "migrate", "running": False, "rc": 0, "finishedAt": now}]
+    assert not d._resume_pending()

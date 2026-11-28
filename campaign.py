@@ -673,12 +673,27 @@ class LiveDriver(Driver):
         except FileNotFoundError:
             pass
 
+    # The API resumes a run the memory watchdog paused (exit 3) once memory is calm, within RESUME_WAIT_SEC.
+    RESUME_WINDOW_SEC = 1800 + 300
+
+    def _resume_pending(self) -> bool:
+        """The newest migrate/delta paused for memory and its automatic resume may still come. Read as idle, the
+        scenario finished on a run that never reached mail (F-double on the VM, 28 Nov 2026: the seed held the
+        memory, the drive pass ended paused, the delta and checks ran over a migration that stopped there)."""
+        import run_watch
+        runs = [r for r in run_watch.list_runs(self.account_id, limit=20) if r["jobName"] in ("migrate", "delta")]
+        if not runs or runs[0]["running"] or runs[0]["rc"] != 3:
+            return False
+        ended = _evidence_time(runs[0]["finishedAt"])
+        return ended is not None and time.time() - ended < self.RESUME_WINDOW_SEC
+
     def wait_idle(self, timeout: int) -> bool:
         """No job of this account for two polls in a row: a follow-on starts a moment after its run ends."""
         import job_admission
         deadline, quiet = time.time() + timeout, 0
         while time.time() < deadline:
-            busy = any(j.get("account_id") == self.account_id for j in job_admission.list_active())
+            busy = any(j.get("account_id") == self.account_id for j in job_admission.list_active()) \
+                or self._resume_pending()
             quiet = 0 if busy else quiet + 1
             if quiet >= 2:
                 return True
