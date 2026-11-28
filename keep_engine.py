@@ -80,8 +80,10 @@ class KeepMigrator:
     def _notes(self, svc) -> list[dict]:
         out, token = [], None
         while True:
-            r = svc.notes().list(pageSize=100, pageToken=token, filter="trashed = false").execute()
-            out += r.get("notes", [])
+            # No server-side filter: Keep answered 400 "invalid filter" to 'trashed = false' (field test 28 Nov 2026);
+            # trashed notes are left out here instead.
+            r = svc.notes().list(pageSize=100, pageToken=token).execute()
+            out += [n for n in r.get("notes", []) if not n.get("trashed")]
             token = r.get("nextPageToken")
             if not token:
                 return out
