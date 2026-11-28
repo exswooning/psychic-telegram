@@ -126,6 +126,12 @@ def _primary(u) -> str:
     return ((u or {}).get("primaryEmail") or "").strip().lower()
 
 
+def _unreachable(exc: BaseException) -> bool:
+    """Google could not be reached at all (DNS, routing, a timeout): that says nothing about a rename."""
+    import resilience
+    return resilience.network_down(exc) or isinstance(exc, TimeoutError) or "timed out" in str(exc).lower()
+
+
 def side_state(p: dict, key_path: str, lookup=_lookup) -> tuple[str, str]:
     """(pending|renamed|unknown, why) for one planned side. renamed needs the new address
     to be this tenant's (the customer id read while it was pending) and primary, and the
@@ -140,7 +146,7 @@ def side_state(p: dict, key_path: str, lookup=_lookup) -> tuple[str, str]:
         try:
             o = lookup(key_path, new, old)
         except Exception as exc:      # noqa: BLE001
-            return "unknown", f"{new} exists, but {old} could not be read: {exc}"[:300]
+            return ("unreachable" if _unreachable(exc) else "unknown"), f"{new} exists, but {old} could not be read: {exc}"[:300]
         if o is None or (o.get("customerId") == cust and _primary(o) != old):
             return "renamed", f"{new} is this tenant's admin; {old} " + (
                 "no longer resolves" if o is None else f"is an alias of {_primary(o)}")
@@ -150,7 +156,7 @@ def side_state(p: dict, key_path: str, lookup=_lookup) -> tuple[str, str]:
     try:
         o = lookup(key_path, old, old)
     except Exception as exc:      # noqa: BLE001
-        return "unknown", f"neither {new} nor {old} could be read: {exc}"[:300]
+        return ("unreachable" if _unreachable(exc) else "unknown"), f"neither {new} nor {old} could be read: {exc}"[:300]
     if o and _primary(o) == old and o.get("customerId") and (not cust or o["customerId"] == cust):
         if not cust:
             with cpdb.rw() as c:
@@ -374,6 +380,15 @@ def _incident(account_id, step: str, title: str, summary: str, severity: str = "
                             severity=severity)
 
 
+def _close_unsure(account_id, reason: str) -> None:
+    import run_watch
+    with cpdb.ro() as c:
+        ids = [r[0] for r in c.execute("SELECT id FROM incidents WHERE fingerprint=? AND status IN ('open','acknowledged')",
+                                       (f"domain-rename:{account_id}:unsure",))]
+    for i in ids:
+        run_watch.resolve(i, reason)
+
+
 def auto_step(account_id: int, *, lookup=_lookup, baseline=None, apply_fn=None) -> dict:
     """One automatic look. Both sides renamed: stop, apply, retake the source baseline, and
     return what should pick the work up ({"resume": "migrate"|"verify"}). One side, or any
@@ -381,8 +396,13 @@ def auto_step(account_id: int, *, lookup=_lookup, baseline=None, apply_fn=None) 
     states = detect(account_id, lookup)
     got = {s["state"] for s in states.values()}
     said = "; ".join(f"{side}: {s['state']} ({s['detail']})" for side, s in states.items())
-    if not states or got == {"pending"}:
-        return {"state": "pending", "sides": states}
+    if not states or got <= {"pending", "unreachable"}:
+        # The box could not reach Google (dharan, 24-26 Nov 2026: "Unable to find the server at
+        # oauth2.googleapis.com", "timed out" -- three incidents, nothing renamed): look again next sweep. Every
+        # side read as still pending is the evidence that closes an earlier "unsure".
+        if got == {"pending"}:
+            _close_unsure(account_id, "a later look read every side as still pending: no rename has happened")
+        return {"state": "pending" if "unreachable" not in got else "unreachable", "sides": states}
     if got != {"renamed"}:
         _incident(account_id, "unsure", "Domain rename seen on one side only, or not readable",
                   f"Nothing was changed. {said}")

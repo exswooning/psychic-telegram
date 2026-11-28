@@ -333,6 +333,27 @@ def test_auto_does_nothing_while_pending_or_unsure(cp, incidents):
     assert _rows(cp.ledger, "SELECT source_domain FROM ledger_pair") == [(SRC,)]
 
 
+def test_auto_says_nothing_when_google_cannot_be_reached_and_closes_unsure_once_pending(cp, incidents, monkeypatch):
+    """dharan, 24-26 Nov 2026: three "seen on one side only, or not readable" incidents, each a DNS failure or a
+    timeout on both sides -- no rename at all -- and nothing ever closed them."""
+    import run_watch
+    _ledger(cp.ledger)
+    _plan()
+
+    def offline(key, subject, user_key):
+        raise OSError("Unable to find the server at oauth2.googleapis.com")
+    r = domain_rename.auto_step(7, lookup=offline, apply_fn=lambda *a, **k: 1 / 0)
+    assert r["state"] == "unreachable" and not incidents
+    with cpdb.rw() as c:
+        c.execute("INSERT INTO incidents (kind, severity, status, title, summary, account_id, job_name, fingerprint, "
+                  "opened_at, last_seen_at) VALUES ('domain_rename','warn','open','t','s',7,'domain-rename',"
+                  "'domain-rename:7:unsure','2026-11-26T00:00:00Z','2026-11-26T00:00:00Z')")
+    closed = []
+    monkeypatch.setattr(run_watch, "resolve", lambda i, why: closed.append((i, why)))
+    assert domain_rename.auto_step(7, lookup=BEFORE)["state"] == "pending"
+    assert len(closed) == 1 and "still pending" in closed[0][1] and not incidents
+
+
 def test_auto_applies_rebaselines_and_says_what_resumes(cp, incidents, monkeypatch):
     _ledger(cp.ledger)
     _plan()
