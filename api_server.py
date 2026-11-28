@@ -5911,6 +5911,33 @@ def _audit_instant(stamp: str):
     return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
+SEED_SEEN_SEC = int(os.getenv("SEED_SEEN_SEC", "4500"))      # a seeder's token lives an hour; it mints again before
+_SEED_SEEN: dict = {}        # domain -> (monotonic time asked, answer)
+
+
+def _seed_seen_elsewhere(st, domain: str) -> bool:
+    """A seed of this source running on another machine: Google's token log shows the seed's own key authorising in
+    the last SEED_SEEN_SEC. Only for a declared sandbox (only a sandbox can be seeded, and only a sandbox has a seed
+    key), so it can never excuse a write to a real source. Asked at most every five minutes."""
+    import domain_guard
+    import source_guard
+    from datetime import datetime, timedelta, timezone
+    if domain_guard.is_protected(domain):
+        return False
+    seed = os.path.join(os.path.dirname(st.source_sa_key or ""), "seed-sa.json")
+    if not os.path.isfile(seed):
+        return False
+    hit = _SEED_SEEN.get(domain)
+    if hit and time.monotonic() - hit[0] < 300:
+        return hit[1]
+    with open(seed, encoding="utf-8") as fh:
+        cid = json.load(fh).get("client_id")
+    since = (datetime.now(timezone.utc) - timedelta(seconds=SEED_SEEN_SEC)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    seen = bool(cid) and source_guard.seed_signed_in(st, cid, since)
+    _SEED_SEEN[domain] = (time.monotonic(), seen)
+    return seen
+
+
 def _source_writer_running(aid) -> bool:
     try:
         if any(r.get("job_name") in SOURCE_WRITERS for r in _account_jobs(aid)):
@@ -5920,8 +5947,13 @@ def _source_writer_running(aid) -> bool:
         # 2026). Only a declared sandbox can be seeded (seed_sandbox refuses anything else), so this cannot excuse a
         # write to a real source.
         from config import Settings
-        domain = (Settings(account_id=aid).source_domain or "").lower()
-        return bool(domain) and _cli_seed_running(domain)
+        st = Settings(account_id=aid)
+        domain = (st.source_domain or "").lower()
+        if not domain:
+            return False
+        if _cli_seed_running(domain):
+            return True
+        return _seed_seen_elsewhere(st, domain)
     except Exception:      # noqa: BLE001 - cannot tell: keep guarding
         return False
 

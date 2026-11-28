@@ -159,6 +159,16 @@ def _events(svc, app: str, since: str):
             return
 
 
+def seed_signed_in(settings, client_id: str, since: str, events=None) -> bool:
+    """The seed's own key (separate_credentials: a client of its own) authorised since `since`, from anywhere: a seed
+    is writing to this source, perhaps from another machine behind the same address (the VM's 300-user seed of a.,
+    read on l3novo as "Bitport changed something", 28 Nov 2026)."""
+    if events is None:
+        svc = _reports(settings)
+        events = lambda app: _events(svc, app, since)      # noqa: E731
+    return any(str(p.get("client_id")) == str(client_id) for _x, _e, p in events("token"))
+
+
 def _others_on(settings):
     """(actor, params) -> True when an audit event is another account's business on this source:
     it names a protected user of another account (d-*@a., account 8's), or -- when this source
