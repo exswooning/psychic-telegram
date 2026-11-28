@@ -1066,7 +1066,15 @@ def run_batch(auth: AuthManager, db: MigrationDB, settings: Settings,
     if automatic_repairs:
         import verification_repairs
         verification_repairs.enable(db)
-        verification_repairs.allow_services(db, services)
+    if not settings.dry_run and getattr(settings, "sample_limit", None) is None:
+        # What a real run migrated is a fact, whatever the repair policy: recorded only beside automatic repairs, a
+        # contacts run with inline acceptance never entered the scope, and its finding read OUT_OF_SCOPE
+        # (err:contacts.unmapped_source, VM, 28 Nov 2026).
+        import verification_repairs
+        try:
+            verification_repairs.allow_services(db, services)
+        except Exception as exc:      # noqa: BLE001 - the scope is advice for repairs; it never stops a run
+            log.warning("could not record this run's services in the repair scope: %s", exc)
 
     results: list[dict] = []
     coordinated = _coordination_enabled()
