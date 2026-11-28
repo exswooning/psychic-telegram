@@ -619,3 +619,25 @@ def test_every_drive_permissions_create_uses_parameters_drive_accepts():
         for call in re.findall(r"permissions\(\)\.create\(([^)]*)\)", text):
             for kw in re.findall(r"(\w+)=", call):
                 assert kw in allowed, (os.path.basename(f), kw)
+
+
+def test_a_start_refused_for_want_of_a_dms_login_is_unmade_not_a_fail(monkeypatch):
+    """F-dms-held on the VM, 28 Nov 2026: 409 "Not started: dms login: ... has no target admin password" -- the box
+    cannot sign in to the Admin console, so the scenario was never made."""
+    import io
+    import urllib.error
+    import urllib.request
+    import pytest
+    import campaign
+    body = b'{"detail": "Not started: dms login: /etc/bitport/dwd.env has no target admin password for b.test"}'
+
+    def refuse(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 409, "Conflict", {}, io.BytesIO(body))
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    d = campaign.LiveDriver.__new__(campaign.LiveDriver)
+    d.token, d.account_id = "t", 3
+    with pytest.raises(campaign.Unautomated, match="no Admin-console login"):
+        d._call("http://x", "POST", "/api/v2/migrate/start", {})
+    body = b'{"detail": "Not started: readiness failed"}'
+    with pytest.raises(urllib.error.HTTPError):
+        d._call("http://x", "POST", "/api/v2/migrate/start", {})

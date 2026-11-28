@@ -512,10 +512,11 @@ def _key(db, user, services=None):
                         and (services is None or r["service"] in services)])
 
 
-def _claim(db, user, key):
+def _claim(db, user, key, requested=False):
+    """`requested`: an operator asked for this repair by name (the One-to-one page), so the automatic pause is no bar."""
     with db.write() as conn:
         policy = conn.execute("SELECT enabled FROM verification_repair_policy WHERE id=1").fetchone()
-        if not policy or not policy[0]:
+        if (not policy or not policy[0]) and not requested:
             return False
         prior = conn.execute("SELECT state,owner_pid FROM verification_repairs "
                              "WHERE source_user=? AND fingerprint=?", (user, key)).fetchone()
@@ -652,11 +653,11 @@ def affected_services(out):
     if failed.get("events"):affected.add("calendar")
     return affected
 
-def finished_user(auth, db, settings, user, per, limit, retry, progress=print):
+def finished_user(auth, db, settings, user, per, limit, retry, progress=print, requested=False):
     import verify_sample as V
     initial = {"users": {user: per}}
     V.save_user_results(db, initial)
-    if not enabled(db):
+    if not enabled(db) and not requested:
         progress(f"repair: {user} paused by operator; verification findings saved, no repair started")
         return None
     closed = reconcile_mapped(db, user)
@@ -682,14 +683,14 @@ def finished_user(auth, db, settings, user, per, limit, retry, progress=print):
         have = {i.get("id") for i in work[service].get("notCopied", []) if isinstance(i, dict)}
         work[service].setdefault("notCopied", []).extend(i for i in items if i.get("id") not in have)
     ensure(db)
-    if not enabled(db):
+    if not enabled(db) and not requested:
         progress(f"repair: {user} paused during inspection; no repair started")
         return None
     key = _key(db, user, per)
-    if not _claim(db, user, key):
+    if not _claim(db, user, key, requested=requested):
         progress(f"repair: {user} unchanged findings already handled; see repair history")
         return None
-    if not enabled(db):
+    if not enabled(db) and not requested:
         _finish(db, user, [key], "INTERRUPTED", json.dumps({"user": user, "services": [],
                   "reason": "Repair policy paused before execution; no target repair started"}))
         progress(f"repair: {user} paused before execution; no repair started")

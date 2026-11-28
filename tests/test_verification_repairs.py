@@ -302,3 +302,17 @@ def test_a_scoped_repair_is_seen_as_handled(db):
     assert R._claim(db, 'u@src', key)
     R._finish(db, 'u@src', [key], 'NEEDS_ATTENTION', 'unsupported')
     assert R.due_users(db) == []
+
+
+def test_a_repair_an_operator_asked_for_runs_while_automatic_repair_is_paused(db, settings, monkeypatch):
+    """VM, 28 Nov 2026: every campaign error act read "found but not fixed" -- the account's paused policy also
+    blocked the repair its own One-to-one request asked for. The pause still stops what nobody asked for."""
+    R.pause(db)
+    ran = []
+    monkeypatch.setattr(R, 'reconcile_target_copies', lambda *a: 0)
+    monkeypatch.setattr(R, 'scoped_repair', lambda *a, **k: ran.append(a[3]) or {})
+    per = {'gmail': {**blank(), 'verdict': 'DIFFERENCES', 'differences': [{'item': 'm1', 'diffs': ['labels added']}]}}
+    R.finished_user(None, db, settings, 'u@src', per, None, lambda f: f, lambda s: None)
+    assert ran == []                                                     # automatic: the pause holds
+    R.finished_user(None, db, settings, 'u@src', per, None, lambda f: f, lambda s: None, requested=True)
+    assert ran == ['u@src'] and not R.enabled(db)                         # asked for: it runs; the pause stays

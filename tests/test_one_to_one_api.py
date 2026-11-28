@@ -182,7 +182,10 @@ class TestCheckOnlyAndThePolicy:
         cp.post("/api/v2/one-to-one/run", json={"reason": "first pass", "account_id": aid, "repair": False})
         assert "--repair-after-user" not in seen["argv"]
         cp.post("/api/v2/one-to-one/run", json={"reason": "fix it", "account_id": aid})
-        assert "--repair-after-user" in seen["argv"]
+        assert "--repair-after-user" in seen["argv"] and "--repair-requested" not in seen["argv"]
+        # Asked for by name: repairs even while automatic repair is paused (VM campaign, 28 Nov 2026).
+        cp.post("/api/v2/one-to-one/run", json={"reason": "fix these", "account_id": aid, "repair": True})
+        assert "--repair-requested" in seen["argv"]
 
     def test_repairs_can_be_paused_and_resumed(self, cp, monkeypatch):
         aid = _signup(cp)

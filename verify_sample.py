@@ -3359,7 +3359,8 @@ def verify_user(auth, db, settings, source_user: str, services, limit: int | Non
 
 def run_and_save(auth, db, settings, users=None, services=ALL_SERVICES, retry=lambda f: f, progress=print,
                  limit: int | None = None, base: str | None = None,
-                 repair_after_user: bool = False, scope_to_findings: bool = False) -> dict:
+                 repair_after_user: bool = False, scope_to_findings: bool = False,
+                 repair_requested: bool = False) -> dict:
     # Persist each finished service while a large user is still in progress. If the process
     # is stopped or a later service cannot be checked, completed services remain current in
     # the One-to-one page instead of disappearing with that user's unfinished worker.
@@ -3368,7 +3369,7 @@ def run_and_save(auth, db, settings, users=None, services=ALL_SERVICES, retry=la
         import verification_repairs
         verification_repairs.enable(db)
         callback = lambda user, per: verification_repairs.finished_user(
-            auth, db, settings, user, per, limit, retry, progress)
+            auth, db, settings, user, per, limit, retry, progress, requested=repair_requested)
     services_for = None
     if scope_to_findings:
         import verification_repairs
@@ -3413,6 +3414,8 @@ def main(argv=None) -> int:
     ap.add_argument("--limit", type=int, help="check only this many of each kind of item per user, evenly spread")
     ap.add_argument("--scope-to-findings", action="store_true",
                     help="check each user only on services with something open (the repair backlog's own pass)")
+    ap.add_argument("--repair-requested", action="store_true",
+                    help="an operator asked for this repair by name: it runs even while automatic repair is paused")
     ap.add_argument("--repair-after-user", action="store_true",
                     help="repair supported findings and recheck each user immediately after verification")
     a = ap.parse_args(argv)
@@ -3441,7 +3444,8 @@ def main(argv=None) -> int:
                          max_elapsed=float(os.getenv("VERIFY_RETRY_MAX_ELAPSED_SEC", "180"))),
                      progress=lambda m: print(m, flush=True),
                      limit=a.limit, base=verify_dir(a.account_id),
-                     repair_after_user=a.repair_after_user, scope_to_findings=a.scope_to_findings)
+                     repair_after_user=a.repair_after_user, scope_to_findings=a.scope_to_findings,
+                     repair_requested=a.repair_requested)
     except (VerificationCancelled, KeyboardInterrupt):
         if a.repair_after_user:
             import verification_repairs

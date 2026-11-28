@@ -3210,6 +3210,11 @@ async def one_to_one_run(body: RunVerification, op: Operator = Depends(operator)
     env = dict(os.environ, VERIFY_WORKERS="auto")
     if body.repair:
         argv += ["--repair-after-user"]
+        if "repair" in body.model_fields_set:
+            # Asked for by name (the page's "repair what it finds", a campaign's act): repair these users even while
+            # automatic repair is paused. The pause stops the dispatcher and follow-ons, not a person's own request --
+            # it left every campaign error act "found but not fixed" (VM, 28 Nov 2026).
+            argv += ["--repair-requested"]
 
     def start():
         # A full check reads every mail while the DMS is still writing it: it would report the import as missing mail.

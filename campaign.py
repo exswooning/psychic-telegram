@@ -472,6 +472,10 @@ class LiveDriver(Driver):
                 except ValueError:
                     rejected = None
             detail = rejected.get("detail") if isinstance(rejected, dict) else None
+            if exc.code == 409 and isinstance(detail, str) and "dms login:" in detail:
+                # The start check refused for the box, not the product: no Admin-console login for the DMS here
+                # (start_checks.check_dms_login). The scenario was never made (F-dms-held on the VM, 28 Nov 2026).
+                raise Unautomated("this box has no Admin-console login for the DMS: " + " ".join(detail.split())[:160]) from exc
             if isinstance(detail, str) and detail.strip():
                 raise HTTPError(exc.url, exc.code, f"{method} {path}: " + " ".join(detail.split())[:160],
                                 exc.headers, None) from exc
