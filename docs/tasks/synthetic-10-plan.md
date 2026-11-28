@@ -586,6 +586,13 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 28 Nov 2026, 10:20 pm NPT (Claude): reruns: F-source-edit PASS. F-tamper FAIL = campaign_changes.grant_extra
+  passed sendNotificationEmails (plural), refused by the client before sending: fixed (8c3f0c1, a test checks every
+  permissions().create against Drive's discovery document); VM install waits for a gap. l3novo: #354 and #298
+  closed themselves on a passing report (16:16Z); source guard deployed 16:00Z, #377/#378 resolved; the narrow
+  reset-leftover recheck runs on account 7 (107 of 923 adopted at 16:33Z). **Owed re-runs: F-lost, F-api, F-webui,
+  F-rate, F-suspend, F-tamper, F-disk, F-reboot.**
+
 - 28 Nov 2026, 9:35 pm NPT (Claude): VM: 2ea8387's 26 files installed in a gap (15:46Z). l3novo, on the operator's
   word each: the delta speed check, the verdict-flip watcher (#300/#301 closed themselves 15:25Z) and the domain
   rename check (unreachable Google is no observation; #305/#315/#320 closed themselves 15:45Z) deployed between
