@@ -611,6 +611,16 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 28 Nov 2026, 11:20 pm NPT (Claude): reruns stage done; errors stage started 17:09Z. New: F-double FAIL = a memory
+  pause, not a double start (the seed holds 1.5-1.9 GB of the VM's 2.9 GB; the drive pass ended paused, exit 3, and
+  the scenario finished before the API's own resume): wait_idle now waits out the resume window (f4e2192).
+  F-dms-held FAIL = no Admin-console login for the DMS on the VM: now UNVERIFIED (7080184). err:gmail.labels_added
+  FAIL = the paused repair policy also blocked the repair its One-to-one request asked for: an operator's named
+  request now repairs while automatic repair stays paused (7080184, installed 17:26Z). err:gmail.duplicate
+  UNVERIFIED (fixture not met). The Mac has 9 GB (1.3 GB free): the VM cannot grow and no second VM fits on it.
+  **Owed re-runs: F-lost, F-api, F-webui, F-rate, F-suspend, F-tamper, F-double, F-disk, F-reboot,
+  err:gmail.labels_added.** dharan recheck: 741 of 923 adopted in the first hour; finishing the rest.
+
 - 28 Nov 2026, 11:10 pm NPT (Claude): **P5.3a built and run on the seed so far: EXACT.** The scan now counts calendar
   events (every owned calendar), contacts, tasks and task lists (discovery.scan_pim); the seeder writes
   seed_inventory.jsonl per finished user; scan_vs_seed.py compares. The 63 users the seed log shows finished were
