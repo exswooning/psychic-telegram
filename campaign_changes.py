@@ -173,7 +173,7 @@ def grant_extra(ctx):
     _, tid, f = _plain_file(drive, _mapped(ctx.db, ctx.src, "file"))
     who = f"t01@{ctx.settings.target_domain}"
     drive.permissions().create(fileId=tid, body={"type": "user", "role": "reader", "emailAddress": who},
-                               sendNotificationEmails=False, supportsAllDrives=True).execute()
+                               sendNotificationEmail=False, supportsAllDrives=True).execute()
     return f"gave {who} a reader grant the source never had on {f['name']!r} on b."
 
 

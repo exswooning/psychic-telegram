@@ -514,7 +514,7 @@ def test_grant_extra_gives_the_control_twin_a_reader_grant_on_a_copied_file(sand
     log = []
     ctx = ctx_for(log, answers={"files.get": {"id": "t1", "name": "n.txt", "mimeType": "text/plain"}})
     assert "t01@b.test" in CH.grant_extra(ctx)
-    assert log[-1] == ("permissions.create", {"fileId": "t1", "supportsAllDrives": True, "sendNotificationEmails": False,
+    assert log[-1] == ("permissions.create", {"fileId": "t1", "supportsAllDrives": True, "sendNotificationEmail": False,
                                               "body": {"type": "user", "role": "reader", "emailAddress": "t01@b.test"}})
     assert CH.CHANGES["drive.grant_extra"][1] == "drive" and "drive.grant_extra" in C.CHANGES_KNOWN
 
@@ -594,3 +594,28 @@ def test_a_delegation_change_nobody_could_sign_in_for_is_not_a_fail(monkeypatch,
     d.account_id = 3
     with pytest.raises(campaign.Unautomated):
         d.dwd("source", "s2")
+
+
+def test_every_drive_permissions_create_uses_parameters_drive_accepts():
+    """F-tamper (VM, 28 Nov 2026): campaign_changes.grant_extra passed sendNotificationEmails (plural) and the
+    client refused the call before it was sent. Checked against Drive v3's own discovery document."""
+    import glob
+    import json
+    import os
+    import re
+    from googleapiclient import discovery_cache
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    doc = None
+    for base in (os.path.dirname(discovery_cache.__file__),):
+        path = os.path.join(base, "documents", "drive.v3.json")
+        if os.path.isfile(path):
+            doc = json.load(open(path, encoding="utf-8"))
+    if doc is None:
+        import pytest
+        pytest.skip("no bundled Drive discovery document")
+    allowed = set(doc["resources"]["permissions"]["methods"]["create"]["parameters"]) | {"body", "fields"}
+    for f in glob.glob(os.path.join(root, "*.py")):
+        text = open(f, encoding="utf-8").read()
+        for call in re.findall(r"permissions\(\)\.create\(([^)]*)\)", text):
+            for kw in re.findall(r"(\w+)=", call):
+                assert kw in allowed, (os.path.basename(f), kw)
