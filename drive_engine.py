@@ -559,6 +559,9 @@ def _is_quota_rejection(exc: Exception) -> bool:
     return any(m in text for m in _QUOTA_MARKERS)
 
 
+MTIME_RECHECK_ROUNDS = 3      # late modifiedTime checks after a round that still found a re-stamp
+
+
 class DriveMigrator:
     # Unlimited by default, and shared: an unlimited Budget never changes, so this is
     # safe for every instance -- including ones built without __init__ (tests do).
@@ -3708,27 +3711,38 @@ class DriveMigrator:
             time.sleep(min(wait, 5))
         if shutdown_requested():
             return
-        fixed = 0
-        for target_id, mtime, _ts in checks:
-            if shutdown_requested():
+        # Drive can re-stamp a commented file more than once and later than three minutes: F-lost on the VM (28 Nov
+        # 2026) saw a PDF re-stamped 8 min after its comment, after the check had put four others back. So a round
+        # that found anything moved is followed by another, a settle period later, until a round finds nothing
+        # (at most MTIME_RECHECK_ROUNDS) -- only a user whose files are still being re-stamped waits longer.
+        rounds = int(getattr(self.settings, "mtime_recheck_rounds", MTIME_RECHECK_ROUNDS))
+        for round_no in range(1, rounds + 1):
+            fixed = 0
+            for target_id, mtime, _ts in checks:
+                if shutdown_requested():
+                    break
+                try:
+                    got = self._retry(lambda t=target_id: self.tgt.files().get(
+                        fileId=t, fields="modifiedTime", supportsAllDrives=True).execute(),
+                        label="drive.files.get.mtime", write=False).get("modifiedTime")
+                    if got and got[:19] != mtime[:19]:
+                        self._retry(lambda t=target_id, m=mtime: self.tgt.files().update(
+                            fileId=t, body={"modifiedTime": m}, supportsAllDrives=True,
+                            fields="id").execute(), label="drive.files.update.mtime")
+                        fixed += 1
+                except QuotaExhausted:
+                    raise
+                except Exception as exc:      # noqa: BLE001 - a missed correction, not a failed migration
+                    log.warning("[%s] could not check modifiedTime on %s: %s", self.source_user, target_id, exc)
+            log.info("[%s] checked modifiedTime on %d commented file(s), round %d: %d had been moved and were put back",
+                     self.source_user, len(checks), round_no, fixed)
+            if fixed:
+                self._bump("mtime_repaired", fixed)
+            if not fixed or round_no == rounds or shutdown_requested():
                 break
-            try:
-                got = self._retry(lambda t=target_id: self.tgt.files().get(
-                    fileId=t, fields="modifiedTime", supportsAllDrives=True).execute(),
-                    label="drive.files.get.mtime", write=False).get("modifiedTime")
-                if got and got[:19] != mtime[:19]:
-                    self._retry(lambda t=target_id, m=mtime: self.tgt.files().update(
-                        fileId=t, body={"modifiedTime": m}, supportsAllDrives=True,
-                        fields="id").execute(), label="drive.files.update.mtime")
-                    fixed += 1
-            except QuotaExhausted:
-                raise
-            except Exception as exc:      # noqa: BLE001 - a missed correction, not a failed migration
-                log.warning("[%s] could not check modifiedTime on %s: %s", self.source_user, target_id, exc)
-        log.info("[%s] checked modifiedTime on %d commented file(s): %d had been moved and were put back",
-                 self.source_user, len(checks), fixed)
-        if fixed:
-            self._bump("mtime_repaired", fixed)
+            again_at = time.time() + settle
+            while not shutdown_requested() and time.time() < again_at:
+                time.sleep(min(again_at - time.time(), 5))
 
     def reapply_acls(self, source_id: str, target_id: str, **kw) -> int:
         """_sync_acls for an item copied earlier -- owed grants, ACL repair, a failure

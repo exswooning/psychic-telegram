@@ -29,3 +29,29 @@ def test_a_refusal_before_any_write_is_not_counted(monkeypatch):
     m.db = type("D", (), {"log_audit": lambda self, *a, **k: None})()
     m._has_no_comments_api = lambda sid: False
     assert m._sync_comments("src-file", "tgt-file") == 0
+
+
+def test_a_late_check_that_found_a_restamp_checks_again_until_nothing_moved(monkeypatch):
+    """F-lost on the VM (28 Nov 2026): Drive re-stamped a commented PDF 8 minutes after its comment, after the
+    single late check had already run; the next round puts it back."""
+    import time as T
+    m = drive_engine.DriveMigrator.__new__(drive_engine.DriveMigrator)
+    m.settings = type("S", (), {"dry_run": False, "mtime_settle_sec": 0, "mtime_recheck_rounds": 3})()
+    m.source_user = "u@src.test"
+    m._mtime_checks = [("t1", "2026-11-22T18:24:03.894Z", T.time() - 10)]
+    reads = iter(["2026-11-28T11:45:00.000Z", "2026-11-28T11:51:09.000Z", "2026-11-22T18:24:03.894Z"])
+    writes = []
+
+    class Req:
+        def __init__(self, fn): self.fn = fn
+        def execute(self): return self.fn()
+
+    class Files:
+        def get(self, **k): return Req(lambda: {"modifiedTime": next(reads)})
+        def update(self, **k): writes.append(k["body"]["modifiedTime"]); return Req(lambda: {"id": "t1"})
+
+    m.tgt = type("T", (), {"files": lambda self: Files()})()
+    m._retry = lambda fn, **k: fn()
+    m._bump = lambda *a, **k: None
+    m._verify_modified_times()
+    assert writes == ["2026-11-22T18:24:03.894Z", "2026-11-22T18:24:03.894Z"]      # two rounds put it back, the third read clean
