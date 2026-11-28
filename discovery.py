@@ -122,6 +122,19 @@ def _compute_depths(items: dict[str, dict], root_id: str) -> dict[str, int]:
     return depth
 
 
+
+# Types only a person can move (or that need a hand step) are always kept, however rare: the top-40 cut dropped a
+# mailbox's one Site or My Map from the histogram, and the scan report's "only a person can move" read 0 (28 Nov 2026).
+ALWAYS_COUNTED = ("application/vnd.google-apps.site", "application/vnd.google-apps.map",
+                  "application/vnd.google-apps.jam", "application/vnd.google-apps.form",
+                  "application/vnd.google-apps.script")
+
+
+def _histogram(mimes) -> dict:
+    out = dict(mimes.most_common(40))
+    out.update({m: mimes[m] for m in ALWAYS_COUNTED if mimes.get(m)})
+    return out
+
 def scan_user(auth, db: MigrationDB, settings: Settings,
               source_user: str, include_mail: bool = False) -> dict:
     """
@@ -207,7 +220,7 @@ def scan_user(auth, db: MigrationDB, settings: Settings,
         largest_bytes=largest,
         oversized_native=oversized_native,
         est_days=round(est_days, 3),
-        mime_histogram=json.dumps(dict(mimes.most_common(40))),
+        mime_histogram=json.dumps(_histogram(mimes)),
     )
 
     # Fold the mailbox sizing into the same row: the dashboard needs one
@@ -239,7 +252,7 @@ def scan_user(auth, db: MigrationDB, settings: Settings,
             source_user, max_depth,
         )
 
-    stats["mime_histogram"] = dict(mimes.most_common(40))
+    stats["mime_histogram"] = _histogram(mimes)
     stats["source_user"] = source_user
     stats["root_id"] = root_id
     return stats
@@ -290,3 +303,66 @@ def print_report(stats: dict) -> None:
         print("  Top MIME types :")
         for mime, n in list(hist.items())[:8]:
             print(f"      {n:>7,}  {mime}")
+
+
+# -- shared drives ----------------------------------------------------------------------------------------------
+# A user's scan lists their own My Drive only, so a tenant's shared drives -- often its largest content -- were
+# missing from the pre-migration report (28 Nov 2026). Read-only: drives and members listed as the admin
+# (useDomainAdminAccess), each drive's items listed as one of its own members (an admin who is not a member cannot).
+SHARED_DRIVE_TABLE = ("CREATE TABLE IF NOT EXISTS discovery_shared_drives (drive_id TEXT PRIMARY KEY, name TEXT, "
+                      "file_count INTEGER, folder_count INTEGER, total_bytes INTEGER, member_count INTEGER, "
+                      "read_as TEXT, error TEXT, scanned_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')))")
+
+
+def scan_shared_drives(admin_drive, drive_as, conn, domain: str) -> list[dict]:
+    """Every shared drive of the tenant: files, folders, bytes, members. `drive_as(email)` is a Drive client for
+    that user. A drive no member of this domain can read is recorded with its error, never left out."""
+    conn.execute(SHARED_DRIVE_TABLE)
+    out, token = [], None
+    while True:
+        page = admin_drive.drives().list(useDomainAdminAccess=True, pageSize=100, pageToken=token,
+                                         fields="nextPageToken,drives(id,name)").execute()
+        for d in page.get("drives", []):
+            row = {"drive_id": d["id"], "name": d.get("name", ""), "file_count": 0, "folder_count": 0,
+                   "total_bytes": 0, "member_count": 0, "read_as": None, "error": None}
+            try:
+                perms, ptok = [], None
+                while True:
+                    pp = admin_drive.permissions().list(fileId=d["id"], useDomainAdminAccess=True,
+                                                        supportsAllDrives=True, pageToken=ptok,
+                                                        fields="nextPageToken,permissions(emailAddress,role,type)").execute()
+                    perms += pp.get("permissions", [])
+                    ptok = pp.get("nextPageToken")
+                    if not ptok:
+                        break
+                row["member_count"] = len(perms)
+                reader = next((p["emailAddress"] for p in perms if p.get("type") == "user"
+                               and str(p.get("emailAddress", "")).lower().endswith("@" + domain.lower())), None)
+                if not reader:
+                    raise RuntimeError("no member of this domain can read it")
+                row["read_as"] = reader
+                svc, ftok = drive_as(reader), None
+                while True:
+                    fp = svc.files().list(corpora="drive", driveId=d["id"], includeItemsFromAllDrives=True,
+                                          supportsAllDrives=True, q="trashed = false", pageSize=1000,
+                                          pageToken=ftok, fields="nextPageToken,files(mimeType,size)").execute()
+                    for f in fp.get("files", []):
+                        if f.get("mimeType") == "application/vnd.google-apps.folder":
+                            row["folder_count"] += 1
+                        else:
+                            row["file_count"] += 1
+                            row["total_bytes"] += int(f.get("size") or 0)
+                    ftok = fp.get("nextPageToken")
+                    if not ftok:
+                        break
+            except Exception as exc:      # noqa: BLE001 - said in the report, never a silent zero
+                row["error"] = str(exc)[:200]
+            conn.execute("INSERT OR REPLACE INTO discovery_shared_drives (drive_id,name,file_count,folder_count,"
+                         "total_bytes,member_count,read_as,error) VALUES (?,?,?,?,?,?,?,?)",
+                         tuple(row[k] for k in ("drive_id", "name", "file_count", "folder_count", "total_bytes",
+                                                "member_count", "read_as", "error")))
+            out.append(row)
+        token = page.get("nextPageToken")
+        if not token:
+            conn.commit()
+            return out

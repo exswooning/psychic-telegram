@@ -35,3 +35,48 @@ def test_the_page_escapes_names_and_says_nothing_was_changed():
     s["topUsers"][0]["user"] = "<script>x</script>"
     page = R.render_html(s, "src.test", "tgt.test")
     assert "<script>x" not in page and "&lt;script&gt;" in page and "Nothing was changed" in page
+
+
+def test_a_rare_type_only_a_person_can_move_is_never_cut_from_the_histogram():
+    from collections import Counter
+    import discovery
+    mimes = Counter({f"type/{i}": 100 for i in range(60)})
+    mimes["application/vnd.google-apps.site"] = 1
+    h = discovery._histogram(mimes)
+    assert h["application/vnd.google-apps.site"] == 1 and len(h) == 41
+
+
+def test_shared_drives_are_counted_and_an_unreadable_one_is_named_not_zeroed():
+    import sqlite3
+    import discovery
+
+    class Ex:
+        def __init__(self, v): self.v = v
+        def execute(self): return self.v
+
+    class Admin:
+        def drives(self):
+            class D:
+                def list(self, **k): return Ex({"drives": [{"id": "d1", "name": "Finance"}, {"id": "d2", "name": "Ext"}]})
+            return D()
+        def permissions(self):
+            class P:
+                def list(self, fileId, **k):
+                    return Ex({"permissions": [{"type": "user", "role": "organizer", "emailAddress":
+                                                "boss@src.test" if fileId == "d1" else "x@other.test"}]})
+            return P()
+
+    class Member:
+        def files(self):
+            class F:
+                def list(self, **k): return Ex({"files": [{"mimeType": "application/pdf", "size": "1000"},
+                                                          {"mimeType": "application/vnd.google-apps.folder"}]})
+            return F()
+
+    conn = sqlite3.connect(":memory:")
+    rows = discovery.scan_shared_drives(Admin(), lambda e: Member(), conn, "src.test")
+    assert rows[0]["file_count"] == 1 and rows[0]["folder_count"] == 1 and rows[0]["read_as"] == "boss@src.test"
+    assert rows[1]["error"] and "no member of this domain" in rows[1]["error"]
+    s = R.summarise(R.latest_scans(_conn()), R.shared_drives(conn))
+    assert s["sharedDriveFiles"] == 1 and s["files"] == 8 and len(s["sharedDrives"]) == 2
+    assert "Finance" in R.render_html(s, "src.test", "tgt.test")

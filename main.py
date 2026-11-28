@@ -2644,6 +2644,16 @@ def cmd_discover(args, settings: Settings, db: MigrationDB, auth: AuthManager):
             except Exception as exc:  # noqa: BLE001
                 log.error("discovery failed for %s: %s", u, exc)
 
+    if not args.user:      # a whole-tenant scan also counts the shared drives (read-only, as the admin and members)
+        from discovery import scan_shared_drives
+        try:
+            drives = scan_shared_drives(auth.source_drive(settings.source_admin), auth.source_drive, db.conn,
+                                        settings.source_domain)
+            print(f"\n=== Shared drives: {len(drives)}, "
+                  f"{sum(d['file_count'] for d in drives):,} files, {sum(d['total_bytes'] for d in drives) / 1e9:.1f} GB ===")
+        except Exception as exc:      # noqa: BLE001
+            log.error("shared-drive discovery failed: %s", exc)
+
     print("\n=== Tenant totals ===")
     print(f"  Files   : {totals['files']:,}")
     print(f"  Folders : {totals['folders']:,}")

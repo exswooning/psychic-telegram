@@ -50,7 +50,15 @@ def latest_scans(conn) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def summarise(scans: list[dict]) -> dict:
+def shared_drives(conn) -> list[dict]:
+    conn.row_factory = sqlite3.Row
+    try:
+        return [dict(r) for r in conn.execute("SELECT * FROM discovery_shared_drives ORDER BY total_bytes DESC")]
+    except sqlite3.OperationalError:      # no shared-drive scan recorded
+        return []
+
+
+def summarise(scans: list[dict], drives: list[dict] | None = None) -> dict:
     mimes: Counter = Counter()
     for s in scans:
         try:
@@ -63,9 +71,17 @@ def summarise(scans: list[dict]) -> dict:
                                     if json.loads(s.get("mime_histogram") or "{}").get(m))}
             for m, (label, why) in HAND_WORK.items()}
     largest = max(scans, key=lambda s: int(s.get("largest_bytes") or 0), default={})
+    drives = drives or []
+    dsum = lambda k: sum(int(d.get(k) or 0) for d in drives)      # noqa: E731
     return {
-        "users": len(scans), "files": total("file_count"), "folders": total("folder_count"),
-        "native": total("native_count"), "shortcuts": total("shortcut_count"), "bytes": total("total_bytes"),
+        "sharedDrives": [{"name": d.get("name"), "files": int(d.get("file_count") or 0),
+                          "bytes": int(d.get("total_bytes") or 0), "members": int(d.get("member_count") or 0),
+                          "error": d.get("error")} for d in drives],
+        "sharedDriveFiles": dsum("file_count"), "sharedDriveBytes": dsum("total_bytes"),
+        "users": len(scans), "files": total("file_count") + dsum("file_count"),
+        "folders": total("folder_count") + dsum("folder_count"),
+        "native": total("native_count"), "shortcuts": total("shortcut_count"),
+        "bytes": total("total_bytes") + dsum("total_bytes"),
         "largestBytes": int(largest.get("largest_bytes") or 0), "largestOwner": largest.get("source_user"),
         "maxDepth": max((int(s.get("max_depth") or 0) for s in scans), default=0),
         "oversizedNative": total("oversized_native"), "messages": total("messages_total"),
@@ -88,7 +104,8 @@ def _gb(n: int) -> str:
 def render_html(summary: dict, source: str, target: str) -> str:
     e = html.escape
     s = summary
-    cards = [("Users", f"{s['users']:,}"), ("Files", f"{s['files']:,}"), ("Folders", f"{s['folders']:,}"),
+    cards = [("Users", f"{s['users']:,}"), ("Shared drives", f"{len(s.get('sharedDrives') or []):,}"),
+             ("Files", f"{s['files']:,}"), ("Folders", f"{s['folders']:,}"),
              ("Google Docs/Sheets/Slides", f"{s['native']:,}"), ("Drive size", _gb(s["bytes"])),
              ("Emails", f"{s['messages']:,}"), ("Conversations", f"{s['threads']:,}"),
              ("Deepest folder", f"{s['maxDepth']} levels")]
@@ -97,6 +114,12 @@ def render_html(summary: dict, source: str, target: str) -> str:
     hand = "".join(
         f"<tr><td>{e(label)}</td><td class=n>{h['count']:,}</td><td>{e(h['why'])}</td><td>{len(h['users'])}</td></tr>"
         for label, h in s["handWork"].items())
+    drv = "".join(f"<tr><td>{e(str(d['name']))}</td><td class=n>{d['files']:,}</td><td class=n>{_gb(d['bytes'])}</td>"
+                  f"<td class=n>{d['members']}</td><td>{e(d['error'] or '')}</td></tr>" for d in s.get("sharedDrives") or [])
+    drives_html = (f"<h2>Shared drives</h2><div class=\"wrap\"><table><tr><th>Drive</th><th class=n>Files</th>"
+                   f"<th class=n>Size</th><th class=n>Members</th><th>Could not read</th></tr>{drv}</table></div>"
+                   if s.get("sharedDrives") else
+                   "<h2>Shared drives</h2><p>No shared-drive scan recorded (run discovery for the whole tenant).</p>")
     users = "".join(f"<tr><td>{e(u['user'])}</td><td class=n>{_gb(u['bytes'])}</td><td class=n>{u['files']:,}</td>"
                     f"<td class=n>{u['messages']:,}</td></tr>" for u in s["topUsers"])
     notes = []
@@ -126,6 +149,7 @@ td,th{{border-bottom:1px solid var(--line);padding:7px 8px;text-align:left;verti
 <div class="cards">{card_html}</div>
 <h2>What only a person can move</h2><div class="wrap"><table><tr><th>Type</th><th class=n>Items</th><th>Why</th><th>Users</th></tr>{hand}</table></div>
 <h2>Notes</h2><ul>{notes_html}</ul>
+{drives_html}
 <h2>Most common file types</h2><div class="wrap"><table><tr><th>Type</th><th class=n>Files</th></tr>{types}</table></div>
 <h2>Largest users</h2><div class="wrap"><table><tr><th>User</th><th class=n>Drive</th><th class=n>Files</th><th class=n>Emails</th></tr>{users}</table></div>
 </main></body></html>"""
@@ -137,11 +161,12 @@ def build(account_id: int, out_dir: str | None = None) -> dict:
     conn = sqlite3.connect(f"file:{s.db_path}?mode=ro", uri=True)
     try:
         scans = latest_scans(conn)
+        drives = shared_drives(conn)
     finally:
         conn.close()
     if not scans:
         raise SystemExit("no source scan recorded for this account yet: run discovery first (main.py discover --include-mail)")
-    summary = summarise(scans)
+    summary = summarise(scans, drives)
     out_dir = out_dir or os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs", str(account_id))
     os.makedirs(out_dir, exist_ok=True)
     page = os.path.join(out_dir, "scan-report.html")
