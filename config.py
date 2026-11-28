@@ -212,6 +212,11 @@ CALENDAR_ACLS_READONLY_SCOPE = "https://www.googleapis.com/auth/calendar.acls.re
 CONTACTS_WRITE_SCOPE = "https://www.googleapis.com/auth/contacts"
 TASKS_READONLY_SCOPE = "https://www.googleapis.com/auth/tasks.readonly"
 TASKS_WRITE_SCOPE = "https://www.googleapis.com/auth/tasks"
+KEEP_READONLY_SCOPE = "https://www.googleapis.com/auth/keep.readonly"
+KEEP_WRITE_SCOPE = "https://www.googleapis.com/auth/keep"
+# Domain shared contacts (GData m8 feed): Google offers no read-only scope for it, so only the target asks for it
+# in a run's grant; on the source it is granted by hand, and every request goes through auth.SourceReadOnlyHttp.
+SHARED_CONTACTS_SCOPE = "https://www.google.com/m8/feeds"
 
 # SSO. Read on the source, write on the target -- the source tenant's login
 # configuration is the last thing that should be editable by a migration.
@@ -298,6 +303,11 @@ def source_scopes(settings: "Settings") -> list[str]:
         scopes.append(CONTACTS_READONLY_SCOPE)
     if settings.migrate_tasks:
         scopes.append(TASKS_READONLY_SCOPE)
+    if settings.migrate_keep:
+        scopes.append(KEEP_READONLY_SCOPE)
+    # SHARED_CONTACTS_SCOPE is deliberately NOT asked of the source: Google offers no read-only scope for the m8
+    # feed, and a migration's source key holds no write scope but `drive`. A source that grants it by hand has its
+    # shared contacts moved (shared_contacts mints its own token); one that does not has the step say so and go on.
     if settings.migrate_sso:
         # The SAML profiles only. TOKENS_READONLY_SCOPE (admin.directory.user.
         # security) is not requested: no migration step uses it -- only the SSO
@@ -346,6 +356,10 @@ def target_scopes(settings: "Settings") -> list[str]:
         scopes.append(CONTACTS_WRITE_SCOPE)
     if settings.migrate_tasks:
         scopes.append(TASKS_WRITE_SCOPE)
+    if settings.migrate_keep:
+        scopes.append(KEEP_WRITE_SCOPE)
+    if settings.migrate_shared_contacts:
+        scopes.append(SHARED_CONTACTS_SCOPE)
     if settings.migrate_sso:
         scopes.append(SSO_WRITE_SCOPE)
     if settings.migrate_forms:
@@ -921,6 +935,15 @@ class Settings:
     )
     migrate_tasks: bool = field(
         default_factory=lambda: _env_bool("MIGRATE_TASKS", True)
+    )
+    # Keep notes (keep_engine) per user; the domain's shared contacts (shared_contacts) once per
+    # whole-tenant run. On like every pass; a tenant that has not granted the scope switches it off
+    # (fidelity.drop_ungranted).
+    migrate_keep: bool = field(
+        default_factory=lambda: _env_bool("MIGRATE_KEEP", True)
+    )
+    migrate_shared_contacts: bool = field(
+        default_factory=lambda: _env_bool("MIGRATE_SHARED_CONTACTS", True)
     )
     # Off by default and deliberately separate from the per-user services:
     # writing an SSO profile changes how *everyone* signs in, including the

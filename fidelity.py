@@ -34,6 +34,8 @@ OPTIONAL = {
     "migrate_chat": "MIGRATE_CHAT",
     "migrate_contacts": "MIGRATE_CONTACTS",
     "migrate_tasks": "MIGRATE_TASKS",
+    "migrate_keep": "MIGRATE_KEEP",
+    "migrate_shared_contacts": "MIGRATE_SHARED_CONTACTS",
     "migrate_sso": "MIGRATE_SSO",
     "migrate_form_links": "MIGRATE_FORM_LINKS",
     "migrate_forms": "MIGRATE_FORMS",

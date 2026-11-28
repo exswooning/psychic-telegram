@@ -69,6 +69,7 @@ from discovery import print_report, scan_user
 from drive_engine import DriveMigrator
 from gmail_engine import GmailMigrator
 from tasks_engine import TasksMigrator
+from keep_engine import KeepMigrator
 from resilience import DailyQuotaGuard, QuotaExhausted
 from resources import cached_probe, pressure_severe
 
@@ -246,6 +247,7 @@ _SERVICE_ITEMS = {
     "contacts": ("contact", "contact_group"),
     "tasks": ("task", "task_list"),
     "chat": ("space", "chat_message"),
+    "keep": ("keep_note",),
 }
 
 
@@ -596,6 +598,8 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
          lambda: ContactsMigrator(auth, db, settings, source_user, target_user).run()),
         ("tasks", "tasks" in services and settings.migrate_tasks,
          lambda: TasksMigrator(auth, db, settings, source_user, target_user).run()),
+        ("keep", "keep" in services and settings.migrate_keep,
+         lambda: KeepMigrator(auth, db, settings, source_user, target_user).run()),
     ]
 
     # What the account does not have, and what is actually broken. Kept
@@ -901,6 +905,7 @@ SERVICE_EVIDENCE = {
     "chat": ("chat_space", "chat_message"),
     "contacts": ("contact", "contact_group"),
     "tasks": ("task",),
+    "keep": ("keep_note",),
 }
 
 
@@ -990,8 +995,9 @@ def run_batch(auth: AuthManager, db: MigrationDB, settings: Settings,
               only: list[str] | None = None) -> list[dict]:
     """Fan out across users with a bounded thread pool."""
     import scope_filter      # a date window chosen for this account (MIGRATE_SINCE/UNTIL) is saved for every reader
-    window = scope_filter.save_from_env(db.conn) or scope_filter.load(db.conn)
-    if scope_filter.describe(window):
+    conn = getattr(db, "conn", None)      # a stand-in ledger has none: no window
+    window = (scope_filter.save_from_env(conn) or scope_filter.load(conn)) if conn is not None else None
+    if window and scope_filter.describe(window):
         log.info("scope: %s", scope_filter.describe(window))
     pairs = _pass_user_pairs(db, settings, services, delta, only)
     # One process of a pass split across several (_run_pass_in_processes): a
@@ -2236,6 +2242,12 @@ def _before_passes(db, auth, settings, services: set) -> None:
         # person, because a wrong assignment locks users out (sso.py).
         import sso
         _tenant_step("sso profiles", lambda: sso.SSOMigrator(auth, db, settings).migrate_profiles())
+    if "contacts" in services and getattr(settings, "migrate_shared_contacts", False):
+        # The domain's shared (external) contacts: the directory autocomplete, which no user owns.
+        import shared_contacts as sc
+        _tenant_step("shared contacts", lambda: sc.migrate(
+            sc._http_for(settings, "source"), sc._http_for(settings, "target"), db,
+            settings.source_domain, settings.target_domain, dry_run=settings.dry_run))
 
 
 def _sync_calendar_subscriptions(db, auth, settings, only=None) -> None:
@@ -2666,7 +2678,7 @@ def cmd_discover(args, settings: Settings, db: MigrationDB, auth: AuthManager):
 # Everything `migrate` can run per user. Shared Drives are absent on purpose:
 # they belong to no user, are driven as an admin, and are run by
 # shared_drives.py -- putting them here would make them run 141 times.
-PER_USER_SERVICES = ("drive", "gmail", "calendar", "chat", "contacts", "tasks")
+PER_USER_SERVICES = ("drive", "gmail", "calendar", "chat", "contacts", "tasks", "keep")
 
 
 def resolve_services(raw: str) -> set[str]:
@@ -2714,6 +2726,8 @@ def _enable_selected_services(settings: Settings, services: set[str]) -> None:
         settings.migrate_contacts = True
     if "tasks" in services and "MIGRATE_TASKS" not in off:
         settings.migrate_tasks = True
+    if "keep" in services and "MIGRATE_KEEP" not in off:
+        settings.migrate_keep = True
 
 
 # The order an --ordered run takes its services in, and why.
@@ -2732,7 +2746,7 @@ def _enable_selected_services(settings: Settings, services: set[str]) -> None:
 # Drive first (every link names a Drive file), then mail, then everything else --
 # calendar's links resolve against the Drive pass the same way mail's do. Every
 # account the run needs is created before the first pass (_ensure_run_accounts).
-ORDERED_PASSES = (("drive",), ("gmail",), ("calendar", "contacts", "tasks", "chat"))
+ORDERED_PASSES = (("drive",), ("gmail",), ("calendar", "contacts", "tasks", "keep", "chat"))
 
 
 def ordered_passes(services: set[str]) -> list[set[str]]:
@@ -3368,7 +3382,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("migrate", help="run the full bulk copy")
     s.add_argument("--services", default="all",
-                   help="drive,gmail,calendar,chat,contacts,tasks — or 'all' "
+                   help="drive,gmail,calendar,chat,contacts,tasks,keep — or 'all' "
                         "(the default: everything the tenant has). "
                         "for every per-user service. Shared Drives are not a "
                         "per-user service; run shared_drives.py, or use "

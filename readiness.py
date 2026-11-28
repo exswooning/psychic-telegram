@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import sys
 
@@ -82,6 +83,18 @@ def _seed_key(settings) -> str | None:
     return separate_credentials.seed_key_path(settings)
 
 
+def _optional_scopes(settings, side: str) -> set:
+    """Every scope that only some optional pass adds on this side."""
+    import fidelity
+    out: set = set()
+    for flag in fidelity.OPTIONAL:
+        try:
+            out |= set(fidelity.extra_scopes(settings, flag)[side])
+        except Exception:      # noqa: BLE001 - a stand-in settings object: nothing is optional
+            logging.getLogger(__name__).debug("ignored an error", exc_info=True)
+    return out
+
+
 def check(settings, side: str, purpose: str, *, gate: bool = False) -> dict:
     """Every check for one side and purpose. `gate` leaves out what a run already gates
     on its own (delegation: main._gate_on_delegation re-grants or drops passes)."""
@@ -129,11 +142,16 @@ def check(settings, side: str, purpose: str, *, gate: bool = False) -> dict:
         if ok:
             rows.append(_row("delegation", True, f"all {len(want)} scopes mint as {admin}"))
         elif why == "not delegated" or "subject rejected" in why:
-            missing = [s.rsplit("/", 1)[-1] for s in want
-                       if not verify_scopes.probe_scope(key, admin, s)[0]]
-            rows.append(_row("delegation", False,
-                             f"{len(missing)} of {len(want)} scopes do not mint as {admin}: "
-                             + ", ".join(missing[:12]) + (" ..." if len(missing) > 12 else "")))
+            missing = [s for s in want if not verify_scopes.probe_scope(key, admin, s)[0]]
+            names = [s.rsplit("/", 1)[-1] for s in missing]
+            # A scope only an optional pass asks for switches that pass off at run time
+            # (fidelity.drop_ungranted): a note, never "not ready".
+            optional = set() if seed else _optional_scopes(settings, side)
+            ok_ = bool(missing) and set(missing) <= optional
+            rows.append(_row("delegation", True if ok_ else False,
+                             (f"{len(missing)} optional scope(s) not granted, those passes switch off: "
+                              if ok_ else f"{len(missing)} of {len(want)} scopes do not mint as {admin}: ")
+                             + ", ".join(names[:12]) + (" ..." if len(names) > 12 else "")))
         else:
             rows.append(_row("delegation", None, f"could not ask Google: {why}"))
 

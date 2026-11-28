@@ -2236,7 +2236,7 @@ def _account_argv(account_id: int | None) -> list[str]:
 
 # main.py's PER_USER_SERVICES. Not imported: this process never loads the engines
 # (they run in their own), and a test pins the two lists together.
-_ALL_SERVICES = ("drive", "gmail", "calendar", "chat", "contacts", "tasks")
+_ALL_SERVICES = ("drive", "gmail", "calendar", "chat", "contacts", "tasks", "keep")
 
 
 def _expand_all(services: list[str]) -> list[str]:
@@ -7720,7 +7720,7 @@ def _watch_make_report(account_id, job_name, kind, run) -> dict | None:
                 pass
             d = _D()
             d.conn = conn
-            meta = run_report.generate(d, st, account_id, kind="migration", run=run,
+            meta = run_report.generate(d, st, account_id, kind="migration", run={**(run or {}), "job": job_name},
                                        transcript=_watch_transcript(account_id, job_name))
     return run_report.load_report(account_id, meta["id"])
 

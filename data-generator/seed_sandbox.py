@@ -125,7 +125,7 @@ MAIL_CAL_WORKERS = max(1, int(os.getenv("SEED_MAIL_WORKERS", "4")))
 
 
 
-def _http(timeout: int) -> "httplib2.Http":
+def _http(timeout: int):
     """An httplib2 connection that does not take 308 for a redirect. Google answers every chunk of a resumable upload
     but the last with 308 "Resume Incomplete" and no Location, which httplib2 raises as RedirectMissingLocation:
     the 300-user seed died on its first large pool file (VM, 28 Nov 2026). auth._http has done this since 10 Oct."""
@@ -133,6 +133,7 @@ def _http(timeout: int) -> "httplib2.Http":
     http = httplib2.Http(timeout=timeout)
     http.redirect_codes = http.redirect_codes - {308}
     return http
+
 
 def _run_parallel(plans: list, fn, workers: int) -> None:
     """Apply `fn` to pre-planned items on a bounded pool.
@@ -2325,7 +2326,6 @@ def _protected_reason(email: str) -> str:
 def build_services(settings: Settings, user: str):
     """Delegated clients with WRITE scopes against the sandbox source tenant."""
     import google_auth_httplib2
-    import httplib2
     from google.oauth2 import service_account
     from googleapiclient.discovery import build
 
@@ -2350,7 +2350,6 @@ def build_services(settings: Settings, user: str):
 def build_chat(settings: Settings, user: str):
     """A delegated Chat client with the seed scopes, for the sandbox source."""
     import google_auth_httplib2
-    import httplib2
     from google.oauth2 import service_account
     from googleapiclient.discovery import build
 
@@ -2379,7 +2378,6 @@ def build_people_tasks(settings: Settings, user: str):
     failure to exactly the two services that are not ready yet.
     """
     import google_auth_httplib2
-    import httplib2
     from google.oauth2 import service_account
     from googleapiclient.discovery import build
 
@@ -2407,7 +2405,6 @@ def build_reports(settings: Settings, user: str):
     scope is not just added to SEED_SCOPES.
     """
     import google_auth_httplib2
-    import httplib2
     from google.oauth2 import service_account
     from googleapiclient.discovery import build
 
@@ -2428,7 +2425,6 @@ def build_directory_readonly(settings: Settings, user: str):
     granted directory read still lets every other seeding call succeed.
     """
     import google_auth_httplib2
-    import httplib2
     from google.oauth2 import service_account
     from googleapiclient.discovery import build
 
@@ -2450,7 +2446,6 @@ def build_directory_groups(settings: Settings, user: str):
     unauthorized_client.
     """
     import google_auth_httplib2
-    import httplib2
     from google.oauth2 import service_account
     from googleapiclient.discovery import build
 
@@ -2472,7 +2467,6 @@ def build_gmail_purge(settings: Settings, user: str):
     purge, not the run.
     """
     import google_auth_httplib2
-    import httplib2
     from google.oauth2 import service_account
     from googleapiclient.discovery import build
 
@@ -2496,7 +2490,6 @@ def build_gmail_settings(settings: Settings, user: str):
     -- an ungranted scope costs --gmail-settings, not the run.
     """
     import google_auth_httplib2
-    import httplib2
     from google.oauth2 import service_account
     from googleapiclient.discovery import build
 
@@ -2519,7 +2512,6 @@ def _build_directory_readwrite(settings: Settings, user: str):
     scopes, not just the read-only one build_directory_readonly() uses.
     """
     import google_auth_httplib2
-    import httplib2
     import provision
     from google.oauth2 import service_account
     from googleapiclient.discovery import build

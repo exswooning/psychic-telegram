@@ -197,7 +197,7 @@ def every_toggle_scopes(settings: Settings, tenant: str) -> set[str]:
          # setup that never wrote them left "full fidelity" nothing to turn on.
          "migrate_groups": gr, "migrate_resources": rs,
          # Only ever adds a scope, so on in every combination rather than doubling them.
-         "migrate_forms": True}
+         "migrate_forms": True, "migrate_keep": True, "migrate_shared_contacts": True}
         for m in TRANSFER_MODES
         for g in (False, True)
         for c in (False, True)
