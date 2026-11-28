@@ -36,7 +36,7 @@ from resilience import PermanentAPIError
 log = logging.getLogger(__name__)
 
 _API_VERSIONS = {"drive": "v3", "gmail": "v1", "calendar": "v3",
-                 "chat": "v1", "people": "v1", "tasks": "v1",
+                 "chat": "v1", "people": "v1", "tasks": "v1", "keep": "v1",
                  # A document's own API, for rebuilding a native file that
                  # is too large to export. Read-only on the source -- see
                  # native_api.py.
