@@ -274,8 +274,13 @@ def scan_mailbox(auth, settings: Settings, source_user: str) -> dict:
     labels = _labels().get("labels", [])
     user_labels = [l for l in labels if l.get("type") == "user"]
 
+    # The message count is the tally's own (every message listed, spam and trash included, Google's welcome mail
+    # excluded): what the migration moves and what parity is judged by. The profile's messagesTotal leaves spam and
+    # trash out -- the scan report undercounted every mailbox (t01: 301 against 321 listed, VM 28 Nov 2026).
+    import tally
+    counted = tally.count_mail(gmail, lambda f: retry_on_google_error(max_retries=settings.max_retries)(f))
     stats = {
-        "messages_total": prof.get("messagesTotal", 0),
+        "messages_total": counted,
         "threads_total": prof.get("threadsTotal", 0),
         "user_label_count": len(user_labels),
     }

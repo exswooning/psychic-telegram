@@ -24,7 +24,7 @@ def _conn():
 
 def test_only_the_newest_scan_per_user_counts_and_hand_work_is_named():
     s = R.summarise(R.latest_scans(_conn()))
-    assert s["users"] == 2 and s["files"] == 7 and s["messages"] == 107 and s["maxDepth"] == 3
+    assert s["users"] == 2 and s["files"] == 8 and s["messages"] == 107 and s["maxDepth"] == 3
     assert s["handWork"]["Google Sites"] == {"count": 1, "why": R.HAND_WORK["application/vnd.google-apps.site"][1],
                                              "users": ["a@x"]}
     assert s["handWork"]["Google Forms"]["users"] == ["b@x"] and s["largestOwner"] == "a@x"
@@ -78,5 +78,5 @@ def test_shared_drives_are_counted_and_an_unreadable_one_is_named_not_zeroed():
     assert rows[0]["file_count"] == 1 and rows[0]["folder_count"] == 1 and rows[0]["read_as"] == "boss@src.test"
     assert rows[1]["error"] and "no member of this domain" in rows[1]["error"]
     s = R.summarise(R.latest_scans(_conn()), R.shared_drives(conn))
-    assert s["sharedDriveFiles"] == 1 and s["files"] == 8 and len(s["sharedDrives"]) == 2
+    assert s["sharedDriveFiles"] == 1 and s["files"] == 9 and len(s["sharedDrives"]) == 2
     assert "Finance" in R.render_html(s, "src.test", "tgt.test")

@@ -78,7 +78,7 @@ def summarise(scans: list[dict], drives: list[dict] | None = None) -> dict:
                           "bytes": int(d.get("total_bytes") or 0), "members": int(d.get("member_count") or 0),
                           "error": d.get("error")} for d in drives],
         "sharedDriveFiles": dsum("file_count"), "sharedDriveBytes": dsum("total_bytes"),
-        "users": len(scans), "files": total("file_count") + dsum("file_count"),
+        "users": len(scans), "files": total("file_count") + total("shortcut_count") + dsum("file_count"),
         "folders": total("folder_count") + dsum("folder_count"),
         "native": total("native_count"), "shortcuts": total("shortcut_count"),
         "bytes": total("total_bytes") + dsum("total_bytes"),
