@@ -249,3 +249,55 @@ def test_a_write_logged_just_after_the_baseline_second_is_in_the_baseline():
     import source_guard
     assert source_guard.audit_floor("2026-11-22T21:45:16Z") > "2026-11-22T21:45:16.062Z"
     assert source_guard.audit_floor("2026-11-22T21:45:16.000Z") == "2026-11-22T21:45:19.000Z"
+
+
+def test_a_seed_moves_the_guard_on_and_the_first_look_after_it_is_a_new_baseline(db, settings):
+    """l3novo account 5, #380 (28 Nov 2026): the guard stood down through a seed by skipping its checks, so its audit
+    cursor stayed before the seed; the first check after read all 177,727 of the seed's writes as Bitport's."""
+    G.ensure_tables(db)
+    with db.write() as c:
+        c.execute("INSERT INTO source_guard_checks(checked_at, since, verdict, report) VALUES (?,?,?,?)",
+                  ("2026-11-28T10:00:00Z", "2026-11-28T09:00:00Z", "CLEAN", "{}"))
+    assert not G.writer_was_last(db)
+    G.note_writer(db, "seed running")
+    G.note_writer(db, "seed running")                       # one row while it runs, its time moved on
+    rows = db.conn.execute("SELECT verdict, checked_at FROM source_guard_checks ORDER BY id").fetchall()
+    assert [r[0] for r in rows] == ["CLEAN", "WRITER"] and rows[1][1] > "2026-11-28T10:00:00Z"
+    assert G.writer_was_last(db)
+
+
+def test_the_loop_notes_a_running_seed_then_rebaselines_instead_of_comparing(monkeypatch, tmp_path):
+    import json
+    import api_server
+    import lifecycle
+    import source_guard
+    ledger = tmp_path / "m.db"
+    ledger.write_text("")
+    key = tmp_path / "k.json"
+    key.write_text(json.dumps({"client_id": "42"}))
+    monkeypatch.setattr(api_server, "_account_db_path", lambda aid: str(ledger))
+
+    class St:
+        source_domain, source_sa_key = "a.example", str(key)
+    monkeypatch.setattr("config.Settings", lambda account_id=None: St())
+
+    class D:
+        def __init__(self, path): pass
+        def close(self): pass
+    monkeypatch.setattr("db.MigrationDB", D)
+    monkeypatch.setattr("auth.AuthManager", lambda st: None)
+    monkeypatch.setattr(lifecycle, "state", lambda aid: {})
+    monkeypatch.setattr(source_guard, "snapshot_taken", lambda d: "2026-11-28")
+    did = []
+    monkeypatch.setattr(source_guard, "note_writer", lambda d, why: did.append("note"))
+    monkeypatch.setattr(source_guard, "snapshot", lambda *a, **k: did.append("baseline"))
+    monkeypatch.setattr(source_guard, "check", lambda *a, **k: did.append("check") or {"verdict": "CLEAN"})
+    running = [True]
+    monkeypatch.setattr(api_server, "_source_writer_running", lambda aid: running[0])
+    assert api_server._source_guard_one(5) is None and did == ["note"]            # the seed writes: stand down, say so
+    running[0] = False
+    monkeypatch.setattr(source_guard, "writer_was_last", lambda d: True)
+    assert api_server._source_guard_one(5)["verdict"] == "REBASELINED" and did[-1] == "baseline"
+    monkeypatch.setattr(source_guard, "writer_was_last", lambda d: False)
+    api_server._source_guard_one(5)
+    assert did[-1] == "check"                                                       # then compared as usual

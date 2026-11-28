@@ -5858,6 +5858,14 @@ def _source_guard_one(aid, force: bool = False) -> dict | None:
     if not path or not os.path.isfile(path):
         return None
     if _source_writer_running(aid):
+        d = MigrationDB(path)
+        try:
+            if source_guard.snapshot_taken(d):
+                source_guard.note_writer(d, "a seed or wipe of this declared-sandbox source is writing to it")
+        except Exception as exc:      # noqa: BLE001 - the note is advice for the next check; standing down holds
+            log.warning("source guard: could not note the writer for account %s: %s", aid, exc)
+        finally:
+            d.close()
         return None
     st = Settings(account_id=aid)
     # Every protected source -- and any source an operator took a baseline of (a
@@ -5869,6 +5877,10 @@ def _source_guard_one(aid, force: bool = False) -> dict | None:
     try:
         if not source_guard.snapshot_taken(d):
             return None
+        if source_guard.writer_was_last(d):
+            # A seed or wipe has just ended: the source's counts moved on purpose, so compare from a fresh count.
+            source_guard.snapshot(AuthManager(st), st, d)
+            return {"verdict": "REBASELINED", "why": "a source writer (seed or wipe) ended; baseline retaken"}
         with open(st.source_sa_key, encoding="utf-8") as fh:
             client_id = json.load(fh).get("client_id")
         rep = source_guard.check(AuthManager(st), st, d, client_id)

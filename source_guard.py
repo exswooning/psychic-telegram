@@ -333,6 +333,36 @@ def check(auth, settings, db, client_id: str, read=read_user, audit_fn=audit, ex
     return report
 
 
+WRITER = "WRITER"
+
+
+def note_writer(db, why: str) -> None:
+    """A seed or wipe of this (declared-sandbox) source is writing to it on purpose: the guard stands down, and says
+    so here. The row moves the audit cursor on (check() reads from the newest row), and the next check retakes the
+    baseline (writer_was_last). Skipped silently, the guard later read a whole seed's 177,727 writes as Bitport's
+    (l3novo account 5, #380, 28 Nov 2026). One row while the writer runs: its time is moved on, not repeated."""
+    ensure_tables(db)
+    now = _now()
+    row = json.dumps({"checkedAt": now, "since": now, "verdict": WRITER, "why": why})
+    with db.write() as c:
+        last = c.execute("SELECT id, verdict FROM source_guard_checks ORDER BY id DESC LIMIT 1").fetchone()
+        if last and last[1] == WRITER:
+            c.execute("UPDATE source_guard_checks SET checked_at=?, since=?, report=? WHERE id=?", (now, now, row, last[0]))
+        else:
+            c.execute("INSERT INTO source_guard_checks(checked_at, since, verdict, report) VALUES (?,?,?,?)",
+                      (now, now, WRITER, row))
+
+
+def writer_was_last(db) -> bool:
+    """The newest guard row is a writer's: the source's counts moved on purpose, so the next look is a new baseline."""
+    try:
+        ensure_tables(db)
+        r = db.conn.execute("SELECT verdict FROM source_guard_checks ORDER BY id DESC LIMIT 1").fetchone()
+    except Exception:      # noqa: BLE001 - unreadable: compare as usual (never a reason to skip a check)
+        return False
+    return bool(r) and r[0] == WRITER
+
+
 def latest(db) -> dict:
     ensure_tables(db)
     r = db.conn.execute("SELECT report FROM source_guard_checks ORDER BY id DESC LIMIT 1").fetchone()
