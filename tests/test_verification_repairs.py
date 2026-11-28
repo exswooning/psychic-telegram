@@ -316,3 +316,19 @@ def test_a_repair_an_operator_asked_for_runs_while_automatic_repair_is_paused(db
     assert ran == []                                                     # automatic: the pause holds
     R.finished_user(None, db, settings, 'u@src', per, None, lambda f: f, lambda s: None, requested=True)
     assert ran == ['u@src'] and not R.enabled(db)                         # asked for: it runs; the pause stays
+
+
+def test_a_recopied_contact_or_task_list_counts_as_a_repair_and_is_rechecked(db, settings, monkeypatch):
+    """err:contacts.missing_on_target, err:tasks.list_missing (VM, 28 Nov 2026): recopy_gone put the deleted contact
+    back, yet the run read "no supported repair applies", rechecked nothing and left its own check stale."""
+    R.enable(db)
+    calls = []
+    monkeypatch.setattr(R, 'scoped_repair', lambda *a: {'recopy_gone': {'candidates': 2, 'changed': 3, 'errors': [],
+                                                                         'recopied': ['contacts', 'drafts']}})
+    fresh = {'users': {'u@src': {'contacts': blank(False), 'gmail': blank(False)}}, 'verdict': 'IDENTICAL',
+             'reasons': [], 'evidence': []}
+    monkeypatch.setattr(V, 'run', lambda auth, d, st, users, services, *a: calls.append(services) or fresh)
+    got = R.finished_user(None, db, settings, 'u@src', {'contacts': blank(), 'gmail': blank()}, 25,
+                          lambda f: f, lambda m: None)
+    assert calls and set(calls[0]) == {'contacts', 'gmail'} and got["verdict"] == "IDENTICAL"
+    assert db.conn.execute('SELECT state FROM verification_repairs').fetchone()[0] == 'VERIFIED'

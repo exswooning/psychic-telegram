@@ -712,7 +712,11 @@ def finished_user(auth, db, settings, user, per, limit, retry, progress=print, r
                     + (out.get("external_access") or {}).get("candidates", 0)
                     + (out.get("read_retry") or {}).get("candidates", 0)
                     + (out.get("calendar_scope") or {}).get("candidates", 0)
-                    + (out.get("directory") or {}).get("candidates", 0))
+                    + (out.get("directory") or {}).get("candidates", 0)
+                    # What recopy_gone copied again (a deleted contact, task list, draft): left out, the repair that
+                    # put them back read "no supported repair applies", rechecked nothing, and its own writes made
+                    # the check stale (err:contacts.missing_on_target, err:tasks.list_missing; VM, 28 Nov 2026).
+                    + (out.get("recopy_gone") or {}).get("candidates", 0))
         if not attempts:
             errors = [str(e) for value in out.values() if isinstance(value, dict)
                       for e in value.get("errors", [])]
@@ -738,6 +742,8 @@ def finished_user(auth, db, settings, user, per, limit, retry, progress=print, r
             affected.add("contacts")
         if (out.get("tasks") or {}).get("changed") or (out.get("tasks") or {}).get("verified"):
             affected.add("tasks")
+        for name in (out.get("recopy_gone") or {}).get("recopied", []):
+            affected.add("gmail" if name == "drafts" else name)
         if ((out.get("drive_findings") or {}).get("changed")
                 or (out.get("external_access") or {}).get("changed")
                 or (out.get("external_access") or {}).get("verified")

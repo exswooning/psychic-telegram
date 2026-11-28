@@ -295,7 +295,7 @@ ISSUES = [
     ("contacts.missing_on_target", "contacts", lambda t: "not on the target" in t,
      "A copied contact is gone from the target",
      "Deleted on the target after the run.",
-     "None automatic: listed for a person.", False),
+     "Repair copies it again (finding_repairs.recopy_gone_items: the engine confirms the 404 first) and rechecks.", True),
     ("chat.not_migrated", "chat", lambda t: "Source Chat space has no migration mapping" in t
                                            or "chat could not be verified" in t,
      "Chat was not migrated",
@@ -305,7 +305,7 @@ ISSUES = [
     ("tasks.list_missing", "tasks", lambda t: "Task list not found" in t,
      "A task list is gone from the target",
      "Deleted on the target after the run (a reset, or the account was replaced).",
-     "None automatic: listed for a person.", False),
+     "Repair copies the list and its tasks again (finding_repairs.recopy_gone_items) and rechecks.", True),
 ]
 BY_ID = {i[0]: i for i in ISSUES}
 
