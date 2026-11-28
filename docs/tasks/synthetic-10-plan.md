@@ -611,6 +611,17 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 28 Nov 2026, 11:10 pm NPT (Claude): **P5.3a built and run on the seed so far: EXACT.** The scan now counts calendar
+  events (every owned calendar), contacts, tasks and task lists (discovery.scan_pim); the seeder writes
+  seed_inventory.jsonl per finished user; scan_vs_seed.py compares. The 63 users the seed log shows finished were
+  scanned read-only in 180 s (staged code, VM). The 28 this run made match on every count -- 30,793 files, 2,040
+  folders, 14,112 messages, 1,792 events, 52 secondary calendars, 700 contacts, 560 tasks -- after three named
+  seeder conventions, each by rule: its MIGRATION-TEST root (+1 folder), the plan's 6 secondary-calendar events its
+  "events" figure leaves out, a department lead's folder and 4 files (leads named by the plan alone). The other 35
+  were made by earlier seeds (this run's record is zero): compared when the manifest lands. Seed bug found by it:
+  two secondary calendars drawing one name were one calendar (4 of 28 users; the seeder now picks distinct names,
+  unchanged where nothing clashed).
+
 - 28 Nov 2026, 10:20 pm NPT (Claude): reruns: F-source-edit PASS. F-tamper FAIL = campaign_changes.grant_extra
   passed sendNotificationEmails (plural), refused by the client before sending: fixed (8c3f0c1, a test checks every
   permissions().create against Drive's discovery document); VM install waits for a gap. l3novo: #354 and #298

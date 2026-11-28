@@ -86,6 +86,8 @@ def summarise(scans: list[dict], drives: list[dict] | None = None) -> dict:
         "maxDepth": max((int(s.get("max_depth") or 0) for s in scans), default=0),
         "oversizedNative": total("oversized_native"), "messages": total("messages_total"),
         "threads": total("threads_total"), "labels": total("user_label_count"),
+        "events": total("events_total"), "contacts": total("contacts_total"), "tasks": total("tasks_total"),
+        "pimScanned": sum(1 for s in scans if s.get("events_total") is not None),
         "estDaysLongestUser": max((float(s.get("est_days") or 0) for s in scans), default=0.0),
         "scannedFrom": min((s["scanned_at"] for s in scans), default=None),
         "scannedTo": max((s["scanned_at"] for s in scans), default=None),
@@ -108,6 +110,8 @@ def render_html(summary: dict, source: str, target: str) -> str:
              ("Files", f"{s['files']:,}"), ("Folders", f"{s['folders']:,}"),
              ("Google Docs/Sheets/Slides", f"{s['native']:,}"), ("Drive size", _gb(s["bytes"])),
              ("Emails", f"{s['messages']:,}"), ("Conversations", f"{s['threads']:,}"),
+             *([("Calendar events", f"{s['events']:,}"), ("Contacts", f"{s['contacts']:,}"),
+                ("Tasks", f"{s['tasks']:,}")] if s.get("pimScanned") else []),
              ("Deepest folder", f"{s['maxDepth']} levels")]
     card_html = "".join(f'<div class="card"><div class="v">{e(v)}</div><div class="k">{e(k)}</div></div>' for k, v in cards)
     types = "".join(f"<tr><td>{e(t['type'])}</td><td class=n>{t['count']:,}</td></tr>" for t in s["types"])

@@ -726,6 +726,13 @@ class MigrationDB:
                 ("messages_total", "INTEGER NOT NULL DEFAULT 0"),
                 ("threads_total", "INTEGER NOT NULL DEFAULT 0"),
                 ("user_label_count", "INTEGER NOT NULL DEFAULT 0"),
+                # Calendar, contacts and tasks (discovery.scan_pim): a pre-migration scan covers every workload
+                # it migrates, as CloudM's free scan does -- not Drive and mail alone. NULL = not scanned.
+                ("events_total", "INTEGER"),
+                ("secondary_calendars", "INTEGER"),
+                ("contacts_total", "INTEGER"),
+                ("tasks_total", "INTEGER"),
+                ("task_lists", "INTEGER"),
             ],
         }
         for table, cols in upgrades.items():

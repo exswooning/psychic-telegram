@@ -135,6 +135,36 @@ def _http(timeout: int):
     return http
 
 
+def inventory_path(manifest: str) -> str:
+    """Beside the manifest: one JSON line per user, written as that user finishes."""
+    return os.path.join(os.path.dirname(os.path.abspath(manifest)), "seed_inventory.jsonl")
+
+
+def _record_inventory(args, result: dict) -> None:
+    """What this user was seeded with, the moment it finished. The manifest is written only when the whole seed ends,
+    so a run stopped on its last user left no inventory at all; scan_vs_seed.py checks a scan against these lines."""
+    try:
+        with open(inventory_path(args.manifest), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"at": datetime.now(timezone.utc).isoformat(), **result}, default=str) + "\n")
+    except Exception as exc:      # noqa: BLE001 - an inventory line must never fail a seeded user
+        print(f"  (inventory line not written: {exc})")
+
+
+def _calendar_names(user: str, count: int, names: list) -> list:
+    """One name per secondary calendar, never the same twice. Each draws from its own stable seed; two drawing one
+    name were one calendar -- the second adopted the first and both sets of events landed in it (scan_vs_seed, VM
+    28 Nov 2026: 4 of 28 users). A clash takes the next unused name, so a user whose draws never clashed keeps them."""
+    used: list = []
+    for i in range(count):
+        pick = random.Random(stable_seed(user, 13 + i)).choice(names)
+        if pick in used:
+            start = names.index(pick)
+            free = [n for n in names[start:] + names[:start] if n not in used]
+            pick = free[0] if free else f"{pick} {i + 1}"
+        used.append(pick)
+    return used
+
+
 def _run_parallel(plans: list, fn, workers: int) -> None:
     """Apply `fn` to pre-planned items on a bounded pool.
 
@@ -1911,11 +1941,13 @@ def seed_secondary_calendars(cal, settings: Settings, user: str,
     existing_calendars = {c.get("summary"): c["id"] for c in listed
                           if c.get("summary") and c.get("id") != "primary"}
 
+    picked = _calendar_names(user, count, names)
     for i in range(count):
         # Restart-safe per-calendar randomness: skips on a resumed pass must
         # not change the later calendar names or event UIDs.
         rng = random.Random(stable_seed(user, 13 + i))
-        name = f"{rng.choice(names)} ({user.split('@')[0]})"
+        rng.choice(names)      # the draw _calendar_names made: later draws (peers, events) stay as they were
+        name = f"{picked[i]} ({user.split('@')[0]})"
         try:
             cal_id = existing_calendars.get(name)
             if cal_id is None:
@@ -4106,6 +4138,7 @@ def main(argv: list[str] | None = None) -> int:
                 _fill_note(user=jobs[fut])      # a user that died before its fill
             try:
                 results.append(fut.result())
+                _record_inventory(args, results[-1])
             except Exception as exc:  # noqa: BLE001
                 # The traceback, not just the message. A worker that dies
                 # inside a pool loses its stack unless it is printed here,

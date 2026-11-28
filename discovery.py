@@ -233,6 +233,10 @@ def scan_user(auth, db: MigrationDB, settings: Settings,
             stats["user_label_count"] = mail["user_label_count"]
         except Exception as exc:  # noqa: BLE001 - mail sizing is advisory
             log.warning("[%s] mailbox scan failed: %s", source_user, exc)
+        try:
+            stats.update(scan_pim(auth, settings, source_user))
+        except Exception as exc:  # noqa: BLE001 - left NULL: "not scanned", never a zero
+            log.warning("[%s] calendar/contacts/tasks scan failed: %s", source_user, exc)
 
     db.record_discovery(source_user, **stats)
 
@@ -290,6 +294,39 @@ def scan_mailbox(auth, settings: Settings, source_user: str) -> dict:
         stats["user_label_count"],
     )
     return stats
+
+
+def scan_pim(auth, settings: Settings, source_user: str) -> dict:
+    """Calendar events on every calendar the user owns (primary and secondary), contacts, tasks and task lists --
+    counted exactly as the tally counts them, read-only. Runs with the mail scan (discover --include-mail)."""
+    import tally
+    retry = lambda f: retry_on_google_error(max_retries=settings.max_retries)(f)      # noqa: E731
+    cal = auth.source_calendar(source_user)
+    window = tally._window(settings)
+    events = tally.count_calendar(cal, retry, None, window)
+    secondary, token = [], None
+    while True:
+        page = retry(lambda t=token: cal.calendarList().list(pageToken=t, maxResults=250).execute())()
+        secondary += [c["id"] for c in page.get("items", [])
+                      if c.get("accessRole") == "owner" and not c.get("primary")]
+        token = page.get("nextPageToken")
+        if not token:
+            break
+    for cid in secondary:
+        token = None
+        while True:
+            resp = retry(lambda t=token, c=cid: cal.events().list(
+                calendarId=c, maxResults=250, singleEvents=False, showDeleted=False, pageToken=t,
+                fields="items(id),nextPageToken").execute())()
+            events += len(resp.get("items", []))
+            token = resp.get("nextPageToken")
+            if not token:
+                break
+    tasks_svc = auth.source_tasks(source_user)
+    lists = retry(lambda: tasks_svc.tasklists().list(maxResults=100).execute())().get("items", [])
+    return {"events_total": events, "secondary_calendars": len(secondary),
+            "contacts_total": tally.count_contacts(auth.source_people(source_user), retry),
+            "tasks_total": tally.count_tasks(tasks_svc, retry), "task_lists": len(lists)}
 
 
 def print_report(stats: dict) -> None:
