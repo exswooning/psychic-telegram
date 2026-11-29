@@ -611,6 +611,10 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 3:50 pm NPT (Claude): dharan deltas confirmed by hand (read-only): all 147 Drive files created/edited on
+  dharan since 26 Nov are on new.mdharan.com with the same name, folder, modified time and content (md5 or export).
+  Whole-Drive compare: 0 renames/moves/edits missing; deltas never delete (802 trashed on dharan still live on the
+  target, by design); 6 old root files never copied (cause being read). l3novo's Tailscale fell back to a relay ~3 pm.
 - 29 Nov 2026, 1:15 pm NPT (Claude): reruns2 F-api FAIL (gave up waiting for the gmail pass; cause fixed in b0f6309, installed);
   re-run list: F-api + tasks.untitled, native_structure, content_changed, contacts.unmapped_source, reply_lost.
 - 29 Nov 2026, 12:25 pm NPT (Claude): operator GO: scoped time check for administration@ (account 7): 570 checked, 1 fixed;
