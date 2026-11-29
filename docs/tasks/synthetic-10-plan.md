@@ -611,6 +611,11 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 4:55 pm NPT (Claude): operator GO to all: 6f21e66 on l3novo, seed restarted (bitport-seed300-56b, 172/289).
+  Live Mirror test on a. -> b. (carol@, account 5, real `main.py mirror`): 11/11 -- new folder/file/Doc, edit (md5),
+  rename, move, sharing, trash held then applied after approval; cleaned up. 6a56e0d (MIRROR_SERVICES=drive: dharan's
+  mail stays with the DMS). dharan switch (cron -> Drive-only Mirror, deletions held) waits for the 11:05Z delta's gap;
+  ward11@'s 802 trashed items get approved one by one after the first cycle shows exactly what it proposes.
 - 29 Nov 2026, 4:30 pm NPT (Claude): dharan modifications by kind (read-only): creates, edits and sharing carried (147/147);
   trash NOT carried -- ward11@ trashed 4 folders (802 items) after the 23 Nov copy, still live on new.mdharan.com; the
   hourly delta (cron, hourly_delta.py) never renames, moves or trashes a copied file. Proposed: prove the Mirror on a
