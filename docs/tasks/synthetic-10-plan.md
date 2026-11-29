@@ -611,6 +611,10 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 8:50 pm NPT (Claude): cap size measured: a. holds 2,121 GB of Drive now vs 6.1 GB on 26 Nov (~700 GB/day
+  over 3 seeding days) -- consistent with ~750 GB/day per tenant; plan the 300-user run's copy days on that. reruns3
+  3/11: native_structure + content_changed PASS, tasks.untitled FAIL (before 8a9a072 landed). 30f2b05 (reports judge a
+  run's chosen users) installed on the VM 15:02Z. Seed 227/289, 118 owed, 0 failed.
 - 29 Nov 2026, 8:15 pm NPT (Claude): reruns3 err:drive.native_structure PASS (first fixed FAIL proven). 8a9a072 installed
   on the VM 14:23Z. The daily-cap number is NOT measured: a. was refused tenant-wide after ~360 GB (seed log estimate:
   82 GB pool + 81 users' copies), not 750; Google's usage report lags (27-28 Nov not out); re-read it 1-2 Dec.
