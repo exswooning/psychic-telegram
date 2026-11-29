@@ -635,6 +635,14 @@ def _finish_reattached(row: dict) -> None:
     except Exception as exc:      # noqa: BLE001 - recording must never block the release
         print(f"could not record the exit of reattached {row['job_name']!r}: {exc}", flush=True)
     job_admission.release(row["account_id"], row["job_name"])
+    if rc == RESUMABLE_EXIT and row["job_name"] in RESUMABLE_JOBS:
+        # ponytail: the child's own launch env is not persisted; the resume runs with this process's env and the
+        # same argv. Persist env in active_jobs if a per-launch env setting ever has to survive a resume.
+        threading.Thread(target=_resume_after_memory_pause, daemon=True, name=f"resume-{row['job_name']}",
+                         args=(row["argv"], row["account_id"], row["job_name"], None, row["then"], row["pid"],
+                               started)).start()
+        print(f"reattached {row['job_name']!r} (pid {row['pid']}) paused for memory: resuming when calm", flush=True)
+        return
     if rc != 0:
         print(f"reattached {row['job_name']!r} (pid {row['pid']}) ended rc={rc}: its follow-ons "
               f"{row['then']} were not started", flush=True)

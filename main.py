@@ -1849,7 +1849,7 @@ def _registered(job_name: str, account_id):
     finally:
         if admitted:
             try:
-                job_admission.release(account_id, job_name)
+                job_admission.release_own(account_id, job_name)
             except Exception as exc:      # noqa: BLE001
                 log.debug("could not release the job slot: %s", exc)
 

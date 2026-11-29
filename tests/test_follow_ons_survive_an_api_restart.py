@@ -144,3 +144,38 @@ def test_an_old_exit_record_never_speaks_for_a_reused_pid(tmp_path, monkeypatch)
     monkeypatch.setattr(job_exit, "DIR", tmp_path)
     job_exit.record(0, pid=4242)
     assert job_exit.read(4242) == 0 and job_exit.read(4242, since=time.time() + 60) is None
+
+
+def test_a_memory_pause_the_api_missed_is_found_and_resumed_at_its_next_start(follow, monkeypatch):
+    """fableplan2 VM, 29 Nov 2026 (F-api): the run paused for memory (rc 3) one second before an API restart.
+    Its own exit deleted the admission row, so the new API found nothing: no record, no resume."""
+    ran, recorded = follow
+    p = subprocess.Popen([sys.executable, "-c", "pass"]); p.wait()
+    argv = ["python", "main.py", "--account-id", "3", "migrate"]
+    _admit("migrate", p.pid, argv, ["repair"])
+    job_admission.release_own(3, "migrate")              # what main.py does as it exits
+    assert [j for j in job_admission.list_active() if j["job_name"] == "migrate"], "kept for the launcher"
+    job_exit.record(3, pid=p.pid)
+    resumed = []
+    monkeypatch.setattr(api_server, "_resume_after_memory_pause", lambda *a: resumed.append(a))
+    monkeypatch.setattr(api_server, "_alive_as", lambda pid, argv: False)
+
+    class Now:
+        def __init__(self, target, args=(), **kw):
+            self.target, self.args = target, args
+
+        def start(self):
+            self.target(*self.args)
+
+    monkeypatch.setattr(api_server.threading, "Thread", Now)
+    assert api_server._reattach_follow_ons() == 1
+    assert recorded == [3] and ran == [], "recorded; follow-ons wait for the resumed run"
+    assert len(resumed) == 1 and resumed[0][0] == argv and resumed[0][2] == "migrate"
+    assert not [j for j in job_admission.list_active() if j["job_name"] == "migrate"]
+
+
+def test_a_job_without_follow_ons_still_frees_its_own_slot(follow):
+    ok, _ = job_admission.try_admit(3, "verify")
+    assert ok
+    job_admission.release_own(3, "verify")
+    assert not [j for j in job_admission.list_active() if j["job_name"] == "verify"]

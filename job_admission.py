@@ -359,6 +359,17 @@ def is_live(job: dict, grace_seconds: int = 120) -> bool:
         return (job.get("started_at") or "") >= cutoff
     return _alive(pid)
 
+def release_own(account_id: int | None, job_name: str) -> None:
+    """A job's own release at its exit: leaves a row whose follow-ons a launcher still has to run. That
+    launcher's waiter -- or, after an API restart, the next start's reattach -- records the exit, frees the
+    slot and runs the follow-ons or resumes a memory pause. Deleted here, an API restart inside the reattach
+    poll lost the exit entirely: no record, no resume (fableplan2 VM, 29 Nov 2026, F-api)."""
+    with cpdb.rw() as conn:
+        _ensure_then_column(conn)
+        conn.execute("DELETE FROM active_jobs WHERE job_name=? AND account_id IS ? AND then_json IS NULL",
+                     (job_name, account_id))
+
+
 def release(account_id: int | None, job_name: str) -> None:
     """Free the slot try_admit reserved. Safe to call even if admission was
     never actually granted (e.g. a caller that admits then fails before
