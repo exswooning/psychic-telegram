@@ -1,3 +1,13 @@
+## Start here after a context reset
+
+- [docs/OPERATIONS.md](docs/OPERATIONS.md): the boxes and how to reach them, how to deploy to each (l3novo's files
+  are not HEAD: patch only the approved commit), dharan's Drive-only Mirror (held deletions: check each on dharan
+  first), the campaign's F-family status, Google limits measured here, the watcher script.
+- [docs/CODEMAP.md](docs/CODEMAP.md): every module, script, page and unit with what it does, generated from the code
+  (`python3 scripts/codemap.py`; `tests/test_codemap_is_current.py` fails when a module is missing).
+- [docs/CODE_GUIDE.md](docs/CODE_GUIDE.md): the why. State and history: the State section of
+  [docs/tasks/synthetic-10-plan.md](docs/tasks/synthetic-10-plan.md). Ops tools: `scripts/ops/`.
+
 ## Pending Claude implementation task
 
 - [ ] **Next after fableplan2 (21 Nov, operator: "finish fableplan2 before i move dharan.gov.np data"): migrate dharan.gov.np into new.mdharan.com** (23 Nov, operator: the target is new.mdharan.com, not a.; Bitport account 7; Bitport signs in to dharan once, for setup only). Finish the synthetic plan below first, as fast as possible. Mail by Google's DMS (dharan's admin approves Google's migration app); dharan access not sorted yet. Rehearse dharan's exact route on a. → b. (a. protected, Drive by download_upload, Forms rebuilt, split mail + DMS) with `/tmp/p35_dharan.sh N` on the box; then clear a.'s seed data and end the a. → b. campaign before the dharan run. Steps in [dharan-to-a.md](docs/tasks/dharan-to-a.md) apply again.
