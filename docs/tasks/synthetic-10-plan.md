@@ -611,6 +611,9 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 12:10 pm NPT (Claude): a.'s daily byte cap is refusing again (Drive owed from p114 on, as designed);
+  p133 FAILED on the cap through link_items' "deleted" copy -> 52c5ad0 (that file is created empty). The running seed
+  keeps the old module; the fix goes to l3novo before the second pass (operator's word), which redoes p133.
 - 29 Nov 2026, 11:45 am NPT (Claude): l3novo seed at 56 workers (MemoryMax 15G so the seed, not the delta, dies on OOM);
   102/289, 0 owed, 0 failed; deltas unaffected (16 min, rc 0). Manual delta parity on dharan (7 days): 37 identical, 1 Vids
   listed, 2 edited Sheets kept their update time -> eabfabb (native re-import restores mtime; repair judges staleness by
