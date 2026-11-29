@@ -276,6 +276,20 @@ class TestDeletions:
         assert mirror.decide_held(auth, db, "apply") == {"applied": 6, "failed": 0, "kept": 0}
         assert all(tgt.store[tid(db, f)]["trashed"] for f in made)
 
+    def test_an_approval_never_bins_a_file_live_on_the_source(self, world, auth, db, settings):
+        """dharan, 29 Nov 2026: 60 proposals for files live on the source; approving all held would have binned them."""
+        src, tgt = world["src"], world["tgt"]
+        made = self._trash(world, 2)
+        cycle(auth, db, settings)
+        for f in made:
+            src.trash(f)
+        cycle(auth, db, settings, deletions_paused=True)
+        src.store[made[1]]["trashed"] = False          # the reading was wrong, or the person restored it
+        assert mirror.decide_held(auth, db, "apply") == {"applied": 1, "failed": 1, "kept": 0}
+        assert tgt.store[tid(db, made[0])]["trashed"] is True
+        assert not tgt.store[tid(db, made[1])].get("trashed")
+        assert "live on the source" in db.mirror_deletions("failed")[0]["detail"]
+
     def test_the_cap_counts_only_the_users_it_follows(self, world, auth, db, settings):
         src = world["src"]
         made = self._trash(world, 3)

@@ -254,6 +254,20 @@ def apply_deletion(auth, db, d: dict) -> tuple[bool, str]:
     why = domain_guard.protected_subject(tu)
     if why:
         return False, why
+    if svc == "drive":
+        # The source asked again, right before the bin: a proposal is only a reading, and a 404 can be a passing one.
+        # dharan, 29 Nov 2026: a first cycle proposed 60 of it.department's files that were live on the source;
+        # approving everything held would have binned them.
+        try:
+            f = _call(lambda: auth.source_drive(d["source_user"]).files().get(
+                fileId=d["item_id"], fields="id,trashed", supportsAllDrives=True).execute())
+            if not f.get("trashed"):
+                return False, "live on the source: not deleted"
+        except HttpError as exc:
+            if _status(exc) != 404:
+                return False, f"could not confirm it is gone from the source: {str(exc)[:200]}"
+        except Exception as exc:      # noqa: BLE001 - unknown is never gone
+            return False, f"could not confirm it is gone from the source: {type(exc).__name__}"
     try:
         if svc == "drive":
             _call(lambda: auth.target_drive(tu).files().update(
