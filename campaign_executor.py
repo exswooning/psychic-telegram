@@ -32,6 +32,8 @@ SHELL = [
     (rf"mount -t tmpfs -o size=64m tmpfs {_E(TMPFS)}", None),
     (rf'test "\$\(stat -f -c %T {_E(TMPFS)}\)" = tmpfs', None),
     (rf"fallocate -l 6[03]M {_E(TMPFS)}/ballast", None),      # 63M: filled mid-run, after Start's preflight
+    # Filled to the last byte: 63M left a twin's small files 1 MB to land in, and F-disk never saw ENOSPC (VM, 29 Nov).
+    (rf"dd if=/dev/zero of={_E(TMPFS)}/ballast bs=1M status=none \|\| true", None),
     (rf"rm -f {_E(TMPFS)}/ballast", None),
     (rf"umount {_E(TMPFS)}", None),
     (rf"rmdir {_E(TMPFS)}", None),

@@ -937,7 +937,16 @@ def _run_steps(sc, driver, row, name, allow):
     X.validate(steps, ctx)
     ctx.twins = [driver.take_twin() for _ in range(int(sc.inject.get("twin", 1)))]
     ctx.user, ctx.since = ctx.twins[0], row["started_at"]
-    X.run(steps, driver, ctx)
+    try:
+        X.run(steps, driver, ctx)
+    except BaseException:
+        import campaign_failures as CF
+        for st in CF.undo_steps(steps):       # best effort: the box back as the scenario found it, then the FAIL
+            try:
+                X.run([st], driver, ctx)
+            except Exception as exc:      # noqa: BLE001
+                print(f"  undo after a failed step: {st.get('cmd', st)!r}: {exc}", flush=True)
+        raise
     X.snapshot(driver, ctx)         # what the runs graded themselves, for the bench:*:fail scenarios that name this one
     verdicts = [judge(sc.expect, driver.facts(t)) for t in ctx.twins]
     status, why = min(verdicts, key=lambda v: ("FAIL", "UNVERIFIED", "PASS").index(v[0]))

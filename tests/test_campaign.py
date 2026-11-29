@@ -547,7 +547,9 @@ def test_f_disk_never_touches_the_real_disk_and_a_net_cut_needs_the_operators_wo
     steps = S.by_id()["fail:F-disk"].inject["steps"]
     mount = next(s for s in steps if "mount -t tmpfs" in s.get("cmd", ""))
     assert "size=64m" in mount["cmd"] and CF.TMPFS in mount["cmd"] and "stat -f -c %T" in mount["cmd"]
-    assert CF.TMPFS.startswith("/mnt/") and all(CF.TMPFS in s["cmd"] for s in steps if "fallocate" in s.get("cmd", ""))
+    ballast = [s for s in steps if "ballast" in s.get("cmd", "") and "rm -f" not in s["cmd"]]
+    assert ballast and CF.TMPFS.startswith("/mnt/") and all(CF.TMPFS in s["cmd"] for s in ballast)
+    assert all("dd if=/dev/zero" in s["cmd"] and "count=" not in s["cmd"] for s in ballast), "filled to the last byte"
     assert any("SCRATCH_DIR=" + CF.TMPFS in s.get("cmd", "") for s in steps)
     assert S.by_id()["fail:F-net-12"].needs == ("net",) and "./netdrop.sh 720" in str(S.by_id()["fail:F-net-12"].inject)
 
@@ -840,3 +842,13 @@ def test_a_seeded_act_clears_its_fixture_users_target_before_it_runs():
     C.run_scenario(sc(fixtures=("c04",)), d, "t", set())
     kinds = [c[0] if isinstance(c, tuple) else c for c in d.calls]
     assert kinds.index("fresh") < kinds.index("prepare") and ("fresh", "c04") in d.calls and "twin" not in d.calls
+
+
+def test_a_failed_scenario_still_undoes_its_drop_in_and_tmpfs():
+    """VM, 29 Nov 2026: F-disk gave up waiting and left the API's scratch on a full tmpfs for every later scenario."""
+    import campaign_failures as CF
+    undo = [s["cmd"] for s in CF.undo_steps(S.by_id()["fail:F-disk"].inject["steps"])]
+    assert any(CF.DROPIN in c and "rm -f" in c for c in undo)
+    assert any(f"umount {CF.TMPFS}" in c for c in undo) and any(f"rm -f {CF.TMPFS}/ballast" in c for c in undo)
+    assert [s["cmd"] for s in CF.undo_steps(S.by_id()["fail:F-memory"].inject["steps"])] == [s["cmd"] for s in CF.UNDROPIN]
+    assert CF.undo_steps(S.by_id()["fail:F-lost"].inject["steps"]) == []

@@ -83,6 +83,21 @@ def _dropin(env: str) -> list:
 
 
 UNDROPIN = [shell(f"rm -f {DROPIN} && systemctl daemon-reload && systemctl restart bitport-api")]
+
+
+def undo_steps(steps: list) -> list:
+    """What a FAILED scenario still has to put back, read from its own steps: a scenario's last steps undo its box
+    changes, and a step that fails first skips them. VM, 29 Nov 2026: F-disk gave up waiting and would have left the
+    API's scratch on a full tmpfs for every scenario after it."""
+    cmds = " ".join(st.get("cmd", "") for st in steps if isinstance(st, dict))
+    out = []
+    if f"> {DROPIN}" in cmds:
+        out += UNDROPIN
+    if f"mount -t tmpfs -o size=64m tmpfs {TMPFS}" in cmds:
+        out += [shell(f"rm -f {TMPFS}/ballast"), shell(f"umount {TMPFS} && rmdir {TMPFS}")]
+    return out
+
+
 STOP = lambda force: api("/api/v2/jobs/{pid}/stop", {"force": force})      # noqa: E731
 WAIT_STOPPED = {"do": "wait_exit", "stopped": True}
 
@@ -141,7 +156,9 @@ ROWS = {
               f"test \"$(stat -f -c %T {TMPFS})\" = tmpfs", guard="tmpfs"),
         *_dropin(f"SCRATCH_DIR={TMPFS}"),
         start(transfer_mode="download_upload"), {"do": "wait_log", "match": "drive"},
-        shell(f"test \"$(stat -f -c %T {TMPFS})\" = tmpfs && fallocate -l 63M {TMPFS}/ballast", guard="tmpfs"),
+        # To the last byte (dd stops at ENOSPC): 63M left a twin's small files 1 MB, and the run never ran out (29 Nov).
+        shell(f"test \"$(stat -f -c %T {TMPFS})\" = tmpfs && dd if=/dev/zero of={TMPFS}/ballast bs=1M status=none || true",
+              guard="tmpfs"),
         {"do": "wait_log", "match": "No space left|disk is full|ENOSPC"},
         {"do": "wait_incident", "kind": "disk_full", "timeout": 1200},
         {"do": "wait_exit", "timeout": 1800}, shell(f"rm -f {TMPFS}/ballast"),
