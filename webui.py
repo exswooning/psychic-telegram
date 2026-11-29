@@ -3209,8 +3209,12 @@ def reset_target_argv(body: dict, account_id: int | None = None) -> tuple[list[s
     env["SANDBOX_MODE"] = "true"
     if account_id is not None:
         # The child uses the source domain for its guards and Gmail search.
+        # The source key and admin too: the task cleanup reads the source's titles (_delete_migrated_tasks).
+        # Without them it looked for keys/source-sa.json, failed on every reset, and c07's stale copies outlived
+        # them all (err:tasks.untitled, VM, 29 Nov 2026).
         env.update(SOURCE_DOMAIN=source, TARGET_DOMAIN=st.target_domain, TARGET_ADMIN=st.target_admin,
-                   TARGET_SA_KEY=st.target_sa_key, MIGRATION_DB=st.db_path)
+                   TARGET_SA_KEY=st.target_sa_key, MIGRATION_DB=st.db_path,
+                   SOURCE_SA_KEY=st.source_sa_key, SOURCE_ADMIN=st.source_admin)
     return argv, env, ""
 
 
