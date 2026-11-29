@@ -611,6 +611,8 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 12:25 pm NPT (Claude): operator GO: scoped time check for administration@ (account 7): 570 checked, 1 fixed;
+  its Sheet now carries the source's time. ward4@'s waits for the automatic repair (due).
 - 29 Nov 2026, 12:22 pm NPT (Claude): operator GO -> eabfabb + 52c5ad0 on l3novo (06:37Z, patched onto the box's own
   files, hash-checked, rollback in rollback/l3-eab-52c-20261129; bitport-api restarted between deltas; seed untouched).
   ward4@ is due a time check (repair fixes its Sheet); administration@ is not due, so its Sheet needs one scoped check.
