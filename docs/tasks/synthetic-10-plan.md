@@ -611,6 +611,10 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 9:20 pm NPT (Claude): reruns3 6/11: contacts.unmapped_source PASS (3 fixed FAILs proven); run.reply_lost
+  UNVERIFIED (failpoint never reached -- check after the batch); F-api UNVERIFIED (t06 reset: 'Network is unreachable',
+  the Mac's 2nd network drop ~15:05-15:12Z; t05's reset ran the task cleanup clean = 8a9a072 works). 984d07f on the VM
+  15:13Z. F-disk now fills its tmpfs to 100% (#53, real disk 17%).
 - 29 Nov 2026, 9:00 pm NPT (Claude): #51 proved 30f2b05 (users_failed gone); its speed FAIL -> 984d07f (speed unknown
   under 1,000 items, as a delta's); install queued for a gap.
 - 29 Nov 2026, 8:50 pm NPT (Claude): cap size measured: a. holds 2,121 GB of Drive now vs 6.1 GB on 26 Nov (~700 GB/day
