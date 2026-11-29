@@ -611,6 +611,8 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 6:10 pm NPT (Claude): ward11's 802 all in new.mdharan.com's bin (505 + 297, each re-checked); nothing
+  awaiting. reruns2 F-disk FAIL as expected (fixed d650345); re-run list now 7. Seed 164/289.
 - 29 Nov 2026, 6:00 pm NPT (Claude): dharan on the Drive-only Mirror since 11:25Z (cron :05, deletions held; old cron
   line in rollback/l3-mirror-6a56e0d). Cycle 1: 20 min, 862 held = ward11's 802 (trashed on dharan) + 60 of
   it.department's LIVE on dharan (a misread 404) -> ward11's approved one by one (re-checked first, target bin only),
