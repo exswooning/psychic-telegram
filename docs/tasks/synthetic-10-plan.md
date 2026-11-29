@@ -611,6 +611,16 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 8:45 am NPT (Claude), on the operator's word ("fix what was waiting on me"): (1) l3novo: the guard
+  fixes deployed between deltas (834aa48 + 7557092, 02:30Z; --repair-requested left out, its verify_sample is not
+  there), account 5 re-baselined, #379/#380 resolved. (2) Keep scopes granted in the Admin consoles: a. seed key
+  keep, a. migration key keep.readonly, b. target key keep -- each mints, and both whole run sets still mint; c01
+  got 3 Keep notes on a.; fp2-handwork-verify2 migrates c01's Drive and Keep after reruns2. (3) The daily byte cap
+  is **per tenant**: through a key of another project (wsmig-tgt-94671, delegated on a. for drive only, removed after;
+  it no longer mints there) the same 1.27 GB copy was refused. The 300-user run's copies are planned around a.'s
+  750 GB/day. errors: err:contacts.unmapped_source fixed again (74cacf9: the contacts pass copies an unmapped source
+  contact). **Rotate the a./b. admin password at the end (used in the console today).**
+
 - 29 Nov 2026, 8:30 am NPT (Claude): reruns2 9/21: err:drive.mtime PASS; err:drive.content_changed hit the shared daily
   cap in its own change step (an upload to a.): such a refusal is now UNVERIFIED (never made). VM #39: my 16 s c01
   fixture seed fell between two of the guard's looks and stopped a re-run; baseline retaken, and a seed now leaves a
