@@ -7424,6 +7424,18 @@ async def test_report_run(body: WriteAction, op: Operator = Depends(operator)):
     return {"ok": True, "detail": "test run started; it takes about 3 minutes"}
 
 
+def _ro_ledger(conn):
+    """A MigrationDB over an already-open read-only connection, opening nothing. A bare stub holding only
+    `.conn` failed every report section that calls a ledger method (live, dharan's deltas, 29 Nov 2026:
+    "'_D' object has no attribute 'one_to_one_summary'", so every report read UNVERIFIED)."""
+    from db import MigrationDB
+    import types
+    d = MigrationDB.__new__(MigrationDB)
+    d._local = types.SimpleNamespace(conn=conn)      # what the `conn` property reads
+    d.path = conn.execute("PRAGMA database_list").fetchone()[2]   # account isolation reads it
+    return d
+
+
 def _repair_payload(d, account_id: int, since: str | None = None) -> dict:
     """The failure survey, shaped for display.
 
@@ -7514,10 +7526,7 @@ async def repair_survey(account_id: int, op: Operator = Depends(operator)):
             out["error"] = "this account has no migration ledger yet"
             return out
         with cpdb.ro(path) as conn:
-            class _D:
-                pass
-            d = _D()
-            d.conn = conn
+            d = _ro_ledger(conn)
             return _repair_payload(d, account_id)
 
     return await _off_loop(_read)
@@ -7772,10 +7781,7 @@ def _watch_make_report(account_id, job_name, kind, run) -> dict | None:
         if not path or not os.path.isfile(path):
             return None
         with cpdb.ro(path) as conn:
-            class _D:
-                pass
-            d = _D()
-            d.conn = conn
+            d = _ro_ledger(conn)
             meta = run_report.generate(d, st, account_id, kind="migration", run={**(run or {}), "job": job_name},
                                        transcript=_watch_transcript(account_id, job_name))
     return run_report.load_report(account_id, meta["id"])
@@ -7875,10 +7881,7 @@ async def generate_run_report(body: GenerateReportRequest, op: Operator = Depend
             raise HTTPException(404, "this account has no migration ledger yet -- open its "
                                     "migration under Migrations and generate the report there")
         with cpdb.ro(path) as conn:
-            class _D:
-                pass
-            d = _D()
-            d.conn = conn
+            d = _ro_ledger(conn)
             # The account's latest finished migration, as the automatic report has it:
             # without it a report had no exit code or job timing, and "did the run
             # complete" (required) read unknown -- UNVERIFIED however clean the run.
@@ -8530,10 +8533,7 @@ async def migration_detail(account_id: int, op: Operator = Depends(operator)):
                 # the requests landed seconds apart on a run producing
                 # failures continuously.
                 try:
-                    class _D:
-                        pass
-                    dd = _D()
-                    dd.conn = conn
+                    dd = _ro_ledger(conn)
                     out["repair"] = _repair_payload(
                         dd, account_id, since=out.get("runStartedAt") or None)
                 except Exception as exc:      # noqa: BLE001

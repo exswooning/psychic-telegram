@@ -776,6 +776,9 @@ class _DriveFiles:
                 "application/vnd.google-apps."
             ):
                 self.s.exports[fileId] = data
+                # Measured on dharan's delta (25 Nov 2026): a re-import into a native file ignores the
+                # modifiedTime asked for in the same call, as a native create does.
+                meta["modifiedTime"] = result["modifiedTime"] = NATIVE_IMPORT_TIME
             else:
                 self.s.content[fileId] = data
                 meta["size"] = str(len(data))

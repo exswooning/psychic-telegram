@@ -1208,6 +1208,12 @@ def fix_modified_times(auth, db, settings, apply: bool = False,
             copied_at = dict(db.conn.execute(
                 "SELECT source_id, created_at FROM id_mapping WHERE source_user=? "
                 "AND type IN ('file','folder')", (pair[0],)).fetchall())
+            # The source version last carried, when the ledger has it: a delta that brought an edit over
+            # leaves the mapping's first-copy time behind, and an edited Sheet whose re-import lost its time
+            # read as "edited after it was copied" forever (dharan, two Sheets, 25-29 Nov 2026).
+            carried = dict(db.conn.execute(
+                "SELECT item_id, modified_time FROM audit_log WHERE source_user=? AND item_type='file' "
+                "AND status='SUCCESS' AND modified_time IS NOT NULL", (pair[0],)).fetchall())
             for sid, tid in db.mapped_ids(pair[0], ("file", "folder")).items():
                 s, t = src_items.get(sid), tgt_items.get(tid)
                 if t and not s:
@@ -1226,7 +1232,7 @@ def fix_modified_times(auth, db, settings, apply: bool = False,
                 want = s.get("modifiedTime") or ""
                 if not want or want[:19] == (t.get("modifiedTime") or "")[:19]:
                     continue
-                if want[:19] > (copied_at.get(sid) or "9999")[:19]:
+                if want[:19] > (carried.get(sid) or copied_at.get(sid) or "9999")[:19]:
                     # Edited on the source AFTER it was copied: the copy's content is
                     # stale, and its time is the honest signal of that. Bringing the
                     # edit over is the delta's job (live, ward15: a Doc edited 10-22).

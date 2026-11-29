@@ -526,3 +526,15 @@ def test_the_report_names_the_runs_memory_peak(db):
             c.execute("INSERT INTO run_metrics (recorded_at, payload) VALUES (?, ?)", (at, _json.dumps({"pid": pid, "rss_mb": rss})))
     m = run_report._memory_peak(db.conn, "2026-11-09T13:00:00Z", "2026-11-09T15:00:00Z")
     assert m == {"processes": 2, "largestProcessMb": 4462.0, "largestAt": "2026-11-09T14:10:00Z", "sumOfPeaksMb": 7462.0}
+
+
+def test_a_report_built_over_a_read_only_ledger_has_its_one_to_one_section(tmp_path):
+    """The API builds reports over cpdb.ro; a stub with only .conn lost the one-to-one section."""
+    import sqlite3
+    import api_server
+    from db import MigrationDB
+    path = str(tmp_path / "m.db")
+    MigrationDB(path).conn.close()
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    assert isinstance(api_server._ro_ledger(conn).one_to_one_summary(), dict)

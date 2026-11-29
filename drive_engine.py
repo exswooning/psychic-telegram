@@ -2949,9 +2949,9 @@ class DriveMigrator:
         try:
             media = MediaFileUpload(path, mimetype=mimetype_for_upload,
                                     resumable=size > LARGE_UPLOAD_THRESHOLD)
-            self._retry(lambda: self.tgt.files().update(
+            done = self._retry(lambda: self.tgt.files().update(
                 fileId=target_id, body=body, media_body=media,
-                fields="id,md5Checksum", supportsAllDrives=True,
+                fields="id,md5Checksum,modifiedTime", supportsAllDrives=True,
             ).execute())
         except (PermanentAPIError, RuntimeError) as exc:
             if not is_native:
@@ -2961,6 +2961,12 @@ class DriveMigrator:
             return False
         finally:
             self._cleanup(path)
+        # A re-import of exported bytes into a native file ignores the modifiedTime asked for in the same call,
+        # as a native create does (_sync_native): dharan's delta left two edited Sheets at their update time
+        # (25 Nov 2026). The reply says what Drive kept, so a restore runs only when it disagrees.
+        kept, want = (done or {}).get("modifiedTime"), item.get("modifiedTime")
+        if want and kept and kept[:19] != want[:19]:
+            self._restore_modified_time(target_id, item, 1)
 
         self.db.log_audit(self.source_user, item["id"], "file", "SUCCESS",
                           modified_time=item.get("modifiedTime"), bytes_moved=size)
