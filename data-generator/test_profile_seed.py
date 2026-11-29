@@ -383,9 +383,11 @@ def test_a_profile_user_lands_as_planned_through_copies_and_old_dates(profile, s
     mine = _mine(drive)
     assert len([f for f in mine if f["appProperties"]["bpi"].isdigit()]) == plan["files"] + plan["folders"]
     assert r["drive"]["total_files"] == plan["files"]
-    # every file is a copy of a pool file (plus the one made to be deleted, for a link to a deleted file)
-    assert drive.call_count("files.copy") == plan["files"] - plan["shortcuts"] + bool(plan["link_kinds"]["deleted"])
-    assert drive.call_count("files.create") - uploads == plan["folders"] + plan["shortcuts"] + 1    # + the root
+    # every file is a copy of a pool file; the one made to be deleted (a link to a deleted file) is created empty,
+    # so a.'s daily byte cap can never refuse it (l3novo seed, p133, 29 Nov 2026)
+    assert drive.call_count("files.copy") == plan["files"] - plan["shortcuts"]
+    assert drive.call_count("files.create") - uploads == (plan["folders"] + plan["shortcuts"] + 1      # + the root
+                                                          + bool(plan["link_kinds"]["deleted"]))
     assert min(f["createdTime"] for f in mine if f.get("createdTime")) < "2022"      # created over years, set at creation
     assert r["gmail"]["messages"] == plan["messages"] == len(gmail.messages)
     assert len(set(_ids(gmail))) == plan["messages"]

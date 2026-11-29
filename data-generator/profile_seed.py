@@ -317,9 +317,11 @@ def link_items(s, drive, p: dict, pool: dict, retry, shared: dict | None = None,
         files = [fid for i, fid in mine if i >= p["folders"]]
         items["own"] = files[:OWN_LINKS]
         items["folder"] = ([fid for i, fid in mine if i < p["folders"]] or [root["id"]])[0]
-        if p["link_kinds"].get("deleted") and pool and pool["ids"]:
-            gone = _call(retry, lambda: drive.files().copy(fileId=pool["ids"][0], body={"name": "removed", "parents": [root["id"]]},
-                                                           fields="id", supportsAllDrives=True).execute())["id"]
+        if p["link_kinds"].get("deleted"):
+            # An empty file, not a pool copy: it is deleted at once, so its bytes never mattered, and a copy under
+            # a.'s daily byte cap failed the whole user (l3novo seed, p133, 29 Nov 2026).
+            gone = _call(retry, lambda: drive.files().create(body={"name": "removed", "parents": [root["id"]]},
+                                                             fields="id").execute())["id"]
             _call(retry, lambda: drive.files().delete(fileId=gone).execute())
             items["deleted"] = gone
     return items
