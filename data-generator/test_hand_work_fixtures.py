@@ -62,8 +62,13 @@ def test_a_drive_the_daily_cap_refused_is_owed_and_the_user_goes_on():
 
     def capped():
         raise RuntimeError('exhausted 9 retries on HTTP 403 (userRateLimitExceeded): "User rate limit exceeded."')
+    S._cap_seen_at = 0.0
     m, owed = S._drive_or_owed(capped, "p100@a.test")
     assert owed and m["owed"] == "daily cap"
+    asked = []
+    m, owed = S._drive_or_owed(lambda: asked.append(1) or {"total_files": 3}, "p101@a.test")
+    assert owed and not asked, "within the hour the next user's Drive is owed without spending the retry ladder"
+    S._cap_seen_at = 0.0
     assert S._drive_or_owed(lambda: {"total_files": 3}, "p100@a.test") == ({"total_files": 3}, False)
     with pytest.raises(RuntimeError, match="other"):
         S._drive_or_owed(lambda: (_ for _ in ()).throw(RuntimeError("other")), "p100@a.test")

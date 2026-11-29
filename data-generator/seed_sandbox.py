@@ -155,15 +155,26 @@ def _is_daily_cap(exc: BaseException) -> bool:
     return "userRateLimitExceeded" in t or "User rate limit exceeded" in t
 
 
+CAP_BACKOFF_SEC = 3600
+_cap_seen_at = 0.0
+
+
 def _drive_or_owed(build, user: str) -> tuple[dict, bool]:
     """A user's Drive, or -- when Google's daily byte cap (per tenant, measured 29 Nov 2026) refuses it -- Drive owed
     and the rest of the user seeded anyway: mail, calendar, contacts and tasks do not count against that cap, and a
-    user abandoned whole left the box's upload line idle for the cap's hours. Not marked done, so a rerun fills it."""
+    user abandoned whole left the box's upload line idle for the cap's hours. Not marked done, so a rerun fills it.
+    Once refused, every user's Drive is owed without asking for CAP_BACKOFF_SEC: each one otherwise spent the whole
+    retry ladder on the cap first, holding a worker, and the seed fell from 16 to 7.6 calls a second (l3novo)."""
+    global _cap_seen_at
+    if time.time() - _cap_seen_at < CAP_BACKOFF_SEC:
+        print(f"  [{user}] Drive owed: Google's daily byte cap refused a copy within the hour; seeding the rest", flush=True)
+        return {"owed": "daily cap", "total_files": 0, "folders": 0}, True
     try:
         return build(), False
     except Exception as exc:      # noqa: BLE001 - only the daily cap is carried past; anything else fails the user
         if not _is_daily_cap(exc):
             raise
+        _cap_seen_at = time.time()
         print(f"  [{user}] Drive owed: Google's daily byte cap refused it ({str(exc)[-80:]}); seeding the rest", flush=True)
         return {"owed": "daily cap", "total_files": 0, "folders": 0}, True
 
