@@ -611,6 +611,10 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 7:25 pm NPT (Claude): the Mac's network dropped ~12:20-13:30Z (l3novo unreachable; l3novo itself fine).
+  VM: F-rate FAIL on a Start refused for the box's network -> 33957fa (retried a minute apart, then UNVERIFIED),
+  installed 13:38Z; incident #47 (a delta, exit 1) = the outage + old ledger rows (Keep, _mtime_checks), both fixed
+  earlier. Re-run list 8. dharan Mirror cycle 3 (13:05Z): 23 s, clean. Seed 195/289, 80 Drive owed, 0 failed.
 - 29 Nov 2026, 6:10 pm NPT (Claude): ward11's 802 all in new.mdharan.com's bin (505 + 297, each re-checked); nothing
   awaiting. reruns2 F-disk FAIL as expected (fixed d650345); re-run list now 7. Seed 164/289.
 - 29 Nov 2026, 6:00 pm NPT (Claude): dharan on the Drive-only Mirror since 11:25Z (cron :05, deletions held; old cron
