@@ -78,6 +78,9 @@ def _guard(errors: list, section: str, fn, default):
         return default
 
 
+SPEED_MIN_ITEMS = 1000      # below this a run's rate is its fixed costs, not its copying
+
+
 def _users(conn, only=None) -> dict:
     """Users by status: the run's chosen users when it had some (`only`), else every user in the ledger."""
     if only:
@@ -457,6 +460,11 @@ def collect_facts(db, settings, *, kind: str = "migration", run: dict | None = N
         "busyWorkers": busy,
         "itemsPerMinPerWorker": (per_min / busy) if per_min and busy else None,
     }
+    if in_run is not None and in_run < SPEED_MIN_ITEMS and (run or {}).get("job") != "delta":
+        # A run this small is mostly fixed costs (readiness, scope probes, profile sync, the per-user check): its rate is
+        # the overhead's, not the copy's (VM, 29 Nov 2026: one-twin scenario runs at 1-12 items/min, verdict_fail #51).
+        facts["perf"]["itemsPerMinPerWorker"] = None
+        facts["perf"]["notJudged"] = f"{in_run} items is too few to measure speed (under {SPEED_MIN_ITEMS})"
     if (run or {}).get("job") == "delta":
         # A delta spends its time finding what changed; what it writes is how much changed on the source, not how fast
         # it copies (dharan's hourly Drive deltas: 2 items in 20 minutes, "0.1/min", a FAIL every hour -- #354).

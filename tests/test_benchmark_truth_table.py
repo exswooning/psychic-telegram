@@ -67,7 +67,7 @@ MIGRATION = {
                         dict(metrics=_without(GOOD_METRICS, "limiters"))),
     "p95_latency": (dict(metrics={**GOOD_METRICS, "p95": 12.0}), "fail",
                     dict(metrics=_without(GOOD_METRICS, "p95"))),
-    "items_per_min_per_worker": (dict(end="2026-01-01T10:00:00Z"), "fail", dict(timed=False)),
+    "items_per_min_per_worker": (dict(end="2026-01-01T10:00:00Z", ok_items=1200), "fail", dict(timed=False)),
     "count_parity": (dict(fid={**GOOD_FID, "countParity": 0.95}), "fail",
                      dict(fid=_without(GOOD_FID, "countParity"))),
     "checksum_failures": (dict(fid={**GOOD_FID, "checksumFailures": 1}), "fail",
@@ -86,7 +86,7 @@ class TestMigration:
         assert set(MIGRATION) == {b.id for b in B.DEFAULTS}
 
     def test_the_control_passes_every_check(self, db, settings, monkeypatch):
-        r = _build(db, settings, monkeypatch)
+        r = _build(db, settings, monkeypatch, ok_items=1200)      # enough items to judge speed (SPEED_MIN_ITEMS)
         assert set(_by(r).values()) == {"pass"} and r["verdict"] == "PASS", _by(r)
 
     @pytest.mark.parametrize("cid", list(MIGRATION))

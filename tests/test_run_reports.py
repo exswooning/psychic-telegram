@@ -164,11 +164,19 @@ class TestFacts:
         failed a bar of 30. One user keeps one user worker busy."""
         _users(db)
         settings.user_workers = 48
-        _seed(db, [("u0@a.com", "file", "SUCCESS", None)] * 600)
+        _seed(db, [("u0@a.com", "file", "SUCCESS", None)] * 1200)
         run = {"returnCode": 0, "startedAt": "2026-09-25T00:00:00Z", "finishedAt": "2026-09-25T00:10:00Z"}
         perf = RR.collect_facts(db, settings, run=run)["perf"]
         assert perf["usersInRun"] == 1 and perf["busyWorkers"] == 1
-        assert perf["itemsPerMinPerWorker"] == pytest.approx(60.0)
+        assert perf["itemsPerMinPerWorker"] == pytest.approx(120.0)
+
+    def test_a_run_too_small_to_measure_has_no_speed_to_judge(self, settings, db):
+        """VM, 29 Nov 2026: one-twin scenario runs read 1-12 items/min -- their fixed costs, not their copying (#51)."""
+        _users(db)
+        _seed(db, [("u0@a.com", "file", "SUCCESS", None)] * 300)
+        run = {"returnCode": 0, "startedAt": "2026-09-25T00:00:00Z", "finishedAt": "2026-09-25T00:30:00Z"}
+        perf = RR.collect_facts(db, settings, run=run)["perf"]
+        assert perf["itemsPerMinPerWorker"] is None and "too few" in perf["notJudged"]
 
     def test_a_run_that_wrote_nothing_has_no_speed_to_judge(self, settings, db):
         _users(db)
@@ -181,7 +189,7 @@ class TestFacts:
     def test_a_deltas_speed_is_not_judged(self, settings, db):
         """dharan's hourly Drive deltas wrote 2 items in 20 minutes and failed the speed bar every hour (#354)."""
         _users(db)
-        _seed(db, [("u0@a.com", "file", "SUCCESS", None)] * 2)
+        _seed(db, [("u0@a.com", "file", "SUCCESS", None)] * 1200)
         run = {"returnCode": 0, "startedAt": "2026-09-25T00:00:00Z", "finishedAt": "2026-09-25T00:20:00Z"}
         assert RR.collect_facts(db, settings, run=run)["perf"]["itemsPerMinPerWorker"] is not None
         f = RR.collect_facts(db, settings, run={**run, "job": "delta"})
