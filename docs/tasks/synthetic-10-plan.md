@@ -611,6 +611,11 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 8:30 am NPT (Claude): reruns2 9/21: err:drive.mtime PASS; err:drive.content_changed hit the shared daily
+  cap in its own change step (an upload to a.): such a refusal is now UNVERIFIED (never made). VM #39: my 16 s c01
+  fixture seed fell between two of the guard's looks and stopped a re-run; baseline retaken, and a seed now leaves a
+  window mark (logs/source_writers/) that the fast watch reads past and the full check re-baselines after (7557092).
+
 - 29 Nov 2026, 8:00 am NPT (Claude): hand-work types, probed on b.: Drive creates an empty **Google Site**; a **My Map**
   and a **Jam** answer 500 Internal Error (Jamboard is shut down); **Photos** has no API for this (Library API closed
   to apps since 31 Mar 2025, never took delegation). Seeder fixtures hand_work_sites and keep_notes (536da0b): on a.,
