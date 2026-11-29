@@ -611,6 +611,7 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 10:55 pm NPT (Claude): reruns3 8/11: **fail:F-rate PASS** (33957fa proven). Seed 256/289, 130 owed, 0 failed.
 - 29 Nov 2026, 10:20 pm NPT (Claude): steward: reruns3 7/11 (F-disk FAIL already queued in reruns4 with 05d3538);
   incident #54 (17 files by fallback, ENOSPC) is F-disk's own tmpfs fill, expected. Seed 249/289, 130 owed, 0 failed.
 - 29 Nov 2026, 10:25 pm NPT (Claude): run.reply_lost's failpoint was never reached because its migrate exited 1 at 2 s
