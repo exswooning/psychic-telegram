@@ -611,6 +611,8 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 7:27 pm NPT (Claude): operator GO -> df8154f on l3novo 13:41Z (mirror.py only, patched onto the box's
+  file, hash-checked, rollback in rollback/l3-df8154f, between cycles; nothing restarted).
 - 29 Nov 2026, 7:25 pm NPT (Claude): the Mac's network dropped ~12:20-13:30Z (l3novo unreachable; l3novo itself fine).
   VM: F-rate FAIL on a Start refused for the box's network -> 33957fa (retried a minute apart, then UNVERIFIED),
   installed 13:38Z; incident #47 (a delta, exit 1) = the outage + old ledger rows (Keep, _mtime_checks), both fixed
