@@ -611,6 +611,8 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 9:35 pm NPT (Claude): operator GO: dharan's 4 held deletions binned on new.mdharan.com (recoverable;
+  each re-checked gone on dharan first); holds stay on. Seed 233/289 (81%), 125 with Drive owed, 0 failed.
 - 29 Nov 2026, 9:20 pm NPT (Claude): reruns3 6/11: contacts.unmapped_source PASS (3 fixed FAILs proven); run.reply_lost
   UNVERIFIED (failpoint never reached -- check after the batch); F-api UNVERIFIED (t06 reset: 'Network is unreachable',
   the Mac's 2nd network drop ~15:05-15:12Z; t05's reset ran the task cleanup clean = 8a9a072 works). 984d07f on the VM
