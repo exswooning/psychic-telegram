@@ -611,6 +611,12 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 6:00 pm NPT (Claude): dharan on the Drive-only Mirror since 11:25Z (cron :05, deletions held; old cron
+  line in rollback/l3-mirror-6a56e0d). Cycle 1: 20 min, 862 held = ward11's 802 (trashed on dharan) + 60 of
+  it.department's LIVE on dharan (a misread 404) -> ward11's approved one by one (re-checked first, target bin only),
+  it.department's 60 marked kept. df8154f: apply_deletion re-reads the source and never bins a live one (not on
+  l3novo yet). Cycle 2 (cron 12:05Z): 165 s, 32 new copied, 0 deletions. VM: F-disk faulty (63M ballast left room;
+  a failed step skipped its undo) -> d650345 installed 11:43Z; scratch drop-in removed by hand.
 - 29 Nov 2026, 4:55 pm NPT (Claude): operator GO to all: 6f21e66 on l3novo, seed restarted (bitport-seed300-56b, 172/289).
   Live Mirror test on a. -> b. (carol@, account 5, real `main.py mirror`): 11/11 -- new folder/file/Doc, edit (md5),
   rename, move, sharing, trash held then applied after approval; cleaned up. 6a56e0d (MIRROR_SERVICES=drive: dharan's
