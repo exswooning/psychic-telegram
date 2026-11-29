@@ -668,7 +668,11 @@ class LiveDriver(Driver):
         cutoff = _evidence_time(self.started)
         if cutoff is None:
             return out
-        for inc in run_watch.list_incidents(account_id=self.account_id, limit=500):
+        # This account's, and the box's own (no account): disk_full comes from housekeeping with account None, and
+        # F-disk waited 1200 s for an incident that had opened at 15:29Z (VM, 29 Nov 2026, #53).
+        for inc in run_watch.list_incidents(limit=500):
+            if inc.get("account_id") not in (self.account_id, None):
+                continue
             opened = _evidence_time(inc.get("opened_at"))
             if opened is not None and opened >= cutoff:
                 out.setdefault(inc.get("kind"), set()).add("opens")

@@ -355,6 +355,20 @@ def test_live_incidents_include_only_events_opened_after_the_cutoff(monkeypatch)
     assert live.incidents() == {"current": {"opens", "closes"}}
 
 
+def test_live_incidents_count_the_boxs_own_and_never_another_accounts(monkeypatch):
+    """F-disk (VM, 29 Nov 2026): disk_full is housekeeping's, account None; the scenario waited for it in vain."""
+    import run_watch
+
+    live = C.LiveDriver.__new__(C.LiveDriver)
+    live.account_id, live.started = 3, "2026-11-29T15:00:00Z"
+    at = "2026-11-29T15:29:14Z"
+    monkeypatch.setattr(run_watch, "list_incidents", lambda **kw: [
+        {"kind": "disk_full", "account_id": None, "opened_at": at, "status": "open"},
+        {"kind": "crashed", "account_id": 7, "opened_at": at, "status": "open"},
+        {"kind": "verdict_fail", "account_id": 3, "opened_at": at, "status": "open"}])
+    assert live.incidents() == {"disk_full": {"opens"}, "verdict_fail": {"opens"}}
+
+
 def test_a_step_that_raises_is_a_failed_scenario_and_an_unmakeable_one_is_unverified():
     d = RecDriver()
     d.exit_of = lambda pid: None
