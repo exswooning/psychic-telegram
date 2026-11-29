@@ -611,6 +611,11 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 10:20 am NPT (Claude): **the 300-user seed moved off the Mac to l3novo** (operator: the Mac is for other
+  work). l3novo has 17.8 GB free and ~10.8 MB/s up (the Mac ~6, asuswb ~2). Only data-generator/fixtures.py and
+  seed_sandbox.py were installed there (hash-checked, rollback kept, no restart); unit bitport-seed300 with account
+  5's keys (the same seed key); it reused the pool (0 MB re-sent). The VM seed stopped at 84 of 289 users.
+
 - 29 Nov 2026, 10:00 am NPT (Claude): seed (fp2-seed300f) 83 users done, 4 with Drive owed (the cap, carried past as
   designed); ~20 users failed "[Errno 101] Network is unreachable" in a network drop outside the VM early in this run
   (no campaign netdrop ran). A second, idempotent pass after this one fills the failed and the owed users.
