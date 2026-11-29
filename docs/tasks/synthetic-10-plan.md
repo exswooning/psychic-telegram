@@ -611,6 +611,11 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 8:15 pm NPT (Claude): reruns3 err:drive.native_structure PASS (first fixed FAIL proven). 8a9a072 installed
+  on the VM 14:23Z. The daily-cap number is NOT measured: a. was refused tenant-wide after ~360 GB (seed log estimate:
+  82 GB pool + 81 users' copies), not 750; Google's usage report lags (27-28 Nov not out); re-read it 1-2 Dec.
+  dharan Mirror 14:05Z held 4 deletions (buildingpermit's 2 PDFs gone; ward2/ward9's old checklist copies) -- waiting
+  for the operator.
 - 29 Nov 2026, 8:00 pm NPT (Claude): reruns3 err:tasks.untitled FAIL again: c07@b. holds a dozen 'Parent task'/'Subtask'
   copies from 21-22 Nov; reset_target's task cleanup failed on every reset (no SOURCE_SA_KEY: keys/source-sa.json not
   found) -> 8a9a072 (reset_target_argv passes the account's source key and admin); install waits for a gap. Re-run it.
