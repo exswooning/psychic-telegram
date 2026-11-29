@@ -611,6 +611,8 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 9:00 pm NPT (Claude): #51 proved 30f2b05 (users_failed gone); its speed FAIL -> 984d07f (speed unknown
+  under 1,000 items, as a delta's); install queued for a gap.
 - 29 Nov 2026, 8:50 pm NPT (Claude): cap size measured: a. holds 2,121 GB of Drive now vs 6.1 GB on 26 Nov (~700 GB/day
   over 3 seeding days) -- consistent with ~750 GB/day per tenant; plan the 300-user run's copy days on that. reruns3
   3/11: native_structure + content_changed PASS, tasks.untitled FAIL (before 8a9a072 landed). 30f2b05 (reports judge a
