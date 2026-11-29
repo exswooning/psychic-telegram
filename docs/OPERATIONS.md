@@ -71,6 +71,9 @@ Times on the boxes and in logs are UTC; report to the operator in Nepal time (UT
 
 ## Watching
 
+`scripts/ops/status_all.sh`: one read-only call, ~20 lines, for everything (VM campaign, seed, dharan Mirror,
+held deletions, latest incidents). Use it for a steward check instead of a dozen probes.
+
 `scripts/ops/watch_boxes.sh` (run in the background) exits on the first change on either box: a campaign result, a
 unit, an incident, a seed failure that is not the daily cap, seed RSS over 13.5 GB, a delta failing or over 30 min,
 a box unreachable 10 minutes. Restart it after handling what it reported. Edit the seed unit name in it when the seed
