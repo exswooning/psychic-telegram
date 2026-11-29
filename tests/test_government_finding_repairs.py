@@ -356,3 +356,15 @@ def test_the_pass_retry_incident_uses_a_severity_the_table_accepts(settings, mon
     monkeypatch.setattr(run_watch, "open_incident", lambda **k: seen.update(k) or (1, True))
     pass_retry._incident(settings, "pass_unexplained", "t", "s", "f")
     assert seen["severity"] in ("info", "warn", "error")
+
+
+def test_a_contact_added_on_the_source_after_the_run_is_copied_by_the_repair(auth, db, settings, identity, monkeypatch):
+    """err:contacts.unmapped_source (VM, 29 Nov 2026): the check read INCOMPLETE (an unmapped source contact cannot be
+    matched safely) and nothing copied it; the contacts pass copies it and adopts any earlier copy by its marker."""
+    import contacts_engine
+    settings.source_read_only = True
+    ran = []
+    monkeypatch.setattr(contacts_engine.ContactsMigrator, "run", lambda self: ran.append(self.source_user) or {"contacts": 1})
+    per = {"contacts": {"unmappedSource": 1, "errors": ["1 source contact(s) have no ledger mapping"], "missing": []}}
+    out = F.recopy_gone_items(auth, db, settings, SRC_USER, per)
+    assert ran == [SRC_USER] and out["recopied"] == ["contacts"] and out["changed"] == 1

@@ -291,7 +291,8 @@ ISSUES = [
     ("contacts.unmapped_source", "contacts", lambda t: "have no ledger mapping" in t,
      "A source contact has no copy",
      "Added at the source after the run, or the run stopped before it.",
-     "The delta (Mirror) copies it.", False),
+     "Repair runs the contacts pass again (finding_repairs.recopy_gone_items): the new contact is copied and any "
+     "earlier copy adopted by its marker; the delta (Mirror) copies it too.", True),
     ("contacts.missing_on_target", "contacts", lambda t: "not on the target" in t,
      "A copied contact is gone from the target",
      "Deleted on the target after the run.",

@@ -912,7 +912,11 @@ def recopy_gone_items(auth, db, settings, user, per) -> dict:
     jobs = []
     if any("task list" in str(e) and "404" in str(e) for e in tasks.get("errors", [])):
         jobs.append(("tasks", lambda: __import__("tasks_engine").TasksMigrator(auth, db, settings, user, target).run()))
-    if any("not on the target" in str(m.get("why")) for m in contacts.get("missing", [])):
+    # A contact deleted on the target, or one added on the source after the run (unmappedSource: the check cannot
+    # match it, so it reads INCOMPLETE and no gate lists it -- err:contacts.unmapped_source, VM, 29 Nov 2026): the
+    # contacts pass copies what is missing and adopts any earlier copy by its marker, never a second one.
+    if (any("not on the target" in str(m.get("why")) for m in contacts.get("missing", []))
+            or contacts.get("unmappedSource")):
         jobs.append(("contacts", lambda: __import__("contacts_engine").ContactsMigrator(auth, db, settings, user, target).run()))
     if drafts:
         def run_drafts():
