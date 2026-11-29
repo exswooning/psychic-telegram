@@ -146,6 +146,7 @@ def build() -> str:
     out += ["## Tests", "", f"{len(tests)} files under `tests/` (run: `.venv/bin/python -m pytest tests/ -q`), plus the "
             "seeder's own under `data-generator/` (separate conftest). A test file is usually named after the "
             "behaviour it pins, not the module; `grep -l <module> tests/` finds a module's tests.", ""]
+    out += history_sections()
     missing = [f for rows in groups.values() for f, _, _, doc in rows if not doc]
     if missing:
         out += [f"## Modules with no docstring ({len(missing)})", "",
@@ -153,14 +154,90 @@ def build() -> str:
     return "\n".join(out) + "\n"
 
 
+def _git(*args) -> str:
+    import subprocess
+    r = subprocess.run(["git", "-C", ROOT, *args], capture_output=True, text=True)
+    return r.stdout if r.returncode == 0 else ""
+
+
+def _log(*args) -> list[tuple[str, str, str, list[tuple[str, str]]]]:
+    """(sha, date, subject, [(status, path)]) per commit, newest first."""
+    out, cur = [], None
+    for line in _git("log", "--format=@%h|%ad|%s", "--date=short", "--name-status", "--no-renames", *args).splitlines():
+        if line.startswith("@"):
+            sha, date, subj = line[1:].split("|", 2)
+            cur = (sha, date, subj, [])
+            out.append(cur)
+        elif line.strip() and cur is not None:
+            st, _, path = line.partition("\t")
+            cur[3].append((st[:1], path))
+    return out
+
+
+def history_sections() -> list[str]:
+    """Each root module's history from git (this branch), the modules that no longer exist (any branch), and the
+    work other branches hold that this one does not. Git holds the same history GitHub does."""
+    if not _git("rev-parse", "HEAD"):
+        return []
+    per: dict[str, list] = {}
+    for sha, date, subj, files in _log("--", "*.py"):
+        for st, path in files:
+            if "/" not in path and path.endswith(".py"):
+                per.setdefault(path, []).append((date, sha, subj, st))
+    out = ["## History of each module (git, this branch)", "",
+           f"From `git log` at generation time ({_git('log', '-1', '--format=%h %ad', '--date=short').strip()}); "
+           "`git log --follow -- <module>` gives the whole story of one.", "",
+           "| module | created | how it began | last change | commits |", "|---|---|---|---|---:|"]
+    for m in modules():
+        h = per.get(m, [])
+        if not h:
+            out.append(f"| `{m}` | | *(not committed)* | | 0 |")
+            continue
+        first, last = h[-1], h[0]
+        out.append(f"| `{m}` | {first[0]} | {first[2][:110].replace('|', '/')} ({first[1]}) | {last[0]} | {len(h)} |")
+    out.append("")
+    gone: dict[str, tuple] = {}
+    for sha, date, subj, files in _log("--all", "--diff-filter=D", "--", "*.py"):
+        for st, path in files:
+            if "/" not in path and path not in gone and not os.path.exists(os.path.join(ROOT, path)):
+                gone[path] = (date, sha, subj)
+    if gone:
+        out += [f"## Modules that no longer exist ({len(gone)})", "",
+                "Read an old one with `git show <commit>~1:<module>`.", "",
+                "| module | deleted | by |", "|---|---|---|"]
+        for m, (date, sha, subj) in sorted(gone.items()):
+            out.append(f"| `{m}` | {date} | {subj[:110].replace('|', '/')} ({sha}) |")
+        out.append("")
+    rows = []
+    for b in _git("branch", "-r", "--format=%(refname:short)").split():
+        if b.endswith("/HEAD") or "/" not in b:
+            continue
+        for line in _git("cherry", "HEAD", b).splitlines():
+            sign, sha = line.split()[:2]
+            if sign == "+":
+                rows.append((b, _git("log", "-1", "--format=%ad|%s", "--date=short", sha).strip(), sha[:7]))
+    if rows:
+        out += [f"## Work on other branches that is not on this one ({len(rows)} commit(s))", "",
+                "`git cherry HEAD <branch>` says '+': no equivalent change here. Some may be superseded by later work; "
+                "read before merging.", "", "| branch | date | commit |", "|---|---|---|"]
+        for b, info, sha in sorted(rows, key=lambda r: r[1], reverse=True):
+            date, _, subj = info.partition("|")
+            only = sorted(p for _s, p in (_log("-1", sha)[0][3] if _log("-1", sha) else [])
+                          if "/" not in p and p.endswith(".py") and not os.path.exists(os.path.join(ROOT, p)))
+            extra = f" -- adds {', '.join('`' + x + '`' for x in only)}" if only else ""
+            out.append(f"| `{b}` | {date} | {subj[:110].replace('|', '/')} ({sha}){extra} |")
+        out.append("")
+    return out
+
+
 if __name__ == "__main__":
-    text = build()
     if "--check" in sys.argv:
         current = open(OUT, encoding="utf-8").read() if os.path.exists(OUT) else ""
         listed = set(re.findall(r"^\| `([^`]+\.py)` \|", current, re.M))
         absent = [m for m in modules() if m not in listed]
         print("missing from docs/CODEMAP.md:", ", ".join(absent) if absent else "none")
         sys.exit(1 if absent else 0)
+    text = build()
     with open(OUT, "w", encoding="utf-8") as fh:
         fh.write(text)
     print(f"wrote {OUT}: {text.count(chr(10))} lines")
