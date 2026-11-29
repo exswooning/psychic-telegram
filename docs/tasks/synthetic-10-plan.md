@@ -611,6 +611,9 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 7:35 pm NPT (Claude): reruns2 done: 10 PASS / 8 FAIL / 3 UNVERIFIED (F-suspend, F-tamper, F-double: twin
+  resets hung in the network outage; a reset_target for t16 stuck since 13:17Z, killed). reruns3 queued (fp2-reruns3:
+  the 11, after handwork-verify2, which is migrating c01 drive+keep). Seed 202/289, 89 owed, 0 failed.
 - 29 Nov 2026, 7:27 pm NPT (Claude): operator GO -> df8154f on l3novo 13:41Z (mirror.py only, patched onto the box's
   file, hash-checked, rollback in rollback/l3-df8154f, between cycles; nothing restarted).
 - 29 Nov 2026, 7:25 pm NPT (Claude): the Mac's network dropped ~12:20-13:30Z (l3novo unreachable; l3novo itself fine).
