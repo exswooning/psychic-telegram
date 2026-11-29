@@ -96,6 +96,10 @@ def render_md(name: str, scenarios: list, results: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+class _NetDown(Exception):
+    """A start check refused because the box could not reach Google: retried, never a verdict."""
+
+
 class Unautomated(Exception):
     """The driver cannot cause this yet: the scenario is UNVERIFIED, never a pass or a crash."""
 
@@ -462,7 +466,19 @@ class LiveDriver(Driver):
             self.sleep(min(self.poll, max(0, deadline - time.monotonic())))
         raise Unautomated(f"no successful fixture-seed result for {local}")
 
+    NET_RETRIES = 15        # a minute apart: the box's own network drops (VM, 29 Nov 2026: F-rate refused mid-outage)
+
     def _call(self, base: str, method: str, path: str, body: dict | None) -> dict:
+        for attempt in range(self.NET_RETRIES + 1):
+            try:
+                return self._call_once(base, method, path, body)
+            except _NetDown as exc:
+                if attempt == self.NET_RETRIES:
+                    raise Unautomated(f"the box had no network for {self.NET_RETRIES} minutes: {exc}") from exc
+                print(f"  {method} {path}: refused for the box's network ({exc}); retrying in 60 s", flush=True)
+                self.sleep(60)
+
+    def _call_once(self, base: str, method: str, path: str, body: dict | None) -> dict:
         from urllib.error import HTTPError
         import urllib.request
         req = urllib.request.Request(base + path, method=method, headers={
@@ -483,6 +499,9 @@ class LiveDriver(Driver):
                 except ValueError:
                     rejected = None
             detail = rejected.get("detail") if isinstance(rejected, dict) else None
+            if exc.code == 409 and isinstance(detail, str) and "network: cannot reach" in detail:
+                # The start check found the box offline, not the product wrong: refused, so nothing started.
+                raise _NetDown(" ".join(detail.split())[:160]) from exc
             if exc.code == 409 and isinstance(detail, str) and "dms login:" in detail:
                 # The start check refused for the box, not the product: no Admin-console login for the DMS here
                 # (start_checks.check_dms_login). The scenario was never made (F-dms-held on the VM, 28 Nov 2026).

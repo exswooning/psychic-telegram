@@ -643,6 +643,32 @@ def test_a_start_refused_for_want_of_a_dms_login_is_unmade_not_a_fail(monkeypatc
         d._call("http://x", "POST", "/api/v2/migrate/start", {})
 
 
+def test_a_start_refused_for_the_boxs_network_is_retried_then_unmade(monkeypatch):
+    """F-rate on the VM, 29 Nov 2026: 409 "network: cannot reach oauth2.googleapis.com" mid-outage read as a FAIL."""
+    import io
+    import urllib.error
+    import urllib.request
+    import pytest
+    import campaign
+    calls = []
+    down = b'{"detail": "Not started: network: cannot reach oauth2.googleapis.com: [Errno -2] Name or service not known"}'
+
+    def answer(req, timeout):
+        calls.append(1)
+        if len(calls) < 3:
+            raise urllib.error.HTTPError(req.full_url, 409, "Conflict", {}, io.BytesIO(down))
+        return io.BytesIO(b'{"pid": 7}')
+    monkeypatch.setattr(urllib.request, "urlopen", answer)
+    d = campaign.LiveDriver.__new__(campaign.LiveDriver)
+    d.token, d.account_id, d.sleep = "t", 3, lambda s: None
+    assert d._call("http://x", "POST", "/api/v2/migrate/start", {}) == {"pid": 7} and len(calls) == 3
+    calls.clear()
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        lambda req, timeout: (_ for _ in ()).throw(urllib.error.HTTPError(req.full_url, 409, "Conflict", {}, io.BytesIO(down))))
+    with pytest.raises(campaign.Unautomated, match="no network"):
+        d._call("http://x", "POST", "/api/v2/migrate/start", {})
+
+
 def test_a_run_paused_for_memory_is_not_idle_while_its_resume_may_come(monkeypatch):
     """F-double (VM, 28 Nov 2026): the drive pass ended paused for memory (exit 3); read as idle, the scenario ran its
     delta and checks over a migration that never reached mail."""
