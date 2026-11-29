@@ -611,6 +611,16 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 9:45 am NPT (Claude): reruns2 14/21 (9 PASS): **fail:F-lost PASS** (the late mtime rounds), err:tasks.
+  list_missing PASS. err:run.reply_lost FAIL again = a re-run of the pass skips the mapped file; repair now reconciles
+  a lost-reply comment (146e1c8). VM #44: the repairs' DriveMigrator had no _mtime_checks (set only in run()):
+  now set in __init__ too, so late restores outside a run are tracked (f733c09). VM #43: the target project had never
+  enabled the Keep API: enabled now (Keep and Contacts on wsmig-tgt-94671; Keep answers on b.), ensure_apis lists
+  both, known_issues names run.api_disabled. Seed restarted at 03:21Z (fp2-seed300f): a Drive the daily cap refuses
+  is owed and the user's mail goes on (3190ea0); the upload probe the cap refused had ended the first restart
+  (skipped with --upload-mb-per-sec 6; a refused probe now falls back, ef21355). The cap is per tenant: a user's copy
+  of its own 1.27 GB file was refused too.
+
 - 29 Nov 2026, 8:45 am NPT (Claude), on the operator's word ("fix what was waiting on me"): (1) l3novo: the guard
   fixes deployed between deltas (834aa48 + 7557092, 02:30Z; --repair-requested left out, its verify_sample is not
   there), account 5 re-baselined, #379/#380 resolved. (2) Keep scopes granted in the Admin consoles: a. seed key
