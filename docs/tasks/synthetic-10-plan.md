@@ -611,6 +611,9 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 12:22 pm NPT (Claude): operator GO -> eabfabb + 52c5ad0 on l3novo (06:37Z, patched onto the box's own
+  files, hash-checked, rollback in rollback/l3-eab-52c-20261129; bitport-api restarted between deltas; seed untouched).
+  ward4@ is due a time check (repair fixes its Sheet); administration@ is not due, so its Sheet needs one scoped check.
 - 29 Nov 2026, 12:10 pm NPT (Claude): a.'s daily byte cap is refusing again (Drive owed from p114 on, as designed);
   p133 FAILED on the cap through link_items' "deleted" copy -> 52c5ad0 (that file is created empty). The running seed
   keeps the old module; the fix goes to l3novo before the second pass (operator's word), which redoes p133.
