@@ -611,6 +611,10 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 4:30 pm NPT (Claude): dharan modifications by kind (read-only): creates, edits and sharing carried (147/147);
+  trash NOT carried -- ward11@ trashed 4 folders (802 items) after the 23 Nov copy, still live on new.mdharan.com; the
+  hourly delta (cron, hourly_delta.py) never renames, moves or trashes a copied file. Proposed: prove the Mirror on a
+  sandbox user, then Mirror (hold mode) for account 7 in place of the cron -- waits for the operator.
 - 29 Nov 2026, 3:50 pm NPT (Claude): dharan deltas confirmed by hand (read-only): all 147 Drive files created/edited on
   dharan since 26 Nov are on new.mdharan.com with the same name, folder, modified time and content (md5 or export).
   Whole-Drive compare: 0 renames/moves/edits missing; deltas never delete (802 trashed on dharan still live on the
