@@ -1123,7 +1123,9 @@ def run_scenario(sc: S.Scenario, driver: Driver, name: str, allow: set, wait: in
                 except Unautomated:
                     still = False
                 if still:
-                    status, why = "UNVERIFIED", f"the failpoint {spec} was never reached"
+                    # Keep the judge's reading: err:run.reply_lost (VM, 29 Nov 2026) read only "never reached" while
+                    # its run had exited 1 two seconds in, Google's token endpoint unreachable.
+                    status, why = "UNVERIFIED", f"the failpoint {spec} was never reached; the run: {why[:200]}"
             if status == "PASS" or "never classified" not in why:
                 break
         if sc.how == "google" and sc.unit_test and "never classified" in why:

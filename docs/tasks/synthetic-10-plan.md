@@ -611,6 +611,10 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 10:25 pm NPT (Claude): run.reply_lost's failpoint was never reached because its migrate exited 1 at 2 s
+  (token endpoint unreachable, same network drop as F-api); campaign now keeps the judge's reason beside "never reached"
+  (not on the VM yet). fp2-reruns4 queued on the VM, waits for reruns3: tasks.untitled, run.reply_lost, F-api, F-disk
+  (8a9a072 and 05d3538 both on the VM). Seed 248/289, Drive owed 130.
 - 29 Nov 2026, 9:35 pm NPT (Claude): operator GO: dharan's 4 held deletions binned on new.mdharan.com (recoverable;
   each re-checked gone on dharan first); holds stay on. Seed 233/289 (81%), 125 with Drive owed, 0 failed.
 - 29 Nov 2026, 9:20 pm NPT (Claude): reruns3 6/11: contacts.unmapped_source PASS (3 fixed FAILs proven); run.reply_lost
