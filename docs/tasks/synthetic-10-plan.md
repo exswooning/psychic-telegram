@@ -611,6 +611,14 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 7:00 am NPT (Claude): reruns2 6/21: err:gmail.labels_added, body_link_copy, link_owner_not_migrated
+  and link_scan_encrypted PASS (the fixture-user reset and the operator's repair confirmed). err:tasks.untitled FAIL
+  again = 2 copies with no mapping in c07's default list, which the reset never touched: it now deletes the target's
+  copies of the user's source tasks in any list. err:drive.native_structure FAIL = a download_upload Doc rendering
+  differently, handed to a person by the repair (right) while the kind reads automatic: the gate now takes a
+  NEEDS_ATTENTION row as a person's, and the campaign expects "listed" for the case it causes (98b2b10). Both need one
+  more run after reruns2 (it loaded the old scenarios).
+
 - 29 Nov 2026, 5:05 am NPT (Claude): **the chain finished** (22:37Z). Reruns 11: 2 PASS, 8 FAIL, 1 UNVERIFIED; errors 66:
   18 PASS, 21 COVERED, 18 UNVERIFIED, 9 FAIL; benchmarks 42 and watchers 42 read existing reports (seconds each): their
   6 FAILs are the last error act's provoked report, not a benchmark run (P5.4's report is the reading). New: err:
