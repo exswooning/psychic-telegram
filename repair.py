@@ -782,9 +782,14 @@ def retry_unreadable_reads(auth, db, settings, apply: bool = False) -> dict:
         "AND a.id=(SELECT MAX(id) FROM audit_log b WHERE b.source_user=a.source_user "
         "AND b.item_id=a.item_id AND b.item_type=a.item_type) "
         "AND (a.item_type='comment' OR a.item_id LIKE '%:(list-failed)')").fetchall()
-    # A network drop too (P3.7 run 14: three c10 comments failed in a two-minute DNS drop and stayed failed).
+    # A network drop too (P3.7 run 14: three c10 comments failed in a two-minute DNS drop and stayed failed), and a
+    # write whose reply was lost: a re-run of the pass skips the mapped file, so its comment stayed FAILED through
+    # pass_retry's two rounds (err:run.reply_lost, VM, 29 Nov 2026). _sync_comments reconciles the earlier attempt
+    # (comment_delivery_attempts) before it writes, so the comment that landed is adopted, never posted twice.
+    import known_issues
     import resilience
-    rows = [r[:3] for r in rows if NOT_FOUND in (r[3] or "") or resilience.network_down(RuntimeError(r[3] or ""))]
+    rows = [r[:3] for r in rows if NOT_FOUND in (r[3] or "") or resilience.network_down(RuntimeError(r[3] or ""))
+            or known_issues.classify_failure(r[2], r[3] or "") == "run.reply_lost"]
     out = {"candidates": len(rows), "fixed": 0, "errors": []}
     if not apply or not rows:
         return out
