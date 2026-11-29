@@ -259,6 +259,12 @@ class LiveDriver(Driver):
                                           src=f"{local}@{st.source_domain}", tgt=f"{local}@{st.target_domain}"))
             except campaign_changes.NoItem as exc:
                 raise Unautomated(f"the twin holds nothing to change: {exc}") from exc
+            except Exception as exc:
+                # Google's daily byte cap refused the campaign's own write: the case was never made, so nothing about
+                # Bitport was learned (err:drive.content_changed, VM, 29 Nov 2026: an upload to a. in the cap's window).
+                if "User rate limit exceeded" in str(exc) or "userRateLimitExceeded" in str(exc):
+                    raise Unautomated(f"Google's daily cap refused the campaign's change: {str(exc)[-120:]}") from exc
+                raise
         finally:
             db.close()
 

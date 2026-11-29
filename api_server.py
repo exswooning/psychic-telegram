@@ -5877,6 +5877,10 @@ def _source_guard_one(aid, force: bool = False) -> dict | None:
     try:
         if not source_guard.snapshot_taken(d):
             return None
+        win = source_guard.writer_window(st.source_domain)
+        last = source_guard.last_checked(d)
+        if win and win[1] and (not last or _audit_instant(win[1]) > _audit_instant(last)):
+            source_guard.note_writer(d, "a seed or wipe ran since the guard's last look")    # read from its mark
         if source_guard.writer_was_last(d):
             # A seed or wipe has just ended: the source's counts moved on purpose, so compare from a fresh count.
             source_guard.snapshot(AuthManager(st), st, d)
@@ -6037,6 +6041,9 @@ def _source_guard_fast(aid) -> list[dict]:
     # Never before the baseline: what happened earlier is in it. The read position left by a seed was replayed when
     # the next job started -- 24 of the seed's own writes stopped a reset of b. (incident #263, 22 Nov 2026).
     since = max(since, source_guard.audit_floor(taken), key=_audit_instant)
+    win = source_guard.writer_window(st.source_domain)
+    if win and win[1] and _audit_instant(win[1]) > _audit_instant(since):
+        since = win[1]          # a seed ran between two looks: its writes are its own, read from after it
     found = source_guard.audit(st, since, client_id)
     _GUARD_AUDIT_SINCE[aid] = now
     hits = [r for r in found.get("byBitport") or [] if r.get("app") != "admin"] + (found.get("byGoogle") or [])

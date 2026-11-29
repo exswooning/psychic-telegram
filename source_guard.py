@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from datetime import datetime, timezone
 
 log = logging.getLogger("source_guard")
@@ -334,6 +335,35 @@ def check(auth, settings, db, client_id: str, read=read_user, audit_fn=audit, ex
 
 
 WRITER = "WRITER"
+WRITERS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs", "source_writers")
+
+
+def writer_window(domain: str) -> tuple | None:
+    """(started, ended) of the last seed or wipe of this source, from the mark the writer leaves
+    (seed_sandbox._mark_writer); ended is now while its process lives, the mark's own time if it died unmarked.
+    A short seed between two looks of the guard was read back as Bitport's (VM #39, 29 Nov 2026: 16 s, 2 Sites)."""
+    path = os.path.join(WRITERS_DIR, f"{(domain or '').lower()}.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            mark = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    ended = mark.get("ended")
+    if not ended:
+        try:
+            os.kill(int(mark.get("pid") or 0), 0)
+            ended = _now()
+        except (OSError, ValueError):
+            ended = datetime.fromtimestamp(os.path.getmtime(path), timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    return mark.get("started"), ended
+
+
+def last_checked(db) -> str | None:
+    try:
+        ensure_tables(db)
+        return db.conn.execute("SELECT MAX(checked_at) FROM source_guard_checks").fetchone()[0]
+    except Exception:      # noqa: BLE001 - unreadable: no last look to compare a writer's window with
+        return None
 
 
 def note_writer(db, why: str) -> None:

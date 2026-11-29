@@ -669,3 +669,28 @@ def test_a_lost_reply_is_run_again_at_the_end_of_the_pass():
     import pass_retry
     assert pass_retry.classify("comment", "failpoint drive.comment.created@1: reply lost") == "transient"
     assert pass_retry.classify("file", "Connection reset by peer") == "transient"
+
+
+def test_a_change_the_daily_cap_refused_was_never_made(monkeypatch):
+    """err:drive.content_changed (VM, 29 Nov 2026): the change step's own upload to a. hit 'User rate limit exceeded'."""
+    import types
+    import pytest
+    import campaign
+    import config
+    import db as dbmod
+    import auth
+    monkeypatch.setattr(config, "Settings", lambda account_id=None: types.SimpleNamespace(
+        source_domain="a.test", target_domain="b.test", db_path=":memory:"))
+    monkeypatch.setattr(dbmod, "MigrationDB", lambda p: types.SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(auth, "AuthManager", lambda st: None)
+    import webui
+    monkeypatch.setattr(webui, "_dms_env", lambda aid: {})
+    d = campaign.LiveDriver.__new__(campaign.LiveDriver)
+    d.account_id = 3
+
+    def capped(ctx):
+        raise RuntimeError('<HttpError 403 ... returned "User rate limit exceeded.">')
+    with pytest.raises(campaign.Unautomated, match="daily cap"):
+        d._act(capped, "t06@a.test")
+    with pytest.raises(RuntimeError):
+        d._act(lambda ctx: (_ for _ in ()).throw(RuntimeError("other")), "t06@a.test")

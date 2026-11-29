@@ -150,6 +150,31 @@ def _record_inventory(args, result: dict) -> None:
         print(f"  (inventory line not written: {exc})")
 
 
+def _mark_writer(domain: str) -> None:
+    """Leave the source guard a mark of this seed's window (source_guard.writer_window): started now, ended at exit.
+    A seed over between two of the guard's looks was read back as Bitport's writes (VM #39, 29 Nov 2026)."""
+    import atexit
+    base = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "logs", "source_writers")
+    path = os.path.join(base, f"{(domain or '').lower()}.json")
+    now = lambda: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")      # noqa: E731
+    mark = {"started": now(), "pid": os.getpid(), "by": "seed_sandbox"}
+    try:
+        os.makedirs(base, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(mark, fh)
+    except OSError as exc:
+        print(f"  (source-writer mark not written: {exc})")
+        return
+
+    def done():
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({**mark, "ended": now()}, fh)
+        except OSError:
+            pass
+    atexit.register(done)
+
+
 def _calendar_names(user: str, count: int, names: list) -> list:
     """One name per secondary calendar, never the same twice. Each draws from its own stable seed; two drawing one
     name were one calendar -- the second adopted the first and both sets of events landed in it (scan_vs_seed, VM
@@ -3546,6 +3571,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.plan_only:      # a dry plan touches no tenant
         assert_sandbox(settings, args.confirm_domain)
         _use_own_key(settings)
+        _mark_writer(settings.source_domain)
     settings.seed_solo = args.solo
     if args.solo:
         args.groups, args.shared_drives = False, 0
