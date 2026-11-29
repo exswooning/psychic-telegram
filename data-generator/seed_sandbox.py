@@ -3206,8 +3206,16 @@ def _profile_step(args, settings, total_users: int):
         else:
             who = args.pool_user or os.getenv("SOURCE_ADMIN") or settings.source_admin
             print(f"\nProbing the upload rate for {args.probe_seconds:g}s as {who} ...", flush=True)
-            rate = profile_seed.probe_upload(sys.modules[__name__], settings, who, args.probe_seconds) / 1e6
-            rate_source = f"live {args.probe_seconds:g}s upload probe"
+            try:
+                rate = profile_seed.probe_upload(sys.modules[__name__], settings, who, args.probe_seconds) / 1e6
+                rate_source = f"live {args.probe_seconds:g}s upload probe"
+            except Exception as exc:      # noqa: BLE001 - only the daily cap is carried past
+                if not _is_daily_cap(exc):
+                    raise
+                # The probe uploads, and uploads count against the tenant's daily byte cap: refused, it killed the
+                # whole seed before any mail could go up (VM, 29 Nov 2026). The recorded rate prices the plan instead.
+                rate = pp.RECORDED_PLAN_UPLOAD_MB_PER_SEC
+                rate_source = "recorded rate: the live probe was refused by Google's daily byte cap"
     workers = args.workers
     if not workers:
         try:
