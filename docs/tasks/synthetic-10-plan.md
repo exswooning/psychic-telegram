@@ -611,6 +611,9 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 8:00 pm NPT (Claude): reruns3 err:tasks.untitled FAIL again: c07@b. holds a dozen 'Parent task'/'Subtask'
+  copies from 21-22 Nov; reset_target's task cleanup failed on every reset (no SOURCE_SA_KEY: keys/source-sa.json not
+  found) -> 8a9a072 (reset_target_argv passes the account's source key and admin); install waits for a gap. Re-run it.
 - 29 Nov 2026, 7:45 pm NPT (Claude): handwork-verify2 done (c01, drive+keep): Keep 3 notes SUCCESS; the pre-run scan
   lists c01's 2 Sites for a person -- but the run COPIED both server-side (files.copy accepted the new-Sites file;
   b. holds Site files with their own edit links). The fixture Sites are empty (no API writes a Site's pages), so this
