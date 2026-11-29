@@ -611,6 +611,13 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 10:35 am NPT (Claude): operator: scale l3novo's seed to max without touching the delta or the source.
+  The seed now runs 32 users at once (unit bitport-seed300-32; resources.recommend's seed cap: the seed project's
+  quota binds before memory). l3novo: 8 cores, 15.9 GB free; dharan deltas ~15 min each (rc 0) and its guard reads 0
+  changes by Bitport -- both re-read after the 05:05Z delta. The seed's only target is a. (assert_sandbox, seed key
+  of a.'s project); dharan.gov.np is government and refused by the seeder itself. More boxes would not help: a.'s
+  copy cap is per tenant, and l3novo and asuswb share one upload line (same public address).
+
 - 29 Nov 2026, 10:20 am NPT (Claude): **the 300-user seed moved off the Mac to l3novo** (operator: the Mac is for other
   work). l3novo has 17.8 GB free and ~10.8 MB/s up (the Mac ~6, asuswb ~2). Only data-generator/fixtures.py and
   seed_sandbox.py were installed there (hash-checked, rollback kept, no restart); unit bitport-seed300 with account
