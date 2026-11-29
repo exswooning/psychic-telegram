@@ -75,3 +75,10 @@ def test_an_api_switched_off_in_the_keys_project_is_named():
     t = ('<HttpError 403 when requesting https://keep.googleapis.com/v1/notes returned "Google Keep API has not been '
          'used in project 137612559932 before or it is disabled.')
     assert known_issues.classify_failure("keep", t) == "run.api_disabled"
+
+
+def test_not_a_calendar_user_is_named():
+    """F-suspend (VM, 29 Nov 2026): a suspended target account's calendar refusal read 'unclassified' (#62)."""
+    t = ('HTTP 403 (notACalendarUser): <HttpError 403 when requesting https://www.googleapis.com/calendar/v3/'
+         'calendars?alt=json returned "The user must be signed up for Google Calendar.">')
+    assert known_issues.classify_failure("calendar", t) == "run.not_calendar_user"

@@ -578,6 +578,13 @@ RUN_KINDS = [
      "The key's project never enabled the API a pass uses (Keep on the target project, 29 Nov 2026).",
      "Enable it in that project (ensure_apis.py lists every API setup enables, and enables them); the next run "
      "copies what was missed. Not automatic: enabling an API needs the project owner.", False),
+    ("run.not_calendar_user", None,
+     lambda t: "notACalendarUser" in t or "must be signed up for Google Calendar" in t,
+     "The account cannot use Google Calendar",
+     "Calendar refuses an account that is suspended or has no Calendar licence (F-suspend, VM, 29 Nov 2026: the "
+     "twin suspended on b. mid-run; s./t. lost Calendar with their subscription, 16 Nov 2026).",
+     "Unsuspend the account or give it a licence with Calendar; the next run copies its calendar. Not automatic: "
+     "an account's status and licence are the admin's.", False),
     ("run.reply_lost", None,
      lambda t: ("reply lost" in t or "Connection reset by peer" in t or "Connection aborted" in t
                 or "Remote end closed connection" in t or "RemoteDisconnected" in t),

@@ -611,6 +611,9 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 11:35 pm NPT (Claude): VM #62 (notACalendarUser, F-suspend's suspended twin) named run.not_calendar_user;
+  #63 (_mtime_checks AttributeError) is a 8:54 am row from before f733c09, no new one. Not on the VM yet (with
+  8045c6e's campaign.py): install in reruns3/4's gap. reruns3 8/11 (F-rate PASS); seed 262/289.
 - 29 Nov 2026, 10:55 pm NPT (Claude): reruns3 8/11: **fail:F-rate PASS** (33957fa proven). Seed 256/289, 130 owed, 0 failed.
 - 29 Nov 2026, 10:20 pm NPT (Claude): steward: reruns3 7/11 (F-disk FAIL already queued in reruns4 with 05d3538);
   incident #54 (17 files by fallback, ENOSPC) is F-disk's own tmpfs fill, expected. Seed 249/289, 130 owed, 0 failed.
