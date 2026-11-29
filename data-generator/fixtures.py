@@ -688,12 +688,74 @@ def apps_script(ctx: Ctx) -> dict:
 
 PERSON_ONLY = {"a Google Site": "application/vnd.google-apps.site", "a My Map": "application/vnd.google-apps.map",
                "a Google Vids file": "application/vnd.google-apps.vid"}
+SITE = "application/vnd.google-apps.site"
+SITE_NAMES = ("Team site", "Project wiki")
+
+
+@fixture("hand_work_sites")
+def hand_work_sites(ctx: Ctx) -> dict:
+    """Empty Google Sites, which Drive does create (probed on b., 29 Nov 2026: files.create with the Site type made
+    one; a My Map and a Jam answer 500 Internal Error, and Jamboard is shut down). A migration cannot copy a Site, so
+    each ends SKIPPED_UNEXPORTABLE and is listed for a person by name -- what this fixture lets a campaign check."""
+    made, notes = 0, []
+    local = ctx.user.split("@")[0]
+    root = (ctx.items or {}).get("root")
+    for base in SITE_NAMES:
+        name = f"{base} ({local})"
+        if _made(ctx, "drive", name):
+            continue
+        body = {"name": name, "mimeType": SITE, **({"parents": [root]} if root else {})}
+        try:
+            ctx.retry(lambda b=body: ctx.drive.files().create(body=b, fields="id").execute())()
+            made += 1
+        except Exception as exc:      # noqa: BLE001 - a refused Site is a note, never a lost seed
+            notes.append(f"{name}: {str(exc)[:120]}")
+    notes.append("a My Map and a Jamboard file cannot be made by any API: a person makes a My Map by hand if wanted")
+    return {"made": made, "notes": notes}
+
+
+KEEP_SCOPE = "https://www.googleapis.com/auth/keep"
+KEEP_NOTES = (
+    {"title": "Meeting notes (fixture)", "body": {"text": {"text": "Agenda\n1. Budget\n2. Hiring\nदस्तावेज: बजेट"}}},
+    {"title": "Checklist (fixture)", "body": {"list": {"listItems": [
+        {"text": {"text": "Order supplies"}, "checked": True,
+         "childListItems": [{"text": {"text": "Paper"}, "checked": True}]},
+        {"text": {"text": "Book the hall"}, "checked": False}]}}},
+    {"title": "Long note (fixture)", "body": {"text": {"text": "line\n" * 400}}},
+)
+
+
+@fixture("keep_notes")
+def keep_notes(ctx: Ctx) -> dict:
+    """Keep notes on the source for keep_engine to migrate: text (with Nepali), a nested checklist (a checked parent
+    checks its children, as Keep requires) and a long note. A token of its own with only the keep scope: in the
+    seed's one combined token an ungranted keep scope would refuse every call of the seed. Not granted yet: a note."""
+    from google.oauth2 import service_account
+    from googleapiclient.discovery import build
+    import google_auth_httplib2
+    key = os.getenv("SEED_SA_KEY") or getattr(ctx.settings, "source_sa_key", "")
+    try:
+        creds = service_account.Credentials.from_service_account_file(key, scopes=[KEEP_SCOPE]).with_subject(ctx.user)
+        keep = build("keep", "v1", http=google_auth_httplib2.AuthorizedHttp(creds, http=ctx.seed._http(60)),
+                     cache_discovery=False)
+        have = {n.get("title") for n in ctx.retry(lambda: keep.notes().list(pageSize=100).execute())().get("notes", [])
+                if not n.get("trashed")}
+    except Exception as exc:      # noqa: BLE001 - most often: the seed key's delegation has no keep scope yet
+        return {"made": 0, "notes": [f"Keep not reachable with the seed key ({str(exc)[:140]}); grant {KEEP_SCOPE} "
+                                     "to the seed key's delegation on the source"]}
+    made = 0
+    for note in KEEP_NOTES:
+        if note["title"] in have:
+            continue
+        ctx.retry(lambda n=note: keep.notes().create(body=n).execute())()
+        made += 1
+    return {"made": made, "notes": []}
 
 
 @fixture("person_only_check")
 def person_only_check(ctx: Ctx) -> dict:
-    """No API can create a Site, a My Map or a Vids file: a person makes them once in this user's account. This
-    only counts them, and names what is still missing."""
+    """No API can create a My Map or a Vids file (a Site, empty, it can: hand_work_sites): a person makes them once
+    in this user's account. This only counts them, and names what is still missing."""
     made, notes = 0, []
     for label, mime in PERSON_ONLY.items():
         try:
