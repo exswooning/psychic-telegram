@@ -314,7 +314,7 @@ def list_active() -> list[dict]:
     with cpdb.ro() as conn:
         rows = conn.execute(
             "SELECT * FROM active_jobs ORDER BY started_at").fetchall()
-    keep = ("account_id", "job_name", "pid", "started_at", "stop_asked_at")
+    keep = ("account_id", "job_name", "pid", "started_at", "stop_asked_at", "argv")
     return [{k: r[k] for k in keep if k in r.keys()} for r in rows]
 
 

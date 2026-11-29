@@ -538,3 +538,20 @@ def test_a_report_built_over_a_read_only_ledger_has_its_one_to_one_section(tmp_p
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     assert isinstance(api_server._ro_ledger(conn).one_to_one_summary(), dict)
+
+
+def test_a_run_for_chosen_users_is_judged_on_those_users_only(tmp_path):
+    """VM, 29 Nov 2026: one-user scenario runs read users_failed 13% from earlier runs' failed users."""
+    import sqlite3
+    import run_report
+    import run_watch
+    from db import MigrationDB
+    db = MigrationDB(str(tmp_path / "m.db"))
+    for u, st in (("ok@a.test", "DONE"), ("old1@a.test", "FAILED"), ("old2@a.test", "FAILED")):
+        db.conn.execute("INSERT INTO identity_map(source_email, target_email, status) VALUES (?,?,?)",
+                        (u, u.replace("@a.", "@b."), st))
+    assert run_report._users(db.conn)["failed"] == 2
+    scoped = run_report._users(db.conn, ["OK@a.test"])
+    assert (scoped["total"], scoped["failed"], scoped["failedShare"]) == (1, 0, 0.0)
+    assert run_watch.chosen_users(["main.py", "migrate", "--user", "ok@a.test", "--user=x@a.test"]) == ["ok@a.test", "x@a.test"]
+    assert run_watch.chosen_users('["main.py", "delta"]') == []

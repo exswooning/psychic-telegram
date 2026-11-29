@@ -78,9 +78,16 @@ def _guard(errors: list, section: str, fn, default):
         return default
 
 
-def _users(conn) -> dict:
-    by = {r["status"]: r["n"] for r in conn.execute(
-        "SELECT status, COUNT(*) n FROM identity_map WHERE entity_type='user' GROUP BY status")}
+def _users(conn, only=None) -> dict:
+    """Users by status: the run's chosen users when it had some (`only`), else every user in the ledger."""
+    if only:
+        marks = ",".join("?" * len(only))
+        by = {r["status"]: r["n"] for r in conn.execute(
+            f"SELECT status, COUNT(*) n FROM identity_map WHERE entity_type='user' AND lower(source_email) IN ({marks}) "
+            "GROUP BY status", [u.lower() for u in only])}
+    else:
+        by = {r["status"]: r["n"] for r in conn.execute(
+            "SELECT status, COUNT(*) n FROM identity_map WHERE entity_type='user' GROUP BY status")}
     total = sum(by.values())
     failed = by.get("FAILED", 0)
     return {"total": total, "done": by.get("DONE", 0), "failed": failed,
@@ -392,7 +399,7 @@ def collect_facts(db, settings, *, kind: str = "migration", run: dict | None = N
     errors: list[dict] = []
     facts: dict = {"kind": kind, "errors": errors}
 
-    facts["users"] = _guard(errors, "users", lambda: _users(conn), {})
+    facts["users"] = _guard(errors, "users", lambda: _users(conn, (run or {}).get("users")), {})
     facts["ledger"] = _guard(errors, "ledger", lambda: _ledger(conn), {})
     facts["failures"] = _guard(errors, "failures", lambda: _failure_families(conn), [])
 

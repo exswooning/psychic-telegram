@@ -40,6 +40,7 @@ session can tail.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -95,10 +96,37 @@ def _epoch(iso: str | None) -> float | None:
 # ---------------------------------------------------------------------------
 # Events
 # ---------------------------------------------------------------------------
-def record_started(account_id, job_name: str, pid=None, started_at=None) -> None:
+def chosen_users(argv) -> list[str]:
+    """The users a run was started for (`--user X` / `--user=X`), or [] for a whole-tenant run."""
+    if isinstance(argv, str):
+        try:
+            argv = json.loads(argv)
+        except ValueError:
+            return []
+    argv = list(argv or [])
+    out = [argv[i + 1] for i, a in enumerate(argv) if a == "--user" and i + 1 < len(argv)]
+    return out + [a.partition("=")[2] for a in argv if str(a).startswith("--user=")]
+
+
+def record_started(account_id, job_name: str, pid=None, started_at=None, users=None) -> None:
+    # The run's chosen users ride on its started row, so its report judges those users, not the whole ledger
+    # (VM, 29 Nov 2026: every one-user scenario run read "users_failed 13%" from earlier runs' rows).
+    detail = json.dumps({"users": users}) if users else ""
     with cpdb.rw() as c:
-        c.execute("INSERT INTO run_events(account_id, job_name, event, pid, started_at) "
-                  "VALUES(?,?,?,?,?)", (account_id, job_name, "started", pid, started_at))
+        c.execute("INSERT INTO run_events(account_id, job_name, event, pid, started_at, detail) "
+                  "VALUES(?,?,?,?,?,?)", (account_id, job_name, "started", pid, started_at, detail))
+
+
+def users_of_run(account_id, job_name: str, pid) -> list[str]:
+    """The chosen users recorded when this run started, or [] (whole tenant, or not known)."""
+    with cpdb.ro() as c:
+        r = c.execute("SELECT detail FROM run_events WHERE event='started' AND job_name=? AND "
+                      "COALESCE(account_id,-1)=COALESCE(?,-1) AND COALESCE(pid,-1)=COALESCE(?,-1) "
+                      "ORDER BY id DESC LIMIT 1", (job_name, account_id, pid)).fetchone()
+    try:
+        return list((json.loads(r["detail"]) or {}).get("users") or []) if r and r["detail"] else []
+    except (ValueError, AttributeError):
+        return []
 
 
 def record_finished(account_id, job_name: str, rc, pid=None, started_at=None, detail: str = "") -> None:
@@ -584,7 +612,7 @@ class Watcher:
         opened = {(r["account_id"], r["job_name"], r["pid"]): r for r in open_runs()}
         for key, j in live.items():
             if key not in opened:
-                record_started(key[0], key[1], key[2], j.get("started_at"))
+                record_started(key[0], key[1], key[2], j.get("started_at"), chosen_users(j.get("argv")))
         for key, r in opened.items():
             if key in live:
                 self._gone.pop(key, None)
@@ -700,7 +728,8 @@ class Watcher:
         if name in REGRADE_AFTER and rc == 0 and aid is not None:
             self._regrade_last_migration(aid)
         kind = report_kind(name)
-        run = {"returnCode": rc, "startedAt": ev.get("started_at"), "finishedAt": ev["at"], "name": name}
+        run = {"returnCode": rc, "startedAt": ev.get("started_at"), "finishedAt": ev["at"], "name": name,
+               "users": users_of_run(aid, name, ev.get("pid"))}
         report = None
         if kind:
             try:
