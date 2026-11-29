@@ -611,6 +611,10 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 10:00 am NPT (Claude): seed (fp2-seed300f) 83 users done, 4 with Drive owed (the cap, carried past as
+  designed); ~20 users failed "[Errno 101] Network is unreachable" in a network drop outside the VM early in this run
+  (no campaign netdrop ran). A second, idempotent pass after this one fills the failed and the owed users.
+
 - 29 Nov 2026, 9:45 am NPT (Claude): reruns2 14/21 (9 PASS): **fail:F-lost PASS** (the late mtime rounds), err:tasks.
   list_missing PASS. err:run.reply_lost FAIL again = a re-run of the pass skips the mapped file; repair now reconciles
   a lost-reply comment (146e1c8). VM #44: the repairs' DriveMigrator had no _mtime_checks (set only in run()):
