@@ -611,6 +611,11 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 7:45 pm NPT (Claude): handwork-verify2 done (c01, drive+keep): Keep 3 notes SUCCESS; the pre-run scan
+  lists c01's 2 Sites for a person -- but the run COPIED both server-side (files.copy accepted the new-Sites file;
+  b. holds Site files with their own edit links). The fixture Sites are empty (no API writes a Site's pages), so this
+  proves the file copies, not that a Site with content comes across whole: needs one Site with a page made by hand,
+  then compared. Incident #48 (that run's report) judged the whole ledger (old rows), not c01. reruns3 started 13:46Z.
 - 29 Nov 2026, 7:35 pm NPT (Claude): reruns2 done: 10 PASS / 8 FAIL / 3 UNVERIFIED (F-suspend, F-tamper, F-double: twin
   resets hung in the network outage; a reset_target for t16 stuck since 13:17Z, killed). reruns3 queued (fp2-reruns3:
   the 11, after handwork-verify2, which is migrating c01 drive+keep). Seed 202/289, 89 owed, 0 failed.
