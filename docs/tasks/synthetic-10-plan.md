@@ -611,6 +611,13 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 11:45 am NPT (Claude): l3novo seed at 56 workers (MemoryMax 15G so the seed, not the delta, dies on OOM);
+  102/289, 0 owed, 0 failed; deltas unaffected (16 min, rc 0). Manual delta parity on dharan (7 days): 37 identical, 1 Vids
+  listed, 2 edited Sheets kept their update time -> eabfabb (native re-import restores mtime; repair judges staleness by
+  the carried version; API reports keep their one-to-one section). Not on l3novo yet (waits for the operator's word).
+  VM reruns2 stuck on F-api since 03:29Z: the run paused for memory (rc 3) 1 s before an API restart and the resume was
+  lost -> b0f6309 (release_own keeps a followed row; reattach resumes rc 3); installed on the VM 05:55Z with eabfabb.
+  F-api times out ~07:29Z as FAIL; re-run it with the 5 fixed FAILs.
 - 29 Nov 2026, 10:35 am NPT (Claude): operator: scale l3novo's seed to max without touching the delta or the source.
   The seed now runs 32 users at once (unit bitport-seed300-32; resources.recommend's seed cap: the seed project's
   quota binds before memory). l3novo: 8 cores, 15.9 GB free; dharan deltas ~15 min each (rc 0) and its guard reads 0
