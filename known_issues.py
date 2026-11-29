@@ -572,6 +572,12 @@ RUN_KINDS = [
      "suchanaadhikari@, account 3).",
      "None automatic. Raise VERIFY_SHEET_CELL_BUDGET for a Sheet the operator has qualified; until then "
      "the Sheet reads UNVERIFIED, never identical.", False),
+    ("run.api_disabled", None,
+     lambda t: "has not been used in project" in t and "disabled" in t,
+     "An API is switched off in the key's Cloud project",
+     "The key's project never enabled the API a pass uses (Keep on the target project, 29 Nov 2026).",
+     "Enable it in that project (ensure_apis.py lists every API setup enables, and enables them); the next run "
+     "copies what was missed. Not automatic: enabling an API needs the project owner.", False),
     ("run.reply_lost", None,
      lambda t: ("reply lost" in t or "Connection reset by peer" in t or "Connection aborted" in t
                 or "Remote end closed connection" in t or "RemoteDisconnected" in t),

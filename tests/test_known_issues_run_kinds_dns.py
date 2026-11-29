@@ -67,3 +67,11 @@ def test_gmail_source_gone_and_manual_recovery_conflicts_are_named_with_correct_
     assert by_id["gmail.reset_leftover"][6] is False
     assert "inspect the target messages" in by_id["gmail.destination_ambiguous"][5]
     assert "compare the source and destination raw messages" in by_id["gmail.reset_leftover"][5]
+
+
+def test_an_api_switched_off_in_the_keys_project_is_named():
+    """VM re-runs, 29 Nov 2026: Keep ran on the target project, which had never enabled the Keep API."""
+    import known_issues
+    t = ('<HttpError 403 when requesting https://keep.googleapis.com/v1/notes returned "Google Keep API has not been '
+         'used in project 137612559932 before or it is disabled.')
+    assert known_issues.classify_failure("keep", t) == "run.api_disabled"

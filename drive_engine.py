@@ -587,6 +587,10 @@ class DriveMigrator:
         self.source_user = source_user
         self.target_user = target_user
         self.quota = quota
+        # The late modifiedTime check's list, here as well as in run(): a migrator used outside a run (the repairs'
+        # comment re-syncs) had none, so _restore_modified_time recorded nothing and _verify_modified_times raised
+        # AttributeError (VM re-runs, 29 Nov 2026).
+        self._mtime_checks: list = []
         # NOT captured here -- see the `src`/`tgt` properties below.
         self._src_override = None
         self._tgt_override = None

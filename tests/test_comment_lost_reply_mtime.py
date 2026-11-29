@@ -55,3 +55,14 @@ def test_a_late_check_that_found_a_restamp_checks_again_until_nothing_moved(monk
     m._bump = lambda *a, **k: None
     m._verify_modified_times()
     assert writes == ["2026-11-22T18:24:03.894Z", "2026-11-22T18:24:03.894Z"]      # two rounds put it back, the third read clean
+
+
+def test_a_migrator_used_outside_a_run_tracks_and_checks_late_restores(settings):
+    """VM re-runs, 29 Nov 2026: the repairs' DriveMigrator never ran run(), had no _mtime_checks, recorded no late
+    restore and raised AttributeError in _verify_modified_times."""
+    from drive_engine import DriveMigrator
+    dm = DriveMigrator.__new__(DriveMigrator)
+    DriveMigrator.__init__(dm, None, None, settings, "u@src", "u@tgt", None)
+    assert dm._mtime_checks == []
+    settings.dry_run = True
+    dm._verify_modified_times()                       # no AttributeError; nothing to check

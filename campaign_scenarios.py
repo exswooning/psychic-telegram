@@ -78,6 +78,7 @@ _ERRORS = {
     "google": ({"drive.read_refused": "c03", "drive.unverified_transient": "c03", "gmail.rate_limited": "c10",
                 "run.rate_limited": "c03"}, "Google decides when"),
     "unseedable": ({"run.resource_key": "needs a link-shared file from before Google's 2021 change",
+                    "run.api_disabled": "needs an API switched off in a key's Cloud project (the owner's console)",
                     "gmail.reset_leftover": "needs a reset, then a rerun (P3.5 runs 2 and 3 read it on the gate)",
                     "run.backend_500": "Google's own 500 on an upload; nothing on our side causes it",
                     "run.coverage_incomplete": "a pass whose coverage check runs before its findings are repaired",
@@ -157,6 +158,7 @@ def _seeded_act(kid: str) -> tuple[dict, dict]:
 # What covers an unseedable or google-decided kind when it cannot be caused live.
 UNIT_TESTS = {
     "run.resource_key": "tests/test_resource_keys.py",
+    "run.api_disabled": "tests/test_known_issues_run_kinds_dns.py",    # named (Keep on the target project, 29 Nov 2026)
     "drive.read_refused": "tests/test_verify_sample.py",
     "drive.unverified_transient": "tests/test_verify_sample.py",
     "gmail.rate_limited": "tests/test_verify_gmail_quota.py",
