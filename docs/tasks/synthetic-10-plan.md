@@ -611,6 +611,15 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 8:00 am NPT (Claude): hand-work types, probed on b.: Drive creates an empty **Google Site**; a **My Map**
+  and a **Jam** answer 500 Internal Error (Jamboard is shut down); **Photos** has no API for this (Library API closed
+  to apps since 31 Mar 2025, never took delegation). Seeder fixtures hand_work_sites and keep_notes (536da0b): on a.,
+  c01 got 2 Sites; Keep made 0 -- the seed key's delegation has no keep scope (unauthorized_client), as designed a
+  note, not a refused seed. fp2-handwork-verify migrates c01's Drive after reruns2 and records whether each Site is
+  listed for a person (audit, Migration detail, scan report): /root/handwork-verify.txt. Keep's field test needs the
+  keep scope on a.'s seed and source keys and b.'s target key (operator). Also: t20@b. cannot create any native file
+  ("File not found: ."), folders it can -- to look at.
+
 - 29 Nov 2026, 7:00 am NPT (Claude): reruns2 6/21: err:gmail.labels_added, body_link_copy, link_owner_not_migrated
   and link_scan_encrypted PASS (the fixture-user reset and the operator's repair confirmed). err:tasks.untitled FAIL
   again = 2 copies with no mapping in c07's default list, which the reset never touched: it now deletes the target's
