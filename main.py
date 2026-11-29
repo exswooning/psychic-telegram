@@ -2854,6 +2854,7 @@ def cmd_mirror(args, settings: Settings, db: MigrationDB, auth: AuthManager) -> 
                            cap_pct=cfg["cap_pct"], deletions_paused=cfg["deletions_paused"],
                            on_hold=lambda n, cap: ms.hold_deletions(aid, n, cap),
                            only=cfg.get("users"),
+                           services=set(os.getenv("MIRROR_SERVICES", "").split(",")) - {""} or None,
                            workers=1 if background.get("background") else None,
                            check_users=not background.get("background")).run()
         if background.get("background"):

@@ -302,7 +302,7 @@ class Cycle:
                  cap_pct: float = 2.0, deletions_paused: bool = False,
                  on_hold: Optional[Callable[[int, int], None]] = None,
                  workers: Optional[int] = None, check_users: bool = True,
-                 only: Optional[list] = None):
+                 only: Optional[list] = None, services: Optional[set] = None):
         if getattr(settings, "transfer_mode", "") == "move":
             # A mirror follows a source still in use: it copies, never moves -- a
             # move would take each new file away from the person who just made it.
@@ -311,6 +311,9 @@ class Cycle:
         self.auth, self.db, self.settings = auth, db, settings
         # One migration's users (the Mirror page's choice), or None for every user.
         self.only = {u.lower() for u in only} if only else None
+        # The services this mirror follows, or None for all. dharan follows Drive only: its mail goes by the DMS,
+        # and a mirror's mail goes through the engine (MIRROR_SERVICES=drive, 29 Nov 2026).
+        self.services = {x.strip().lower() for x in services if x.strip()} if services else None
         self.deletion_mode = deletion_mode
         self.cap_pct = cap_pct
         self.deletions_paused = deletions_paused
@@ -408,6 +411,8 @@ class Cycle:
             # copy all of it again as "new".
             self.done = {r["source_email"]: set(filter(None, (r["services_done"] or "").split(",")))
                          for r in rows}
+            if self.services is not None:
+                self.done = {u: d & self.services for u, d in self.done.items()}
             if getattr(self.settings, "_background_delta", False):
                 for d in self.db.mirror_deletions("proposed"):
                     if d["source_user"] in self.done:
@@ -415,7 +420,7 @@ class Cycle:
             if self.check_users:
                 self._check_users(pairs)
             self._each(pairs, self._drive_user, "Drive")
-            if not shutdown_requested():
+            if not shutdown_requested() and (self.services is None or "drive" in self.services):
                 self._shared_drives()
             self._each(pairs, self._mail_and_calendar, "mail and calendar")
             self._each(pairs, self._the_rest, "contacts, tasks and chat")

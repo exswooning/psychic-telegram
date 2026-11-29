@@ -337,6 +337,20 @@ class TestOneAtATime:
 
 # -- mail, calendar, contacts, tasks ---------------------------------------------------
 class TestOtherServices:
+    def test_a_drive_only_mirror_leaves_mail_to_the_dms(self, world, auth, db, settings, gmail_migrator):
+        """dharan (29 Nov 2026): its mail goes by the DMS; a mirror's mail would go through the engine."""
+        g = auth.source_gmail(SRC_USER)
+        g.add_message(RAW_1, ["INBOX"])
+        gmail_migrator.run()
+        cycle(auth, db, settings)                      # the mail baseline
+        m2 = g.add_message(RAW_2, ["INBOX"])
+        src = auth.source_drive(SRC_USER)
+        new = src.add_binary("fresh.pdf", data=b"new")
+        out = cycle(auth, db, settings, services={"drive"})
+        assert db.get_target_id(SRC_USER, m2, "message") is None, "no mail through the engine"
+        assert "gmail" not in out["by_service"]
+        assert db.get_target_id(SRC_USER, new, "file"), "Drive still followed"
+
     def test_mail_labels_new_mail_and_a_deletion(self, world, auth, db, settings, gmail_migrator):
         g = auth.source_gmail(SRC_USER)
         m1 = g.add_message(RAW_1, ["INBOX", "UNREAD"])
