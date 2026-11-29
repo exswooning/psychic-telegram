@@ -611,6 +611,8 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 29 Nov 2026, 1:15 pm NPT (Claude): reruns2 F-api FAIL (gave up waiting for the gmail pass; cause fixed in b0f6309, installed);
+  re-run list: F-api + tasks.untitled, native_structure, content_changed, contacts.unmapped_source, reply_lost.
 - 29 Nov 2026, 12:25 pm NPT (Claude): operator GO: scoped time check for administration@ (account 7): 570 checked, 1 fixed;
   its Sheet now carries the source's time. ward4@'s waits for the automatic repair (due).
 - 29 Nov 2026, 12:22 pm NPT (Claude): operator GO -> eabfabb + 52c5ad0 on l3novo (06:37Z, patched onto the box's own
