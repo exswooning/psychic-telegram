@@ -53,3 +53,17 @@ def test_keep_notes_are_made_once_and_an_ungranted_scope_is_a_note(monkeypatch):
     monkeypatch.setattr(disc, "build", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("unauthorized_client")))
     r = F.keep_notes(_ctx(Drive()))
     assert r["made"] == 0 and "grant" in r["notes"][0]
+
+
+def test_a_drive_the_daily_cap_refused_is_owed_and_the_user_goes_on():
+    """29 Nov 2026: with a.'s daily byte cap spent, every user failed whole at its first Drive copy, mail included."""
+    import pytest
+    import seed_sandbox as S
+
+    def capped():
+        raise RuntimeError('exhausted 9 retries on HTTP 403 (userRateLimitExceeded): "User rate limit exceeded."')
+    m, owed = S._drive_or_owed(capped, "p100@a.test")
+    assert owed and m["owed"] == "daily cap"
+    assert S._drive_or_owed(lambda: {"total_files": 3}, "p100@a.test") == ({"total_files": 3}, False)
+    with pytest.raises(RuntimeError, match="other"):
+        S._drive_or_owed(lambda: (_ for _ in ()).throw(RuntimeError("other")), "p100@a.test")

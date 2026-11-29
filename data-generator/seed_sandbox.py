@@ -150,6 +150,24 @@ def _record_inventory(args, result: dict) -> None:
         print(f"  (inventory line not written: {exc})")
 
 
+def _is_daily_cap(exc: BaseException) -> bool:
+    t = str(exc)
+    return "userRateLimitExceeded" in t or "User rate limit exceeded" in t
+
+
+def _drive_or_owed(build, user: str) -> tuple[dict, bool]:
+    """A user's Drive, or -- when Google's daily byte cap (per tenant, measured 29 Nov 2026) refuses it -- Drive owed
+    and the rest of the user seeded anyway: mail, calendar, contacts and tasks do not count against that cap, and a
+    user abandoned whole left the box's upload line idle for the cap's hours. Not marked done, so a rerun fills it."""
+    try:
+        return build(), False
+    except Exception as exc:      # noqa: BLE001 - only the daily cap is carried past; anything else fails the user
+        if not _is_daily_cap(exc):
+            raise
+        print(f"  [{user}] Drive owed: Google's daily byte cap refused it ({str(exc)[-80:]}); seeding the rest", flush=True)
+        return {"owed": "daily cap", "total_files": 0, "folders": 0}, True
+
+
 def _mark_writer(domain: str) -> None:
     """Leave the source guard a mark of this seed's window (source_guard.writer_window): started now, ended at exit.
     A seed over between two of the guard's looks was read back as Bitport's writes (VM #39, 29 Nov 2026)."""
@@ -2909,8 +2927,9 @@ def seed_one_user(settings: Settings, entry: dict, all_users: list[str],
 
     litems = {}
     if plan:
-        drive_m = profile_seed.build_drive(S, drive, user, plan, entry["pool"], retry) if want("drive") else dict(empty)
-        if want("drive"):
+        drive_m, owed = (_drive_or_owed(lambda: profile_seed.build_drive(S, drive, user, plan, entry["pool"], retry), user)
+                         if want("drive") else (dict(empty), False))
+        if want("drive") and not owed:
             profile_seed.mark_done(drive, retry, "drive")
         if want("gmail") or want("calendar") or want("chat"):
             litems = profile_seed.link_items(S, drive, plan, entry["pool"], retry,
