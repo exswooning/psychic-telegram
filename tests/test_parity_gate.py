@@ -128,3 +128,13 @@ def test_every_audit_type_the_code_writes_names_its_service():
     for f in glob.glob(os.path.join(root, "*.py")):
         written |= set(re.findall(r"log_audit\(\s*[^,]+,\s*[^,]+,\s*\"([a-z_]+)\"", open(f, encoding="utf-8").read()))
     assert written and not written - set(G.SERVICE_OF) - G.EVERY_SERVICE, sorted(written - set(G.SERVICE_OF) - G.EVERY_SERVICE)
+
+
+def test_a_finding_the_repair_handed_to_a_person_is_a_persons_even_of_an_automatic_kind():
+    """t02, VM, 29 Nov 2026: a download_upload Doc rendering differently (drive.native_structure, automatic in other
+    cases) was handed to a person by the repair, and the gate still said Bitport would fix it."""
+    c = _ledger(_all(U1, drive="DIFFERENCES"),
+                [(U1, "drive", "differences", "f1", "page 1 renders differently", "drive.native_structure")])
+    assert G.assess(c)["differences"][0]["how"] == "auto"
+    c.execute("UPDATE verification_repair_queue SET state='NEEDS_ATTENTION'")
+    assert G.assess(c)["differences"][0]["how"] == "person"

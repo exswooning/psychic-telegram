@@ -259,6 +259,14 @@ def reset_one(settings: Settings, auth: AuthManager, user: str,
                 print(f"    {user}: deleted {gone} migrated contact(s) without the seed marker")
         except Exception as exc:  # noqa: BLE001 - the seeded contacts are already gone; this is tidying
             print(f"    ! {user} migrated contacts: {str(exc)[:90]}")
+    if "tasks" in services and "tasks" not in unreachable:
+        try:
+            gone = _delete_migrated_tasks(settings, auth, user)
+            out["tasks"] += gone
+            if gone:
+                print(f"    {user}: deleted {gone} migrated task(s) outside the seeder's own list")
+        except Exception as exc:  # noqa: BLE001 - the seeded list is already gone; this is tidying
+            print(f"    ! {user} migrated tasks: {str(exc)[:90]}")
     if "chat" in services:
         try:
             out["chat"] = seed.reset_chat(auth.target_chat(user), settings, local)
@@ -314,6 +322,47 @@ def _delete_ledger_contacts(settings: Settings, auth: AuthManager, target_user: 
             n += 1
         except Exception:  # noqa: BLE001 - already gone (404) is the usual answer after the seeded reset
             pass
+    return n
+
+
+def _delete_migrated_tasks(settings: Settings, auth: AuthManager, target_user: str) -> int:
+    """The target's copies of this user's source tasks, by title, in any list -- the default list included, which
+    seed.reset_tasks (it deletes the seeder's own list by name) never touches and nothing can delete. A copy whose
+    mapping was lost outlived every reset, and the next run read it as a duplicate (c07, err:tasks.untitled, VM,
+    28-29 Nov 2026). Reads the source, writes the target only; reset_target runs only on a declared sandbox."""
+    import sqlite3
+    try:
+        conn = sqlite3.connect(f"file:{settings.db_path}?mode=ro", uri=True)
+        row = conn.execute("SELECT source_email FROM identity_map WHERE lower(target_email) = lower(?)",
+                           (target_user,)).fetchone()
+        conn.close()
+    except Exception:  # noqa: BLE001 - no ledger: no source user to compare with
+        return 0
+    if not row:
+        return 0
+
+    def lists_and_tasks(svc):
+        out = []
+        for tl in svc.tasklists().list(maxResults=100).execute().get("items", []):
+            tok = None
+            while True:
+                page = svc.tasks().list(tasklist=tl["id"], maxResults=100, showHidden=True, pageToken=tok).execute()
+                out += [(tl["id"], t) for t in page.get("items", [])]
+                tok = page.get("nextPageToken")
+                if not tok:
+                    break
+        return out
+
+    titles = {(t.get("title") or "").strip() for _l, t in lists_and_tasks(auth.source_tasks(row[0]))}
+    titles.discard("")
+    tgt, n = auth.target_tasks(target_user), 0
+    for list_id, t in lists_and_tasks(tgt):
+        if (t.get("title") or "").strip() in titles:
+            try:
+                tgt.tasks().delete(tasklist=list_id, task=t["id"]).execute()
+                n += 1
+            except Exception:  # noqa: BLE001 - a subtask goes with its parent: a 404 is the usual answer
+                pass
     return n
 
 

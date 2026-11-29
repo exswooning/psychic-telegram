@@ -561,3 +561,31 @@ def test_reset_deletes_marked_and_fixture_contacts_whose_mapping_was_lost(tmp_pa
     auth = SimpleNamespace(target_people=lambda who: SimpleNamespace(people=lambda: people))
     assert reset_target._delete_ledger_contacts(SimpleNamespace(db_path=str(path)), auth, "u@b.example.com") == 2
     assert deleted == ["people/m1", "people/f1"]
+
+
+def test_reset_deletes_the_targets_copies_of_the_users_source_tasks_in_any_list(tmp_path):
+    """err:tasks.untitled (VM, 28-29 Nov 2026): two copies with no mapping sat in c07's default list through every
+    reset (seed.reset_tasks deletes only the seeder's own list) and read as duplicates on the next run."""
+    import sqlite3
+    from types import SimpleNamespace
+    import reset_target
+    path = tmp_path / "l.db"
+    c = sqlite3.connect(path)
+    c.execute("CREATE TABLE identity_map (source_email, target_email)")
+    c.execute("INSERT INTO identity_map VALUES ('u@a.example.com', 'u@b.example.com')")
+    c.commit(); c.close()
+
+    def svc(lists):
+        deleted = []
+        ex = lambda v: SimpleNamespace(execute=lambda: v)      # noqa: E731
+        return deleted, SimpleNamespace(
+            tasklists=lambda: SimpleNamespace(list=lambda **k: ex({"items": [{"id": i} for i in lists]})),
+            tasks=lambda: SimpleNamespace(
+                list=lambda tasklist, **k: ex({"items": lists[tasklist]}),
+                delete=lambda tasklist, task: deleted.append(task) or ex({})))
+    _, src = svc({"S1": [{"id": "s1", "title": "Parent task"}, {"id": "s2", "title": "Subtask"}]})
+    deleted, tgt = svc({"default": [{"id": "t1", "title": "Parent task"}, {"id": "t2", "title": "Subtask"},
+                                    {"id": "t3", "title": "the user's own reminder"}]})
+    auth = SimpleNamespace(source_tasks=lambda u: src, target_tasks=lambda u: tgt)
+    assert reset_target._delete_migrated_tasks(SimpleNamespace(db_path=str(path)), auth, "u@b.example.com") == 2
+    assert deleted == ["t1", "t2"]                      # copies of the source's tasks; nothing else

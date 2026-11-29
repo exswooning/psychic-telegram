@@ -101,12 +101,12 @@ def assess(conn, accepted: list[dict] | None = None, dms_failed: int | None = No
     for u, t in _rows(conn, "SELECT source_user, MAX(checked_at) FROM mail_reconciliation_items GROUP BY source_user") or []:
         note(u, "gmail", t)
     opened = {}
-    for r in _rows(conn, "SELECT source_user, service, category, item_id, detail, issue FROM verification_repair_queue "
+    for r in _rows(conn, "SELECT source_user, service, category, item_id, detail, issue, state FROM verification_repair_queue "
                          "WHERE state NOT IN ('RESOLVED','OUT_OF_SCOPE')") or []:
         kind = r["issue"] if r["issue"] and r["issue"] != "unclassified" else known_issues.classify(r["service"], r["detail"])
         opened.setdefault((r["source_user"], r["service"]), []).append(
             {"user": r["source_user"], "service": r["service"], "category": r["category"], "item": r["item_id"],
-             "kind": kind, "detail": str(r["detail"])[:400]})
+             "kind": kind, "detail": str(r["detail"])[:400], "state": r["state"]})
 
     unverified, differs, accepted_out, per_user = [], [], [], {}
     for user in sorted(users):
@@ -142,7 +142,11 @@ def assess(conn, accepted: list[dict] | None = None, dms_failed: int | None = No
                 if f["kind"] in ACCEPTED_KINDS or op:
                     accepted_out.append({**f, "why": (op or {}).get("why") or "no API can carry it (known_issues)"})
                     continue
-                differs.append({**f, "how": "auto" if f["kind"] in auto else "person"})
+                # The repair's own word wins: a finding it handed to a person (NEEDS_ATTENTION) is a person's, even
+                # of a kind automatic in other cases -- read as "auto", it told the operator Bitport would fix a Doc
+                # no repair can rebuild (drive.native_structure, t02, VM, 29 Nov 2026).
+                how = "person" if f.get("state") == "NEEDS_ATTENTION" else "auto" if f["kind"] in auto else "person"
+                differs.append({**f, "how": how})
                 state = "NOT_PARITY"
         per_user[user] = state
 

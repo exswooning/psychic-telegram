@@ -199,10 +199,18 @@ SOURCE_PROBES = ("drive.sheet_too_large", "drive.embedded_images", "drive.group_
                   "gmail.labels_added", "gmail.link_scan_fixed", "drive.sheets_scope", "drive.office_compared_as_native")
 
 
+# A kind whose entry is automatic for one case and a person's for another, where the campaign causes the person's
+# case: drive.native_structure's live case is a download_upload Doc that renders differently, which no lossless repair
+# rebuilds (its fix: "unsupported structure differences remain listed for a person"; t02, VM, 29 Nov 2026).
+ENDS_FOR_THE_CASE_CAUSED = {"drive.native_structure": "listed"}
+
+
 def _ends(kid: str) -> str:
     """How a finding of this kind must end, from its known_issues entry and the parity gate's accepted kinds."""
     import known_issues
     import parity_gate
+    if kid in ENDS_FOR_THE_CASE_CAUSED:
+        return ENDS_FOR_THE_CASE_CAUSED[kid]
     entry = known_issues.BY_ID.get(kid) or known_issues.RUN_BY_ID[kid]
     return "fixed" if entry[6] else "accepted" if kid in parity_gate.ACCEPTED_KINDS else "listed"
 

@@ -412,6 +412,7 @@ def test_every_error_ends_as_its_known_issues_entry_says_and_the_gate_agrees():
             continue
         entry = known_issues.BY_ID.get(kid) or known_issues.RUN_BY_ID[kid]
         want = "fixed" if entry[6] else "accepted" if kid in parity_gate.ACCEPTED_KINDS else "listed"
+        want = S.ENDS_FOR_THE_CASE_CAUSED.get(kid, want)       # the person's half of a partly automatic kind, named
         assert s.expect.get("ends_as") == want, (kid, s.expect.get("ends_as"), want)
         if s.act and kid != "run.db_rollback" and not (s.expect.get("or_source") or s.expect.get("or_evidence")):
             assert s.expect.get(want) == kid, (kid, s.expect)
@@ -439,10 +440,11 @@ def test_a_cause_is_armed_before_the_twin_and_the_run_are_spent():
 
 def test_a_fix_is_read_after_a_verify_with_repair():
     s = S.by_id()["err:drive.native_structure"]
-    d = _Verifying({"findings": {"drive.native_structure"}, "fixed": {"drive.native_structure"}})
+    d = _Verifying({"findings": {"drive.native_structure"}, "gate": {"listed": {"drive.native_structure"}, "accepted": set()}})
     status = C.run_scenario(s, d, "n", set())["status"]
     assert ("verify", "t02", "drive") in d.calls
-    # A supported native-structure repair is automatic and the follow-up read sees it fixed.
+    # The campaign's case (a download_upload Doc rendering differently) is the half no repair rebuilds: listed for a
+    # person after the verify with repair (ENDS_FOR_THE_CASE_CAUSED).
     assert status == "PASS"
 
 
