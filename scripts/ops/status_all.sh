@@ -21,6 +21,7 @@ s=$(ls -td /root/seed300-* | head -1)
 echo "seed $(systemctl list-units 'bitport-seed300*' --no-legend | awk '{print $1, $4}' | head -1)"
 grep "in flight" $s/seed.log | tail -1 | cut -c1-120
 echo "  Drive owed $(grep -c 'Drive owed' $s/seed.log), failed $(grep -c ' FAILED:' $s/seed.log), exits $(grep -c 'seed exit' $s/seed.log)"
+[ -f /root/inventory-scan/scan.log ] && echo "inventory scan: $(systemctl is-active bitport-inventory-scan) | $(tail -1 /root/inventory-scan/scan.log | cut -c1-120)"
 echo "dharan mirror: $(grep -E '^MIRROR' logs/7/mirror.log | tail -1 | cut -c1-200)"
 .venv/bin/python -c "
 import sqlite3; c=sqlite3.connect('file:data/accounts/7/migration.db?mode=ro',uri=True)

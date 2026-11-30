@@ -611,6 +611,9 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 30 Nov 2026, 8:20 am NPT (Claude): operator: scan a. after the seed's Drive pass and compare with the seeder's inventory.
+  l3novo unit bitport-inventory-scan waits for bitport-seed300-56c, then `discover --include-mail` (account 5) and
+  scan_vs_seed.py (run from /root/inventory-scan, not installed) against both passes; results /root/inventory-scan/.
 - 30 Nov 2026, 7:50 am NPT (Claude): reruns3 done: PASS F-rate, F-suspend, F-double; FAIL F-tamper = 1 message twice on
   t11@b. (two identical copies, one source message, one insert intent, already after the first migrate): httplib2 re-sends
   a write whose reply was lost, unseen by the ledger -> auth._NoSilentResend raises it to the retry layer (Message-ID
