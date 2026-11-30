@@ -611,6 +611,12 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 30 Nov 2026, 9:10 am NPT (Claude): reruns5 F-tamper PASS (23f9730 holds). F-disk UNVERIFIED cause: its download_upload
+  twin rebuilds natives (16 Docs 'render differently') and one comment read timed out, so Drive reads INCOMPLETE and
+  neither equal_to_control nor duplicates can be read; re-run once (reruns6) before changing its expectation. F-reboot
+  started (VM logs/freboot1.sh; phase 2 + reruns6 at boot by fp2-reboot-continue): a. re-protected for it (campaign_reboot
+  refuses a declared-sandbox source), declared a sandbox again after. F-deploy needs the operator (it runs sync_vps.sh
+  at l3novo).
 - 30 Nov 2026, 8:20 am NPT (Claude): operator: scan a. after the seed's Drive pass and compare with the seeder's inventory.
   l3novo unit bitport-inventory-scan waits for bitport-seed300-56c, then `discover --include-mail` (account 5) and
   scan_vs_seed.py (run from /root/inventory-scan, not installed) against both passes; results /root/inventory-scan/.
