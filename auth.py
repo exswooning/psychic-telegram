@@ -17,6 +17,7 @@ walks through many users over a long run.
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import os
@@ -236,9 +237,33 @@ def _http(timeout: int = 300, service: str | None = None) -> httplib2.Http:
     # GOOGLE_HTTP_TIMEOUT_SEC_DOCS (and _SLIDES, _SHEETS) overrides it for that API alone.
     if service:
         timeout = int(os.getenv("GOOGLE_HTTP_TIMEOUT_SEC_" + service.upper(), "") or timeout)
-    http = httplib2.Http(timeout=timeout)
+    http = _NoSilentResend(timeout=timeout)
     http.redirect_codes = http.redirect_codes - {308}
     return http
+
+
+class _NoSilentResend(httplib2.Http):
+    """httplib2 sends a request a second time, by itself and whatever its method, when the reply is lost after
+    it was sent (BadStatusLine/RemoteDisconnected on the first try). For a write that can land twice with one
+    ledger row and nothing logged: F-tamper (VM, 29 Nov 2026) left two identical copies of one message on
+    t11@b. with a single insert intent. A write's lost reply is raised instead, as ConnectionResetError, to the
+    retry layer, which checks whether it landed before sending again (gmail_engine._insert_once's before_retry)."""
+
+    def _conn_request(self, conn, request_uri, method, body, headers):
+        if method in ("GET", "HEAD"):
+            return super()._conn_request(conn, request_uri, method, body, headers)
+        getresponse = conn.getresponse
+
+        def once(*a, **k):
+            try:
+                return getresponse(*a, **k)
+            except (http.client.BadStatusLine, http.client.ResponseNotReady) as exc:
+                raise ConnectionResetError(f"reply lost after {method} was sent: {exc!r}") from exc
+        conn.getresponse = once
+        try:
+            return super()._conn_request(conn, request_uri, method, body, headers)
+        finally:
+            conn.getresponse = getresponse
 
 
 _DRIVE_READS = {

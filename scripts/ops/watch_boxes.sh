@@ -12,7 +12,7 @@ EOF
 l3_state() { "${L3[@]}" <<'EOF'
 cd /opt/bitport
 s=$(ls -td /root/seed300-* | head -1)
-echo "seed $(systemctl is-active bitport-seed300-56b) failed=$(grep ' FAILED:' $s/seed.log | grep -vc userRateLimitExceeded) exit=$(grep -c 'seed exit' $s/seed.log)"
+echo "seed $(systemctl list-units "bitport-seed300*" --no-legend | awk "{print \$4}" | head -1) failed=$(grep ' FAILED:' $s/seed.log | grep -vc userRateLimitExceeded) exit=$(grep -c 'seed exit' $s/seed.log)"
 echo "inc $(grep -c INCIDENT logs/incidents/feed.log)"
 echo "badDelta $(grep 'account=7 job=delta' logs/incidents/feed.log | grep FINISHED | grep -vc 'rc=0')"
 P=$(pgrep -f 'seed_sandbox[.]py --confirm' | head -1); r=$( [ -n "$P" ] && ps -o rss= -p $P || echo 0)

@@ -611,6 +611,12 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 30 Nov 2026, 7:50 am NPT (Claude): reruns3 done: PASS F-rate, F-suspend, F-double; FAIL F-tamper = 1 message twice on
+  t11@b. (two identical copies, one source message, one insert intent, already after the first migrate): httplib2 re-sends
+  a write whose reply was lost, unseen by the ledger -> auth._NoSilentResend raises it to the retry layer (Message-ID
+  check first). Likely the cause of `gmail.duplicate`. reruns4: PASS tasks.untitled, run.reply_lost, F-api; F-disk
+  UNVERIFIED (could not read equal_to_control, no_item_twice). Seed pass 1 exit 0 (2:42 am, 130 owed Drive); pass 2 =
+  bitport-seed300-56c (7:33 am).
 - 29 Nov 2026, 11:35 pm NPT (Claude): VM #62 (notACalendarUser, F-suspend's suspended twin) named run.not_calendar_user;
   #63 (_mtime_checks AttributeError) is a 8:54 am row from before f733c09, no new one. Not on the VM yet (with
   8045c6e's campaign.py): install in reruns3/4's gap. reruns3 8/11 (F-rate PASS); seed 262/289.
