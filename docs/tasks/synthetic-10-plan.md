@@ -611,6 +611,11 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 30 Nov 2026, 12:50 pm NPT (Claude): dharan's source domain was renamed (#389: admin is now it.department@old.mdharan.com,
+  dharan.gov.np no longer resolves; target info@new.mdharan.com still primary, rename pending). The Mirror (cycle 21) reads
+  nothing: every user 'invalid_grant', deletions 0 (it checks nothing when it cannot list users); #390 source not ready.
+  Nothing changed on account 7; its source domain stays as is until the operator says. Seed pass 2: 283/289, 5 users failed
+  on the box's network blip (Errno 101/113), idempotent, Drive owed 118.
 - 30 Nov 2026, 10:15 am NPT (Claude): F-reboot phase 1 never rebooted: the source guard stopped its run (#70, 4 'create
   Report Letter ..' on a. = the l3novo seed writing to a. at the same time); no reboot happened (VM up 2 days), result
   UNVERIFIED. My script's step that declares a. a sandbox again did not run; done by hand, a. is a sandbox on the VM.
