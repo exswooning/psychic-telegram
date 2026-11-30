@@ -611,6 +611,11 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 30 Nov 2026, 10:15 am NPT (Claude): F-reboot phase 1 never rebooted: the source guard stopped its run (#70, 4 'create
+  Report Letter ..' on a. = the l3novo seed writing to a. at the same time); no reboot happened (VM up 2 days), result
+  UNVERIFIED. My script's step that declares a. a sandbox again did not run; done by hand, a. is a sandbox on the VM.
+  Rule: no VM migration of a. (F-reboot, F-disk reruns6, F-deploy) while bitport-seed300-56c writes; run them after the
+  seed's Drive pass and the inventory scan. Seed 198/289, Drive owed 40.
 - 30 Nov 2026, 9:10 am NPT (Claude): reruns5 F-tamper PASS (23f9730 holds). F-disk UNVERIFIED cause: its download_upload
   twin rebuilds natives (16 Docs 'render differently') and one comment read timed out, so Drive reads INCOMPLETE and
   neither equal_to_control nor duplicates can be read; re-run once (reruns6) before changing its expectation. F-reboot
