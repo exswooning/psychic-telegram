@@ -29,6 +29,9 @@ Times on the boxes and in logs are UTC; report to the operator in Nepal time (UT
 
 ## dharan.gov.np -> new.mdharan.com (account 7)
 
+- **PAUSED 30 Nov 2026 (operator: "kill delta on dharan")**: the Mirror cron is commented out on l3novo (backup in
+  `rollback/l3-mirror-paused-30nov/crontab.before`); nothing reads dharan. Its source was renamed to old.mdharan.com
+  (#389), so before turning it back on, account 7's source domain and admin must be updated.
 - **What carries changes**: since 29 Nov 2026 11:25Z, the Mirror, Drive only, deletions held:
   `5 * * * * cd /opt/bitport && MIRROR_SERVICES=drive .venv/bin/python main.py --account-id 7 mirror >> logs/7/mirror.log 2>&1`
   (the old hourly delta's crontab is in `rollback/l3-mirror-6a56e0d/crontab.before`). Mirror settings: enabled=False

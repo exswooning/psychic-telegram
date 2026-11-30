@@ -611,6 +611,7 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 30 Nov 2026, 1:50 pm NPT (Claude): operator: kill delta on dharan. The Mirror cron on l3novo is commented out (backup kept); no job reads dharan.
 - 30 Nov 2026, 12:50 pm NPT (Claude): dharan's source domain was renamed (#389: admin is now it.department@old.mdharan.com,
   dharan.gov.np no longer resolves; target info@new.mdharan.com still primary, rename pending). The Mirror (cycle 21) reads
   nothing: every user 'invalid_grant', deletions 0 (it checks nothing when it cannot list users); #390 source not ready.
