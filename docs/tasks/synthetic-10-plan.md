@@ -415,7 +415,7 @@ Phase 1 and the code of Phase 2 need no tenant. Start them while Phase 0 is open
   run `ui_check.py --account-id ID` once, so the UI's numbers are compared with the ledger.
 - [~] P3.5 Three wipe-and-migrate runs of the cohort in a row: row 7. Record phase times, verdict
   and counts for each. (23 Nov, operator: run 15 counts as the first -- only check fixes between it and the next two.)
-- [ ] P3.6 From the measured rates, estimate the 300-user run: seeding hours, Drive hours, DMS days,
+- [x] P3.6 (1 Dec, Claude: numbers in State) From the measured rates, estimate the 300-user run: seeding hours, Drive hours, DMS days,
   verify hours. Write the numbers in State. They are the inputs of P4.3 and P5.1.
 - [x] P3.7 (22 Nov: runs 13 and 14 PARITY 41/41 in a row, server-side, run 14 with one Stop mid-Drive recorded STOPPED and resumed) (added 21 Nov, operator: dharan.gov.np moves into a. after this plan) dharan's route, end to end, on the cohort:
   a. protected (not a sandbox; `/tmp/p35_dharan.sh N` restores protection and keeps a.'s sandbox record in
@@ -615,6 +615,21 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 1 Dec 2026, 6:05 pm NPT (Claude): **SCAN vs SEEDER, checked end to end** (scan rerun on the deployed code: the first scan ran on the OLD
+  code, so it had no calendar/contacts/tasks). (1) The scan is accurate: p060 counted by hand in Gmail = seeded 26 + 2 welcome - 2 spam - 1 trash = 25,
+  the scan's figure (it reports messagesTotal, which leaves out spam and trash). (2) The seeder's INVENTORY is incomplete, not the scan: a user's
+  line is written only when that user finishes, so passes killed mid-way (earlier runs, and my restart of pass 3) left 128 users with no mail record
+  (88 of them hold mail) and p048 with 0 files recorded against 4,758; a count-for-count match against it is not possible. (3) Against the seed PLAN
+  (profile_plan.plan(org45, 259, 0), mail x0.3), which is deterministic: events 16,320 = 16,320 exact; contacts 6,375 = 6,375 exact; tasks 259/259
+  within 1; mail 255/259 within tolerance (101.4% in total); files 245/259 within 3%. The 14 file outliers are exactly the 9 users whose Drive the
+  cap refused (p143 p160 p214 p217 p219 p220 p240 p246 p251, 23,045 files short) plus p001-p005, the P0.9 smoke users, made by an earlier plan.
+  Open: top those 9 up (pass 4, after F-disk, since a seeder write to a. trips the VM's source guard). a. now: 300 users, 196,677 files + 144
+  shortcuts, 13,978 folders, 3.46 TB, 231,086 messages, 17,504 events, 7,504 contacts, 6,004 tasks, 60 users hold a file over 1 GiB (largest 9.4).
+- 1 Dec 2026, 6:05 pm NPT (Claude): **P3.6, the 300-user estimate** (from the 13-15 Nov baselines, 45 users, so a different workload; the DMS
+  dominates): Drive 196,677 files at 374 files/min = about 9 h; engine link mail (about 3.5% of 231k = 8k) and calendar/contacts/tasks about 2-3 h;
+  DMS import 231k at 103 items/min = about 37 h (1.6 days; the cohort showed it faster with more users); DMS check 231k at 830/min = about 5 h;
+  item verification about 14 h (older estimate, partly overlapped); fault injection and restarts 1-2 h. Elapsed about 3-4 days from the click, then
+  P5.6-P5.8 about 1 day. Started 2 Dec: done about 6-7 Dec, 7 days before the 14 Dec stop. Seeding: finished (a. holds 300 users).
 - 1 Dec 2026, 5:35 pm NPT (Claude): **F-reboot PASS** (VM rebooted mid-run, phase 2 resumed it, judged; #75 exit 130 is that
   interruption). **l3novo now runs HEAD a4c809e** (gate green; box code backed up to rollback/l3-head-deploy-*; hash-checked; account 5
   readiness READY on both sides); the deploy waited for the dharan verify (operator's, 45 users, done). F-disk (reruns6) running.
