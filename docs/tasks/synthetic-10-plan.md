@@ -615,6 +615,15 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 1 Dec 2026, 6:45 pm NPT (Claude): operator: copy dwd.env, start everything that gets it to 10. Done: l3novo's dwd.env (4 login
+  variables) copied to the VM through a pipe, root 600, values never shown. **F-scope** queued on the VM behind F-disk (unit fp2-reruns7;
+  Xvfb, Playwright and Chromium are there). **F-dms-held cannot be a twin run**: its first step is a whole-tenant split run (`users: []`,
+  the DMS follow-on never starts for a sample), which on a. at 300 users IS the real run; it goes inside P5.5: suspend the last b. user
+  mid-run, confirm dms_not_started opens and the DMS holds, unsuspend, rerun that user, confirm the DMS starts and the incident closes.
+  **F-deploy evidence** (live, l3novo, 1 Dec 11:03Z): sync_vps.sh refused over a running verify_sample (pid 673268, rc 3, 'REFUSING to
+  deploy'), restarted nothing, the verify then finished 45/45 and the deploy went in only when idle (11:31Z): the scenario's claim, on
+  another job kind. Order from here: F-disk, F-scope (VM), seed pass 4 (9 users, 23,045 files; Mac-side chain4.sh), empty b. (dry run first),
+  full run on l3novo from the UI (P5.4-P5.7), final report. VM tests cannot overlap the run: F-scope changes a.'s shared delegation.
 - 1 Dec 2026, 6:05 pm NPT (Claude): **SCAN vs SEEDER, checked end to end** (scan rerun on the deployed code: the first scan ran on the OLD
   code, so it had no calendar/contacts/tasks). (1) The scan is accurate: p060 counted by hand in Gmail = seeded 26 + 2 welcome - 2 spam - 1 trash = 25,
   the scan's figure (it reports messagesTotal, which leaves out spam and trash). (2) The seeder's INVENTORY is incomplete, not the scan: a user's
