@@ -804,6 +804,7 @@ def top_up_storage(drive, settings: Settings, user: str, target_gb: float | None
 
 
 _SEED_DRIVE_LIMITER: AdaptiveRateLimiter | None = None
+_CEILING_FLOOR = float(os.getenv("SEED_DRIVE_CEILING_FLOOR", "5.0"))   # calls/s a learned ceiling may not go under
 _SEED_DRIVE_LIMITER_LOCK = threading.Lock()
 
 
@@ -848,7 +849,10 @@ def _seed_drive_limiter(settings: Settings) -> AdaptiveRateLimiter:
                     # min(), never above the configured guard -- a stale or
                     # bogus learned value must not start a run hotter than
                     # the deliberately conservative default would.
-                    starting_ceiling = min(starting_ceiling, learned)
+                    # Never below a floor: a.'s daily byte cap refuses with the same bytes as a pacing
+                    # refusal, so it taught the limiter 0.24 calls/s (saved 30 Nov 2026) and every pass after
+                    # it crawled (pass 3: 40-70 min a user, adding nothing, CPU idle).
+                    starting_ceiling = min(starting_ceiling, max(learned, _CEILING_FLOOR))
             except Exception as exc:  # noqa: BLE001 - advisory only; a
                 # broken read must never stop a seed from starting.
                 print(f"  ! could not read a learned seed rate ceiling: {exc}")
@@ -857,7 +861,7 @@ def _seed_drive_limiter(settings: Settings) -> AdaptiveRateLimiter:
                           d=db_conn) -> None:
                 if kind == "backoff" and d is not None:
                     try:
-                        d.save_rate_ceiling("seed", _SEED_DRIVE_LIMITER.ceiling)
+                        d.save_rate_ceiling("seed", max(_SEED_DRIVE_LIMITER.ceiling, _CEILING_FLOOR))
                     except Exception as exc:  # noqa: BLE001 - advisory only
                         print(f"  ! could not persist the learned seed rate "
                               f"ceiling: {exc}")
