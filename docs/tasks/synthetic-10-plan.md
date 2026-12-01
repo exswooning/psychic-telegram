@@ -615,6 +615,10 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 1 Dec 2026, 5:35 pm NPT (Claude): **F-reboot PASS** (VM rebooted mid-run, phase 2 resumed it, judged; #75 exit 130 is that
+  interruption). **l3novo now runs HEAD a4c809e** (gate green; box code backed up to rollback/l3-head-deploy-*; hash-checked; account 5
+  readiness READY on both sides); the deploy waited for the dharan verify (operator's, 45 users, done). F-disk (reruns6) running.
+  dharan: the app applied the domain rename itself (#392) and verified (#393); the Mirror cron stays paused.
 - 1 Dec 2026, 4:45 pm NPT (Claude): seed pass 56e done (exit 0, 79 min), a. holds the 289 seed users. Scan vs seeder (merged
   passes, summed): NOT a clean match: files equal 116/205, 73 of the 89 differences are users interrupted when pass 3 was restarted
   (a user's inventory line is written only when it finishes: p048 record 0 files, a. holds 4,758); messages equal 23/205 (small

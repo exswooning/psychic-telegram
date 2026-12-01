@@ -55,7 +55,7 @@ Times on the boxes and in logs are UTC; report to the operator in Nepal time (UT
 
 - Scenario families: `err:*` (each known issue seeded, then fixed), `fail:F-*` (20 faults injected into a real run:
   `campaign_failures.ROWS`), benchmarks, watchers. Results: `logs/campaigns/fp2-vm-<name>/results.jsonl`.
-- **F family status (29 Nov 21:30 NPT)**: PASS F-kill, F-kill-random, F-stop, F-memory, F-net-3, F-net-12, F-lost,
+- **F family status (29 Nov 21:30 NPT)**: PASS F-kill, F-kill-random, F-stop, F-memory, F-reboot (1 Dec), F-tamper, F-api, F-net-3, F-net-12, F-lost,
   F-webui, F-source-delete, F-source-edit. In reruns3: F-rate, F-suspend, F-tamper, F-double. Re-run after:
   F-api, F-disk. Need the operator: F-dms-held (target admin login in `/etc/bitport/dwd.env`), F-scope (an Admin
   console login for the DWD re-grant). Not run yet: F-reboot (after the seed), F-deploy (its own slot).
