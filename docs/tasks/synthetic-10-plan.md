@@ -615,6 +615,10 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 1 Dec 2026, 6:50 pm NPT (Claude): operator: run now. F-scope (VM) cancelled before it started and moves AFTER the run: it rewrites a.'s
+  delegation, which the run shares, and F-disk's twin t02 is one of the 300 users. Order: F-disk ends (it holds #77 disk_full open on purpose)
+  -> seed pass 4 on l3novo (chain4.sh, time-boxed, any Drive still owed rides the delta P5.7) -> wipe_tenant.py --side target b. (account 5,
+  both domains are sandboxes there) -> full run from the UI on l3novo -> P5.5 faults incl. F-dms-held -> F-scope on the VM after.
 - 1 Dec 2026, 6:45 pm NPT (Claude): operator: copy dwd.env, start everything that gets it to 10. Done: l3novo's dwd.env (4 login
   variables) copied to the VM through a pipe, root 600, values never shown. **F-scope** queued on the VM behind F-disk (unit fp2-reruns7;
   Xvfb, Playwright and Chromium are there). **F-dms-held cannot be a twin run**: its first step is a whole-tenant split run (`users: []`,
