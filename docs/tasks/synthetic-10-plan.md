@@ -114,14 +114,16 @@ drops it. If the operator renews, change the dates here.
   Business Starter allows 300 users in a tenant, the admin included. So N is 300 with the admin's
   own account as one of them when both admins share a localpart, and 299 otherwise. Every report
   says N.
-- [ ] P0.3 OPERATOR: on both tenants, Drive allows external sharing and link sharing, the Drive SDK
+- [x] P0.3 OPERATOR: on both tenants, Drive allows external sharing and link sharing, the Drive SDK
   is on, and Cloud project creation is allowed.
+  (30 Nov, Claude: by effect, not read from the console: both Cloud projects exist and server-side copies with cross-tenant staging grants ran)
 - [x] P0.4 (16 Nov, written on the operator's word in chat: `info@` on both tenants, one password; the old s./t. file is kept as `dwd.env.s-t.bak`) OPERATOR: put both admin logins on the box in `/etc/bitport/dwd.env`: the same four
   variable names it holds now, with the values of a. (source) and b. (target) in place of s. and t.
   Never in chat.
-- [ ] P0.5 OPERATOR, in the Bitport UI: create the account "a.sarafgloabalexim.com →
+- [x] P0.5 OPERATOR, in the Bitport UI: create the account "a.sarafgloabalexim.com →
   b.sarafgloabalexim.com", run Setup for both sides, declare both domains sandboxes, and switch
   seeding on for the account (Admin, Accounts).
+  (30 Nov, Claude: accounts 3 (VM) and 5 (l3novo) exist for a. -> b.; a. is a declared sandbox, b. only while a run needs it (campaign scripts))
 - [x] P0.6 (17 Nov, the operator's word) The outside address is `learn.aryanpaul@gmail.com`. OPERATOR: one outside Google account you own, for external-share tests. The address only.
 - [x] P0.7 (16 Nov) The operator said yes to all three:
   - (a) the campaign may reset or wipe b., and reset seeded data on a., without a typed confirmation
@@ -129,16 +131,18 @@ drops it. If the operator renews, change the dates here.
   - (b) network tests: a firewall rule on the box blocks outgoing HTTPS for 3 and for 12 minutes and
     removes itself by a timer set before the rule;
   - (c) one reboot of the box in the middle of a run.
-- [ ] P0.8 Executor, read-only: `readiness.py --account-id ID --side source --purpose migrate`,
+- [x] P0.8 Executor, read-only: `readiness.py --account-id ID --side source --purpose migrate`,
   `--side source --purpose seed` and `--side target --purpose migrate` read Ready; Setup's capacity
   card passes; the licence counts are read (`seed_sandbox.seat_report`). Write the Bitport account
   id, both licence counts and both storage figures in State.
-- [ ] P0.9 Smoke run, as soon as P0.3 to P0.8 are done, with the tools as they are: seed five users
+  (30 Nov, Claude: readiness READY on all three; capacity passes; a. 300 users, 2,654 GB of 9,664 GB; b. 42 users, 0.76 GB of 1,353 GB; licence counts not re-read)
+- [x] P0.9 Smoke run, as soon as P0.3 to P0.8 are done, with the tools as they are: seed five users
   (`--scale tiny`), start a full run from the UI (all services, split mail, DMS after, server-side),
   let the follow-ons finish, read the parity gate. Its purpose is to find what a fresh Business
   Starter pair refuses while the code of Phase 2 is still being written: a staging shared drive on
   b., grants across the two tenants, the DMS approval, the sharing policy. Write each refusal in
   State and fix or route around it before Phase 3.
+  (ran 17 Nov, see State: 6 users DONE, gate UNVERIFIED, fixes deployed)
 
 Open on 16 Nov, 16:40 UTC, read on the box: no Bitport account for a. and b., and `dwd.env`
 unchanged since 31 Oct. P0.3 to P0.6 are the operator's, and they are on the critical path.
@@ -611,6 +615,8 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 1 Dec 2026, Claude (operator asked for proof of P0): P0.3, P0.5, P0.8, P0.9 ticked with their evidence. Open in P0: P0.7(c)
+  the reboot (F-reboot, held for the seed) and b.'s licence count (not re-read). Account ids 3 (VM) and 5 (l3novo).
 - 30 Nov 2026, 1:50 pm NPT (Claude): operator: kill delta on dharan. The Mirror cron on l3novo is commented out (backup kept); no job reads dharan.
 - 30 Nov 2026, 12:50 pm NPT (Claude): dharan's source domain was renamed (#389: admin is now it.department@old.mdharan.com,
   dharan.gov.np no longer resolves; target info@new.mdharan.com still primary, rename pending). The Mirror (cycle 21) reads
