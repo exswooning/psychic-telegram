@@ -615,6 +615,10 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 1 Dec 2026, 7:35 pm NPT (Claude): **side effect of copying dwd.env to the VM**: the API's hourly `_retry_declined_dms` (open dms_not_started
+  #74/#32, account 3) passed its gate and started a real `dms_pipeline.py` for the VM's 30-user cohort at 13:12Z, while F-disk ran. It was still in
+  its first step (reading from Google, no browser, no import); stopped with SIGINT, both incidents resolved with that reason so the retry cannot
+  start it again. Lesson: a login file on a box arms every pending DMS retry for every account there. F-disk is in its closing checks.
 - 1 Dec 2026, 6:50 pm NPT (Claude): operator: run now. F-scope (VM) cancelled before it started and moves AFTER the run: it rewrites a.'s
   delegation, which the run shares, and F-disk's twin t02 is one of the 300 users. Order: F-disk ends (it holds #77 disk_full open on purpose)
   -> seed pass 4 on l3novo (chain4.sh, time-boxed, any Drive still owed rides the delta P5.7) -> wipe_tenant.py --side target b. (account 5,
