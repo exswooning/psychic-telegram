@@ -615,6 +615,12 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 1 Dec 2026, 9:00 am NPT (Claude): operator: put the latest code on l3novo and a copy on the Mac. Mac copy: snapshot of l3novo's
+  code as it was (225 .py, no keys/data; a key file and identities.csv that rode along were deleted) in
+  ~/Documents/bitport-l3novo-snapshots/. Box-only changes checked: 4 files differ from every commit, all older variants; HEAD has the
+  dharan fixes and MIRROR_SERVICES, so deploying HEAD loses nothing. Deploy (sync_vps.sh, refuses over a running seed) is chained:
+  waits for pass 3 + scan 2, backs up the box's code to rollback/l3-head-deploy-*, deploys, hash-checks, then starts the VM
+  F-reboot/F-disk tests. Pass 3: 164/289, content 984/1734, slow tail.
 - 1 Dec 2026, 8:45 am NPT (Claude): operator decisions: keep topping up Drive (no early stop); VM F-tests in the gap after pass 3;
   F-deploy: yes; the estimate is read when written; the 300-user run goes on l3novo (account 5); no scope cuts. Logins for
   F-dms-held/F-scope: l3novo's dwd.env already holds them (16 Nov); the VM's is empty and copying was refused, operator to place it.
