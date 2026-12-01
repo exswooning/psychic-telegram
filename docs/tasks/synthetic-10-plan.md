@@ -615,6 +615,12 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 1 Dec 2026, 4:45 pm NPT (Claude): seed pass 56e done (exit 0, 79 min), a. holds the 289 seed users. Scan vs seeder (merged
+  passes, summed): NOT a clean match: files equal 116/205, 73 of the 89 differences are users interrupted when pass 3 was restarted
+  (a user's inventory line is written only when it finishes: p048 record 0 files, a. holds 4,758); messages equal 23/205 (small
+  deltas on uninterrupted users: welcome mail and spam/trash counting, unconfirmed); events/contacts/tasks not scanned at all.
+  Deploy to l3novo refused by gate.sh: test_every_known_error_has_a_scenario failed because run.not_calendar_user (eee0a4e) had no
+  scenario entry; fixed (unseedable + unit test), gate green. Lesson: gate.sh fingerprints the commit too, so commit, then gate, then deploy.
 - 1 Dec 2026, 10:05 am NPT (Claude): the ceiling fix is confirmed: pass 56e at 16 calls/s (was 0.4), 262/289 users after 44 min,
   CPU 96% (was 2%), 0 cap refusals, Drive owed 0 (was 118), 0 failed. Scan 3, the l3novo deploy and the VM F-tests follow on their own.
 - 1 Dec 2026, 9:15 am NPT (Claude): **why the seed crawled**: account 5's ledger held a learned seed Drive ceiling of 0.237
