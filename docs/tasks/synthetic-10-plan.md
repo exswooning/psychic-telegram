@@ -615,6 +615,8 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 1 Dec 2026, 10:05 am NPT (Claude): the ceiling fix is confirmed: pass 56e at 16 calls/s (was 0.4), 262/289 users after 44 min,
+  CPU 96% (was 2%), 0 cap refusals, Drive owed 0 (was 118), 0 failed. Scan 3, the l3novo deploy and the VM F-tests follow on their own.
 - 1 Dec 2026, 9:15 am NPT (Claude): **why the seed crawled**: account 5's ledger held a learned seed Drive ceiling of 0.237
   calls/s (saved 30 Nov 02:04Z): a.'s daily byte cap refuses with the same bytes as a pacing limit, so the limiter ratcheted down
   for good and every later pass ran at that rate (pass 3: 40-70 min per user, 2% CPU). Fix 'seeder: a learned Drive ceiling never
