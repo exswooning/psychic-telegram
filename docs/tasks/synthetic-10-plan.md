@@ -615,6 +615,11 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 1 Dec 2026, 7:35 am NPT (Claude): seed pass 2 exit 2 (5 users failed on the box's network blip; 118 Drive owed to the
+  cap); pass 3 started (bitport-seed300-56d). The first inventory scan was INVALID: account 5's identity map held 41 users,
+  so it compared 0 (and pass 2's records are zero for users done in pass 1). bitport-inventory-scan2 waits for pass 3, loads
+  the 289 identities (init-db), discovers, merges the passes (merge.py) and compares. The VM had stopped (Mac off), restarted
+  by limactl, services active, nothing was running on it.
 - 1 Dec 2026, Claude (operator asked for proof of P0): P0.3, P0.5, P0.8, P0.9 ticked with their evidence. Open in P0: P0.7(c)
   the reboot (F-reboot, held for the seed) and b.'s licence count (not re-read). Account ids 3 (VM) and 5 (l3novo).
 - 30 Nov 2026, 1:50 pm NPT (Claude): operator: kill delta on dharan. The Mirror cron on l3novo is commented out (backup kept); no job reads dharan.
