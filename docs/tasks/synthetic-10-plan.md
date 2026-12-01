@@ -615,6 +615,12 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 1 Dec 2026, 9:15 am NPT (Claude): **why the seed crawled**: account 5's ledger held a learned seed Drive ceiling of 0.237
+  calls/s (saved 30 Nov 02:04Z): a.'s daily byte cap refuses with the same bytes as a pacing limit, so the limiter ratcheted down
+  for good and every later pass ran at that rate (pass 3: 40-70 min per user, 2% CPU). Fix 'seeder: a learned Drive ceiling never
+  goes below 5 calls/s' (c5c64a9, +3 tests, data-generator green): patched alone onto l3novo's seed_sandbox.py (box copy kept in
+  rollback/l3-seedfloor-20261201), the row deleted, pass 3 stopped at 165/289 and restarted as bitport-seed300-56e (9:10 am NPT).
+  Scan 3 and the deploy chain re-armed to wait for any seed unit. #74 on the VM: the DMS follow-on needs the VM's dwd.env.
 - 1 Dec 2026, 9:00 am NPT (Claude): operator: put the latest code on l3novo and a copy on the Mac. Mac copy: snapshot of l3novo's
   code as it was (225 .py, no keys/data; a key file and identities.csv that rode along were deleted) in
   ~/Documents/bitport-l3novo-snapshots/. Box-only changes checked: 4 files differ from every commit, all older variants; HEAD has the
