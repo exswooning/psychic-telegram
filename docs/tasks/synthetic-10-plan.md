@@ -615,6 +615,10 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 1 Dec 2026, 8:45 am NPT (Claude): operator decisions: keep topping up Drive (no early stop); VM F-tests in the gap after pass 3;
+  F-deploy: yes; the estimate is read when written; the 300-user run goes on l3novo (account 5); no scope cuts. Logins for
+  F-dms-held/F-scope: l3novo's dwd.env already holds them (16 Nov); the VM's is empty and copying was refused, operator to place it.
+  b. is emptied (wipe_tenant.py, retains accounts) after the VM tests, right before the run. Pass 3: 164/289 after 63 min.
 - 1 Dec 2026, 7:35 am NPT (Claude): seed pass 2 exit 2 (5 users failed on the box's network blip; 118 Drive owed to the
   cap); pass 3 started (bitport-seed300-56d). The first inventory scan was INVALID: account 5's identity map held 41 users,
   so it compared 0 (and pass 2's records are zero for users done in pass 1). bitport-inventory-scan2 waits for pass 3, loads
