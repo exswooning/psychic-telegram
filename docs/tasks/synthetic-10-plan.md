@@ -615,6 +615,15 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 2 Dec 2026, 12:50 pm NPT (Claude): **operator: the DMS now, link mail repaired after Drive (pilot first).** Built (776ee50, on l3novo): the DMS
+  start takes `link_mail_later` and `only_users`: the handoff then does not hold RUNNING users, reads no message, and the usual verify-after-dms
+  follow-on is skipped (an exclusive verify would lock Drive out for hours); dms_link_rewrite.py replaces each link email once its Drive is on b.
+  3-user DMS pilot STARTED 07:03Z (pid 39571; c01, p177, p119: Drive already on b., 25+ link mails on c01). **Drive:** batch 1 (210 users) ran
+  05:31-07:02Z: 21 users DONE, 193 users failed in a 6 min network timeout (Errno 110, 05:38-05:44Z), and Google's allowance was NOT free: 0.1 GB in
+  the last hour, 585 capped copies. It returns in lumps tied to when the seed copied (next about 16:00Z), not 750 GB at a set time: the driver
+  (v2) now re-runs a batch until its users are DONE, waits only for migrate/delta jobs, and starts batch 1 at 15:55Z; later batches follow when
+  the previous one is DONE. A job_admission fact: a dms job runs beside a migrate job (only migrate/delta exclude each other).
+  The cap-time estimate stands: about 5 days of Drive, so the DMS overlap is what shortens the end (about 9 Dec).
 - 2 Dec 2026, 9:20 am NPT (Claude): **the Drive cap, not the estimate, sets the pace.** The 300-user run (started 8:11) hit a.'s daily copy
   allowance 40 min in (about 750 GB per rolling 24 h, TENANT-wide: 225 of 300 users refused at once, only 1.5 GB moved by this run; yesterday's seed
   passes used it). Every capped copy of a user's OWN file ends FAILED after a 9-retry ladder (drive_engine ~2150: the 'next copier / QuotaExhausted'
