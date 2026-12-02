@@ -615,6 +615,16 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 2 Dec 2026, 8:15 am NPT (Claude): **P5.4 STARTED: the 300-user run, a. -> b., l3novo account 5, from the UI** (pid 7168, 02:26:12Z, code 959b2ac):
+  split mail (MAIL_ONLY_WITH_LINKS), exhaustive link scan, DMS after, server-side, 48 user workers. Path to it, 1-2 Dec: pass 4 done (9 users still owed
+  Drive, 23,045 files, they ride the P5.7 delta); b. emptied by wipe_tenant.py (41 users, 3,076 files, 11,251 messages, 11 shared drives, 4 groups; the
+  ledger reset for all 300 users); l3novo REBOOTED (operator yes: a kernel update from 25 Nov made start_checks refuse, 'reboot before starting');
+  UI fix 959b2ac deployed frontend-only (SourceGuardPanel crashed on a short WRITER report). First start (02:20Z) ran with USER_WORKERS=2, pinned by
+  /etc/systemd/system/bitport-api.service.d/laptop.conf (left from when the box was a laptop; the engine itself recommends 48): stopped (audited,
+  forced: provisioning ignores SIGINT), restarted with 'User workers 48' in the dialog. laptop.conf is untouched: every run from the UI needs that field.
+  Operator login: temporary superadmin claude.ops@bitport.local (account 8) on l3novo, SSH tunnel localhost:18081 (the console's Secure cookie is
+  dropped over plain HTTP): DELETE account 8 when the run is done. Expect profile-sync 404s on new accounts (reported, never a block).
+  After the run: F-scope + the F-disk judge change on the VM; F-dms-held inside this run (P5.5).
 - 1 Dec 2026, 7:35 pm NPT (Claude): **side effect of copying dwd.env to the VM**: the API's hourly `_retry_declined_dms` (open dms_not_started
   #74/#32, account 3) passed its gate and started a real `dms_pipeline.py` for the VM's 30-user cohort at 13:12Z, while F-disk ran. It was still in
   its first step (reading from Google, no browser, no import); stopped with SIGINT, both incidents resolved with that reason so the retry cannot
