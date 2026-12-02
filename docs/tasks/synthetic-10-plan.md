@@ -615,6 +615,18 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 2 Dec 2026, 9:20 am NPT (Claude): **the Drive cap, not the estimate, sets the pace.** The 300-user run (started 8:11) hit a.'s daily copy
+  allowance 40 min in (about 750 GB per rolling 24 h, TENANT-wide: 225 of 300 users refused at once, only 1.5 GB moved by this run; yesterday's seed
+  passes used it). Every capped copy of a user's OWN file ends FAILED after a 9-retry ladder (drive_engine ~2150: the 'next copier / QuotaExhausted'
+  path needs a shared-drive copier), 200-500 files a minute. Stopped (audited; 448 files copied, 953 FAILED rows for the resume to retry).
+  **a. holds 3.81 TB, not the plan's 1.01 TB**: the 259 profile users hold 3.72 TB (top 10 = 27%, top 60 = 69%, bottom 150 = under 6%); the seeder's
+  pool-file copies inflated the real sizes (p094 13.6 GB recorded, 119 GB scanned). At 750 GB a day that is about 5 days of Drive: P3.6's 9 h assumed a
+  per-user cap. Operator choice: keep the data, defer, run the full migration after all Drive is in. Done: 6 Drive-only batches by bytes, lightest first
+  (690, 696, 688, 700, 676, 356 GB; /root/drive-batches/batches.json on l3novo), one per day from 2 Dec 05:30Z (11:15 am NPT) to 7 Dec, run by
+  /root/drive-batches/driver.py (unit bitport-drive-batches): starts each batch through the API (a chosen-users run gets no automatic repair), stops it when
+  40 capped copies land in 90 s, retries after 90 min. When it logs ALL BATCHES DONE: the full run from the UI (mail, calendar, contacts, tasks, keep,
+  split + DMS after, User workers 48), then P5.5 faults and F-dms-held. Revised end: Drive about 7 Dec, mail and DMS about 9-10 Dec, verify and the
+  final report about 11-12 Dec, 2 days before the 14 Dec stop. Open product bug: capped refusals of a user's own file should stop the user, not FAIL it.
 - 2 Dec 2026, 8:15 am NPT (Claude): **P5.4 STARTED: the 300-user run, a. -> b., l3novo account 5, from the UI** (pid 7168, 02:26:12Z, code 959b2ac):
   split mail (MAIL_ONLY_WITH_LINKS), exhaustive link scan, DMS after, server-side, 48 user workers. Path to it, 1-2 Dec: pass 4 done (9 users still owed
   Drive, 23,045 files, they ride the P5.7 delta); b. emptied by wipe_tenant.py (41 users, 3,076 files, 11,251 messages, 11 shared drives, 4 groups; the
