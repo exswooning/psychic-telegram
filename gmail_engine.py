@@ -937,7 +937,10 @@ class GmailMigrator:
             "(item_type='link_rewrite' AND status='SUCCESS') OR (item_type='message' "
             "AND status='FAILED_SPLIT' AND error_message LIKE '%Unresolved Drive link%'))",
             (self.source_user,)).fetchall()
-        return {r[0] for r in rows}
+        # 'link_rewrite' rows are also written for a native Doc/Sheet whose inner links the Drive pass repointed, and their
+        # item_id is a Drive file id: dms_link_rewrite then tried to read it as a message (Gmail 400 invalidArgument, c01,
+        # 2 Dec 2026). A Gmail id is 16 hex digits; a Drive id is 25-44 base64 characters.
+        return {r[0] for r in rows if re.fullmatch(r"[0-9a-f]{12,20}", r[0] or "")}
 
     def _save_link_scan(self):
         with self._scan_lock:
