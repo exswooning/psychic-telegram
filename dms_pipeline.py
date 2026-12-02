@@ -163,6 +163,9 @@ def main(argv=None) -> int:
     ap.add_argument("--identities", required=True)
     ap.add_argument("--check-only", action="store_true",
                     help="no import: check what the last import delivered (dms_migrate --reconcile-only), then labels")
+    ap.add_argument("--link-mail-later", action="store_true",
+                    help="the DMS carries all mail now, link mail unrewritten; dms_link_rewrite.py repairs it after Drive")
+    ap.add_argument("--only-users", default="", help="comma-separated source users: a pilot (the rest are left out of the map)")
     args, passthrough = ap.parse_known_args(argv)
     from auth import AuthManager
     from config import Settings
@@ -172,9 +175,19 @@ def main(argv=None) -> int:
     out_dir = os.path.join(HERE, "logs", "dms", str(args.account_id))
     os.makedirs(out_dir, exist_ok=True)
 
+    if args.only_users:
+        wanted = {u.strip().lower() for u in args.only_users.split(",") if u.strip()}
+        with open(args.identities, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        header = lines[0].lower().startswith("source")
+        keep = [l for l in (lines[1:] if header else lines) if l.split(",")[0].strip().lower() in wanted]
+        args.identities = os.path.join(out_dir, "identities-only.csv")
+        with open(args.identities, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(([lines[0]] if header else []) + keep) + "\n")
+        print(f"dms: ONLY {len(keep)} of {len(wanted)} named user(s) are in the map", flush=True)
     auth = AuthManager(st)
     with sqlite3.connect(f"file:{st.db_path}?mode=ro", uri=True) as conn:
-        held, notes = dms_handoff.assess(conn, auth.source_gmail)
+        held, notes = dms_handoff.assess(conn, auth.source_gmail, **({"link_mail_later": True} if args.link_mail_later else {}))
         idle = {u: why for u, why in dms_handoff.nothing_owed(conn, notes).items() if u not in held}
     ready_path = os.path.join(out_dir, "identities-ready.csv")
     ready = ready_identities(args.identities, {**held, **idle}, ready_path)

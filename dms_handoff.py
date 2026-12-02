@@ -99,10 +99,26 @@ def nothing_owed(conn, notes: dict[str, str]) -> dict[str, str]:
     return out
 
 
-def assess(conn, source_gmail: Callable[[str], object]) -> tuple[dict[str, str], dict[str, str]]:
-    """(held, notes) for every user in the ledger. `source_gmail(user)` returns a read-only Gmail client."""
+LINK_LATER_NOTE = ("link mail goes by the DMS unrewritten (operator, 2 Dec 2026); dms_link_rewrite.py repairs it on the "
+                   "target once the user's Drive has migrated")
+
+
+def assess(conn, source_gmail: Callable[[str], object],
+           link_mail_later: bool = False) -> tuple[dict[str, str], dict[str, str]]:
+    """(held, notes) for every user in the ledger. `source_gmail(user)` returns a read-only Gmail client.
+
+    `link_mail_later` (operator, 2 Dec 2026, a. -> b.: Drive is held to Google's ~750 GB a day, five days, and the DMS takes
+    37 hours): the DMS carries every message now, link mail included, and dms_link_rewrite.py replaces each link email once its
+    Drive is on the target. No mail pass runs first, so a user's RUNNING status is no reason to hold it, and no message is
+    read to look for a link (231k raw reads); BLOCKED (cannot receive mail) and failed mail still hold."""
     held = ledger_holds(conn)
     notes: dict[str, str] = {}
+    if link_mail_later:
+        held = {u: why for u, why in held.items() if not why.startswith("status RUNNING")}
+        for (user,) in conn.execute("SELECT source_email FROM identity_map WHERE entity_type='user' ORDER BY 1"):
+            if user.lower() not in held:
+                notes[user.lower()] = LINK_LATER_NOTE
+        return held, notes
     for (user,) in conn.execute("SELECT source_email FROM identity_map WHERE entity_type='user' ORDER BY 1"):
         key = user.lower()
         if key in held:

@@ -2343,7 +2343,8 @@ def _dms_needs_fresh(account_id: int | None) -> bool:
 
 
 def _start_dms(account_id: int | None, *, require_clean: bool, why: str, fresh: bool = False,
-               check_only: bool = False) -> tuple[bool, str]:
+               check_only: bool = False, link_mail_later: bool = False,
+               only_users: list | None = None) -> tuple[bool, str]:
     """Ask Google's Data Migration Service to move this account's mail.
 
     dms_migrate.py --apply drives the Admin console: it asks the SOURCE super admin to
@@ -2409,6 +2410,13 @@ def _start_dms(account_id: int | None, *, require_clean: bool, why: str, fresh: 
         if check_only:
             argv.append("--check-only")
         then = ["verify-after-dms"]
+        if link_mail_later:
+            # No full verify behind it: link mail is still unrewritten, and a verify of every item is an exclusive
+            # job that would hold this account's Drive batches for hours. It runs after dms_link_rewrite.
+            argv.append("--link-mail-later")
+            then = None
+        if only_users:
+            argv += ["--only-users", ",".join(only_users)]
     action = cpdb.begin_action("auto", "system", "dms.start", why, st.target_domain, {"users": n}, None, account_id)
     ok, detail = _run_admitted(argv, account_id, "dms", env=env, **({"then": then} if then else {}))
     cpdb.finish_action(action, "OK" if ok else "FAILED", detail)
@@ -3335,6 +3343,10 @@ class DmsStart(WriteAction):
     # No import: only the check of what the last one delivered, labels, the verify and the gate -- for a restart
     # after a fix to the check itself, where re-importing every email costs about 1h40m (a. -> b., 20 Nov 2026).
     check_only: bool = False
+    # The DMS carries every message now, link mail unrewritten; dms_link_rewrite.py repairs it after Drive (2 Dec 2026).
+    link_mail_later: bool = False
+    # Only these source users (a pilot); empty = everyone the handoff lets through.
+    only_users: list[str] = Field(default_factory=list)
 
 
 @app.post("/api/v2/dms/start")
@@ -3351,7 +3363,8 @@ async def dms_start(body: DmsStart, op: Operator = Depends(operator)):
             raise HTTPException(409, why)
     return await _gated(op, "dms.start", body, f"account:{account_id}",
                         lambda: _start_dms(account_id, require_clean=False, fresh=body.fresh_import,
-                                           check_only=body.check_only,
+                                           check_only=body.check_only, link_mail_later=body.link_mail_later,
+                                           only_users=[u.strip() for u in body.only_users if u.strip()],
                                            why=f"started by {op.name}: {body.reason}"))
 
 
