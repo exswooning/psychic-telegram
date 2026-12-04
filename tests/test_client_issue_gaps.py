@@ -102,3 +102,50 @@ def test_a_colleagues_file_goes_back_in_the_folder_it_sat_in(auth, db, settings,
     final = repair.place_unreached(auth, db, settings, apply=True, final=True)
     assert final["at_root"] == 1
     assert db.get_audit(SRC_USER, "waits", "placement")["status"] == "SKIPPED_PARENT_NOT_MIGRATED"
+
+
+def test_an_outsider_blocking_copies_is_named():
+    import known_issues
+    t = 'HTTP 403 (cannotCopyFile): "This file cannot be copied by the user."'
+    assert known_issues.classify_failure("file", t) == "run.copy_blocked"
+
+
+def test_the_every_file_check_finds_a_file_out_of_its_folder():
+    import fidelity_audit as F
+    meta = {"modifiedTime": "2026-01-01T00:00:00Z", "parents": ["srcF"]}
+    folders = {"srcF": ["tgtF"]}.get
+    assert ("place", "not in its source folder's copy (tgtF)") in F.compare(
+        meta, {**meta, "parents": ["root"]}, [], [], lambda e: e, "a", "b", None, folders=lambda f: folders(f) or [])
+    assert not F.compare(meta, {**meta, "parents": ["tgtF"]}, [], [], lambda e: e, "a", "b", None,
+                         folders=lambda f: folders(f) or [])
+    # A source folder with no copy (My Drive's root, an outsider's) is not judged.
+    assert not F.compare(meta, {**meta, "parents": ["x"]}, [], [], lambda e: e, "a", "b", None, folders=lambda f: [])
+
+
+def test_the_client_report_lists_what_the_client_must_do(db, identity, tmp_path):
+    import client_report
+    db.record_mapping(SRC_USER, "f1", "t1", "file", source_name="Budget.xlsx")
+    db.log_audit(SRC_USER, "f2", "file", "FAILED", 'HTTP 403 (cannotCopyFile): "This file cannot be copied by the user."')
+    db.log_audit(SRC_USER, "x1", "incoming_share", "SKIPPED_RESHARE_BY_OWNER",
+                 json.dumps({"owner": "lp@acodev.be", "name": "NGOs to import", "role": "reader", "link": "https://x"}))
+    db.log_audit(SRC_USER, f"sendas:{SRC_USER}", "signature", "SKIPPED_SIGNATURE_IMAGE_TOO_LARGE", "text set; 1 image")
+    db.log_audit(SRC_USER, "f1:someone@nowhere.org", "acl", "SKIPPED_GRANTEE_NOT_ON_GOOGLE", "no account")
+    data = client_report.collect(db.conn)
+    assert data["not_copied"][0][4].startswith("Before the old account goes")
+    assert data["messages"][0][0] == "lp@acodev.be" and TGT_USER in data["messages"][0][3]
+    assert data["gmail"][0][3].startswith("The signature's text is there")
+    assert data["outsiders"][0][1] == "Budget.xlsx"
+    path = client_report.write(data, str(tmp_path), "t", client_report.admin_todo("", dns=False))
+    page = open(path).read()
+    assert "NGOs to import" in page and "check by hand" in page.lower()
+    assert (tmp_path / "incoming.csv").exists()
+
+
+def test_an_outsiders_share_is_recorded_with_owner_and_role(migrator, auth, db):
+    src = auth.source_drive(SRC_USER)
+    fid = src.add_binary("Shared in.pdf")
+    src.store[fid]["owners"] = [{"emailAddress": "lp@acodev.be"}]
+    src.store[fid]["capabilities"] = {"canComment": True}
+    migrator._note_incoming_share(src.store[fid])
+    d = json.loads(db.get_audit(SRC_USER, fid, "incoming_share")["error_message"])
+    assert (d["owner"], d["role"]) == ("lp@acodev.be", "commenter")

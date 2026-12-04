@@ -90,6 +90,9 @@ ITEM_FIELDS = ("id,name,mimeType,parents,modifiedTime,createdTime,size,md5Checks
                "shared,capabilities(canDownload),shortcutDetails,description,starred,"
                "folderColorRgb,properties,copyRequiresWriterPermission,writersCanShare,"
                "contentRestrictions")
+# What an outsider's share into a user needs for the client's report: the user's role and a link.
+SHARED_FIELDS = (ITEM_FIELDS.replace("capabilities(canDownload)", "capabilities(canDownload,canEdit,canComment)")
+                 + ",webViewLink")
 
 # Writable metadata carried only when it differs from Drive's own default, so a
 # plain item's writes are exactly what they were before.
@@ -1232,7 +1235,7 @@ class DriveMigrator:
         while True:
             resp = self._retry(lambda t=token: self.src.files().list(
                 q=q, pageSize=LIST_PAGE_SIZE, pageToken=t,
-                fields=f"nextPageToken, files({ITEM_FIELDS},owners,driveId)",
+                fields=f"nextPageToken, files({SHARED_FIELDS},owners,driveId)",
                 spaces="drive", supportsAllDrives=True,
             ).execute(), label="drive.files.list.sharedWithMe", write=False,
                                tenant="source")
@@ -1242,14 +1245,36 @@ class DriveMigrator:
                 # A server-side copy remains readable by its source caller.
                 # Never feed our target copies back into this broader walk.
                 target_domain = (self.settings.target_domain or "").lower()
-                if f.get("driveId") or any(
-                        (o.get("emailAddress") or "").lower().endswith("@" + target_domain)
-                        for o in f.get("owners") or []):
+                if any((o.get("emailAddress") or "").lower().endswith("@" + target_domain)
+                       for o in f.get("owners") or []):
                     continue
+                if f.get("driveId"):
+                    # Another organisation's shared drive: theirs, never copied -- but recorded, as the
+                    # children of a shared folder already were (81 of yipl.com.np's 129 lost shares).
+                    if not self.settings.dry_run:
+                        self.db.log_audit(self.source_user, f["id"], "file", "SKIPPED_OTHER_ORG_SHARED_DRIVE",
+                                          f"{f.get('name')}\nin another organisation's shared drive (drive "
+                                          f"{f.get('driveId')}), shared with this user -- it stays there; share it "
+                                          "with the new account to keep access")
+                    continue
+                self._note_incoming_share(f)
                 self._sync_shared_item(f, tgt_root, depth=1)
             token = next_page_token(resp, token, seen, "Drive shared-with-me inventory")
             if not token:
                 return
+
+    def _note_incoming_share(self, item: dict) -> None:
+        """The user keeps a copy, but the LIVE file is the outsider's: Google never moves a share to
+        a new account, and Bitport may not re-share someone else's file. Recorded with what the
+        client's report needs to ask the owner (client_report.py) -- Bitport never mails anyone."""
+        if self.settings.dry_run:
+            return
+        caps = item.get("capabilities") or {}
+        role = "writer" if caps.get("canEdit") else "commenter" if caps.get("canComment") else "reader"
+        owner = ", ".join(o.get("emailAddress") or "" for o in item.get("owners") or [])
+        what = json.dumps({"owner": owner, "name": item.get("name"), "role": role,
+                           "folder": item.get("mimeType") == FOLDER_MIME, "link": item.get("webViewLink")})
+        self.db.log_audit(self.source_user, item["id"], "incoming_share", "SKIPPED_RESHARE_BY_OWNER", what)
 
     def _owned_by_source_org(self, item: dict) -> bool:
         """True if any owner of the file belongs to the source org.

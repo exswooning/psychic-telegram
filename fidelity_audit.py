@@ -21,7 +21,7 @@ import sys
 import threading
 import time
 
-FIELDS = "id,modifiedTime,copyRequiresWriterPermission,writersCanShare"
+FIELDS = "id,modifiedTime,copyRequiresWriterPermission,writersCanShare,parents"
 PERM_FIELDS = "permissions(type,role,emailAddress,domain,allowFileDiscovery,permissionDetails(inherited))"
 SKIP_ROLES = {"owner", "organizer", "fileOrganizer"}
 SETTINGS = ("copyRequiresWriterPermission", "writersCanShare")
@@ -49,9 +49,17 @@ def expected_key(p: dict, resolve, source_domain: str, target_domain: str) -> st
 
 
 def compare(src_meta: dict, tgt_meta: dict, src_perms: list, tgt_perms: list, resolve,
-            source_domain: str, target_domain: str, copied_at: str | None) -> list[tuple[str, str]]:
-    """[(kind, detail)] -- empty when the target matches by the engine's own rules."""
+            source_domain: str, target_domain: str, copied_at: str | None,
+            folders=None) -> list[tuple[str, str]]:
+    """[(kind, detail)] -- empty when the target matches by the engine's own rules.
+
+    `folders(source folder id)` -> its target copies: the file must sit in one of them, as on the
+    source (a similar tool checked every item's folder; Bitport had not). A source folder with no
+    copy -- My Drive's root, an outsider's folder -- is not judged."""
     out = []
+    want_in = [t for p in (src_meta.get("parents") or []) for t in (folders(p) if folders else [])]
+    if want_in and not set(want_in) & set(tgt_meta.get("parents") or []):
+        out.append(("place", f"not in its source folder's copy ({want_in[0]})"))
     by_key = {_key(p): p for p in tgt_perms}
     for p in src_perms:
         if p.get("role") in SKIP_ROLES or p.get("deleted"):
@@ -83,6 +91,9 @@ def audit_user(auth, db, settings, source: str, target: str, workers: int = 16, 
     rows = db.conn.execute("SELECT source_id, target_id, created_at FROM id_mapping WHERE source_user=? "
                            "AND type='file' AND target_id IS NOT NULL AND source_id != target_id", (source,)).fetchall()
     local = threading.local()
+    fmap = collections.defaultdict(list)       # source folder -> its copies, read once, not per thread
+    for f in db.conn.execute("SELECT source_id, target_id FROM id_mapping WHERE type='folder' AND target_id IS NOT NULL"):
+        fmap[f[0]].append(f[1])
 
     def clients():
         # One pair per thread: httplib2 is not thread-safe, and 16 threads sharing one client
@@ -111,7 +122,8 @@ def audit_user(auth, db, settings, source: str, target: str, workers: int = 16, 
             except Exception as exc:      # noqa: BLE001 - unreadable twice: a finding, with the reason
                 return sid, tid, [("unreadable", f"{str(exc)[:160]} (first: {str(first)[:60]})")]
         return sid, tid, compare(sm, tm, sp, tp, db.resolve_identity, settings.source_domain,
-                                 settings.target_domain, copied)
+                                 settings.target_domain, copied,
+                                 folders=lambda f: fmap.get(f, ()))
     found, when = [], utc_now()
     with futures.ThreadPoolExecutor(max_workers=workers) as pool:
         for sid, tid, diffs in pool.map(one, rows):

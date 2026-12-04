@@ -578,6 +578,14 @@ RUN_KINDS = [
      "The key's project never enabled the API a pass uses (Keep on the target project, 29 Nov 2026).",
      "Enable it in that project (ensure_apis.py lists every API setup enables, and enables them); the next run "
      "copies what was missed. Not automatic: enabling an API needs the project owner.", False),
+    ("run.copy_blocked", None,
+     lambda t: "cannotCopyFile" in t or "cannot be copied by the user" in t,
+     "Its owner has turned copying off",
+     "An outsider's file with 'viewers can't download, print or copy' set: Google refuses a copy, and with no "
+     "download there is no other route (5 such files at yipl.com.np, a similar tool, Dec 2026).",
+     "Before the old account goes: the user opens it from the old account and downloads it if allowed, or asks the "
+     "owner to share it with the new address. Listed in the client report. Not automatic: only the owner can "
+     "allow a copy.", False),
     ("run.not_calendar_user", None,
      lambda t: "notACalendarUser" in t or "must be signed up for Google Calendar" in t,
      "The account cannot use Google Calendar",

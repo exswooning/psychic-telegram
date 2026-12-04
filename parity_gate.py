@@ -30,7 +30,7 @@ SERVICES = ("drive", "gmail", "calendar", "contacts", "tasks", "directory")
 SERVICE_OF = {**dict.fromkeys(("file", "folder", "acl", "comment", "shortcut", "fallback", "transfer_route",
                                "link_rewrite", "shared_drive", "shared_drive_member", "form_link", "drive",
                                "acl_pass", "links_pass", "carried", "flagged_file", "source_change",
-                               "source_link_reference", "staging_cleanup", "placement"), "drive"),
+                               "source_link_reference", "staging_cleanup", "placement", "incoming_share"), "drive"),
               # A type missing here reads as a change to EVERY service: the DMS check's own duplicate trash made
               # five users' older directory checks STALE (a. -> b., 18 Nov 2026). tests/test_parity_gate.py
               # fails on a type the code writes that is in neither this map nor EVERY_SERVICE.
@@ -57,6 +57,7 @@ REMAINDER = {
     "SKIPPED_UNEXPORTABLE": "no API can copy it (Sites, My Maps, Jamboards); listed for a person",
     "SKIPPED_UNMAPPED_IDENTITY": "a sharing grant to a deleted account (no email to map)",
     "SKIPPED_GRANTEE_NOT_ON_GOOGLE": "a share with someone who has no Google account",
+    "SKIPPED_RESHARE_BY_OWNER": "an outsider's file: the user has a copy; only its owner can share the original again",
     "LINK_SCAN_ENCRYPTED": "an encrypted email: its links cannot be read, so it went through Google's import as it is",
 }
 
