@@ -12,6 +12,22 @@ def full_mail_check(settings) -> bool:
     return mode == "full"
 
 
+WELCOME = "from:mail-noreply@google.com"
+
+
+def _sender_count(gmail, query: str) -> int:
+    """Live (not Spam, not Trash) messages matching `query`: the same population Gmail's messagesTotal counts."""
+    from resilience import retry_on_google_error
+    n, token = 0, None
+    while True:
+        r = retry_on_google_error(max_retries=3)(lambda t=token: gmail.users().messages().list(
+            userId="me", q=query, maxResults=500, pageToken=t).execute())()
+        n += len(r.get("messages", []))
+        token = r.get("nextPageToken")
+        if not token:
+            return n
+
+
 def compare_mail_counts(auth, db, settings, progress=print, source_users=()):
     """Two profile reads per mapped user; never fetch message bodies or modify mail.
 
@@ -42,7 +58,16 @@ def compare_mail_counts(auth, db, settings, progress=print, source_users=()):
             s, t = count(auth.source_gmail(source)), count(auth.target_gmail(target))
             item.update(sourceMessages=s, targetMessages=t, difference=t-s,
                         verdict="COUNTS_MATCH" if s == t else "TARGET_HAS_EXTRAS" if t > s else "TARGET_SHORT")
-            if s != t:
+            if t > s:
+                # A newly created account already holds Google's own welcome mail, and the DMS then brings the source's copies
+                # across: +2 on every new account (p119, p177, a. -> b., 2 Dec 2026: 4 blocked exits for 259 new mailboxes).
+                # Only an excess that IS that welcome mail is explained; any other extra still blocks.
+                tw = _sender_count(auth.target_gmail(target), WELCOME)
+                sw = _sender_count(auth.source_gmail(source), WELCOME)
+                if tw > sw and t - s == tw - sw:
+                    item.update(verdict="TARGET_HAS_EXTRAS_WELCOME",
+                                note=f"{t - s} extra = the target account's own Google welcome mail ({tw} there, {sw} on the source)")
+            if item["verdict"] not in ("COUNTS_MATCH", "TARGET_HAS_EXTRAS_WELCOME"):
                 out["blocked"] += 1
         except Exception as exc:  # missing access is unknown, never zero
             item.update(verdict="UNKNOWN", error=str(exc)[:200])
