@@ -615,6 +615,16 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 4 Dec 2026, 10:40 am NPT (Claude): **Drive stalled 44 h by my mistake** (I paused the driver on 2 Dec to protect a deploy and did not restart it; only
+  38.5 GB moved; the allowance cannot be banked past 750 GB, so about 20 h of it was lost). Restarted 04:15Z: the full lump was back: batch 1 moved 663 GB in 37 min
+  (10-25 GB/min, 0 file failures, 149 of 210 users DONE). **DMS pilot (3 users) VERIFIED CLEAN**: 709/709 imported, 0 failed; every message equals 'the source with
+  links rewritten' (27 messages rewritten by dms_link_rewrite --apply on 2 Dec, byte-for-byte read-back); 21 source-Trash mails sit in the target Trash; labels
+  differ only by Gmail's own IMPORTANT; no duplicates, no leftover DMS copies; target-only = b.'s 2 welcome mails; the one differing message links a Drive FOLDER
+  that was not on b. at repair time (batch 1 has copied it since: due for the post-Drive repair). Fixes shipped (l3novo at the pushed HEAD): _known_link_ids keeps only
+  Gmail ids (a Doc's link_rewrite row has a Drive id; the repair crashed on it); the count completion explains extras that are exactly the target's welcome mail (every
+  new account was +2 -> exit 2 blocked). **DMS for the other 297 mailboxes STARTED 04:44Z** (pid 134005, link_mail_later, fresh import, none held). Still to do:
+  all Drive (about 3.1 TB left: about 4 days at the cap), then dms_link_rewrite for all 300 users, the final run (mail_mode dms; Keep is off: source lacks
+  keep.readonly), verify and the report. VM is down (the Mac rebooted).
 - 2 Dec 2026, 12:50 pm NPT (Claude): **operator: the DMS now, link mail repaired after Drive (pilot first).** Built (776ee50, on l3novo): the DMS
   start takes `link_mail_later` and `only_users`: the handoff then does not hold RUNNING users, reads no message, and the usual verify-after-dms
   follow-on is skipped (an exclusive verify would lock Drive out for hours); dms_link_rewrite.py replaces each link email once its Drive is on b.
