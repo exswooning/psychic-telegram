@@ -2280,6 +2280,8 @@ def _mail_plan(services: list[str], mail_mode: str, rewrite: bool = True) -> tup
         # Excluding mail is the whole point: running both inserts every message
         # twice, and the ledger cannot see what Google moved internally.
         wanted = out = [s for s in wanted if s != "gmail"]
+        # ...but not Gmail's settings (signatures, filters, vacation, forwarding): DMS moves none.
+        env = {**os.environ, "GMAIL_SETTINGS_WITHOUT_MAIL": "true"}
     elif mail_mode == "split":
         env = {**os.environ, "REWRITE_DRIVE_LINKS": "true", "MAIL_ONLY_WITH_LINKS": "true"}
         rewrite, out = True, wanted

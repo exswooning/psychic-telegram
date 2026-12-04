@@ -69,6 +69,9 @@ SYSTEM_LABELS = {
 
 # Gmail's simple (non-resumable) upload path tops out at 5 MB.
 LARGE_MESSAGE_THRESHOLD = 5 * 1024 * 1024
+# Gmail's signature limit; an embedded (data:) image is what pushes one over it.
+SIGNATURE_MAX_CHARS = 10_000
+_DATA_IMG = re.compile(r"<img\b[^>]*\bsrc\s*=\s*[\"']?data:[^>]*>", re.I)
 # The message pool needs to serialize deliveries within a conversation, but
 # retaining one lock per conversation makes memory grow with mailbox history.
 # Stripes bound that state; unrelated conversations may occasionally serialize.
@@ -1357,17 +1360,31 @@ class GmailMigrator:
             self.stats["interrupted"] = True
             return dict(self.stats)
         self._migrate_drafts()
+        self._migrate_settings()
+        return dict(self.stats)
+
+    def run_settings(self) -> dict:
+        """Labels and settings only, no message and no draft: the Gmail part of a run whose
+        mail Google's DMS moves (mail_mode "dms"). Dropping the whole Gmail service there
+        dropped signatures, filters, vacation and forwarding with it -- what a client of a
+        similar tool lost on cutover day (yipl.com.np, Dec 2026)."""
+        self.sync_labels()       # a filter's label must exist before the filter
+        self._migrate_settings()
+        return dict(self.stats)
+
+    def _migrate_settings(self) -> None:
         # Filters and signatures both need gmail.settings.basic on both
         # tenants; skip entirely unless that grant was deliberately added.
         if self.settings.migrate_gmail_settings:
+            # Forwarding addresses before filters: a filter that forwards is refused until its
+            # address exists on the target.
+            self._migrate_forwarding()
             self._migrate_filters()
             self._migrate_signatures()
             self._migrate_language()
             self._migrate_vacation()
             self._migrate_imap_pop()
-            self._migrate_forwarding()
             self._migrate_delegates()
-        return dict(self.stats)
 
     # -- the settings that break a person's day -----------------------------
     #
@@ -1627,6 +1644,9 @@ class GmailMigrator:
                 "This needs gmail.settings.basic on the SOURCE tenant. Error: %s",
                 self.source_user, exc,
             )
+            # On the record, not only in a log: a lost signature is what a user notices first.
+            self.db.log_audit(self.source_user, "sendas:*", "signature", "FAILED",
+                              f"source send-as settings unreadable: {exc}"[:300])
             return
 
         try:
@@ -1639,6 +1659,8 @@ class GmailMigrator:
                 "migrated. This needs gmail.settings.basic on the TARGET "
                 "tenant. Error: %s", self.source_user, exc,
             )
+            self.db.log_audit(self.source_user, "sendas:*", "signature", "FAILED",
+                              f"target send-as settings unreadable: {exc}"[:300])
             return
 
         tgt_by_email = {(e.get("sendAsEmail") or "").lower(): e for e in tgt_entries}
@@ -1686,20 +1708,39 @@ class GmailMigrator:
                 self.stats["signatures"] = self.stats.get("signatures", 0) + 1
                 continue
 
+            # Gmail refuses a signature over its size limit outright, and a pasted logo is a data:
+            # URI of tens of thousands of characters -- the whole signature was then lost. Keep the
+            # text, drop only the embedded image, and list it for the user to re-add as a linked
+            # image (what a similar tool did for 10 of yipl.com.np's 55 users, Dec 2026).
+            dropped = 0
+            if len(rewritten) > SIGNATURE_MAX_CHARS:
+                rewritten, dropped = _DATA_IMG.subn("", rewritten)
+            item = f"sendas:{src_email}"
             try:
-                self._retry(lambda: self.tgt.users().settings().sendAs().patch(
+                result = self._retry(lambda: self.tgt.users().settings().sendAs().patch(
                     userId="me", sendAsEmail=target_email,
                     body={"signature": rewritten},
                 ).execute())
             except (PermanentAPIError, RuntimeError) as exc:
-                self.db.log_audit(self.source_user, f"sendas:{src_email}",
-                                  "signature", "FAILED", str(exc))
+                self.db.log_audit(self.source_user, item, "signature", "FAILED", str(exc))
                 self.stats["signatures_failed"] = \
                     self.stats.get("signatures_failed", 0) + 1
                 continue
-
-            self.db.log_audit(self.source_user, f"sendas:{src_email}",
-                              "signature", "SUCCESS")
+            # Read back from the reply (no extra call): Gmail sanitises a signature and can keep
+            # nothing of it, which used to be recorded as a success.
+            if rewritten.strip() and not (result or {}).get("signature", "").strip():
+                self.db.log_audit(self.source_user, item, "signature", "FAILED",
+                                  "Gmail accepted the signature but kept none of it")
+                self.stats["signatures_failed"] = self.stats.get("signatures_failed", 0) + 1
+                continue
+            if dropped:
+                self.db.log_audit(self.source_user, item, "signature", "SKIPPED_SIGNATURE_IMAGE_TOO_LARGE",
+                                  f"text set; {dropped} embedded image(s) over Gmail's {SIGNATURE_MAX_CHARS:,}-"
+                                  f"character limit removed -- re-add as a linked image (Gmail -> Settings -> "
+                                  f"Signature -> Insert image -> web address)")
+                self.stats["signature_images_dropped"] = self.stats.get("signature_images_dropped", 0) + dropped
+            else:
+                self.db.log_audit(self.source_user, item, "signature", "SUCCESS")
             self.stats["signatures"] = self.stats.get("signatures", 0) + 1
 
     # -- drafts ------------------------------------------------------------
@@ -1828,9 +1869,19 @@ class GmailMigrator:
                 action["addLabelIds"] = self._map_label_ids(src_action["addLabelIds"])
             if "removeLabelIds" in src_action:
                 action["removeLabelIds"] = self._map_label_ids(src_action["removeLabelIds"])
-            for passthrough in ("forward",):
-                if passthrough in src_action:
-                    action[passthrough] = src_action[passthrough]
+            if src_action.get("forward"):
+                # A colleague's old address becomes their new one; Gmail refuses a filter whose
+                # forwarding address the target has not got, so anything else is listed for a
+                # person to re-create, never created with a dead address.
+                fwd = src_action["forward"].lower()
+                fwd = (self.db.resolve_identity(fwd) or fwd).lower()
+                if fwd.rsplit("@", 1)[-1] != (self.settings.target_domain or "").lower():
+                    self.db.log_audit(self.source_user, fid, "filter", "SKIPPED_FILTER_FORWARD_UNVERIFIED",
+                                      f"forwards to {src_action['forward']}, an address the target must verify "
+                                      f"by email first; re-create it in Gmail -> Settings -> Filters")
+                    self.stats["filters_skipped"] += 1
+                    continue
+                action["forward"] = fwd
 
             body = {"criteria": f.get("criteria", {}), "action": action}
             if not any(action.values()):

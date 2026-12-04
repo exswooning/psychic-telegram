@@ -31,6 +31,9 @@ STAGING_MODES = ("server_side", "link_flip", "move")
 MOVE_PENDING = "MOVE_PENDING"
 # A moved file move_back.py put back where it was on the source: no longer migrated.
 MOVED_BACK = "MOVED_BACK"
+# An item copied to its owner's root because its source folder is a colleague's; placed by
+# repair.place_unreached once that folder is on the target.
+PLACE_PENDING = "PLACE_PENDING"
 
 # How a Chat space gets built on the target.
 #
@@ -740,6 +743,11 @@ class Settings:
     # baseline grant deliberately does not include. Off unless asked for.
     migrate_gmail_settings: bool = field(
         default_factory=lambda: _env_bool("MIGRATE_GMAIL_SETTINGS", True)
+    )
+    # A run whose mail the DMS moves (mail_mode "dms") still carries Gmail's settings and labels:
+    # set by api_server._mail_plan, read by main.migrate_user.
+    gmail_settings_without_mail: bool = field(
+        default_factory=lambda: _env_bool("GMAIL_SETTINGS_WITHOUT_MAIL", False)
     )
     # A Drive URL names a file by id alone -- there is no domain in it -- and
     # files.copy mints a new id, so every Drive link inside migrated mail

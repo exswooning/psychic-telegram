@@ -37,8 +37,11 @@ class TestThePlan:
     def test_dms_takes_mail_off_the_engine_however_the_services_were_named(self):
         every = [s for s in A._ALL_SERVICES if s not in ("gmail", "chat")]    # Chat is opt-in since 2026-10-31
         # Calendar is still moved, so its links still need Drive first.
-        assert A._mail_plan(["all"], "dms") == (every, None, True)
-        assert A._mail_plan(["drive", "gmail", "chat"], "dms") == (["drive", "chat"], None, False)
+        services, env, ordered = A._mail_plan(["all"], "dms")
+        assert (services, ordered) == (every, True)
+        # ...but Gmail's settings (signatures, filters, vacation) are not DMS's to move.
+        assert env["GMAIL_SETTINGS_WITHOUT_MAIL"] == "true"
+        assert A._mail_plan(["drive", "gmail", "chat"], "dms")[0::2] == (["drive", "chat"], False)
 
     def test_split_keeps_mail_on_the_engine_orders_the_passes_and_forces_rewriting(self):
         services, env, ordered = A._mail_plan(["all"], "split")

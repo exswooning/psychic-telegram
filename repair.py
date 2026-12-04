@@ -1493,8 +1493,70 @@ def clean_staging_drives(auth, db, settings, apply: bool = False) -> dict:
 
 
 REPAIR_STEPS = ("file times", "owed shares", "leftover staging drives", "form links", "failure survey", "contact names",
-                "stale grantees and users", "shared drives", "Drive stragglers (re-walk)", "unreadable shares and comments",
+                "stale grantees and users", "shared drives", "Drive stragglers (re-walk)", "items back in colleagues' folders", "unreadable shares and comments",
                 "folder grants and ACL reconcile", "stranded mail and events", "re-apply grants")
+
+
+def place_unreached(auth, db, settings, apply: bool = False, final: bool = False) -> dict:
+    """Put each item its owner's run copied to the root back in the colleague's folder it sat in
+    on the source (drive_engine._place_later). As the item's owner first -- a file moves into the
+    folder, as on the source; refused (no edit on that folder any more), the folder's owner puts
+    a SHORTCUT there instead, so the folder still shows it. A similar tool's client found such
+    folders holding bare shortcuts their owner could not open (hr@yipl.com.np, Dec 2026); here the
+    item exists first and its sharing is restored by its owner's run.
+
+    Waits while the colleague's folder is not on the target yet; `final` (end of the run) settles
+    what never will be -- the folder's owner is outside the migration -- as left at the root."""
+    from config import PLACE_PENDING, SHORTCUT_MIME
+    out = {"pending": 0, "moved": 0, "shortcut": 0, "at_root": 0, "errors": []}
+    rows = db.conn.execute("SELECT source_user, item_id, error_message FROM audit_log "
+                           "WHERE item_type='placement' AND status=?", (PLACE_PENDING,)).fetchall()
+    for r in rows:
+        owner, sid = r["source_user"], r["item_id"]
+        try:
+            parent = json.loads(r["error_message"] or "{}").get("parent")
+        except ValueError:
+            parent = None
+        mine = db.conn.execute("SELECT target_id FROM id_mapping WHERE source_user=? AND source_id=? "
+                               "AND type IN ('file','folder') LIMIT 1", (owner, sid)).fetchone()
+        theirs = parent and db.conn.execute(
+            "SELECT source_user, target_id FROM id_mapping WHERE source_id=? AND type='folder' "
+            "AND source_user<>? LIMIT 1", (parent, owner)).fetchone()
+        if not mine or not theirs:
+            if final and mine:
+                out["at_root"] += 1
+                if apply:
+                    db.log_audit(owner, sid, "placement", "SKIPPED_PARENT_NOT_MIGRATED",
+                                 "its source folder belongs to someone outside the migration; left in the owner's root")
+            else:
+                out["pending"] += 1
+            continue
+        if not apply:
+            out["pending"] += 1
+            continue
+        tid, folder = mine["target_id"], theirs["target_id"]
+        try:
+            drv = auth.target_drive(db.resolve_identity(owner) or owner)
+            cur = drv.files().get(fileId=tid, fields="parents,name", supportsAllDrives=True).execute()
+            try:
+                drv.files().update(fileId=tid, addParents=folder,
+                                   removeParents=",".join(cur.get("parents") or []),
+                                   supportsAllDrives=True, fields="id").execute()
+                db.log_audit(owner, sid, "placement", "SUCCESS", "moved into its colleague's folder, as on the source")
+                out["moved"] += 1
+            except Exception as exc:      # noqa: BLE001 - a refused move falls back to a shortcut
+                if "403" not in str(exc) and "insufficient" not in str(exc).lower():
+                    raise
+                other = auth.target_drive(db.resolve_identity(theirs["source_user"]) or theirs["source_user"])
+                other.files().create(body={"name": cur.get("name") or "shortcut", "mimeType": SHORTCUT_MIME,
+                                           "parents": [folder], "shortcutDetails": {"targetId": tid}},
+                                     supportsAllDrives=True, fields="id").execute()
+                db.log_audit(owner, sid, "placement", "SUCCESS",
+                             "owner may not write that folder any more: a shortcut there, the item in the owner's root")
+                out["shortcut"] += 1
+        except Exception as exc:      # noqa: BLE001 - one item never stops the rest
+            out["errors"].append(f"{owner} {sid}: {str(exc)[:160]}")
+    return out
 
 
 def relink_forms(db, settings, apply: bool) -> dict:
@@ -1678,6 +1740,14 @@ def run_all(db, auth, settings, apply: bool = False,
             out["errors"].extend(dr["errors"])
         except Exception as exc:      # noqa: BLE001
             out["errors"].append(f"drive stragglers: {str(exc)[:160]}")
+
+    step("items back in colleagues' folders")
+    try:
+        pl = place_unreached(auth, db, settings, apply=apply, final=True)
+        out["placement"] = pl
+        out["errors"].extend(pl["errors"])
+    except Exception as exc:      # noqa: BLE001
+        out["errors"].append(f"placement: {str(exc)[:160]}")
 
     step("unreadable shares and comments")
     try:

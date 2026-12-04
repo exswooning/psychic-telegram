@@ -591,6 +591,11 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
     plan = [
         ("drive", "drive" in services, _drive),
         ("gmail", "gmail" in services, _gmail),
+        # DMS moves the mail; the settings still need us. Not in a Drive-only pass: a signature's
+        # Drive logo is rewritten against other users' Drive, which an ordered run has by then.
+        ("gmail_settings", "gmail" not in services and bool(services - {"drive"})
+         and getattr(settings, "gmail_settings_without_mail", False) and settings.migrate_gmail_settings,
+         lambda: GmailMigrator(auth, db, settings, source_user, target_user).run_settings()),
         ("calendar", "calendar" in services, _calendar),
         ("chat", "chat" in services and settings.migrate_chat,
          lambda: ChatMigrator(auth, db, settings, source_user, target_user).run()),
@@ -2348,6 +2353,11 @@ def _repair_between_passes(db, auth, settings) -> None:
             applied = acl_repair.repair_until_settled(auth, db, settings)
             log.info("between passes: acl reconciled=%s reapplied=%s",
                      stats.get("resolved", 0), applied.get("applied", 0))
+        # Every user's Drive is on the target now, so a colleague's folder an item sat in exists.
+        pl = repair.place_unreached(auth, db, settings, apply=True)
+        if pl["moved"] or pl["shortcut"] or pl["errors"]:
+            log.info("between passes: placed %d item(s) back in colleagues' folders, %d by shortcut, "
+                     "%d error(s)", pl["moved"], pl["shortcut"], len(pl["errors"]))
     except Exception as exc:      # noqa: BLE001 - advisory; must never break the run
         log.warning("between-passes repair skipped: %s", str(exc)[:200])
 

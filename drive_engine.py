@@ -38,7 +38,7 @@ import metrics
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload, MediaUpload  # noqa: F401
 
 DOC_RTF_FOR = "application/vnd.google-apps.document"
-from config import (EXPORT_MIME_MAP, FOLDER_MIME, MOVE_PENDING, OVER_DAILY_CAP, OWED_GRANT,
+from config import (EXPORT_MIME_MAP, FOLDER_MIME, MOVE_PENDING, OVER_DAILY_CAP, OWED_GRANT, PLACE_PENDING,
                     SHORTCUT_MIME, STAGING_MODES, Settings)
 from sample_budget import Budget
 from pagination import next_page_token
@@ -941,6 +941,7 @@ class DriveMigrator:
                 self._drain_file_pool()
                 # After the drain: a file still in flight has no ledger row yet and would be swept twice.
                 if not self.shared_drive and not self.delta and not self.budget.limited:
+                    self._src_root = src_root
                     self._sweep_owned_unreached(tgt_root)
                     self._drain_file_pool()
             finally:
@@ -1308,10 +1309,48 @@ class DriveMigrator:
         import progress
         progress.tick(self.source_user, "drive", n)      # the heartbeat oversight's stall check reads
 
+    def _place_later(self, source_id: str, source_parent: str) -> None:
+        """Copied to the root for now: its source folder is a colleague's, which this run cannot
+        write into yet. repair.place_unreached puts it back there once that folder is copied
+        (a similar tool left such files as bare shortcuts the folder's owner could not open --
+        hr@yipl.com.np, Dec 2026)."""
+        if not self.settings.dry_run:
+            where = json.dumps({"parent": source_parent})
+            self.db.log_audit(self.source_user, source_id, "placement", PLACE_PENDING, where)
+
+    def _sweep_owned_unreached_folders(self, tgt_root: str) -> None:
+        """Folders this user owns that sit in a colleague's folder: no walk from the user's root
+        reaches them, so before this their files were swept to the root one by one and the tree
+        was lost. Each top-most one is copied to the root, walked, and placed later."""
+        q = "'me' in owners and trashed = false and mimeType = '%s'" % FOLDER_MIME
+        mine, token, seen = [], None, set()
+        while not shutdown_requested():
+            r = self._retry(lambda t=token: self.src.files().list(
+                q=q, pageSize=1000, pageToken=t, fields=f"nextPageToken,files({ITEM_FIELDS})").execute(),
+                write=False, tenant="source")
+            mine += [f for f in r.get("files", []) if f.get("mimeType") == FOLDER_MIME]
+            token = next_page_token(r, token, seen, "Drive unreached-folder inventory")
+            if not token:
+                break
+        owned = {f["id"] for f in mine}
+        for f in mine:
+            parent = (f.get("parents") or [None])[0]
+            # Only a folder whose parent is NOT one of this user's own: a colleague's folder. One
+            # inside the user's own tree was walked (or pruned at the depth limit, and stays so).
+            if (shutdown_requested() or not parent or parent in owned
+                    or parent == getattr(self, "_src_root", None)
+                    or self.db.get_target_id(self.source_user, f["id"], "folder")):
+                continue
+            tgt = self._sync_folder(f, tgt_root)
+            if tgt is not None:
+                self._place_later(f["id"], parent)
+                self._walk(f["id"], tgt, 1)
+
     def _sweep_owned_unreached(self, tgt_root: str) -> None:
         """Files the user owns that no walk reached: an orphan with no parent (Forms leaves its responses Sheet so),
         or one inside a folder someone outside the org owns. dharan.gov.np, 23 Nov 2026: both were never attempted
         and read UNMAPPED_SOURCE at the end. Each goes into the copy of its folder this user holds, else the root."""
+        self._sweep_owned_unreached_folders(tgt_root)
         files, token, seen = [], None, set()
         q = ("'me' in owners and trashed = false and mimeType != '%s' and mimeType != '%s'"
              % (FOLDER_MIME, SHORTCUT_MIME))
@@ -1331,6 +1370,8 @@ class DriveMigrator:
         for f in files:
             parent = (f.get("parents") or [None])[0]
             tgt = (parent and self.db.get_target_id(self.source_user, parent, "folder")) or tgt_root
+            if parent and tgt == tgt_root and parent != getattr(self, "_src_root", None):
+                self._place_later(f["id"], parent)
             by_parent.setdefault(tgt, []).append(f)
         for tgt, items in by_parent.items():
             log.info("[%s] %d owned file(s) no walk reached, copied into %s", self.source_user, len(items), tgt)
