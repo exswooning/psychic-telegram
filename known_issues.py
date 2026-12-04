@@ -617,6 +617,19 @@ RUN_KINDS = [
      "names a file with no copy on the target (9 on audit@, account 3, 8 Nov 2026).",
      "The operator's choice (8 Nov 2026): the DMS carries it with the rest, its links unrewritten. Owed, never a "
      "blocker of the DMS (config.DMS_OWED_FAILURES).", True),
+    ("drive.daily_cap", ("file", "folder"),
+     lambda t: "userRateLimitExceeded" in t and ("copy" in t or "exhausted" in t),
+     "Google's daily copy allowance was spent",
+     "Google lets a tenant copy about 750 GB in 24 hours and refuses the rest with 403 userRateLimitExceeded; each "
+     "copy's share comes back 24 hours after it was made (a. -> b., 4 Dec 2026: 87 files in one capped batch).",
+     "Owed, not lost: the next run after the allowance returns copies it (the batch driver waits for it). Nothing to "
+     "do by hand.", True),
+    ("run.stopped_mid_wait", None,
+     lambda t: "stopped while waiting out a Google rate limit" in t,
+     "Stopped while it waited out a rate limit",
+     "A Stop (the operator's, or the batch driver's when copies hit the daily cap) arrived while the item was waiting "
+     "out Google's pushback (a. -> b., 4 Dec 2026: 179 files when batch-2 was stopped at the cap).",
+     "Nothing was written for it; the next run copies it.", True),
     ("run.rate_limited", None,
      lambda t: "exhausted" in t and ("HTTP 429" in t or "RESOURCE_EXHAUSTED" in t),
      "Google kept saying 'slow down' longer than the retries waited",

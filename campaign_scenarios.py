@@ -79,6 +79,8 @@ _ERRORS = {
                 "run.rate_limited": "c03"}, "Google decides when"),
     "unseedable": ({"run.resource_key": "needs a link-shared file from before Google's 2021 change",
                     "run.api_disabled": "needs an API switched off in a key's Cloud project (the owner's console)",
+                    "drive.daily_cap": "needs 750 GB copied within 24 hours on one tenant; met live on a. -> b. (4 Dec 2026)",
+                    "run.stopped_mid_wait": "needs a Stop during a long rate-limit wait; met live when the batch driver stopped a capped run",
                     "run.copy_blocked": "needs an outsider's file with copying turned off, shared to a source user",
                     "run.not_calendar_user": "needs an account without Calendar (suspended or unlicensed); F-suspend suspends one live and "
                                              "reads it (VM #62, 29 Nov 2026)",
@@ -163,7 +165,9 @@ UNIT_TESTS = {
     "run.resource_key": "tests/test_resource_keys.py",
     "run.api_disabled": "tests/test_known_issues_run_kinds_dns.py",    # named (Keep on the target project, 29 Nov 2026)
     "run.not_calendar_user": "tests/test_known_issues_run_kinds_dns.py",
-    "run.copy_blocked": "tests/test_client_issue_gaps.py",    # named (VM #62, 29 Nov 2026)
+    "run.copy_blocked": "tests/test_client_issue_gaps.py",
+    "drive.daily_cap": "tests/test_client_issue_gaps.py",
+    "run.stopped_mid_wait": "tests/test_client_issue_gaps.py",    # named (VM #62, 29 Nov 2026)
     "drive.read_refused": "tests/test_verify_sample.py",
     "drive.unverified_transient": "tests/test_verify_sample.py",
     "gmail.rate_limited": "tests/test_verify_gmail_quota.py",

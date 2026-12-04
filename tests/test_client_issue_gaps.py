@@ -149,3 +149,13 @@ def test_an_outsiders_share_is_recorded_with_owner_and_role(migrator, auth, db):
     migrator._note_incoming_share(src.store[fid])
     d = json.loads(db.get_audit(SRC_USER, fid, "incoming_share")["error_message"])
     assert (d["owner"], d["role"]) == ("lp@acodev.be", "commenter")
+
+
+def test_the_daily_copy_cap_and_a_stop_during_its_wait_are_named():
+    """Incidents #414/#415 (a. -> b., 4 Dec 2026): 266 capped files read 'unclassified'."""
+    import known_issues
+    cap = ("server-side copy failed: exhausted 9 retries on HTTP 403 (userRateLimitExceeded): <HttpError 403 when "
+           "requesting https://www.googleapis.com/drive/v3/files/1Wv0/copy?supportsAllDrives=true")
+    assert known_issues.classify_failure("file", cap) == "drive.daily_cap"
+    stop = "server-side copy failed: stopped while waiting out a Google rate limit"
+    assert known_issues.classify_failure("file", stop) == "run.stopped_mid_wait"
