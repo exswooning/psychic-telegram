@@ -27,12 +27,15 @@ def test_counts_use_two_profiles_not_message_bodies(db, settings, source, target
     bulk_seed_identities(db, [(SRC_USER, TGT_USER)])
     auth.source_gmail.return_value.users.return_value.getProfile.return_value.execute.return_value = {"messagesTotal": source}
     auth.target_gmail.return_value.users.return_value.getProfile.return_value.execute.return_value = {"messagesTotal": target}
+    # Extras are checked against Google's welcome mail by a LIST (ids only, never a body): none here.
+    for side in (auth.source_gmail, auth.target_gmail):
+        side.return_value.users.return_value.messages.return_value.list.return_value.execute.return_value = {"messages": []}
     report = compare_mail_counts(auth, db, settings, progress=lambda _: None)
     assert report["users"][0]["verdict"] == verdict
     assert report["blocked"] == blocked
     assert "not 1:1" in report["scope"]
-    assert not auth.source_gmail.return_value.users.return_value.messages.called
-    assert not auth.target_gmail.return_value.users.return_value.messages.called
+    for side in (auth.source_gmail, auth.target_gmail):
+        assert not side.return_value.users.return_value.messages.return_value.get.called, "never a message body"
     assert db.conn.execute("SELECT COUNT(*) FROM id_mapping").fetchone()[0] == 0
 
 

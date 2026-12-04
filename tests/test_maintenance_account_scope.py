@@ -101,6 +101,8 @@ class TestResettingOnlyTheUsersUnderTest:
                 self.target_domain = "tgt.example.com"
                 self.target_admin = "admin@tgt.example.com"
                 self.target_sa_key = "k.json"
+                self.source_sa_key = "s.json"      # passed on since 8a9a072
+                self.source_admin = "admin@src.example.com"
                 self.db_path = "/tmp/x.db"
 
         monkeypatch.setattr(config, "Settings", _S)
@@ -117,7 +119,8 @@ class TestResettingOnlyTheUsersUnderTest:
         assert env["SOURCE_DOMAIN"] == "src.example.com"
         assert env["TARGET_DOMAIN"] == "tgt.example.com"
         assert env["MIGRATION_DB"] == "/tmp/x.db"
-        assert "SOURCE_ADMIN" not in env and "SOURCE_SA_KEY" not in env
+        # The account's own source key and admin (the task cleanup reads the source, 8a9a072), never the shell's.
+        assert (env["SOURCE_ADMIN"], env["SOURCE_SA_KEY"]) == ("admin@src.example.com", "s.json")
         argv, _, err = webui.reset_drive_ledger_argv(
             {"confirm_domain": "src.example.com", "users": ["a@src.example.com"]}, 3)
         assert err == "" and argv[-2:] == ["--user", "a@src.example.com"]

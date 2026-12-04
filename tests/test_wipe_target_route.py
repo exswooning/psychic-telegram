@@ -21,6 +21,7 @@ def _cfg(monkeypatch, source="src.example", target="tgt.example"):
         st = real.__new__(real)
         st.source_domain, st.target_domain = source, target
         st.target_admin, st.target_sa_key = "admin@" + target, "/k/t.json"
+        st.source_sa_key, st.source_admin = "/k/s.json", "admin@" + source   # passed on since 8a9a072
         st.db_path, st.account_id = "/tmp/m.db", account_id
         return st
 
