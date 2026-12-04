@@ -615,6 +615,12 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 4 Dec 2026, 12:50 pm NPT (Claude): **audit against a client's issue list (images, Calendar, ownership-transferred files, domain rename, who-is-X, Analytics, mail
+  rejection, signatures)** found a hole in OUR plan: `api_server._mail_plan` with mail_mode 'dms' DROPS the whole Gmail service, and the Gmail settings pass
+  (signatures, filters, vacation, IMAP/POP, forwarding, delegates, language) lives inside it, so a final run with mail_mode dms would not migrate them. There is no settings-only
+  mode. Final run must either be split (the engine adopts the DMS copies already rewritten by dms_link_rewrite) or use a settings-only tool (GmailMigrator._migrate_* per user).
+  Other gaps found: nothing re-creates a colleague-owned (ownership-transferred) file's place in the old owner's folder; no DNS/MX/SPF/DKIM/DMARC check; no Google Analytics access
+  transfer; signature read failures only log (no ledger row) and signatures are not verified by the 1:1 check.
 - 4 Dec 2026, 10:40 am NPT (Claude): **Drive stalled 44 h by my mistake** (I paused the driver on 2 Dec to protect a deploy and did not restart it; only
   38.5 GB moved; the allowance cannot be banked past 750 GB, so about 20 h of it was lost). Restarted 04:15Z: the full lump was back: batch 1 moved 663 GB in 37 min
   (10-25 GB/min, 0 file failures, 149 of 210 users DONE). **DMS pilot (3 users) VERIFIED CLEAN**: 709/709 imported, 0 failed; every message equals 'the source with
