@@ -6,18 +6,22 @@ from db import MigrationDB
 
 
 class Gmail:
-    def __init__(self, total, welcome):
-        self.total, self.welcome, self._q = total, welcome, None
+    def __init__(self, total, welcome, dups=0):
+        self.total, self.welcome, self.dups, self._q = total, welcome, dups, None
 
     def users(self): return self
     def getProfile(self, userId): self._k = "p"; return self
     def messages(self): return self
     def list(self, userId, q, maxResults, pageToken=None): self._k, self._q = "l", q; return self
+    def get(self, userId, id, format, metadataHeaders): self._k, self._id = "g", int(id); return self
 
     def execute(self):
         if self._k == "p":
             return {"messagesTotal": self.total}
-        return {"messages": [{"id": str(i)} for i in range(self.welcome)]}
+        if self._k == "g":     # the first `dups` + 1 messages share one Message-ID
+            mid = "<same@x>" if self._id <= self.dups else f"<{self._id}@x>"
+            return {"payload": {"headers": [{"name": "Message-ID", "value": mid}]}}
+        return {"messages": [{"id": str(i)} for i in range(self.welcome if self._q else self.total)]}
 
 
 class Auth:
@@ -51,3 +55,13 @@ def test_an_extra_that_is_not_welcome_mail_still_blocks(tmp_path):
 def test_a_shortfall_still_blocks_and_equal_counts_pass(tmp_path):
     assert _run(tmp_path, {"p@a.test": Gmail(10, 2)}, {"p@a.test": Gmail(9, 2)})["blocked"] == 1
     assert _run(tmp_path, {"q@a.test": Gmail(10, 2)}, {"q@a.test": Gmail(10, 2)})["blocked"] == 0
+
+
+def test_a_shortfall_that_is_the_sources_repeated_message_ids_is_explained(tmp_path):
+    """4 Dec 2026, a. -> b.: c04/p031/p067/p194 short by 1-2, p043-style users hidden behind +2 welcome mail."""
+    out = _run(tmp_path, {"p@a.test": Gmail(10, 2, dups=1)}, {"p@a.test": Gmail(9, 2)})
+    assert out["blocked"] == 0 and out["users"][0]["verdict"] == "SOURCE_DUPLICATES"
+    out = _run(tmp_path, {"p@a.test": Gmail(10, 2, dups=1)}, {"p@a.test": Gmail(11, 4)})    # +2 welcome, -1 duplicate
+    assert out["blocked"] == 0 and out["users"][0]["verdict"] == "SOURCE_DUPLICATES"
+    # One duplicate does not explain two missing: a real loss (p043, p098) still blocks.
+    assert _run(tmp_path, {"p@a.test": Gmail(10, 2, dups=1)}, {"p@a.test": Gmail(8, 2)})["blocked"] == 1
