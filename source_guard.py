@@ -27,13 +27,17 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from datetime import datetime, timezone
 
 log = logging.getLogger("source_guard")
 
 # Audit events that only read. Everything else from this tool's addresses is a change.
 READS = {"view", "download", "access_item_content", "preview", "print", "source_copy",
-         "sync_item_content", "authorize"}
+         "sync_item_content", "authorize",
+         # A files.list with a query is logged as "search" (22 Nov 2026: four name lookups on a. stopped P3.7 run 8
+         # as "changes"). It reads; on dharan every lookup by name would have stopped the run.
+         "search"}
 APPS = ("drive", "admin", "calendar")
 
 
@@ -80,7 +84,16 @@ def read_user(auth, settings, user: str) -> dict:
 
 
 def _users(db) -> list[str]:
-    return [r["source_email"] for r in db.all_identities() if r["entity_type"] == "user"]
+    return [r["source_email"] for r in db.all_identities() if r["entity_type"] == "user"]     # protected: left out
+
+
+def _hidden_here(settings, user) -> bool:
+    import domain_guard
+    try:
+        r = domain_guard.subject_record(user)
+    except domain_guard.DomainGuardUnavailable:
+        return False          # unreadable: compared as before (the guard never goes blind)
+    return bool(r) and r["owner_account_id"] != domain_guard.acting_account(settings)
 
 
 def snapshot(auth, settings, db, read=read_user) -> dict:
@@ -147,6 +160,43 @@ def _events(svc, app: str, since: str):
             return
 
 
+def seed_signed_in(settings, client_id: str, since: str, events=None) -> bool:
+    """The seed's own key (separate_credentials: a client of its own) authorised since `since`, from anywhere: a seed
+    is writing to this source, perhaps from another machine behind the same address (the VM's 300-user seed of a.,
+    read on l3novo as "Bitport changed something", 28 Nov 2026)."""
+    if events is None:
+        svc = _reports(settings)
+        events = lambda app: _events(svc, app, since)      # noqa: E731
+    return any(str(p.get("client_id")) == str(client_id) for _x, _e, p in events("token"))
+
+
+def _others_on(settings):
+    """(actor, params) -> True when an audit event is another account's business on this source:
+    it names a protected user of another account (d-*@a., account 8's), or -- when this source
+    holds such users at all -- its actor is on neither of this pair's domains (the owner's run,
+    copying as its own source's users into its staging drives here, from this same box)."""
+    import domain_guard
+    try:
+        recs = domain_guard.subjects()
+    except domain_guard.DomainGuardUnavailable:
+        return lambda who, params: False      # unreadable: the guard skips nothing
+    aid = domain_guard.acting_account(settings)
+    src = (getattr(settings, "source_domain", "") or "").lower()
+    pair = {src, (getattr(settings, "target_domain", "") or "").lower()}
+    shared = any(r["domain"] == src and r["owner_account_id"] != aid for r in recs)
+
+    def emails(v):
+        for s in (v if isinstance(v, list) else [v]):
+            if isinstance(s, str) and "@" in s:
+                yield s
+
+    def check(who, params) -> bool:
+        if any(domain_guard.hidden(a, aid) for v in [who, *params.values()] for a in emails(v)):
+            return True
+        return bool(shared and who and "@" in who and who.rsplit("@", 1)[1].lower() not in pair)
+    return check
+
+
 def audit(settings, since: str, client_id: str, events=None) -> dict:
     """Changes in Google's own log since `since`: those made from this tool's addresses
     (its own token authorisations name them), and deletions by anyone else."""
@@ -156,10 +206,13 @@ def audit(settings, since: str, client_id: str, events=None) -> dict:
     ours = {x.get("ipAddress") for x, e, p in events("token")
             if str(p.get("client_id")) == str(client_id) and x.get("ipAddress")}
     by_bitport, by_google, deletions = [], [], []
+    others = _others_on(settings)
     for app in APPS:
         for x, e, p in events(app):
             name, ip = e.get("name"), x.get("ipAddress")
             who = (x.get("actor") or {}).get("email")
+            if others(who, p):
+                continue      # another account's protected users, or its run (same box, same addresses)
             row = {"at": x["id"]["time"], "app": app, "event": name, "actor": who,
                    "item": p.get("doc_title") or p.get("SETTING_NAME") or p.get("event_title") or "",
                    "id": p.get("doc_id")}
@@ -219,6 +272,21 @@ def explain(changes: list[dict], ours: set, events_for=None, settings=None, sinc
 
 
 # -- the check ------------------------------------------------------------------
+# Google stamps an audit event when it logs it, a little after the change, and the baseline's start is kept to the
+# second: a write made just before a baseline (21:45:15.87) read 21:45:16.062 against a baseline of 21:45:16 and
+# stopped run 15 (incident #266, 23 Nov 2026). The count began at that second, so the change is already in it.
+# ponytail: a fixed skew; a change in the first seconds after a baseline goes unread by the log (the recount still sees it).
+AUDIT_SKEW_SEC = 3
+
+
+def audit_floor(taken: str) -> str:
+    """Where the audit log is read from for a baseline taken at `taken`."""
+    from datetime import datetime, timedelta, timezone
+    t = datetime.fromisoformat(str(taken).replace("Z", "+00:00"))
+    t = t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+    return (t + timedelta(seconds=AUDIT_SKEW_SEC)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
 def check(auth, settings, db, client_id: str, read=read_user, audit_fn=audit, explain_fn=None) -> dict:
     """Compare every user with the snapshot, and read the audit log since the last check
     (or the snapshot). CHANGED if anything differs or Bitport changed anything; CLEAN if
@@ -229,9 +297,14 @@ def check(auth, settings, db, client_id: str, read=read_user, audit_fn=audit, ex
     if not snap:
         return {"verdict": "NO_SNAPSHOT"}
     last = db.conn.execute("SELECT MAX(checked_at) FROM source_guard_checks").fetchone()[0]
-    since = last or min(r[0] for r in db.conn.execute("SELECT taken_at FROM source_guard_snapshot"))
+    taken = min(r[0] for r in db.conn.execute("SELECT taken_at FROM source_guard_snapshot"))
+    # Never before the baseline: a check from before a re-taken baseline would replay what the baseline holds.
+    floor = audit_floor(taken)
+    since = max(last, floor, key=lambda t: audit_floor(t)) if last else floor
     changes, unread = [], []
     for u, before in snap.items():
+        if _hidden_here(settings, u):
+            continue      # another account's protected user: never read, never compared
         after = read(auth, settings, u)
         if after["errors"]:
             unread.append({"user": u, "errors": after["errors"]})
@@ -259,6 +332,65 @@ def check(auth, settings, db, client_id: str, read=read_user, audit_fn=audit, ex
         c.execute("INSERT INTO source_guard_checks(checked_at, since, verdict, report) VALUES (?,?,?,?)",
                   (report["checkedAt"], since, verdict, json.dumps(report)))
     return report
+
+
+WRITER = "WRITER"
+WRITERS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs", "source_writers")
+
+
+def writer_window(domain: str) -> tuple | None:
+    """(started, ended) of the last seed or wipe of this source, from the mark the writer leaves
+    (seed_sandbox._mark_writer); ended is now while its process lives, the mark's own time if it died unmarked.
+    A short seed between two looks of the guard was read back as Bitport's (VM #39, 29 Nov 2026: 16 s, 2 Sites)."""
+    path = os.path.join(WRITERS_DIR, f"{(domain or '').lower()}.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            mark = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    ended = mark.get("ended")
+    if not ended:
+        try:
+            os.kill(int(mark.get("pid") or 0), 0)
+            ended = _now()
+        except (OSError, ValueError):
+            ended = datetime.fromtimestamp(os.path.getmtime(path), timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    return mark.get("started"), ended
+
+
+def last_checked(db) -> str | None:
+    try:
+        ensure_tables(db)
+        return db.conn.execute("SELECT MAX(checked_at) FROM source_guard_checks").fetchone()[0]
+    except Exception:      # noqa: BLE001 - unreadable: no last look to compare a writer's window with
+        return None
+
+
+def note_writer(db, why: str) -> None:
+    """A seed or wipe of this (declared-sandbox) source is writing to it on purpose: the guard stands down, and says
+    so here. The row moves the audit cursor on (check() reads from the newest row), and the next check retakes the
+    baseline (writer_was_last). Skipped silently, the guard later read a whole seed's 177,727 writes as Bitport's
+    (l3novo account 5, #380, 28 Nov 2026). One row while the writer runs: its time is moved on, not repeated."""
+    ensure_tables(db)
+    now = _now()
+    row = json.dumps({"checkedAt": now, "since": now, "verdict": WRITER, "why": why})
+    with db.write() as c:
+        last = c.execute("SELECT id, verdict FROM source_guard_checks ORDER BY id DESC LIMIT 1").fetchone()
+        if last and last[1] == WRITER:
+            c.execute("UPDATE source_guard_checks SET checked_at=?, since=?, report=? WHERE id=?", (now, now, row, last[0]))
+        else:
+            c.execute("INSERT INTO source_guard_checks(checked_at, since, verdict, report) VALUES (?,?,?,?)",
+                      (now, now, WRITER, row))
+
+
+def writer_was_last(db) -> bool:
+    """The newest guard row is a writer's: the source's counts moved on purpose, so the next look is a new baseline."""
+    try:
+        ensure_tables(db)
+        r = db.conn.execute("SELECT verdict FROM source_guard_checks ORDER BY id DESC LIMIT 1").fetchone()
+    except Exception:      # noqa: BLE001 - unreadable: compare as usual (never a reason to skip a check)
+        return False
+    return bool(r) and r[0] == WRITER
 
 
 def latest(db) -> dict:

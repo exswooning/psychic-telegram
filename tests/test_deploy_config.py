@@ -1817,6 +1817,33 @@ class TestResetTargetFromTheUI:
         _, _, err = webui.reset_target_argv({})
         assert "type the target domain" in err
 
+    def test_named_account_without_a_source_is_refused(self, monkeypatch):
+        import config
+
+        def load_target_only(settings):
+            settings.source_domain = ""
+
+        monkeypatch.setattr(config.Settings, "_load_account_tenant_config", load_target_only)
+        argv, env, err = webui.reset_target_argv(
+            {"confirm_domain": "sandbox-tgt.example", "services": "gmail"}, 7)
+        assert not argv and not env
+        assert "set the source domain" in err
+
+    def test_an_accounts_reset_gets_its_own_source_key(self, monkeypatch):
+        """VM, 29 Nov 2026: the task cleanup reads the source's titles; without SOURCE_SA_KEY it looked for
+        keys/source-sa.json and failed on every reset."""
+        import config
+
+        def load(settings):
+            settings.source_domain, settings.target_domain = "sandbox-src.example", "sandbox-tgt.example"
+            settings.source_sa_key, settings.target_sa_key = "keys/7/source-sa.json", "keys/7/target-sa.json"
+            settings.source_admin, settings.target_admin = "admin@sandbox-src.example", "admin@sandbox-tgt.example"
+
+        monkeypatch.setattr(config.Settings, "_load_account_tenant_config", load)
+        argv, env, err = webui.reset_target_argv({"confirm_domain": "sandbox-tgt.example"}, 7)
+        assert err == "" and env["SOURCE_SA_KEY"].endswith("keys/7/source-sa.json")
+        assert env["SOURCE_ADMIN"] == "admin@sandbox-src.example" and env["TARGET_SA_KEY"].endswith("keys/7/target-sa.json")
+
     def test_a_mismatched_domain_is_refused(self):
         _, _, err = webui.reset_target_argv({"confirm_domain": "something-else.com"})
         assert "does not match the target domain" in err

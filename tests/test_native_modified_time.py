@@ -148,3 +148,28 @@ def test_a_shared_in_copy_the_owners_listing_never_names_is_put_back_too(auth, d
     monkeypatch.setattr(tally, "count_drive", listing)
     out = repair.fix_modified_times(auth, db, settings, apply=True)
     assert seen["popped"] and out["fixed"] == 1 and tgt.store[t]["modifiedTime"] == "2026-06-03T08:21:27Z"
+
+
+def test_an_edit_re_imported_into_a_native_file_keeps_the_sources_time(auth, db, settings, identity, quota):
+    """dharan's delta (25 Nov 2026) left two edited Sheets at the time of their update."""
+    import drive_engine
+    src, tgt = auth.source_drive(SRC_USER), auth.target_drive(TGT_USER)
+    sid = src.add_native("Register", mtime="2026-11-25T05:26:47Z")
+    tid = tgt.add_native("Register", mtime="2026-11-23T06:38:42Z")
+    m = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    assert m._replace_content(src.store[sid] | {"id": sid}, tid, is_native=True)
+    assert tgt.store[tid]["modifiedTime"] == "2026-11-25T05:26:47Z"
+
+
+def test_an_edit_a_delta_already_carried_is_put_back_not_left_for_the_delta(auth, db, settings, identity):
+    """The ledger's carried source version, not the first copy's time, says whether the copy is stale."""
+    import repair
+    src, tgt = auth.source_drive(SRC_USER), auth.target_drive(TGT_USER)
+    sid = src.add_native("Register", mtime="2099-01-01T00:00:00Z")      # edited after the first copy ...
+    tid = tgt.add_native("Register", mtime=NATIVE_IMPORT_TIME)
+    db.record_mapping(SRC_USER, sid, tid, "file")
+    db.log_audit(SRC_USER, sid, "file", "SUCCESS", modified_time="2099-01-01T00:00:00Z")   # ... and carried
+    db.set_identity_status(SRC_USER, "DONE")
+    out = repair.fix_modified_times(auth, db, settings, apply=True)
+    assert (out["drifted"], out["fixed"], out["editedOnSource"]) == (1, 1, 0)
+    assert tgt.store[tid]["modifiedTime"] == "2099-01-01T00:00:00Z"

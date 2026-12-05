@@ -95,8 +95,9 @@ class TestALateTimestampWriteIsPutBack:
 
         def sleep_and_let_drive_apply_it(sec):
             real_sleep(sec)
-            for tid in landed:                  # three minutes on, Drive applies the comment's stamp
+            for tid in landed:                  # three minutes on, Drive applies the comment's stamp -- once
                 auth.target_drive(TGT_USER).store[tid]["modifiedTime"] = LATE
+            landed.clear()
         clock.sleep = sleep_and_let_drive_apply_it
         stats = migrator.run()
         _, f = _target(auth)

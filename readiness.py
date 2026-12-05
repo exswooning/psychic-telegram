@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import sys
 
@@ -82,6 +83,18 @@ def _seed_key(settings) -> str | None:
     return separate_credentials.seed_key_path(settings)
 
 
+def _optional_scopes(settings, side: str) -> set:
+    """Every scope that only some optional pass adds on this side."""
+    import fidelity
+    out: set = set()
+    for flag in fidelity.OPTIONAL:
+        try:
+            out |= set(fidelity.extra_scopes(settings, flag)[side])
+        except Exception:      # noqa: BLE001 - a stand-in settings object: nothing is optional
+            logging.getLogger(__name__).debug("ignored an error", exc_info=True)
+    return out
+
+
 def check(settings, side: str, purpose: str, *, gate: bool = False) -> dict:
     """Every check for one side and purpose. `gate` leaves out what a run already gates
     on its own (delegation: main._gate_on_delegation re-grants or drops passes)."""
@@ -114,7 +127,7 @@ def check(settings, side: str, purpose: str, *, gate: bool = False) -> dict:
     except (OSError, ValueError) as exc:
         rows.append(_row("key", False, f"unreadable: {exc}"))
         return _done(side, purpose, domain, admin, rows)
-    rows.append(_own_project(k.get("project_id"), domain))
+    rows.append(_own_project(k.get("project_id"), domain, getattr(settings, "account_id", None)))
 
     # delegation
     if seed:
@@ -129,11 +142,16 @@ def check(settings, side: str, purpose: str, *, gate: bool = False) -> dict:
         if ok:
             rows.append(_row("delegation", True, f"all {len(want)} scopes mint as {admin}"))
         elif why == "not delegated" or "subject rejected" in why:
-            missing = [s.rsplit("/", 1)[-1] for s in want
-                       if not verify_scopes.probe_scope(key, admin, s)[0]]
-            rows.append(_row("delegation", False,
-                             f"{len(missing)} of {len(want)} scopes do not mint as {admin}: "
-                             + ", ".join(missing[:12]) + (" ..." if len(missing) > 12 else "")))
+            missing = [s for s in want if not verify_scopes.probe_scope(key, admin, s)[0]]
+            names = [s.rsplit("/", 1)[-1] for s in missing]
+            # A scope only an optional pass asks for switches that pass off at run time
+            # (fidelity.drop_ungranted): a note, never "not ready".
+            optional = set() if seed else _optional_scopes(settings, side)
+            ok_ = bool(missing) and set(missing) <= optional
+            rows.append(_row("delegation", True if ok_ else False,
+                             (f"{len(missing)} optional scope(s) not granted, those passes switch off: "
+                              if ok_ else f"{len(missing)} of {len(want)} scopes do not mint as {admin}: ")
+                             + ", ".join(names[:12]) + (" ..." if len(names) > 12 else "")))
         else:
             rows.append(_row("delegation", None, f"could not ask Google: {why}"))
 
@@ -225,7 +243,7 @@ def gate(settings) -> None:
     print("READINESS: both tenants ready for this migration", flush=True)
 
 
-def _own_project(project: str | None, domain: str) -> dict:
+def _own_project(project: str | None, domain: str, account_id: int | None = None) -> dict:
     """A Cloud project serves one domain. Live: gorkhatweed.com sat on wsmig-src-50758,
     made for source.sarafgloabalexim.com -- one project's delegation cannot be told apart
     per tenant, and tearing one pair down would take the other's key with it."""
@@ -233,8 +251,13 @@ def _own_project(project: str | None, domain: str) -> dict:
     others = set()
     try:
         with cpdb.ro() as c:
-            for r in c.execute("SELECT domain, sa_key_path FROM tenant_configs "
+            for r in c.execute("SELECT account_id, domain, sa_key_path FROM tenant_configs "
                                "WHERE domain != '' AND sa_key_path != ''"):
+                # The other side of this same migration may share it: one pair, torn down together (dharan.gov.np ->
+                # new.mdharan.com, 23 Nov 2026: dharan's admin cannot use Google Cloud without 2SV, so its key lives in
+                # the target's project). Another account on the project still fails.
+                if account_id is not None and r["account_id"] == account_id:
+                    continue
                 try:
                     with open(r["sa_key_path"], encoding="utf-8") as fh:
                         if json.load(fh).get("project_id") == project and r["domain"].lower() != domain:

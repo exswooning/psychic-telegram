@@ -78,9 +78,19 @@ def _guard(errors: list, section: str, fn, default):
         return default
 
 
-def _users(conn) -> dict:
-    by = {r["status"]: r["n"] for r in conn.execute(
-        "SELECT status, COUNT(*) n FROM identity_map WHERE entity_type='user' GROUP BY status")}
+SPEED_MIN_ITEMS = 1000      # below this a run's rate is its fixed costs, not its copying
+
+
+def _users(conn, only=None) -> dict:
+    """Users by status: the run's chosen users when it had some (`only`), else every user in the ledger."""
+    if only:
+        marks = ",".join("?" * len(only))
+        by = {r["status"]: r["n"] for r in conn.execute(
+            f"SELECT status, COUNT(*) n FROM identity_map WHERE entity_type='user' AND lower(source_email) IN ({marks}) "
+            "GROUP BY status", [u.lower() for u in only])}
+    else:
+        by = {r["status"]: r["n"] for r in conn.execute(
+            "SELECT status, COUNT(*) n FROM identity_map WHERE entity_type='user' GROUP BY status")}
     total = sum(by.values())
     failed = by.get("FAILED", 0)
     return {"total": total, "done": by.get("DONE", 0), "failed": failed,
@@ -151,6 +161,32 @@ def _metrics(conn) -> dict | None:
         "pushbacks": sum(int(l.get("backoffs", 0)) for l in limiters.values()) if limiters else None,
         "limiters": limiters,
     }
+
+
+def _memory_peak(conn, started: str | None, finished: str | None) -> dict | None:
+    """The run's memory, from what every migrating process recorded (plan item 6): the largest one
+    process held, and the sum of each process's peak -- an upper bound for the run. 9 Nov 2026: four
+    mail processes filled 19 GB and nothing in the report said so."""
+    q, args = "SELECT recorded_at, payload FROM run_metrics", []
+    if started:
+        q += " WHERE recorded_at >= ?" + (" AND recorded_at <= ?" if finished else "")
+        args = [started] + ([finished] if finished else [])
+    peak: dict = {}
+    for r in conn.execute(q, args):
+        try:
+            m = json.loads(r["payload"])
+        except ValueError:
+            continue
+        pid, rss = m.get("pid"), m.get("rss_mb")
+        if pid is None or rss is None:
+            continue
+        if rss > peak.get(pid, (0, ""))[0]:
+            peak[pid] = (rss, r["recorded_at"])
+    if not peak:
+        return None
+    top_pid, (top, at) = max(peak.items(), key=lambda kv: kv[1][0])
+    return {"processes": len(peak), "largestProcessMb": round(top, 1), "largestAt": at,
+            "sumOfPeaksMb": round(sum(v[0] for v in peak.values()), 1)}
 
 
 def _ledger_span(conn) -> tuple[str | None, str | None]:
@@ -366,7 +402,7 @@ def collect_facts(db, settings, *, kind: str = "migration", run: dict | None = N
     errors: list[dict] = []
     facts: dict = {"kind": kind, "errors": errors}
 
-    facts["users"] = _guard(errors, "users", lambda: _users(conn), {})
+    facts["users"] = _guard(errors, "users", lambda: _users(conn, (run or {}).get("users")), {})
     facts["ledger"] = _guard(errors, "ledger", lambda: _ledger(conn), {})
     facts["failures"] = _guard(errors, "failures", lambda: _failure_families(conn), [])
 
@@ -392,6 +428,7 @@ def collect_facts(db, settings, *, kind: str = "migration", run: dict | None = N
     facts["run"] = _normalise_run(run, span, "ledger")
     run, source, duration = facts["run"], facts["run"]["timingSource"], facts["run"]["durationSec"]
     facts["fidelity"] = _fresh_fidelity(facts["fidelity"], run)
+    facts["memory"] = _guard(errors, "memory", lambda: _memory_peak(conn, run.get("startedAt"), run.get("finishedAt")), None)
     if not facts["fidelity"] or facts["fidelity"].get("stale"):
         ran = _guard(errors, "runUsersFidelity", lambda: _run_users_fidelity(conn, run), {})
         if ran:
@@ -423,6 +460,16 @@ def collect_facts(db, settings, *, kind: str = "migration", run: dict | None = N
         "busyWorkers": busy,
         "itemsPerMinPerWorker": (per_min / busy) if per_min and busy else None,
     }
+    if in_run is not None and in_run < SPEED_MIN_ITEMS and (run or {}).get("job") != "delta":
+        # A run this small is mostly fixed costs (readiness, scope probes, profile sync, the per-user check): its rate is
+        # the overhead's, not the copy's (VM, 29 Nov 2026: one-twin scenario runs at 1-12 items/min, verdict_fail #51).
+        facts["perf"]["itemsPerMinPerWorker"] = None
+        facts["perf"]["notJudged"] = f"{in_run} items is too few to measure speed (under {SPEED_MIN_ITEMS})"
+    if (run or {}).get("job") == "delta":
+        # A delta spends its time finding what changed; what it writes is how much changed on the source, not how fast
+        # it copies (dharan's hourly Drive deltas: 2 items in 20 minutes, "0.1/min", a FAIL every hour -- #354).
+        facts["perf"]["itemsPerMinPerWorker"] = None
+        facts["perf"]["notJudged"] = "a delta's speed is set by how much changed on the source"
 
     facts["paths"] = {"ledger": getattr(settings, "db_path", None)}
     facts["config"] = {k: getattr(settings, k, None) for k in CONFIG_KEYS
@@ -503,7 +550,7 @@ def next_steps(facts: dict, bench: dict) -> list[str]:
     if deferred:
         # First, because until it is done the migration is not: this mail is not on
         # the target and nothing in the ledger says otherwise.
-        steps.append(f"{deferred:,} mail message(s) were deliberately left for Google's Data Migration "
+        steps.append(f"{deferred:,} email(s) were deliberately left for Google's Data Migration "
                      "Service and are NOT on the target yet. Run it now (Nodes > Deploy > Start Google DMS "
                      "mail import) -- after this run, never before, or it moves link-bearing mail "
                      "without rewriting its links. Then run the tally: it counts them as still owed, "

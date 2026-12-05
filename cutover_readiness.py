@@ -107,6 +107,13 @@ def assess(db: MigrationDB, settings: Settings) -> list[dict]:
         "consent screen; apps keyed on the Google account id will not. "
         "Run the SSO inventory for the list.")
 
+    # -- Google services outside Workspace (yipl.com.np, Dec 2026: "lost all access to Analytics")
+    add(WARN, "Analytics, Search Console, Tag Manager, Looker Studio, Ads and YouTube stay with the OLD accounts",
+        "Their access belongs to the Google account, not the address, so the new accounts start with none. "
+        "Before the old accounts are suspended, each old admin of those properties adds the new address "
+        "(Analytics: Admin -> Account access management -> + -> Administrator). Gemini history and "
+        "Google Photos do not migrate at all.")
+
     return out
 
 
@@ -120,7 +127,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Cloud Identity cutover readiness -- {s.source_domain} -> "
           f"{s.target_domain}\n")
     worst = OK
-    for item in assess(db, s):
+    import mail_dns       # the target domain's mail DNS: a typo here stops every message
+    dns = [dict(i, level=WARN if i["level"] == mail_dns.UNKNOWN else i["level"],
+                title=f"Mail DNS: {i['title']}") for i in mail_dns.assess(s.target_domain)]
+    for item in assess(db, s) + dns:
         mark = {OK: "ok  ", WARN: "warn", STOP: "STOP"}[item["level"]]
         print(f"  {mark}  {item['title']}")
         print(f"        {item['detail']}")
