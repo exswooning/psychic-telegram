@@ -1006,6 +1006,7 @@ async def lifespan(_: FastAPI):
     dms_retry = asyncio.create_task(_dms_retry_loop())
     guard = asyncio.create_task(_source_guard_loop())
     guard_fast = asyncio.create_task(_source_guard_fast_loop())
+    cap_schedule_task = asyncio.create_task(_cap_schedule_loop())
     verification_repairs_task = asyncio.create_task(_verification_repair_loop())
     try:
         yield
@@ -1016,6 +1017,7 @@ async def lifespan(_: FastAPI):
         dms_retry.cancel()
         guard.cancel()
         guard_fast.cancel()
+        cap_schedule_task.cancel()
         task.cancel()
         watchdog.cancel()
         observer.cancel()
@@ -3922,6 +3924,175 @@ async def _scheduled_runs_loop() -> None:
             raise
         except Exception as exc:      # noqa: BLE001 - the loop must outlive a bad pass
             log.warning("scheduled-run sweep failed: %r", exc)
+
+
+# ---- Drive in batches under Google's daily copy limit (cap_schedule.py decides; this starts and stops) -------------
+CAP_SCHEDULE_SEC = int(os.getenv("CAP_SCHEDULE_SEC", "60"))      # 0 switches the scheduler off
+
+
+def _cap_signal(aid: int, pid: int, force: bool, why: str) -> None:
+    """The scheduler's own Stop: the same cooperative SIGINT an operator's Stop sends (SIGKILL when forced), audited under
+    an action run_watch reads as a Stop -- so the run is recorded STOPPED, never crashed."""
+    action = cpdb.begin_action("system", "system", "cap-schedule.force-stop" if force else "cap-schedule.stop", why,
+                               str(pid), {"pid": pid}, None, aid)
+    try:
+        os.kill(pid, 9 if force else 2)
+        job_admission.note_stop(pid)
+        cpdb.finish_action(action, "OK", f"{'SIGKILL' if force else 'SIGINT'} -> {pid}")
+    except ProcessLookupError:
+        cpdb.finish_action(action, "OK", f"{pid} had already exited")
+
+
+def _cap_schedule_ticks() -> list[tuple[int, str, dict]]:
+    """One look at every account that has a plan. Stops are carried out here; a start is returned for the async side,
+    because starting a migration is the same gated call a click makes."""
+    import cap_schedule
+    import job_queue
+    import run_watch
+    from datetime import datetime, timezone
+    from db import MigrationDB
+    out = []
+    for acct in accounts_auth.list_accounts():
+        aid = acct.get("id") if isinstance(acct, dict) else acct
+        path = _account_db_path(aid)
+        if not path or not os.path.isfile(path) or not cap_schedule.has_plan(path):
+            continue
+        d = MigrationDB(path)
+        try:
+            queued = any(w.get("job_name") in cap_schedule.RUN_JOBS for w in job_queue.waiting(aid))
+            act = cap_schedule.tick(
+                d, _account_jobs(aid), datetime.now(timezone.utc),
+                lambda b: bool(b.get("pid") and run_watch.stopped_by(b["pid"], b.get("started_at"))), queued)
+            if act["do"] in ("stop", "force_stop"):
+                for pid in act["pids"]:
+                    _cap_signal(aid, pid, act["do"] == "force_stop", act.get("why", "still running after a Stop"))
+                log.warning("cap schedule, account %s: %s", aid, act.get("why") or "force stop")
+            elif act["do"] == "start":
+                out.append((aid, path, act["batch"], cap_schedule.options(d)))
+        finally:
+            d.close()
+    return out
+
+
+async def _cap_start_batch(aid: int, path: str, batch: dict, opts: dict) -> None:
+    import cap_schedule
+    import json as _json
+    from db import MigrationDB
+    users = _json.loads(batch["users"])
+    op = Operator(name="Daily-limit schedule", role="admin", account_id=aid, login_id=aid, is_superadmin=True)
+    why = None
+    try:
+        body = StartMigration(
+            reason=f"Daily-limit schedule: Drive-only {batch['name']} ({len(users)} users); try {batch['tries'] + 1}",
+            services=["drive"], users=users, account_id=aid, dry_run=False, dms_after=False,
+            transfer_mode="server_side", user_workers=opts.get("user_workers"),
+            drive_file_workers=opts.get("drive_file_workers"))
+        res = await migrate_start(body, op)
+        detail = res.body.decode() if hasattr(res, "body") else str(res)
+        m = re.search(r"pid (\d+)", detail)
+        d = MigrationDB(path)
+        try:
+            cap_schedule.mark_started(d, batch["id"], int(m.group(1)) if m else None)
+        finally:
+            d.close()
+        log.info("cap schedule, account %s: %s started (%s)", aid, batch["name"], detail[:120])
+        return
+    except HTTPException as exc:
+        why = f"{exc.status_code}: {exc.detail}"
+    except Exception as exc:      # noqa: BLE001 - one bad start must not stop the next account's
+        why = repr(exc)
+    d = MigrationDB(path)
+    try:
+        cap_schedule.start_failed(d, batch["id"], why)
+    finally:
+        d.close()
+    log.warning("cap schedule, account %s: %s did not start: %s", aid, batch["name"], why)
+
+
+async def _cap_schedule_loop() -> None:
+    if CAP_SCHEDULE_SEC <= 0:
+        return
+    while True:
+        try:
+            await asyncio.sleep(CAP_SCHEDULE_SEC)
+            for aid, path, batch, opts in await _off_loop(_cap_schedule_ticks):
+                await _cap_start_batch(aid, path, batch, opts)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:      # noqa: BLE001 - the loop must outlive a bad pass
+            log.warning("cap schedule sweep failed: %r", exc)
+
+
+class CapScheduleAction(WriteAction):
+    account_id: int | None = None
+    action: Literal["plan", "pause", "resume", "clear"]
+    daily_gb: float | None = Field(default=None, gt=0, le=5000)
+    users: list[str] = []                  # plan: default = every user not DONE
+    user_workers: int | None = Field(default=None, ge=1, le=64)
+    drive_file_workers: int | None = Field(default=None, ge=1, le=16)
+    wait_for_window: bool = True           # plan: if the last 24 h already used the allowance, start when it is back
+
+
+@app.get("/api/v2/cap-schedule")
+async def cap_schedule_view(account_id: int | None = None, op: Operator = Depends(operator)):
+    """The daily-limit schedule of one account: its batches, whether it sleeps or is paused, and what the last 24 h
+    already copied."""
+    require_login(op)
+    aid = account_id if account_id is not None else op.account_id
+    _require_account_access(aid, op)
+    import cap_schedule
+    from db import MigrationDB
+    path = _account_db_path(aid)
+    if not path or not os.path.isfile(path):
+        return {"batches": [], "paused": False, "wakeAt": None, "completeAt": None, "options": {}}
+    d = MigrationDB(path)
+    try:
+        return await _off_loop(cap_schedule.view, d)
+    finally:
+        d.close()
+
+
+@app.post("/api/v2/cap-schedule")
+async def cap_schedule_run(body: CapScheduleAction, op: Operator = Depends(operator)):
+    """Make, pause, resume or clear the plan. `plan` cuts the users still not DONE into batches sized to the daily
+    budget (largest first, from the source scan) and replaces every batch not yet started."""
+    aid = _resolve_account(body, op)
+
+    def _go() -> tuple[bool, str]:
+        import cap_schedule
+        from datetime import datetime, timezone
+        from db import MigrationDB
+        path = _account_db_path(aid)
+        if not path or not os.path.isfile(path):
+            return False, "this account has no ledger yet"
+        d = MigrationDB(path)
+        try:
+            cap_schedule.ensure_tables(d)
+            if body.action == "pause" or body.action == "resume":
+                cap_schedule.set_paused(d, body.action == "pause")
+                return True, "the schedule is paused" if body.action == "pause" else "the schedule is running"
+            if body.action == "clear":
+                return True, f"{cap_schedule.clear(d)} batch(es) not yet started were removed"
+            users = body.users or cap_schedule.pending_users(d)
+            if not users:
+                return False, "every user is DONE: nothing to plan"
+            budget = int((body.daily_gb or cap_schedule.DEFAULT_DAILY_GB) * 1024 ** 3)
+            sizes, scanned = cap_schedule.user_sizes(d, users)
+            batches = cap_schedule.plan_batches(sizes, budget)
+            cap_schedule.save_plan(d, batches, sizes, {"user_workers": body.user_workers,
+                                                       "drive_file_workers": body.drive_file_workers})
+            now = datetime.now(timezone.utc)
+            waits = ""
+            if body.wait_for_window and cap_schedule.copied_bytes_24h(d, now) >= 0.9 * budget:
+                wake = cap_schedule.wake_time(cap_schedule.copies_in_window(d, now), now)
+                cap_schedule.set_first_wake(d, wake)
+                waits = f"; the last 24 h already used the allowance, so the first batch starts {cap_schedule.iso(wake)}"
+            cap_schedule.set_paused(d, False)
+            return True, (f"{len(batches)} batch(es) for {len(users)} users, {scanned} sized by the source scan"
+                          f" (budget {budget / 1024 ** 3:.0f} GB a day){waits}")
+        finally:
+            d.close()
+    return await _gated(op, f"cap_schedule.{body.action}", body, f"account:{aid}", _go)
 
 
 @app.post("/api/v2/migrate/delta")

@@ -932,6 +932,19 @@ admin, and a shared one was deleted by whichever finished first), and the engine
 the member's *name* (`reader`), resolved per thread -- a client built on the caller's thread
 was driven by the whole file pool.
 
+**Drive under a daily copy limit runs as a schedule of batches, decided by `cap_schedule.py`** (a. -> b., Dec 2026: Google refused
+copies tenant-wide once ~1.1 TB had been copied in a rolling 24 h; probed, the limit is on copies made on the SOURCE tenant, not
+on uploads or on the target). `POST /api/v2/cap-schedule {action: plan}` cuts the users still not DONE into batches sized to
+`CAP_DAILY_GB` (700; the margin is deliberate) from the newest source scan, largest first; `pause`/`resume`/`clear` the rest;
+`GET` shows it. The API's `_cap_schedule_loop` (every `CAP_SCHEDULE_SEC`, 60; 0 = off) calls `tick()`, which only decides:
+start the next batch as a Drive-only `migrate_start` for those users; stop it (SIGINT, a kill after 90 s; audited as
+`cap-schedule.stop`, which `run_watch.STOP_ACTIONS` reads as a Stop, never a crash) when `CAP_STORM_FAILS` (40) copies are
+refused in 90 s; sleep until the first burst of copies in the last 24 h has aged out (`wake_time`; written to the ledger,
+so a restart resumes the sleep); try a run that ended with users left again after 5 minutes, five tries, then leave them for
+the final full run. A person's Stop pauses it; nothing restarts it but a person. It never starts beside another migrate/delta
+job of the account. The state is two tables in the account's own ledger (`cap_batches`, `cap_state`); an account with no plan
+costs the loop one read-only query.
+
 **`TRANSFER_MODE=move` moves the file itself, not a copy** (`DriveMigrator._sync_move`):
 hop 1 as its owner (a shared drive's Manager: `copiers_for(managers_only=True)`) out of the
 source into the staging drive, hop 2 as the target (`_out_of_staging`, shared with the copy

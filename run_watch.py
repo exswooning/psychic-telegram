@@ -309,7 +309,7 @@ def set_status(incident_id: int, status: str, note: str = "") -> bool:
 
 
 STOP_ACTIONS = ("job.stop", "job.force-stop", "stop job", "stop job (force)", "source-guard.auto-stop",
-                "domain-rename.stop")
+                "domain-rename.stop", "cap-schedule.stop", "cap-schedule.force-stop")
 
 
 def stopped_by(pid, since: str | None) -> str | None:

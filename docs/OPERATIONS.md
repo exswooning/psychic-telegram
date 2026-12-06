@@ -63,6 +63,14 @@ Times on the boxes and in logs are UTC; report to the operator in Nepal time (UT
   drop-in and tmpfs (d650345). Reports judge only a run's chosen users (30f2b05) and skip speed under 1,000 items
   (984d07f), so one-twin scenario runs no longer raise false verdict_fail incidents.
 
+## Daily copy limit: the batch schedule
+
+`cap_schedule.py` (in the product since 6 Dec 2026; replaces the box-only script `/root/drive-batches/driver.py`, kept there
+disabled). Plan: `POST /api/v2/cap-schedule {"action":"plan","account_id":N,"reason":"...","daily_gb":700,"user_workers":48}`
+(users default to everyone not DONE); `GET /api/v2/cap-schedule?account_id=N` to read it; `pause`, `resume`, `clear`. It waits
+for the allowance if the last 24 h already used it. Env: `CAP_DAILY_GB`, `CAP_STORM_FAILS`, `CAP_SCHEDULE_SEC`. Not a replacement
+for the final full run: leftovers (users not DONE after five tries) are named in each batch's note.
+
 ## Google limits measured here
 
 - **Daily copy cap, a. -> b. (corrected 6 Dec 2026)**: a SHARED limit of roughly 1.1-1.4 TB per rolling 24 h across all users -- not Google's documented 750 GB per user (at 11 cap stops each refused user had copied only 5-40 GB; all together 1,100-1,390 GB; `/root/dms-failures/capwho2.py`). Probed 6 Dec 2026 at a cap stop: it is on COPIES made on a. (an a. user's in-a. copy refused; a b. user's upload and in-b. copy, and an a. user's upload, accepted), so a download-and-upload route into b. is not under it (the box's Drive download, about 1.3 MB/s, limits that route; `/root/dms-failures/cap_probe.py`). Earlier reading: about 750 GB a day for the whole tenant, not per user (every user refused at once,
