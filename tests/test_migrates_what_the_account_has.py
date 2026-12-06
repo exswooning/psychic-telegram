@@ -50,6 +50,7 @@ class FakeDB:
     def set_identity_status(self, u, s, note=""): self.statuses.append((s, note))
     def mark_services_done(self, u, svcs): self.marked_done = list(svcs)
     def log_audit(self, *a, **k): self.audits.append(a)
+    def get_audit(self, *a): return None      # no earlier `user` failure row
     def sources_for_target(self, t): return 1
     def bytes_sent_24h(self, u): return 0
     def add_bytes_sent(self, u, n): pass
