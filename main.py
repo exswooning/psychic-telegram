@@ -773,6 +773,12 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
         elif track_status:
             db.set_identity_status(source_user, status, note)
             if status in ("DONE", "AWAITING_DMS"):
+                # A `user` row is written only by a failure. One left FAILED/BLOCKED after the user later finished
+                # kept counting in every report and opened watch_unclassified (a. -> b., 6 Dec 2026: 193 rows from
+                # the 2 Dec network drop, and p071's one-off refused token) -- replace it; log_audit records the retry.
+                prev = db.get_audit(source_user, source_user, "user")
+                if prev and prev["status"] in ("FAILED", "BLOCKED"):
+                    db.log_audit(source_user, source_user, "user", "SUCCESS", "finished on a later pass")
                 # Only what actually ran. The skipped services stay absent,
                 # which is what makes _already_done return False and bring
                 # this user back once the licence is there.
