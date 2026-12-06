@@ -112,18 +112,22 @@ def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, st
         if status in ("FAILED", "BLOCKED"):
             attention.append({"user": email.split("@")[0], "note": note})
     done_users = {u[0] for u in users if u[2] == "DONE"}
+    # Old ledgers kept no per-service note for some finished accounts (55 on a. -> b.): their records are the evidence, the same
+    # rule the engine uses (main.SERVICE_EVIDENCE) -- never a reason to read an account as not moved.
+    mapped = {r[0] for r in _q(db, "SELECT DISTINCT source_user FROM id_mapping WHERE type IN ('file','folder')")}
+    svc["drive"] = sum(1 for e, _t, st, _n, sd in users if "drive" in (sd or "").split(",") or (st == "DONE" and e in mapped))
     items = {r[0]: r[1] for r in _q(db, "SELECT type, COUNT(*) FROM id_mapping WHERE type IN ('file','folder') GROUP BY type")}
 
-    mail_ok = mail_total = messages = 0
-    last = _q(db, "SELECT report FROM mail_count_checks ORDER BY checked_at DESC LIMIT 1")
-    if last:
+    latest: dict[str, dict] = {}
+    for (report,) in _q(db, "SELECT report FROM mail_count_checks ORDER BY checked_at DESC"):
         try:
-            checked = json.loads(last[0][0]).get("users") or []
-            mail_total = len(checked)
-            mail_ok = sum(1 for u in checked if u.get("verdict") in MAIL_OK)
-            messages = sum(int(u.get("targetMessages") or 0) for u in checked)
-        except (ValueError, TypeError):
-            pass
+            for u in json.loads(report).get("users") or []:
+                latest.setdefault(u.get("source") or "", u)        # newest first: the first seen is the latest
+        except (ValueError, TypeError, AttributeError):
+            continue
+    latest.pop("", None)
+    mail_ok = sum(1 for u in latest.values() if u.get("verdict") in MAIL_OK)
+    messages = sum(int(u.get("targetMessages") or 0) for u in latest.values() if u.get("verdict") in MAIL_OK)
     ver: dict[str, list[str]] = {}
     for u, v in _q(db, "SELECT source_user, verdict FROM user_verification"):
         ver.setdefault(u, []).append(v)
@@ -133,17 +137,17 @@ def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, st
     stages = [
         _stage("prepare", "Preparation", sum(1 for u in users if u[1]), total, "Accounts created and linked"),
         _stage("files", "Files and folders", svc["drive"], total),
-        _stage("mail", "Email", mail_ok, mail_total or total, "" if mail_total else "Not counted yet"),
+        _stage("mail", "Email", mail_ok, total, "" if latest else "Not counted yet"),
         _stage("extras", "Calendar, contacts and tasks", extras_done, total,
                f"Contacts {svc['contacts']} of {total}, tasks {svc['tasks']} of {total}, calendar {svc['calendar']} of {total}"),
-        _stage("checks", "Final checks", clean, total, "Every account compared with the original"),
+        _stage("checks", "Spot checks", clean, total, "Each account is checked as it finishes; the full comparison follows the final pass"),
         _stage("signoff", "Sign-off", 1 if approved_at else 0, 1, "You approve when you are happy"),
     ]
     failed = by_status.get("FAILED", 0) + by_status.get("BLOCKED", 0)
     if approved_at:
         headline = {"state": "approved", "text": "Approved: the migration is complete."}
-    elif all(s["state"] == "done" for s in stages[:-1]):
-        headline = {"state": "ready", "text": "Everything is moved and checked. Ready for your sign-off."}
+    elif all(s["state"] == "done" for s in stages[:-2]):
+        headline = {"state": "all_moved", "text": "Everything is moved. The full comparison and your sign-off come next."}
     elif failed and not by_status.get("RUNNING"):
         headline = {"state": "attention", "text": f"{failed} account{'s' if failed != 1 else ''} need a second pass."}
     else:

@@ -20,7 +20,7 @@ const when = (iso: string | null | undefined) => {
 }
 const n = (v: number) => v.toLocaleString()
 
-const HEADLINE_COLOR = { approved: 'success', ready: 'success', attention: 'warning', on_track: 'info' } as const
+const HEADLINE_COLOR = { approved: 'success', all_moved: 'success', attention: 'warning', on_track: 'info' } as const
 const STAGE_WORD = { done: 'Done', active: 'In progress', next: 'Up next' } as const
 
 const Ring: React.FC<{ done: number; total: number }> = ({ done, total }) => {

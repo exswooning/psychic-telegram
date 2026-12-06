@@ -58,30 +58,31 @@ def test_stages_say_how_far_each_part_is_and_never_guess_a_date(sdb):
 def test_mail_and_checks_come_from_their_own_records(sdb):
     sdb.conn.execute("CREATE TABLE IF NOT EXISTS mail_count_checks (checked_at TEXT NOT NULL, report TEXT NOT NULL)")
     sdb.conn.execute("INSERT INTO mail_count_checks VALUES (?,?)", ("2026-12-04T00:00:00Z", json.dumps({"users": [
-        {"verdict": "COUNTS_MATCH", "targetMessages": 10}, {"verdict": "SOURCE_DUPLICATES", "targetMessages": 5},
-        {"verdict": "TARGET_SHORT", "targetMessages": 1}]})))
+        {"source": "u1@a.test", "verdict": "COUNTS_MATCH", "targetMessages": 10},
+        {"source": "u2@a.test", "verdict": "SOURCE_DUPLICATES", "targetMessages": 5},
+        {"source": "u3@a.test", "verdict": "TARGET_SHORT", "targetMessages": 1}]})))
     for u, svc, verdict in (("u1@a.test", "drive", "IDENTICAL"), ("u1@a.test", "gmail", "EMPTY"), ("u2@a.test", "drive", "DIFFERENCES")):
         sdb.conn.execute("INSERT INTO user_verification(source_user, service, verified_at, verdict, payload) VALUES (?,?,?,?,?)",
                          (u, svc, "2026-12-05T00:00:00Z", verdict, "{}"))
     sdb.conn.commit()
     out = S.build(sdb)
     st = {s["key"]: s for s in out["stages"]}
-    assert (st["mail"]["done"], st["mail"]["total"]) == (2, 3) and out["counts"]["emails"] == 16
+    assert (st["mail"]["done"], st["mail"]["total"]) == (2, 5) and out["counts"]["emails"] == 15
     assert (st["checks"]["done"], st["checks"]["total"]) == (1, 5)                 # u2 has a difference
 
 
-def test_ready_and_approved_headlines(sdb):
+def test_all_moved_and_approved_headlines(sdb):
     for u in USERS:
         sdb.set_identity_status(u, "DONE", "")
         sdb.mark_services_done(u, {"drive", "contacts", "tasks", "calendar"})
     sdb.conn.execute("CREATE TABLE IF NOT EXISTS mail_count_checks (checked_at TEXT NOT NULL, report TEXT NOT NULL)")
     sdb.conn.execute("INSERT INTO mail_count_checks VALUES (?,?)", ("2026-12-04T00:00:00Z", json.dumps(
-        {"users": [{"verdict": "COUNTS_MATCH", "targetMessages": 1} for _ in USERS]})))
+        {"users": [{"source": u, "verdict": "COUNTS_MATCH", "targetMessages": 1} for u in USERS]})))
     for u in USERS:
         sdb.conn.execute("INSERT INTO user_verification(source_user, service, verified_at, verdict, payload) VALUES (?,?,?,?,?)",
                          (u, "drive", "2026-12-05T00:00:00Z", "IDENTICAL", "{}"))
     sdb.conn.commit()
-    assert S.build(sdb)["headline"]["state"] == "ready"
+    assert S.build(sdb)["headline"]["state"] == "all_moved"
     assert S.build(sdb, approved_at="2026-12-09T00:00:00Z")["headline"]["state"] == "approved"
 
 
@@ -119,3 +120,22 @@ def test_only_a_superadmin_gets_the_operator_panel(sdb, monkeypatch):
     assert "internal" not in plain and plain["source"] == "source.test"
     assert full["internal"]["jobs"][0]["pid"] == 9 and full["internal"]["incidents"][0]["id"] == 7
     assert full["internal"]["capSchedule"]["batches"] == []
+
+
+def test_a_finished_account_with_file_records_counts_as_moved_even_with_no_service_note(sdb):
+    """55 finished accounts on a. -> b. had no 'drive' in their service list: the page read 233 of 300 beside 288 moved."""
+    sdb.set_identity_status("u3@a.test", "DONE", "")             # no mark_services_done: an old ledger
+    st = {s["key"]: s for s in S.build(sdb)["stages"]}
+    assert st["files"]["done"] == 3                              # u1, u2 by their note; u3 by its file record
+
+
+def test_each_accounts_newest_mail_check_wins_across_every_report(sdb):
+    sdb.conn.execute("CREATE TABLE IF NOT EXISTS mail_count_checks (checked_at TEXT NOT NULL, report TEXT NOT NULL)")
+    sdb.conn.execute("INSERT INTO mail_count_checks VALUES (?,?)", ("2026-12-04T00:00:00Z", json.dumps({"users": [
+        {"source": u, "verdict": "COUNTS_MATCH", "targetMessages": 2} for u in USERS]})))
+    sdb.conn.execute("INSERT INTO mail_count_checks VALUES (?,?)", ("2026-12-05T00:00:00Z", json.dumps({"users": [   # a small later check
+        {"source": "u1@a.test", "verdict": "TARGET_SHORT", "targetMessages": 1}]})))
+    sdb.conn.commit()
+    out = S.build(sdb)
+    st = {s["key"]: s for s in out["stages"]}
+    assert (st["mail"]["done"], st["mail"]["total"]) == (4, 5) and out["counts"]["emails"] == 8

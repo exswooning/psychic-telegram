@@ -2320,7 +2320,7 @@ export interface StatusView {
   generatedAt: string
   source: string
   target: string
-  headline: { state: 'approved' | 'ready' | 'attention' | 'on_track'; text: string }
+  headline: { state: 'approved' | 'all_moved' | 'attention' | 'on_track'; text: string }
   accounts: { total: number; moved: number; running: number; secondPass: number; waiting: number }
   counts: { files: number; folders: number; emails: number }
   stages: StatusStage[]
