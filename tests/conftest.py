@@ -21,6 +21,9 @@ os.environ.setdefault("TRANSFER_MODE", "download_upload")
 # fake pair has none. tests/test_readiness.py drives it directly.
 os.environ.setdefault("BITPORT_READINESS_GATE", "0")
 os.environ.setdefault("BITPORT_PREFLIGHT", "0")      # start_checks.py asks the network and the box
+# The comment check reads every file here: the tests were written for that, and a 5% sample of a 3-file fixture is one file.
+# tests/test_verify_comment_progress.py drives the sample directly.
+os.environ.setdefault("VERIFY_COMMENT_SAMPLE", "1")
 # Never the developer's own ledger: Settings() defaults to ./migration.db, and a run
 # claims its ledger for the configured pair -- a test's fake pair archived the real one.
 import tempfile as _tempfile  # noqa: E402

@@ -123,3 +123,63 @@ def test_the_stop_check_still_ends_the_comment_phase(auth, db, settings, identit
     import verification_coverage as VC
     with pytest.raises((KeyboardInterrupt, Exception)):
         VC.drive(v, res)
+
+
+def test_one_file_google_will_not_answer_for_leaves_the_rest_compared(auth, db, settings, identity, monkeypatch):
+    """6 Dec 2026, a. -> b.: a five-minute HTTP 500 on one file's comment threads stopped the whole comment check for
+    p142, p199, p217 and p240. That file is now named unread and the check goes on: INCOMPLETE, never a pass."""
+    import migration_comments as MC
+    settings.user_workers = 1
+    settings.migrate_comments = True
+    sd = auth.source_drive(SRC_USER)
+    for n in range(3):
+        sd.add_binary(f"report-{n}.pdf", data=b"quarterly %d" % n)
+    main.run_batch(auth, db, settings, {"drive"}, False, 0)
+    v = V.Verifier(auth, db, settings, SRC_USER, TGT_USER)
+    bad = v._pairs("file", sample=True)[1][0]
+    real, read = MC.list_threads, []
+
+    def list_threads(svc, fid, execute=lambda fn: fn()):
+        if fid == bad:
+            raise RuntimeError("HTTP 500 internalError: Internal Error")
+        read.append(fid)
+        return real(svc, fid, execute)
+    monkeypatch.setattr(MC, "list_threads", list_threads)
+    import verification_coverage as VC
+    res = v.drive()
+    VC.drive(v, res)
+    comments = next(c for c in res["checks"] if c["key"] == "drive.comments")
+    assert comments["status"] == "INCOMPLETE" and bad in comments["note"], comments
+    assert len(read) == 4                                        # the other two files, both sides
+    assert any(bad in e and "500" in e for e in res["errors"]), res["errors"]
+
+
+def test_only_files_with_comments_and_a_sample_of_the_rest_are_read(auth, db, settings, identity, monkeypatch):
+    """a. -> b., 6 Dec 2026: 164 comments over ~122,000 files, two reads per file. Every file the ledger knows has
+    comments is read; of the rest, an even sample -- and the check says how many."""
+    import migration_comments as MC
+    settings.user_workers = 1
+    settings.migrate_comments = True
+    sd = auth.source_drive(SRC_USER)
+    for n in range(40):
+        sd.add_binary(f"report-{n}.pdf", data=b"quarterly %d" % n)
+    main.run_batch(auth, db, settings, {"drive"}, False, 0)
+    v = V.Verifier(auth, db, settings, SRC_USER, TGT_USER)
+    files = [p[0] for p in v._pairs("file")]
+    commented, failed = files[7], files[9]
+    db.record_mapping(SRC_USER, f"{commented}::c1", "t-c1", "comment")
+    db.log_audit(SRC_USER, failed, "comment", "FAILED", "HTTP 500")
+    monkeypatch.setenv("VERIFY_COMMENT_SAMPLE", "0.05")
+    real, read = MC.list_threads, set()
+
+    def list_threads(svc, fid, execute=lambda fn: fn()):
+        read.add(fid)
+        return real(svc, fid, execute)
+    monkeypatch.setattr(MC, "list_threads", list_threads)
+    import verification_coverage as VC
+    res = v.drive()
+    VC.drive(v, res)
+    assert commented in read and failed in read
+    assert len([f for f in files if f in read]) == 2 + 2          # the two the ledger names, 2 of the other 38
+    comments = next(c for c in res["checks"] if c["key"] == "drive.comments")
+    assert "2 of the 38" in comments["note"], comments

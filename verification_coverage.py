@@ -41,6 +41,24 @@ FORM_MIME = "application/vnd.google-apps.form"
 COMMENT_WINDOW = 50      # files whose threads are read side by side before the next window starts
 
 
+def _comment_pairs(v, pairs):
+    """(files to read, how many of the rest were sampled, how many rest). Every file the ledger knows has comments -- a
+    copied thread or reply (keyed `<file>::...`), or a comment read that failed or was skipped -- plus an even sample of
+    the rest (VERIFY_COMMENT_SAMPLE, 0.05; 1 reads every file) to catch a thread the migration never saw. a. -> b.,
+    6 Dec 2026: 164 comments over ~122,000 files, and two reads per file made this the check's longest phase."""
+    import os
+    share = float(os.getenv("VERIFY_COMMENT_SAMPLE", "0.05"))
+    if share >= 1:
+        return pairs, 0, 0
+    known = {r[0].split("::", 1)[0] for r in v.db.conn.execute(
+        "SELECT source_id FROM id_mapping WHERE source_user=? AND type IN ('comment','comment_reply')", (v.src_user,))}
+    known |= {r[0] for r in v.db.conn.execute(
+        "SELECT item_id FROM audit_log WHERE source_user=? AND item_type='comment'", (v.src_user,))}
+    rest = [p for p in pairs if p[0] not in known]
+    picked = rest[::max(1, round(1 / share))] if share > 0 else []
+    return [p for p in pairs if p[0] in known] + picked, len(picked), len(rest)
+
+
 def _is_form(svc, fid, execute=lambda fn: fn()) -> bool:
     """A type Drive keeps no comments for (a Form, an Apps Script project -- it.department@, 15 Nov 2026 -- ...):
     the API answers 404 for its threads, which means no comments, not an unreadable file."""
@@ -354,7 +372,7 @@ def drive(v, result):
             # One list call per side per file (~1 per second): ~50 minutes for 1,500 files, so say
             # where it is. Live (info@, 6 Nov 2026) it ran under the stale "Drive stray check" label
             # with no counter and read as stuck.
-            pairs=v._pairs("file",sample=True)
+            pairs,sampled,others=_comment_pairs(v,v._pairs("file",sample=True))
             unread=[]
             from resilience import RetryBudgetExceeded
             import copy
@@ -385,6 +403,11 @@ def drive(v, result):
                         return a,list_threads(t,tid,w._x)
                 except RetryBudgetExceeded:
                     return "unread"
+                except Exception as exc:
+                    # One file Google will not answer for is that file unread, not the whole user's comment check:
+                    # a 5-minute HTTP 500 stopped p142/p199/p217/p240's checks at their first file (6 Dec 2026).
+                    from verification_reads import error_detail
+                    return ("error",error_detail(exc))
             # Side by side (VERIFY_DRIVE_WORKERS): at one file a time this phase was three times the whole
             # file comparison (buildingpermit@: 540 s of compare, 2,075 s in all -- 8 Nov 2026). Results come
             # back in file order; every count and difference is recorded here, on this thread.
@@ -400,16 +423,23 @@ def drive(v, result):
                         if got=="unread":
                             unread.append(sid)
                             continue
+                        if got[0]=="error":
+                            unread.append(sid)
+                            result["errors"].append(f"Comment threads: {got[1]} ({sid})")
+                            continue
                         a,b=got
                         diffs=differences(a,b,v.db.target_for_source_id)
                         compared+=len(a);matched+=len(a) if not diffs else 0
                         if diffs:result["differences"].append({"source":sid,"target":tid,"scope":"drive-comments","diffs":diffs})
             v._publish_stats(currentDocument=None, currentMime=None, currentSince=None)
             note="Original author/date are retained as attribution text when replayed; native author identities/history are not reproduced."
+            if others:
+                note=(f"Read every file the ledger records comments for, and {sampled} of the {others} files it records none "
+                      "for (an even sample). "+note)
             if unread:
                 # Never a pass: a file whose threads were not read in time is named, not skipped silently.
                 return check("drive.comments","Comment thread text, replies, anchors and resolution","INCOMPLETE",compared,matched,
-                    note=f"{len(unread)} file(s) had comment threads not read within the time budget (first: {', '.join(unread[:3])}). "+note)
+                    note=f"{len(unread)} file(s) had comment threads not read (time budget or a refused read; first: {', '.join(unread[:3])}). "+note)
             return check("drive.comments","Comment thread text, replies, anchors and resolution",
                 "DIFFERENCES" if any(i.get("scope")=="drive-comments" for i in result["differences"]) else "MATCHED" if compared else "EMPTY",compared,matched,
                 note=note)
