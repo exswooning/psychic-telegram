@@ -2,6 +2,8 @@
 tick() only decides; these tests drive it with a clock and fake live jobs through the cycle a script ran by hand."""
 from datetime import datetime, timedelta, timezone
 
+import json
+
 import pytest
 
 import cap_schedule as C
@@ -151,3 +153,86 @@ def test_a_ledger_with_no_plan_is_left_alone(tmp_path):
     C.clear(d)
     d.close()
     assert C.has_plan(path) is False
+
+
+# ---- a deploy that waits, and the work done while Drive sleeps ----------------------------------------------------------------
+
+def _sleeping(sdb, hours=5):
+    _plan(sdb, USERS)
+    C.set_first_wake(sdb, _now() + timedelta(hours=hours))
+    C._put(sdb, "options", json.dumps({"sleep_services": ["contacts", "tasks"]}))
+
+
+def _done(sdb, user, *services):
+    sdb.set_identity_status(user, "DONE", "")
+    sdb.mark_services_done(user, set(services))
+
+
+def test_a_waiting_deploy_holds_the_next_batch_but_not_a_runs_end(sdb):
+    _plan(sdb, USERS)
+    t = _now()
+    assert C.tick(sdb, [], t, deploy_waiting=True)["do"] == "idle"
+    assert "deploy is waiting" in C.tick(sdb, [], t, deploy_waiting=True)["why"]
+    assert C.tick(sdb, [], t)["do"] == "start"                                         # the flag lifted
+    t += timedelta(seconds=C.STARTUP_GRACE_SEC + 1)
+    assert "deploy is waiting" in C.tick(sdb, [], t, deploy_waiting=True)["why"]       # the run ended: that is still booked ...
+    assert C.view(sdb)["batches"][0]["tries"] == 1                                     # ... so the gap is real, and nothing restarted
+
+
+def test_sleeping_at_the_limit_runs_contacts_and_tasks_for_finished_users_once(sdb):
+    _sleeping(sdb)
+    _done(sdb, USERS[0], "drive", "contacts", "tasks")        # has them already
+    _done(sdb, USERS[1], "drive")                            # owed contacts and tasks
+    t = _now()
+    act = C.tick(sdb, [], t)
+    assert act["do"] == "start" and act["batch"]["name"] == "sleep-work"
+    assert json.loads(act["batch"]["users"]) == [USERS[1]] and json.loads(act["batch"]["services"]) == ["contacts", "tasks"]
+    assert C.is_sleep_work(act["batch"])
+    assert C.tick(sdb, [JOB], t + timedelta(seconds=30))["do"] == "idle"                # running: left alone
+    sdb.mark_services_done(USERS[1], {"drive", "contacts", "tasks"})
+    after = C.tick(sdb, [], t + timedelta(seconds=C.STARTUP_GRACE_SEC + 5))
+    assert after["do"] == "idle" and "sleeping until" in after["why"]                     # done once: not started again this sleep
+    b = [x for x in C.view(sdb)["batches"] if x["name"] == "sleep-work"][0]
+    assert b["status"] == "DONE" and b["note"] == "every user finished" and b["services"] == ["contacts", "tasks"]
+
+
+def test_sleep_work_is_never_retried_and_never_blocks_the_drive_batches_after_the_wake(sdb):
+    _sleeping(sdb, hours=1)
+    _done(sdb, USERS[0], "drive")
+    t = _now()
+    assert C.tick(sdb, [], t)["batch"]["name"] == "sleep-work"
+    after = C.tick(sdb, [], t + timedelta(seconds=C.STARTUP_GRACE_SEC + 5))              # ended, the user still owed: not retried
+    assert after["do"] == "idle"
+    b = [x for x in C.view(sdb)["batches"] if x["name"] == "sleep-work"][0]
+    assert b["status"] == "DONE" and "left for the final full run" in b["note"] and b["tries"] == 1
+    woke = C.tick(sdb, [], C.parse(C._get(sdb, "wake_at")) + timedelta(seconds=5))
+    assert woke["do"] == "start" and woke["batch"]["name"] == "batch-1"                  # the Drive batch goes on its day
+
+
+def test_a_sleep_work_start_the_api_refuses_ends_the_attempt_it_does_not_queue_as_a_drive_batch(sdb):
+    _sleeping(sdb)
+    _done(sdb, USERS[0], "drive")
+    t = _now()
+    batch = C.tick(sdb, [], t)["batch"]
+    C.start_failed(sdb, batch["id"], "429 too many jobs", t)
+    assert [b["status"] for b in C.view(sdb)["batches"] if b["name"] == "sleep-work"] == ["DONE"]
+    assert "sleeping until" in C.tick(sdb, [], t + timedelta(minutes=1))["why"]
+
+
+def test_no_sleep_services_chosen_means_no_sleep_work(sdb):
+    _plan(sdb, USERS)
+    C.set_first_wake(sdb, _now() + timedelta(hours=5))
+    _done(sdb, USERS[0], "drive")
+    assert C.tick(sdb, [], _now())["do"] == "idle"
+
+
+def test_a_ledger_made_before_sleep_work_gets_the_services_column(tmp_path):
+    d = MigrationDB(str(tmp_path / "old.db"))
+    with d.write() as c:
+        c.execute("CREATE TABLE cap_batches (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL DEFAULT '', users TEXT NOT NULL, "
+                  "est_bytes INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'PENDING', tries INTEGER NOT NULL DEFAULT 0, "
+                  "note TEXT NOT NULL DEFAULT '', started_at TEXT, stormed_at TEXT, stop_asked_at TEXT, pid INTEGER, updated_at TEXT)")
+        c.execute("INSERT INTO cap_batches(name, users) VALUES ('batch-1', '[\"u@a.test\"]')")
+    C.ensure_tables(d)
+    assert C.view(d)["batches"][0]["services"] == ["drive"]
+    d.close()

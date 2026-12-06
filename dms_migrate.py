@@ -1166,7 +1166,10 @@ def wait_then_tally(minutes: int, timeout: int, headful: bool, tally: bool = Tru
                     # (the speed matrix's DMS arm, 8 Nov 2026) -- it is judged by counts.
                     if not full_mail_check(st) and not (users and owes_mail(db, users)):
                         checked = compare_mail_counts(AuthManager(st), db, st, progress=log,
-                                                      source_users=users or ())
+                                                      source_users=users or (),
+                                                      # A handful of messages the import lost are copied by the engine; more
+                                                      # than this is the DMS's to redo, never the engine's (0 = report only).
+                                                      repair_max=int(os.getenv("MAIL_GAP_REPAIR_MAX", "25")))
                         log("DMS count completion (not 1:1): " + json.dumps(checked))
                         return 2 if checked["blocked"] else 0
                     if record_deliveries(st, db, users):

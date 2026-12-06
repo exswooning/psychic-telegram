@@ -134,3 +134,42 @@ def test_the_loop_stops_a_run_at_the_limit_and_the_stop_reads_as_a_stop(ledger, 
     assert A._cap_schedule_ticks() == []                              # nothing to start: it stops instead
     assert signals and signals[0][:3] == (7, 4242, False) and "daily limit" in signals[0][3]
     assert "cap-schedule.stop" in run_watch.STOP_ACTIONS and "cap-schedule.force-stop" in run_watch.STOP_ACTIONS
+
+
+def test_the_loop_starts_sleep_work_as_contacts_and_tasks_with_gmail_settings_and_no_dms(ledger, monkeypatch):
+    d = MigrationDB(ledger)
+    d.set_identity_status("u1@a.test", "DONE", "")
+    d.mark_services_done("u1@a.test", {"drive"})
+    d.close()
+    out = _post(action="plan", daily_gb=700, sleep_services=["contacts", "tasks"])
+    assert out["ok"] and "first batch starts" not in out["detail"]
+    d = MigrationDB(ledger)
+    C.set_first_wake(d, datetime.now(timezone.utc) + timedelta(hours=5))               # sleeping at the limit
+    d.close()
+    monkeypatch.setattr(A, "_account_jobs", lambda aid: [])
+    import job_queue
+    monkeypatch.setattr(job_queue, "waiting", lambda aid=None: [])
+    (aid, path, batch, opts), = A._cap_schedule_ticks()
+    assert batch["name"] == "sleep-work"
+    seen = {}
+
+    async def fake_start(body, op):
+        seen["body"] = body
+        return types.SimpleNamespace(body=b'{"ok":true,"detail":"started pid 55: main.py"}')
+    monkeypatch.setattr(A, "migrate_start", fake_start)
+    asyncio.run(A._cap_start_batch(aid, path, batch, opts))
+    b = seen["body"]
+    assert b.services == ["contacts", "tasks"] and b.mail_mode == "dms" and b.dms_after is False and b.users == ["u1@a.test"]
+    assert "while Drive sleeps" in b.reason
+
+
+def test_a_waiting_deploy_reaches_the_scheduler_so_no_batch_starts(ledger, monkeypatch):
+    _post(action="plan", daily_gb=700, wait_for_window=False)
+    monkeypatch.setattr(A, "_account_jobs", lambda aid: [])
+    import job_queue
+    import verification_repairs
+    monkeypatch.setattr(job_queue, "waiting", lambda aid=None: [])
+    monkeypatch.setattr(verification_repairs, "deploy_pending", lambda: True)
+    assert A._cap_schedule_ticks() == []
+    monkeypatch.setattr(verification_repairs, "deploy_pending", lambda: False)
+    assert len(A._cap_schedule_ticks()) == 1

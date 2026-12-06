@@ -70,6 +70,10 @@ disabled). Plan: `POST /api/v2/cap-schedule {"action":"plan","account_id":N,"rea
 (users default to everyone not DONE); `GET /api/v2/cap-schedule?account_id=N` to read it; `pause`, `resume`, `clear`. It waits
 for the allowance if the last 24 h already used it. Env: `CAP_DAILY_GB`, `CAP_STORM_FAILS`, `CAP_SCHEDULE_SEC`. Not a replacement
 for the final full run: leftovers (users not DONE after five tries) are named in each batch's note.
+Plan with `"sleep_services": ["contacts","tasks"]` to use each sleep for work that copies no Drive data. Deploy while it runs:
+`WAIT_FOR_GAP=240 ./sync_vps.sh root@box /opt/bitport ~/.ssh/key` waits up to 240 min for the box to go idle, holding new batches
+meanwhile (`GAP_MAX_SEC` for seconds); it still refuses if no gap comes. Commands: `scripts/ops/make_admin.py [--reset EMAIL]`,
+`scripts/ops/speed_check.py [--account-id N]`, `scripts/ops/limit_probe.py --account-id N` (run at a cap stop).
 
 ## Google limits measured here
 

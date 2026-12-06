@@ -211,7 +211,11 @@ fi
 # few minutes and resumes from its markers, so refusing only made the deploy a matter
 # of timing by hand. MIRROR_WAIT_SEC bounds the wait; anything else still refuses.
 if [[ ( -n "$RUNTIME_CHANGES" || "${FORCE_RESTART:-0}" == "1" ) && "${DEPLOY_OVER_JOBS:-0}" != "1" ]]; then
- WAITED=0
+ WAITED=0; GAP_WAITED=0; GAP_LIMIT="${GAP_MAX_SEC:-$(( ${WAIT_FOR_GAP:-0} * 60 ))}"
+ if [[ "${WAIT_FOR_GAP:-0}" != "0" ]]; then
+   # shellcheck disable=SC2064
+   trap "\"\${SSH[@]}\" \"$TARGET\" \"rm -f '$DEST/logs/deploy_pending'\" >/dev/null 2>&1 || true" EXIT
+ fi
  while :; do
   BUSY="$("${SSH[@]}" "$TARGET" "cd '$DEST' 2>/dev/null || exit 0
 ps -eo pid=,args= | grep -iE '^ *[0-9]+ +[^ ]*python[0-9.]* +((-[uBEOISsqv]+|-X +[^ ]+|-W +[^ ]+) +)*([^ ]*/)?(main\.py .*(migrate|delta|mirror|discover|run-shard)|(seed_sandbox|reset_target|wipe_target|wipe_tenant|remove_tenant_setup|tally|verify_sample|tenant_verify|dms_migrate|dms_delta_loop|parity_loop|sandbox_campaign|full_setup|workspace_configuration)\.py)'
@@ -221,6 +225,15 @@ for r in c.execute(\"SELECT id, started_at FROM repair_runs WHERE finished_at IS
   if [[ -n "$BUSY" ]] && ! grep -qv 'main\.py .*mirror' <<<"$BUSY" && (( WAITED < ${MIRROR_WAIT_SEC:-240} )); then
     (( WAITED == 0 )) && echo "  a mirror cycle is running; waiting for it to finish (up to ${MIRROR_WAIT_SEC:-240}s)"
     sleep 10; WAITED=$((WAITED + 10)); continue
+  fi
+  # WAIT_FOR_GAP=<minutes> (GAP_MAX_SEC to say it in seconds): a deploy that may wait for the box to go idle instead of being refused. While it waits it touches
+  # logs/deploy_pending on the box, which the daily-limit scheduler and the repair backlog read as "start nothing new" -- so
+  # the gap after a run is not filled by the next batch before the restart (batches left no idle minute for hours on 8 Nov
+  # 2026). The flag is removed when this script ends, restarted or not.
+  if [[ -n "$BUSY" ]] && (( GAP_WAITED < GAP_LIMIT )); then
+    (( GAP_WAITED == 0 )) && echo "  the box is busy; waiting up to ${WAIT_FOR_GAP} min for an idle gap (new batches are held meanwhile)"
+    "${SSH[@]}" "$TARGET" "mkdir -p '$DEST/logs' && touch '$DEST/logs/deploy_pending'" >/dev/null 2>&1 || true
+    sleep "${GAP_POLL_SEC:-20}"; GAP_WAITED=$((GAP_WAITED + ${GAP_POLL_SEC:-20})); continue
   fi
   break
  done

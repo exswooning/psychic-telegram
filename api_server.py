@@ -3960,9 +3960,11 @@ def _cap_schedule_ticks() -> list[tuple[int, str, dict]]:
         d = MigrationDB(path)
         try:
             queued = any(w.get("job_name") in cap_schedule.RUN_JOBS for w in job_queue.waiting(aid))
+            import verification_repairs
             act = cap_schedule.tick(
                 d, _account_jobs(aid), datetime.now(timezone.utc),
-                lambda b: bool(b.get("pid") and run_watch.stopped_by(b["pid"], b.get("started_at"))), queued)
+                lambda b: bool(b.get("pid") and run_watch.stopped_by(b["pid"], b.get("started_at"))), queued,
+                verification_repairs.deploy_pending())
             if act["do"] in ("stop", "force_stop"):
                 for pid in act["pids"]:
                     _cap_signal(aid, pid, act["do"] == "force_stop", act.get("why", "still running after a Stop"))
@@ -3982,11 +3984,19 @@ async def _cap_start_batch(aid: int, path: str, batch: dict, opts: dict) -> None
     op = Operator(name="Daily-limit schedule", role="admin", account_id=aid, login_id=aid, is_superadmin=True)
     why = None
     try:
-        body = StartMigration(
-            reason=f"Daily-limit schedule: Drive-only {batch['name']} ({len(users)} users); try {batch['tries'] + 1}",
-            services=["drive"], users=users, account_id=aid, dry_run=False, dms_after=False,
-            transfer_mode="server_side", user_workers=opts.get("user_workers"),
-            drive_file_workers=opts.get("drive_file_workers"))
+        services = _json.loads(batch.get("services") or '["drive"]')
+        if cap_schedule.is_sleep_work(batch):
+            # Contacts/tasks need no copy allowance; Gmail's settings ride along (mail_mode "dms" moves no mail), and no DMS follows.
+            body = StartMigration(
+                reason=f"Daily-limit schedule: {'/'.join(services)} for {len(users)} finished users while Drive sleeps",
+                services=services, users=users, account_id=aid, dry_run=False, dms_after=False, mail_mode="dms",
+                transfer_mode="server_side", user_workers=opts.get("user_workers"))
+        else:
+            body = StartMigration(
+                reason=f"Daily-limit schedule: Drive-only {batch['name']} ({len(users)} users); try {batch['tries'] + 1}",
+                services=["drive"], users=users, account_id=aid, dry_run=False, dms_after=False,
+                transfer_mode="server_side", user_workers=opts.get("user_workers"),
+                drive_file_workers=opts.get("drive_file_workers"))
         res = await migrate_start(body, op)
         detail = res.body.decode() if hasattr(res, "body") else str(res)
         m = re.search(r"pid (\d+)", detail)
@@ -4072,6 +4082,7 @@ class CapScheduleAction(WriteAction):
     user_workers: int | None = Field(default=None, ge=1, le=64)
     drive_file_workers: int | None = Field(default=None, ge=1, le=16)
     wait_for_window: bool = True           # plan: if the last 24 h already used the allowance, start when it is back
+    sleep_services: list[Literal["contacts", "tasks"]] = []     # plan: work for finished users while Drive sleeps at the limit
 
 
 @app.get("/api/v2/cap-schedule")
@@ -4121,7 +4132,8 @@ async def cap_schedule_run(body: CapScheduleAction, op: Operator = Depends(opera
             sizes, scanned = cap_schedule.user_sizes(d, users)
             batches = cap_schedule.plan_batches(sizes, budget)
             cap_schedule.save_plan(d, batches, sizes, {"user_workers": body.user_workers,
-                                                       "drive_file_workers": body.drive_file_workers})
+                                                       "drive_file_workers": body.drive_file_workers,
+                                                       "sleep_services": body.sleep_services})
             now = datetime.now(timezone.utc)
             waits = ""
             if body.wait_for_window and cap_schedule.copied_bytes_24h(d, now) >= 0.9 * budget:

@@ -384,6 +384,22 @@ def is_blocked_externally(exc: Exception) -> bool:
             or all(k in low for k in _NO_TARGET_ACCOUNT))
 
 
+def _seat_hint(settings) -> str:
+    """When seats are short: the target accounts that hold one without being part of this migration -- a seat to free."""
+    if settings is None:
+        return ""
+    try:
+        import tenant_capacity
+        held = tenant_capacity.seat_holders_outside_migration(settings)
+    except Exception:      # noqa: BLE001 - advice only
+        return ""
+    if not held:
+        return ""
+    return (f"\n\nAccounts on the target that hold a seat but are not part of this migration ({len(held)}): "
+            f"{', '.join(held[:8])}{'...' if len(held) > 8 else ''}. Renaming one for this user reuses its seat at once; "
+            f"deleting one holds the seat about 20 days.")
+
+
 def explain_user_failure(exc: Exception, source_user: str,
                          target_user: str, settings=None) -> str:
     """Turn an engine exception into something an operator can act on.
@@ -404,7 +420,7 @@ def explain_user_failure(exc: Exception, source_user: str,
                 f"more seats and re-run `provision-users` (or just this "
                 f"migration -- it auto-provisions), or accept that this "
                 f"user stays on the source until there is room. Nothing "
-                f"was migrated for them.")
+                f"was migrated for them." + _seat_hint(settings))
     if all(k in low for k in _NO_MAILBOX):
         return (f"{raw}\n\nThis almost always means the account has no "
                 f"Workspace licence, so Gmail does not exist for it -- the "

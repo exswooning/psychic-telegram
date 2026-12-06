@@ -16,7 +16,10 @@ Rules:
   * a run that ends with users not DONE is tried again after 5 minutes, five tries at most, then the leftovers
     go to the final full run (never silently dropped: the batch's note names how many);
   * a person's Stop (an audited Stop naming the run's pid) PAUSES the schedule; nothing restarts it but a person;
-  * nothing starts while another migrate/delta job of the account is live or queued.
+  * nothing starts while another migrate/delta job of the account is live or queued, or while a deploy is waiting for the box to go
+    idle (logs/deploy_pending, which `WAIT_FOR_GAP=<min> ./sync_vps.sh` touches);
+  * while it sleeps at the limit it uses the time for work that copies no Drive data (`sleep_services`: contacts and tasks, plus
+    Gmail settings) for the users whose Drive is DONE -- once per sleep, never retried: leftovers go to the final full run.
 """
 from __future__ import annotations
 
@@ -44,7 +47,7 @@ _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS cap_batches (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL DEFAULT '', "
     "users TEXT NOT NULL, est_bytes INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'PENDING', "
     "tries INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', started_at TEXT, stormed_at TEXT, "
-    "stop_asked_at TEXT, pid INTEGER, updated_at TEXT)",
+    "stop_asked_at TEXT, pid INTEGER, updated_at TEXT, services TEXT NOT NULL DEFAULT '[\"drive\"]')",
     "CREATE TABLE IF NOT EXISTS cap_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
 )
 
@@ -61,6 +64,8 @@ def ensure_tables(db) -> None:
     with db.write() as c:
         for stmt in _SCHEMA:
             c.execute(stmt)
+        if "services" not in {r[1] for r in c.execute("PRAGMA table_info(cap_batches)")}:      # a ledger from before sleep work
+            c.execute("ALTER TABLE cap_batches ADD COLUMN services TEXT NOT NULL DEFAULT '[\"drive\"]'")
 
 
 def has_plan(path: str) -> bool:
@@ -218,9 +223,48 @@ def _idle(why: str) -> dict:
     return {"do": "idle", "why": why}
 
 
+SLEEP_SERVICES = ("contacts", "tasks")      # calendar waits for Drive: an event links to files that may not be copied yet
+
+
+def is_sleep_work(batch: dict) -> bool:
+    return json.loads(batch.get("services") or '["drive"]') != ["drive"]
+
+
+def users_missing(db, services, users=None) -> list[str]:
+    """DONE users whose per-service record lacks any of `services`."""
+    want = set(services)
+    out = []
+    for email, done in db.conn.execute(
+            "SELECT source_email, services_done FROM identity_map WHERE entity_type='user' AND status='DONE' ORDER BY source_email"):
+        if (users is None or email in users) and not want <= {x for x in (done or "").split(",") if x}:
+            out.append(email)
+    return out
+
+
+def _sleep_work(db, now: datetime, wake: str) -> dict | None:
+    """Start the non-copy services for finished users, once per sleep. None when there is none to do or it already ran."""
+    services = [x for x in (options(db).get("sleep_services") or []) if x in SLEEP_SERVICES]
+    if not services or _get(db, "sleepwork_for") == wake:
+        return None
+    _put(db, "sleepwork_for", wake)
+    users = users_missing(db, services)
+    if not users:
+        return None
+    with db.write() as c:
+        cur = c.execute("INSERT INTO cap_batches(name, users, status, note, started_at, updated_at, services) VALUES (?,?,?,?,?,?,?)",
+                        ("sleep-work", json.dumps(users), "RUNNING", f"{'/'.join(services)} for {len(users)} finished users",
+                         iso(now), iso(now), json.dumps(services)))
+    return _row(db, "id=?", (cur.lastrowid,))
+
+
 def _finish_run(db, batch: dict, now: datetime, ended_by_person) -> None:
     """The run of a RUNNING batch is gone: decide what that meant."""
     bid = batch["id"]
+    if is_sleep_work(batch):          # no retries and no limit logic: it copies nothing Drive counts
+        left = users_missing(db, json.loads(batch["services"]), json.loads(batch["users"]))
+        _update(db, bid, now, status="DONE", tries=1, pid=None,
+                note=f"{len(left)} user(s) not finished: left for the final full run" if left else "every user finished")
+        return
     if batch["stormed_at"]:
         wake = wake_time(copies_in_window(db, now), now)
         _put(db, "wake_at", iso(wake))
@@ -245,7 +289,8 @@ def _finish_run(db, batch: dict, now: datetime, ended_by_person) -> None:
                 note=f"{len(left)} user(s) left; trying again in {RETRY_SEC // 60} minutes")
 
 
-def tick(db, live: list[dict], now: datetime, ended_by_person=lambda batch: False, queued: bool = False) -> dict:
+def tick(db, live: list[dict], now: datetime, ended_by_person=lambda batch: False, queued: bool = False,
+         deploy_waiting: bool = False) -> dict:
     """One look. Changes the ledger's state, never a process; returns what the caller should do:
     {"do": "idle", "why"}, {"do": "start", "batch"}, {"do": "stop", "pids", "why"}, {"do": "force_stop", "pids"}."""
     ensure_tables(db)
@@ -273,9 +318,12 @@ def tick(db, live: list[dict], now: datetime, ended_by_person=lambda batch: Fals
             return _idle("paused: a person stopped the run")
     elif queued:
         return _idle("another run is queued for this account")
+    if deploy_waiting:
+        return _idle("a deploy is waiting for an idle box: nothing new starts")
     wake = _get(db, "wake_at")
     if wake and now < parse(wake):
-        return _idle(f"sleeping until {wake}")
+        work = _sleep_work(db, now, wake)
+        return {"do": "start", "batch": work} if work else _idle(f"sleeping until {wake}")
     if wake:
         _put(db, "wake_at", None)
     nxt = _row(db, "status='PENDING'")
@@ -296,6 +344,10 @@ def mark_started(db, batch_id: int, pid: int | None, now: datetime | None = None
 def start_failed(db, batch_id: int, why: str, now: datetime | None = None) -> None:
     """The API refused or could not start the batch: back to PENDING, tried again in 10 minutes."""
     now = now or datetime.now(timezone.utc)
+    row = _row(db, "id=?", (batch_id,))
+    if row and is_sleep_work(row):      # one try per sleep, never queued as if it were a Drive batch
+        _update(db, batch_id, now, status="DONE", pid=None, note=f"could not start ({why[:160]}): left for the final full run")
+        return
     _put(db, "wake_at", iso(now + timedelta(seconds=START_FAIL_SEC)))
     _update(db, batch_id, now, status="PENDING", pid=None, note=f"could not start ({why[:160]}); trying again in "
             f"{START_FAIL_SEC // 60} minutes")
@@ -321,6 +373,7 @@ def view(db, now: datetime | None = None) -> dict:
     for r in cur.fetchall():
         b = dict(zip(cols, r))
         batches.append({"id": b["id"], "name": b["name"], "status": b["status"], "users": len(json.loads(b["users"])),
+                        "services": json.loads(b.get("services") or '["drive"]'),
                         "estGb": round(b["est_bytes"] / 1024 ** 3, 1), "tries": b["tries"], "note": b["note"],
                         "startedAt": b["started_at"]})
     return {"paused": _get(db, "paused") == "1", "wakeAt": _get(db, "wake_at"), "completeAt": _get(db, "complete_at"),

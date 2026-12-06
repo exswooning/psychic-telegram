@@ -166,3 +166,38 @@ def test_a_running_dms_refuses_before_copying_the_pinned_campaign_baseline(box):
         assert "rsync:" not in log and "systemctl restart" not in log
     finally:
         p.kill()
+
+
+def test_wait_for_gap_holds_new_batches_then_deploys_when_the_box_goes_idle(box):
+    """WAIT_FOR_GAP: instead of refusing over a running job, the deploy waits (touching the flag the daily-limit scheduler and
+    the repair backlog read as 'start nothing new'), deploys the moment the box is idle, and lifts the flag when it ends."""
+    p, marker = _mirror_cycle(box, 60)
+    other = box.tmp / "seed_sandbox.py"
+    other.write_text("import time; time.sleep(60)\n")
+    job = subprocess.Popen([sys.executable, str(other)])
+    try:
+        import threading
+        threading.Timer(3.0, lambda: (job.kill(), job.wait())).start()      # reaped: a zombie still answers kill -0
+        r, log = box(WAIT_FOR_GAP=1, GAP_POLL_SEC=1, FAKE_PS_PID=job.pid,
+                     FAKE_PS_LINE=f"{job.pid} {sys.executable} {other}")
+    finally:
+        job.kill()
+        job.wait()
+        p.kill()
+        p.wait()
+    assert r.returncode == 0, r.stderr
+    assert "waiting up to 1 min for an idle gap" in r.stdout and "systemctl restart" in log
+    assert "touch" in log and "deploy_pending" in log
+    assert log.rstrip().splitlines()[-1].endswith("deploy_pending'") and "rm -f" in log.rstrip().splitlines()[-1]   # lifted last
+
+
+def test_wait_for_gap_gives_up_and_refuses_when_no_gap_comes(box):
+    other = box.tmp / "seed_sandbox.py"
+    other.write_text("import time; time.sleep(30)\n")
+    job = subprocess.Popen([sys.executable, str(other)])
+    try:
+        r, log = box(WAIT_FOR_GAP=1, GAP_MAX_SEC=2, GAP_POLL_SEC=1, FAKE_PS_PID=job.pid, FAKE_PS_LINE=f"{job.pid} {sys.executable} {other}")
+    finally:
+        job.kill()
+        job.wait()
+    assert r.returncode == 3 and "rsync:" not in log and "rm -f" in log                 # still refuses, and still lifts the hold

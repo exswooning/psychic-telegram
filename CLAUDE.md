@@ -943,7 +943,25 @@ refused in 90 s; sleep until the first burst of copies in the last 24 h has aged
 so a restart resumes the sleep); try a run that ended with users left again after 5 minutes, five tries, then leave them for
 the final full run. A person's Stop pauses it; nothing restarts it but a person. It never starts beside another migrate/delta
 job of the account. The state is two tables in the account's own ledger (`cap_batches`, `cap_state`); an account with no plan
-costs the loop one read-only query.
+costs the loop one read-only query. It also holds back while a deploy waits (`WAIT_FOR_GAP=<min> ./sync_vps.sh` touches
+`logs/deploy_pending` on the box while it waits for no job, and removes it when it ends -- the same flag the repair backlog yields
+to), and while it sleeps at the limit it runs `sleep_services` (contacts, tasks; Gmail settings ride along with `mail_mode=dms`, no
+DMS follows) once per sleep for DONE users who lack them -- never calendar, whose events link to files not copied yet.
+
+**An incident closes on evidence, and a recurring one has one standing instance** (`run_watch._cleared`, `sweep_cleared`): a held
+user (`dms_user_held`) closes once the DMS has delivered their mailbox (newest count verdict, after the hold, is fine); a DMS that
+exited 2 closes when every mailbox its own count check blocked now counts fine (never if it exited 2 for a reason that check does not
+show); `pass_unexplained` closes like `failing` -- none of its failures is left in the ledger; and an older incident of one
+recurring condition (same kind and fingerprint, for the kinds in `_SUPERSEDABLE`) is superseded by the newest. 62 were open on
+a. -> b. before these; 7 after, each with its reason in the note.
+
+**A mailbox the DMS left short is explained, then named, then (a handful) repaired** (`mail_completion.compare_mail_counts`): the
+welcome mail, then the source's repeated Message-IDs (`SOURCE_DUPLICATES`); what is still missing is read against the target by
+Message-ID, listed in `missing`, and copied by the engine's missing-mail recovery (source read-only) when at most
+`MAIL_GAP_REPAIR_MAX` (25) -- `REPAIRED_MISSING` -- and only named beyond that: bulk mail is the DMS's, never the engine's.
+`explain_user_failure` names target accounts that hold a seat outside the migration when a user cannot be created for want of a seat
+(`tenant_capacity.seat_holders_outside_migration`). Ops commands: `scripts/ops/make_admin.py`, `speed_check.py`, `limit_probe.py`
+(re-baselines the source guard after writing to a sandbox source).
 
 **"Where are we" is one answer, `status_view.py`** (`GET /api/v2/status`, the **Status** page): plain words from the account's own
 ledger -- accounts moved / being moved / needing a second pass, files, folders and emails counted, stage cards (files, email,
