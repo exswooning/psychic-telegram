@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 
 STATUS_LABEL = {"DONE": "Moved", "RUNNING": "In progress", "FAILED": "Second pass", "PENDING": "Waiting",
                 "BLOCKED": "Needs you", "INTERRUPTED": "In progress", "AWAITING_DMS": "Moved, email pending"}
-MAIL_OK = ("COUNTS_MATCH", "TARGET_HAS_EXTRAS_WELCOME", "SOURCE_DUPLICATES")
+from mail_completion import OK_VERDICTS as MAIL_OK
 CLEAN_VERDICTS = ("IDENTICAL", "EMPTY")
 RUN_LABEL = {"migrate": "Files and data transfer", "delta": "Catch-up transfer", "dms": "Email transfer",
              "verify": "Account checks", "user-tally": "Counting results", "repair": "Leftover fixes"}

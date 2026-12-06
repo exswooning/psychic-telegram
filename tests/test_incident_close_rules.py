@@ -1,0 +1,108 @@
+"""Incidents that nothing could close (62 open on a. -> b., 6 Dec 2026): a held user once the DMS delivered them, a DMS exit 2 once
+the mailboxes its count check blocked count fine, a pass failure once none is left in the ledger, and an older incident of
+one recurring condition once a newer one stands for it. Only evidence closes one."""
+import json
+
+import pytest
+
+import control_plane_db as cpdb
+import notify
+import run_watch as W
+from db import MigrationDB
+
+OK = {"checked_at": "2026-12-05T10:00:00Z"}
+
+
+@pytest.fixture
+def cp(tmp_path, monkeypatch):
+    path = str(tmp_path / "cp.db")
+    cpdb.apply_migrations(path)
+    monkeypatch.setattr(cpdb, "_db_path", lambda: path)
+    monkeypatch.setattr(W, "INCIDENT_DIR", str(tmp_path / "incidents"))
+    monkeypatch.setattr(notify, "send", lambda *a, **k: [])
+
+
+@pytest.fixture
+def ledger(tmp_path):
+    path = str(tmp_path / "ledger.db")
+    d = MigrationDB(path)
+    d.conn.execute("CREATE TABLE IF NOT EXISTS mail_count_checks (checked_at TEXT NOT NULL, report TEXT NOT NULL)")
+    d.conn.commit()
+    d.close()
+    return path
+
+
+def _check(path, at, users):
+    d = MigrationDB(path)
+    d.conn.execute("INSERT INTO mail_count_checks VALUES (?,?)", (at, json.dumps({"users": users, "blocked": sum(
+        1 for u in users if u["verdict"] not in ("COUNTS_MATCH", "SOURCE_DUPLICATES"))})))
+    d.conn.commit()
+    d.close()
+
+
+def _open(kind, title="t", job="dms", fp=None, aid=2):
+    return W.open_incident(kind=kind, title=title, summary="s", account_id=aid, job_name=job,
+                           fingerprint=fp or f"{kind}:{aid}:{title}")[0]
+
+
+def _sweep(path):
+    return dict(W.sweep_cleared(lambda aid: path))
+
+
+def test_a_held_user_closes_only_when_the_dms_delivered_their_mailbox_after_the_hold(cp, ledger):
+    i = _open("dms_user_held", "c01@a.test held back from the DMS")
+    assert _sweep(ledger) == {}                                                          # no count check at all
+    _check(ledger, "2000-01-01T00:00:00Z", [{"source": "c01@a.test", "verdict": "COUNTS_MATCH"}])
+    assert _sweep(ledger) == {}                                                          # delivered before the hold: no proof
+    _check(ledger, "2099-01-01T00:00:00Z", [{"source": "c01@a.test", "verdict": "TARGET_SHORT"}])
+    assert _sweep(ledger) == {}                                                          # still short
+    _check(ledger, "2099-01-02T00:00:00Z", [{"source": "c01@a.test", "verdict": "SOURCE_DUPLICATES"}])
+    assert "delivered c01@a.test's mailbox" in _sweep(ledger)[i]
+
+
+def test_a_dms_exit_2_closes_when_every_mailbox_its_check_blocked_now_counts_fine(cp, ledger):
+    i = _open("crashed", "dms exited with code 2", fp="crashed:2:dms:2")
+    _check(ledger, "2000-01-01T00:00:00Z", [{"source": "p1@a.test", "verdict": "TARGET_SHORT"},
+                                            {"source": "p2@a.test", "verdict": "COUNTS_MATCH"}])
+    assert _sweep(ledger) == {}                                                          # p1 is still short
+    _check(ledger, "2099-01-01T00:00:00Z", [{"source": "p2@a.test", "verdict": "COUNTS_MATCH"}])
+    assert _sweep(ledger) == {}                                                          # a later check that never looked at p1 proves nothing
+    _check(ledger, "2099-01-02T00:00:00Z", [{"source": "p1@a.test", "verdict": "SOURCE_DUPLICATES"}])
+    assert "1 mailbox(es) its count check blocked now count fine" in _sweep(ledger)[i]
+
+
+def test_a_dms_exit_2_with_no_blocked_mailbox_is_never_called_fixed(cp, ledger):
+    _open("crashed", "dms exited with code 2", fp="crashed:2:dms:2")
+    _check(ledger, "2000-01-01T00:00:00Z", [{"source": "p2@a.test", "verdict": "COUNTS_MATCH"}])
+    _check(ledger, "2099-01-01T00:00:00Z", [{"source": "p2@a.test", "verdict": "COUNTS_MATCH"}])
+    assert _sweep(ledger) == {}                                                          # it exited 2 for a reason this does not show
+
+
+def test_an_unexplained_pass_failure_closes_when_none_of_it_is_left_in_the_ledger(cp, ledger):
+    shape = W.normalise("server-side copy failed: stopped while waiting out a Google rate limit")
+    i = _open("pass_unexplained", "1 user(s) hold failures", job="migrate", fp=f"pass_unexplained:drive:{shape}")
+    d = MigrationDB(ledger)
+    d.log_audit("u@a.test", "f1", "file", "FAILED", "server-side copy failed: stopped while waiting out a Google rate limit")
+    d.close()
+    assert _sweep(ledger) == {}
+    d = MigrationDB(ledger)
+    d.log_audit("u@a.test", "f1", "file", "SUCCESS", "")                                 # the file was copied on a later pass
+    d.close()
+    assert "none of these failures is left" in _sweep(ledger)[i]
+
+
+def test_an_older_incident_of_the_same_recurring_condition_is_superseded_by_the_newest(cp, ledger):
+    a = _open("parity_gate", "Not at parity: NOT_PARITY", job="verify", fp="parity_gate:2")
+    with cpdb.rw() as c:                                                                  # seen again after the 6 h dedupe window
+        c.execute("UPDATE incidents SET last_seen_at='2000-01-01T00:00:00Z' WHERE id=?", (a,))
+    b = _open("parity_gate", "Not at parity: UNVERIFIED", job="verify", fp="parity_gate:2")
+    assert a != b
+    got = _sweep(ledger)
+    assert got == {a: f"superseded: #{b} tracks the same condition"}
+    assert W.get_incident(b)["status"] != "resolved"                                      # the newest stays open
+
+
+def test_different_conditions_are_never_superseded_by_each_other(cp, ledger):
+    a = _open("dms_user_held", "x@a.test held back from the DMS", fp="dms_user_held:2:x@a.test")
+    b = _open("dms_user_held", "y@a.test held back from the DMS", fp="dms_user_held:2:y@a.test")
+    assert _sweep(ledger) == {} and a != b

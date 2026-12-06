@@ -402,7 +402,12 @@ def _cleared(inc: dict, ledger_path_for) -> str | None:
     seed_burst = kind == "failing" and job.startswith("seed")
     if kind in _CLEARED_BY_A_CLEAN_RUN or seed_burst:
         at = _later_run(inc, "finished", clean=True)
-        return f"a later `{job}` run exited 0 at {at}" if at else None
+        if at:
+            return f"a later `{job}` run exited 0 at {at}"
+        if kind == "crashed" and job == "dms":
+            path = ledger_path_for(aid)
+            return _dms_exit_cleared(inc, path) if path and os.path.isfile(path) else None
+        return None
     if kind == "verdict_fail":
         # Cleared when a later report passes the very checks this one failed. Not
         # "a PASS": a run without a fresh tally is UNVERIFIED, never PASS, so that
@@ -441,9 +446,19 @@ def _cleared(inc: dict, ledger_path_for) -> str | None:
             last = c.execute("SELECT checked_at, verdict FROM source_guard_checks ORDER BY id DESC LIMIT 1").fetchone()
         if last and last["verdict"] == "CLEAN" and last["checked_at"] > inc["last_seen_at"]:
             return f"the source guard's check at {last['checked_at']} found the source clean"
-    if kind == "failing":
-        # failing:{account}:{job}:{normalised message}, from _watch_migration
-        family = inc["fingerprint"].split(":", 3)[-1]
+    if kind == "dms_user_held":
+        # The hold was a reason not to hand this mailbox to the DMS yet. Cleared once the DMS has delivered it: its newest
+        # count verdict, taken after the hold, is fine.
+        from mail_completion import OK_VERDICTS
+        user = (inc["title"] or "").split(" ", 1)[0].lower()
+        got = _latest_mail_verdicts(path).get(user)
+        if got and got[1] in OK_VERDICTS and got[0] > inc["last_seen_at"]:
+            return f"the DMS delivered {user}'s mailbox: its count check at {got[0]} reads {got[1]}"
+        return None
+    if kind in ("failing", "pass_unexplained"):
+        # failing:{account}:{job}:{normalised message}, from _watch_migration;
+        # pass_unexplained:{services}:{normalised message}, from pass_retry
+        family = inc["fingerprint"].split(":", 3 if kind == "failing" else 2)[-1]
         with cpdb.ro(path) as c:
             for r in c.execute("SELECT DISTINCT substr(COALESCE(error_message,'(no message)'),1,160) m "
                                "FROM audit_log WHERE status IN ('FAILED','BLOCKED')"):
@@ -472,12 +487,71 @@ def _cleared(inc: dict, ledger_path_for) -> str | None:
     return None
 
 
+# One recurring condition raises a new incident each time it is seen again (a gate that fails every night, a run stopped at
+# the daily limit every morning). The newest one stands for it; the older are history, not open problems.
+_SUPERSEDABLE = frozenset({"parity_gate", "dms_user_held", "crashed", "failing", "pass_unexplained"})
+
+
+def _latest_mail_verdicts(path: str) -> dict[str, tuple[str, str]]:
+    """Each mailbox's newest count verdict across every count check in the ledger: {source: (checked_at, verdict)}."""
+    out: dict[str, tuple[str, str]] = {}
+    try:
+        with cpdb.ro(path) as c:
+            rows = c.execute("SELECT checked_at, report FROM mail_count_checks ORDER BY checked_at DESC").fetchall()
+    except Exception:      # noqa: BLE001 - no count check yet: nothing to prove with
+        return out
+    for r in rows:
+        try:
+            for u in json.loads(r["report"]).get("users") or []:
+                out.setdefault((u.get("source") or "").lower(), (r["checked_at"], u.get("verdict") or ""))
+        except (ValueError, TypeError, AttributeError):
+            continue
+    out.pop("", None)
+    return out
+
+
+def _dms_exit_cleared(inc: dict, path: str) -> str | None:
+    """A DMS job that exited 2 because its count check blocked some mailboxes. Cleared when every mailbox that check blocked
+    now has a newer count verdict that is fine -- the job itself is not re-run just to prove it."""
+    from mail_completion import OK_VERDICTS
+    with cpdb.ro(path) as c:
+        try:
+            row = c.execute("SELECT checked_at, report FROM mail_count_checks WHERE checked_at <= ? "
+                            "ORDER BY checked_at DESC LIMIT 1", (inc["last_seen_at"],)).fetchone()
+        except Exception:      # noqa: BLE001
+            return None
+    if not row:
+        return None
+    try:
+        blocked = [u["source"].lower() for u in json.loads(row["report"]).get("users") or []
+                   if u.get("verdict") not in OK_VERDICTS and u.get("source")]
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return None
+    if not blocked:
+        return None            # it exited 2 for some other reason: nothing here proves that is fixed
+    now = _latest_mail_verdicts(path)
+    for u in blocked:
+        got = now.get(u)
+        if not got or got[1] not in OK_VERDICTS or got[0] <= row["checked_at"]:
+            return None
+    return f"the {len(blocked)} mailbox(es) its count check blocked now count fine (checked after {row['checked_at']})"
+
+
 def sweep_cleared(ledger_path_for) -> list[tuple[int, str]]:
     """Close every open or acknowledged incident whose condition has cleared."""
     closed = []
-    for inc in list_incidents("open", limit=500) + list_incidents("acknowledged", limit=500):
+    live = list_incidents("open", limit=500) + list_incidents("acknowledged", limit=500)
+    newest: dict[tuple, int] = {}
+    for inc in live:
+        if inc["kind"] in _SUPERSEDABLE and inc.get("fingerprint"):
+            key = (inc["kind"], inc["fingerprint"])
+            newest[key] = max(newest.get(key, 0), inc["id"])
+    for inc in live:
         try:
-            why = _cleared(inc, ledger_path_for)
+            if inc["kind"] in _SUPERSEDABLE and inc.get("fingerprint") and inc["id"] < newest[(inc["kind"], inc["fingerprint"])]:
+                why = f"superseded: #{newest[(inc['kind'], inc['fingerprint'])]} tracks the same condition"
+            else:
+                why = _cleared(inc, ledger_path_for)
         except Exception as exc:      # noqa: BLE001 - one unreadable condition must not stop the rest
             log.warning("could not check whether incident %s cleared: %s", inc["id"], exc)
             continue

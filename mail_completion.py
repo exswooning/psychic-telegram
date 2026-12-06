@@ -12,6 +12,9 @@ def full_mail_check(settings) -> bool:
     return mode == "full"
 
 
+# A count verdict that means this mailbox is delivered (the welcome mail and repeated Message-IDs are explained, not missing).
+OK_VERDICTS = ("COUNTS_MATCH", "TARGET_HAS_EXTRAS_WELCOME", "SOURCE_DUPLICATES")
+
 WELCOME = "from:mail-noreply@google.com"
 
 
