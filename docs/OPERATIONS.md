@@ -65,7 +65,7 @@ Times on the boxes and in logs are UTC; report to the operator in Nepal time (UT
 
 ## Google limits measured here
 
-- **Daily copy cap, a. -> b. (corrected 6 Dec 2026)**: a SHARED limit of roughly 1.1-1.4 TB per rolling 24 h across all users -- not Google's documented 750 GB per user (at 11 cap stops each refused user had copied only 5-40 GB; all together 1,100-1,390 GB; `/root/dms-failures/capwho2.py`). Keyed to a. or b.: not yet probed. Earlier reading: about 750 GB a day for the whole tenant, not per user (every user refused at once,
+- **Daily copy cap, a. -> b. (corrected 6 Dec 2026)**: a SHARED limit of roughly 1.1-1.4 TB per rolling 24 h across all users -- not Google's documented 750 GB per user (at 11 cap stops each refused user had copied only 5-40 GB; all together 1,100-1,390 GB; `/root/dms-failures/capwho2.py`). Probed 6 Dec 2026 at a cap stop: it is on COPIES made on a. (an a. user's in-a. copy refused; a b. user's upload and in-b. copy, and an a. user's upload, accepted), so a download-and-upload route into b. is not under it (the box's Drive download, about 1.3 MB/s, limits that route; `/root/dms-failures/cap_probe.py`). Earlier reading: about 750 GB a day for the whole tenant, not per user (every user refused at once,
   a key from another project refused too; a. went from 6.1 GB on 26 Nov to 2,121 GB on 29 Nov 15:00Z). Refusal:
   `403 userRateLimitExceeded "User rate limit exceeded."`, rolling 24 h. The seeder carries Drive as "owed" and, after
   one refusal, skips Drive for an hour (6f21e66); a second pass fills it. Plan the 300-user run's copy days on it.
