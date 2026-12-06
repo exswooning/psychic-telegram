@@ -3154,6 +3154,11 @@ class DriveMigrator:
                 self.db.log_audit(self.source_user, source_id, "comment", "SKIPPED_NO_COMMENTS_API",
                                   "this file type has no Drive comments")
                 return 0
+            from migration_comments import UNREADABLE_BY_GOOGLE, not_its_type
+            if "500" in str(exc) and not_its_type(self.src, source_id):
+                self.db.log_audit(self.source_user, source_id, "comment", UNREADABLE_BY_GOOGLE,
+                                  "Google cannot read this file's comments: its bytes are not the type it claims")
+                return 0
             self.db.log_audit(self.source_user,source_id,"comment","FAILED",str(exc))
             log.warning("[%s] comment thread remains unresolved on %s: %s",self.source_user,source_id,exc)
             # A transport failure can hide a write that landed (a reply lost after the comment was created): count

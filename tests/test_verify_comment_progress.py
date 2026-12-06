@@ -133,7 +133,7 @@ def test_one_file_google_will_not_answer_for_leaves_the_rest_compared(auth, db, 
     settings.migrate_comments = True
     sd = auth.source_drive(SRC_USER)
     for n in range(3):
-        sd.add_binary(f"report-{n}.pdf", data=b"quarterly %d" % n)
+        sd.add_binary(f"report-{n}.pdf", data=b"%%PDF-1.4 quarterly %d" % n)
     main.run_batch(auth, db, settings, {"drive"}, False, 0)
     v = V.Verifier(auth, db, settings, SRC_USER, TGT_USER)
     bad = v._pairs("file", sample=True)[1][0]
@@ -183,3 +183,56 @@ def test_only_files_with_comments_and_a_sample_of_the_rest_are_read(auth, db, se
     assert len([f for f in files if f in read]) == 2 + 2          # the two the ledger names, 2 of the other 38
     comments = next(c for c in res["checks"] if c["key"] == "drive.comments")
     assert "2 of the 38" in comments["note"], comments
+
+
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def test_a_file_that_is_not_its_type_is_judged_by_its_bytes(auth):
+    """a. -> b., 6 Dec 2026: four 19,795,615-byte "BITPORT-" placeholders named .docx, .doc and .jpg."""
+    import migration_comments as MC
+    sd = auth.source_drive(SRC_USER)
+    fake = sd.add_binary("Ward Tender 57.docx", data=b"BITPORT-placeholder", mime=DOCX)
+    real = sd.add_binary("Real.docx", data=b"PK\x03\x04rest", mime=DOCX)
+    odd = sd.add_binary("data.xyz", data=b"BITPORT-", mime="application/x-unknown")
+    assert MC.not_its_type(sd, fake) is True
+    assert MC.not_its_type(sd, real) is False
+    assert MC.not_its_type(sd, odd) is False            # a type with no known signature is never judged
+
+
+def test_comments_google_cannot_read_on_either_tenant_are_named_not_blocking(auth, db, settings, identity, monkeypatch):
+    """Operator, 6 Dec 2026: such a file is named and the user can still pass -- but only that case: a real .docx
+    answering 500 still leaves the check INCOMPLETE."""
+    import migration_comments as MC
+    settings.user_workers = 1
+    settings.migrate_comments = True
+    sd = auth.source_drive(SRC_USER)
+    sd.add_binary("report.pdf", data=b"%PDF-1.4 quarterly")
+    fake = sd.add_binary("Ward Tender 57.docx", data=b"BITPORT-placeholder", mime=DOCX)
+    real = sd.add_binary("Real.docx", data=b"PK\x03\x04rest", mime=DOCX)
+    main.run_batch(auth, db, settings, {"drive"}, False, 0)
+    tgt = {db.get_target_id(SRC_USER, f, "file") for f in (fake, real)}
+    v = V.Verifier(auth, db, settings, SRC_USER, TGT_USER)
+    real_list = MC.list_threads
+
+    def list_threads(svc, fid, execute=lambda fn: fn()):
+        if fid in (fake, real) or fid in tgt:
+            raise RuntimeError("HTTP 500 internalError: Internal Error")
+        return real_list(svc, fid, execute)
+    monkeypatch.setattr(MC, "list_threads", list_threads)
+    import verification_coverage as VC
+    res = v.drive()
+    VC.drive(v, res)
+    comments = next(c for c in res["checks"] if c["key"] == "drive.comments")
+    assert fake in comments["note"] and "cannot read" in comments["note"], comments
+    assert comments["status"] == "INCOMPLETE" and real in comments["note"]          # the real .docx still blocks
+    assert not any(fake in e for e in res["errors"]) and any(real in e for e in res["errors"])
+
+
+def test_the_migration_skips_comments_google_cannot_read(migrator, auth, db, monkeypatch):
+    import migration_comments as MC
+    sd = auth.source_drive(SRC_USER)
+    fake = sd.add_binary("photo.jpg", data=b"BITPORT-placeholder", mime="image/jpeg")
+    monkeypatch.setattr(MC, "reconcile", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("HTTP 500 internalError")))
+    assert migrator._sync_comments(fake, "t-1") == 0
+    assert db.get_audit(SRC_USER, fake, "comment")["status"] == MC.UNREADABLE_BY_GOOGLE

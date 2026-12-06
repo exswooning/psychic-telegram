@@ -13,6 +13,39 @@ FIELDS = ("id,content,anchor,quotedFileContent,createdTime,resolved,author(displ
           "replies(id,content,createdTime,action,author(displayName,me))")
 
 
+# What a file of each type starts with. A type not listed is never judged.
+SIGNATURES = {
+    "application/vnd.openxmlformats-officedocument.": (b"PK",),
+    "application/zip": (b"PK",),
+    "application/msword": (b"\xd0\xcf\x11\xe0",),
+    "application/vnd.ms-excel": (b"\xd0\xcf\x11\xe0",),
+    "application/vnd.ms-powerpoint": (b"\xd0\xcf\x11\xe0",),
+    "application/pdf": (b"%PDF",),
+    "image/jpeg": (b"\xff\xd8\xff",),
+    "image/png": (b"\x89PNG",),
+    "image/gif": (b"GIF8",),
+}
+UNREADABLE_BY_GOOGLE = "SKIPPED_COMMENTS_UNREADABLE"
+
+
+def not_its_type(svc, fid, execute=lambda fn: fn()) -> bool:
+    """True only when the file's own bytes are not the type it claims. Google answers HTTP 500 for such a file's
+    comments every time, on either tenant (a. -> b., 6 Dec 2026: four 19,795,615-byte "BITPORT-" placeholders named
+    .docx, .doc and .jpg; operator: name them, do not block). False for a type with no known signature or bytes that
+    could not be read: never a guess."""
+    try:
+        mime = execute(lambda: svc.files().get(fileId=fid, fields="mimeType", supportsAllDrives=True).execute())["mimeType"]
+        want = next((m for prefix, m in SIGNATURES.items() if mime.startswith(prefix)), None)
+        if not want:
+            return False
+        req = svc.files().get_media(fileId=fid)
+        req.headers["Range"] = "bytes=0-7"
+        head = execute(req.execute)
+        return bool(head) and not any(head.startswith(m) for m in want)
+    except Exception:      # noqa: BLE001 - could not judge: let the original failure stand
+        return False
+
+
 def list_threads(svc, fid, execute=lambda fn: fn()):
     out, token, seen = [], None, set()
     while True:

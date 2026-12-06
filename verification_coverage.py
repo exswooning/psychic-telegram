@@ -367,13 +367,13 @@ def drive(v, result):
                 if result.get("nativeNoReadApi") else "")))
     if getattr(v.settings,"migrate_comments",False):
         def comments():
-            from migration_comments import list_threads,differences
+            from migration_comments import list_threads,differences,not_its_type
             compared=matched=0
             # One list call per side per file (~1 per second): ~50 minutes for 1,500 files, so say
             # where it is. Live (info@, 6 Nov 2026) it ran under the stale "Drive stray check" label
             # with no counter and read as stuck.
             pairs,sampled,others=_comment_pairs(v,v._pairs("file",sample=True))
-            unread=[]
+            unread,google=[],[]
             from resilience import RetryBudgetExceeded
             import copy
             from concurrent.futures import ThreadPoolExecutor
@@ -399,6 +399,18 @@ def drive(v, result):
                             # comments, not an unreadable file -- confirmed by its type, never assumed.
                             if "404" in str(exc) and _is_form(s,sid,w._x):
                                 return None
+                            # A file whose bytes are not the type it claims: Google answers 500 for its comments every
+                            # time, on either tenant, so nobody can read them -- the migration did not either. Named,
+                            # not blocking (operator, 6 Dec 2026), and only when the target's are unreadable or empty.
+                            if "500" in str(exc) and not_its_type(s,sid,w._x):
+                                try:
+                                    b=list_threads(t,tid,w._x)
+                                except RetryBudgetExceeded:
+                                    raise
+                                except Exception as texc:
+                                    b=None if "500" in str(texc) else False
+                                if b is None or b==[]:
+                                    return ("google",None)
                             raise
                         return a,list_threads(t,tid,w._x)
                 except RetryBudgetExceeded:
@@ -423,6 +435,9 @@ def drive(v, result):
                         if got=="unread":
                             unread.append(sid)
                             continue
+                        if got[0]=="google":
+                            google.append(sid)
+                            continue
                         if got[0]=="error":
                             unread.append(sid)
                             result["errors"].append(f"Comment threads: {got[1]} ({sid})")
@@ -433,6 +448,9 @@ def drive(v, result):
                         if diffs:result["differences"].append({"source":sid,"target":tid,"scope":"drive-comments","diffs":diffs})
             v._publish_stats(currentDocument=None, currentMime=None, currentSince=None)
             note="Original author/date are retained as attribution text when replayed; native author identities/history are not reproduced."
+            if google:
+                note=(f"{len(google)} file(s) whose comments Google cannot read on either tenant -- their bytes are not "
+                      f"the type they claim (named, not blocking): {', '.join(google[:5])}. "+note)
             if others:
                 note=(f"Read every file the ledger records comments for, and {sampled} of the {others} files it records none "
                       "for (an even sample). "+note)
