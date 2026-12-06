@@ -2300,6 +2300,39 @@ export interface HistoryView { accountId: number | null; runs: HistoryRun[] }
 export const fetchHistory = (accountId?: number) =>
   cpFetch<HistoryView>(`/api/v2/history${accountId ? `?account_id=${accountId}` : ''}`)
 
+/* Status: where a migration stands, in plain words (status_view.py). `internal` -- running jobs, the daily-limit schedule,
+ * open incidents -- comes only to a superadmin: it says how the work is done, which a client is never told. */
+export interface StatusStage {
+  key: string; title: string; done: number; total: number; state: 'done' | 'active' | 'next'; detail: string
+}
+export interface StatusBatch {
+  id: number; name: string; status: string; users: number; estGb: number; tries: number; note: string; startedAt: string | null
+}
+export interface StatusInternal {
+  jobs: { name: string | null; pid: number | null; startedAt: string | null }[]
+  capSchedule: {
+    paused: boolean; wakeAt: string | null; completeAt: string | null; dailyGb: number; copiedGb24h: number
+    batches: StatusBatch[]
+  }
+  incidents: { id: number; kind: string; title: string; severity: string; status: string }[]
+}
+export interface StatusView {
+  generatedAt: string
+  source: string
+  target: string
+  headline: { state: 'approved' | 'ready' | 'attention' | 'on_track'; text: string }
+  accounts: { total: number; moved: number; running: number; secondPass: number; waiting: number }
+  counts: { files: number; folders: number; emails: number }
+  stages: StatusStage[]
+  attention: { user: string; note: string }[]
+  activity: { at: string | null; text: string }[]
+  progress: { at: string; done: number }[]
+  accountList: { user: string; status: string; note: string }[]
+  internal?: StatusInternal
+}
+export const fetchStatus = (accountId?: number) =>
+  cpFetch<StatusView>(`/api/v2/status${accountId ? `?account_id=${accountId}` : ''}`)
+
 /* Trim filler: the reverse of a fill (seed_sandbox.py --trim-filler). */
 export interface TrimStatus {
   hasRun: boolean

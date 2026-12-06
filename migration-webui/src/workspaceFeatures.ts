@@ -20,6 +20,7 @@ export const workspaceFeatures: WorkspaceFeature[] = [
   { path: '/benchmarks', label: 'Benchmarks', description: 'Which transfer and mail mode is fastest and still ends one to one, with live progress and time left.', group: 'Review' },
   { path: '/metrics', label: 'Metrics', description: 'Transfer speed, API latency, quotas and capacity.', group: 'Review' },
   { path: '/activity', label: 'Activity', description: 'Live events and per-item migration activity.', group: 'Review' },
+  { path: '/status', label: 'Status', description: 'Where the migration stands: progress, what is under way, what needs a second pass.', group: 'Review' },
   { path: '/history', label: 'History', description: 'Previous runs, results and transcripts.', group: 'Review' },
   { path: '/report', label: 'Final Report', description: 'Migration totals, verification evidence and exportable reports.', group: 'Review' },
   { path: '/scope', label: 'Scope', description: 'Supported data types, coverage and documented limitations.', group: 'Review', operator: true },

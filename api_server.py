@@ -4023,6 +4023,47 @@ async def _cap_schedule_loop() -> None:
             log.warning("cap schedule sweep failed: %r", exc)
 
 
+@app.get("/api/v2/status")
+async def migration_status(account_id: int | None = None, op: Operator = Depends(operator)):
+    """Where this migration stands, in plain words (status_view.py). Anyone who may see the migration gets the progress; a
+    superadmin also gets `internal` -- running jobs, the daily-limit schedule and open incidents -- which says HOW the work is
+    done and is never sent to a client."""
+    require_login(op)
+    aid = account_id if account_id is not None else op.account_id
+    _require_account_access(aid, op)
+    path = _account_db_path(aid)
+    if not path or not os.path.isfile(path):
+        raise HTTPException(404, "this migration has no ledger yet")
+
+    def work() -> dict:
+        import cap_schedule
+        import lifecycle
+        import run_watch
+        import status_view
+        from db import MigrationDB
+
+        def domain(side: str) -> str:
+            return (accounts_auth.get_tenant_config(aid, side) or {}).get("domain") or ""
+        d = MigrationDB(path)
+        try:
+            out = status_view.build(d, runs=run_watch.list_runs(aid, limit=60),
+                                    approved_at=lifecycle.state(aid).get("approved_at"),
+                                    domains=(domain("source"), domain("target")))
+            if op.is_superadmin:
+                out["internal"] = {
+                    "jobs": [{"name": j.get("job_name"), "pid": j.get("pid"), "startedAt": j.get("started_at")}
+                             for j in _account_jobs(aid)],
+                    "capSchedule": cap_schedule.view(d),
+                    "incidents": [{"id": i.get("id"), "kind": i.get("kind"), "title": i.get("title"),
+                                   "severity": i.get("severity"), "status": i.get("status")}
+                                  for st in ("open", "acknowledged")
+                                  for i in run_watch.list_incidents(st, account_id=aid, limit=20)]}
+            return out
+        finally:
+            d.close()
+    return await _off_loop(work)
+
+
 class CapScheduleAction(WriteAction):
     account_id: int | None = None
     action: Literal["plan", "pause", "resume", "clear"]

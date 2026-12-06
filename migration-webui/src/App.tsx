@@ -32,6 +32,7 @@ const Verification = lazy(() => import('@/pages/Verification'))
 const OneToOne = lazy(() => import('@/pages/OneToOne'))
 const Tally = lazy(() => import('@/pages/Tally'))
 const History = lazy(() => import('@/pages/History'))
+const Status = lazy(() => import('@/pages/Status'))
 const FinalReport = lazy(() => import('@/pages/FinalReport'))
 const Settings = lazy(() => import('@/pages/Settings'))
 const ActivityFeed = lazy(() => import('@/pages/ActivityFeed'))
@@ -127,6 +128,7 @@ const App: React.FC = () => {
               <Route path="/one-to-one" element={<OneToOne />} />
               <Route path="/tally" element={<Tally />} />
               <Route path="/history" element={<History />} />
+              <Route path="/status" element={<Status />} />
               <Route path="/report" element={<FinalReport />} />
               <Route path="/activity" element={<ActivityFeed />} />
               <Route path="/errors" element={<ErrorHandling />} />

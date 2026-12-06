@@ -945,6 +945,13 @@ the final full run. A person's Stop pauses it; nothing restarts it but a person.
 job of the account. The state is two tables in the account's own ledger (`cap_batches`, `cap_state`); an account with no plan
 costs the loop one read-only query.
 
+**"Where are we" is one answer, `status_view.py`** (`GET /api/v2/status`, the **Status** page): plain words from the account's own
+ledger -- accounts moved / being moved / needing a second pass, files, folders and emails counted, stage cards (files, email,
+calendar/contacts/tasks, final checks, sign-off), a progress chart from real timestamps (an account is counted at the hour its last
+file landed, so a later contacts-only pass does not move it), recent activity, and the accounts list. It says what has MOVED, never
+how, and gives no dates for what has not happened. A superadmin alone also gets `internal` (running jobs, the daily-limit
+schedule, open incidents); a client is never sent it, and `tests/test_status_view.py` pins that.
+
 **`TRANSFER_MODE=move` moves the file itself, not a copy** (`DriveMigrator._sync_move`):
 hop 1 as its owner (a shared drive's Manager: `copiers_for(managers_only=True)`) out of the
 source into the staging drive, hop 2 as the target (`_out_of_staging`, shared with the copy
