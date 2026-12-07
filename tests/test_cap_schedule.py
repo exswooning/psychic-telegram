@@ -314,3 +314,21 @@ def test_a_plan_made_on_the_limit_includes_the_link_rewrite_among_its_sleep_work
     _refuse(sdb, C.STORM_FAILS + 5)
     C.auto_plan(sdb, [_run_job(t)], t)
     assert "link_rewrite" in C.options(sdb)["sleep_services"]
+
+
+def test_sleep_work_still_running_at_the_wake_time_is_stopped_so_the_drive_batch_starts(sdb):
+    _plan(sdb, USERS)
+    wake = _now() + timedelta(hours=1)
+    C.set_first_wake(sdb, wake)
+    C._put(sdb, "options", json.dumps({"sleep_services": ["link_rewrite"]}))
+    _delivered(sdb, USERS[0])
+    t = _now()
+    assert C.tick(sdb, [], t)["do"] == "start"                                        # the sleep work starts
+    job = {"job_name": "link-rewrite", "pid": 9}
+    assert C.tick(sdb, [job], t + timedelta(minutes=30))["do"] == "idle"              # asleep, still working
+    stop = C.tick(sdb, [job], wake + timedelta(seconds=5))
+    assert stop["do"] == "stop" and stop["pids"] == [9] and "sleep work stops" in stop["why"]
+    assert C.tick(sdb, [job], wake + timedelta(seconds=20))["do"] == "idle"           # asked once
+    assert C.tick(sdb, [job], wake + timedelta(seconds=5 + C.FORCE_AFTER_SEC + 5))["do"] == "force_stop"
+    nxt = C.tick(sdb, [], wake + timedelta(minutes=5))                                # gone: the Drive batch starts
+    assert nxt["do"] == "start" and nxt["batch"]["name"] == "batch-1"

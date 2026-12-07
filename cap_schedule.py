@@ -22,6 +22,8 @@ Rules:
   * a person's Stop (an audited Stop naming the run's pid) PAUSES the schedule; nothing restarts it but a person;
   * nothing starts while another migrate/delta job of the account is live or queued, or while a deploy is waiting for the box to go
     idle (logs/deploy_pending, which `WAIT_FOR_GAP=<min> ./sync_vps.sh` touches);
+  * sleep work gives way: when the wake time comes while it still runs, it is stopped (SIGINT, then a kill) so the Drive batch
+    starts on time; what it did not reach is left for the next sleep or the final run;
   * while it sleeps at the limit it uses the time for work that copies no Drive data (`sleep_services`: contacts and tasks, plus
     Gmail settings) for the users whose Drive is DONE -- once per sleep, never retried: leftovers go to the final full run.
 """
@@ -363,16 +365,23 @@ def tick(db, live: list[dict], now: datetime, ended_by_person=lambda batch: Fals
     mine = [j for j in live if j.get("job_name") in RUN_JOBS]
     running = _row(db, "status='RUNNING'")
     if mine:
-        if running and not running["stormed_at"]:
+        if running and running["stop_asked_at"]:
+            if (now - parse(running["stop_asked_at"])).total_seconds() > FORCE_AFTER_SEC:
+                return {"do": "force_stop", "pids": [j["pid"] for j in mine if j.get("pid")]}
+        elif running and is_sleep_work(running):
+            wake = _get(db, "wake_at")
+            if wake and now >= parse(wake):
+                # The allowance is back: sleep work gives way to the Drive batch (it was slower than the sleep, 7 Dec 2026).
+                _update(db, running["id"], now, stop_asked_at=iso(now))
+                return {"do": "stop", "pids": [j["pid"] for j in mine if j.get("pid")],
+                        "why": "the daily limit has lifted: the sleep work stops so the next Drive batch can start"}
+        elif running:
             since = max(now - timedelta(seconds=STORM_WINDOW_SEC), parse(running["started_at"] or iso(now)))
             n = refused_since(db, since)
             if n >= STORM_FAILS:
                 _update(db, running["id"], now, stormed_at=iso(now), stop_asked_at=iso(now))
                 return {"do": "stop", "pids": [j["pid"] for j in mine if j.get("pid")],
                         "why": f"{n} copies refused in {STORM_WINDOW_SEC} s: the daily limit is spent ({running['name']})"}
-        elif running and running["stormed_at"] and running["stop_asked_at"] \
-                and (now - parse(running["stop_asked_at"])).total_seconds() > FORCE_AFTER_SEC:
-            return {"do": "force_stop", "pids": [j["pid"] for j in mine if j.get("pid")]}
         return _idle("a run is going")
     if running:
         if queued or (now - parse(running["started_at"] or iso(now))).total_seconds() < STARTUP_GRACE_SEC:
