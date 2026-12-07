@@ -424,6 +424,30 @@ class GmailMigrator:
             return False
         return bool(hit) and not self.db.get_target_id(self.source_user, source_id, "message")
 
+    def _replace_dms_copy(self, source_id, raw: str, body: dict, target: dict, decode):
+        """A live copy that IS the source email, links and all: the DMS delivered it before this run could rewrite it.
+        Replace it as dms_link_rewrite does (insert the rewritten one into its conversation, read it back, then delete
+        the DMS copy). On a. -> b. (7 Dec 2026) the final run refused 9,234 of these and read 280 users FAILED; they
+        were fixed by hand over SSH. None when it is not that case (a user edit or another message stays refused)."""
+        if not (source_id and self.settings.mail_only_with_links and self.settings.rewrite_drive_links
+                and "TRASH" not in (target.get("labelIds") or [])):
+            return None
+        from dms_link_rewrite import replace_copy, same_mail
+        original = self._retry(lambda: self.src.users().messages().get(userId="me", id=source_id, format="raw").execute())
+        if not same_mail(decode(original.get("raw", "")), decode(target.get("raw", ""))):
+            return None
+        if getattr(self, "_purge", None) is None:
+            from wipe_dms_mail import _client
+            self._purge = _client(self.settings, self.target_user)
+        new = replace_copy(self, self._purge, source_id, raw, list(body.get("labelIds") or target.get("labelIds") or []),
+                           body.get("threadId") or target.get("threadId"), target["id"], 0)
+        if new is None:
+            raise RuntimeError("DMS copy awaits its link rewrite: the rewritten copy failed its check; both copies kept")
+        log.info("[%s] replaced the DMS copy %s with its rewritten email %s", self.source_user, target["id"], new["id"])
+        with self._stats_lock:
+            self.stats["dms_copies_rewritten"] = self.stats.get("dms_copies_rewritten", 0) + 1
+        return {"id": new["id"], "threadId": new.get("threadId") or target.get("threadId")}
+
     def _insert_once(self, body: dict, media, raw: str,
                      replacing: str | None = None, source_id: str | None = None) -> dict:
         """
@@ -506,6 +530,9 @@ class GmailMigrator:
                                               "PENDING", "Target copy " + existing + " retained unchanged in Trash; "
                                               "fresh source content with current link mappings will be inserted separately")
                             return None
+                    replaced = self._replace_dms_copy(source_id, raw, body, target, decode)
+                    if replaced is not None:
+                        return replaced
                     raise RuntimeError(GMAIL_RECOVERY_DIFFERENT)
                 return {"id": existing, "threadId": target.get("threadId"), "adopted": True}
             log.info("[%s] a previous attempt had already delivered %s; "

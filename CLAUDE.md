@@ -377,6 +377,14 @@ unrewritten — and says why as a `dms_not_started` incident. Never for a sample
 dry run, or a chosen few users. Its identities come from the account's own ledger
 (`_export_identities_csv`), not the repo-root `identities.csv` the seeder leaves.
 
+**A split mail pass replaces a DMS copy that still carries the source links** (`gmail_engine._replace_dms_copy`, via
+`dms_link_rewrite.replace_copy`; 7 Dec 2026). When the DMS delivered link mail before the run (the order a. -> b. used),
+the live copy with the email's Message-ID IS the source email, links and all: the pass inserts the rewritten one into
+its conversation, reads it back, and only then deletes the DMS copy. Any other live copy (a user's edit, another
+message) is still refused (`gmail.reset_leftover`); a read-back that differs keeps both (`gmail.dms_copy_unrewritten`).
+Before this, the final run refused 9,234 such copies, 280 users read FAILED, and they were rewritten over SSH. The full
+verify after the DMS waits while any FAILED_SPLIT message is left (`_start_verify_after_dms`).
+
 **Repair also rides along on its own, on any real (non-dry) run** — `then` on
 `_run_admitted`/`_start_admitted` is a list of follow-on kinds now, not one, run in
 order (`_wait_then_release` iterates it; one failing does not block the next): a

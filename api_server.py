@@ -2765,6 +2765,14 @@ def _start_verify_after_dms(account_id: int | None) -> tuple[bool, str]:
     import verification_repairs
     d = MigrationDB(_account_db_path(account_id))
     try:
+        # Not while link mail is still owed its delivery or rewrite: on 7 Dec 2026 (a. -> b.) this verify started over
+        # 9,234 refused link emails, read stale differences for every held user, and was stopped by hand. The next DMS
+        # to finish (after the rerun clears them) starts it.
+        owed = d.conn.execute("SELECT COUNT(*) FROM audit_log WHERE item_type='message' AND status='FAILED_SPLIT'").fetchone()[0]
+        if owed:
+            log.info("verify after the DMS (account %s) waits: %d link email(s) still to be delivered or rewritten",
+                     account_id, owed)
+            return False, f"waits: {owed} link email(s) still to be delivered or rewritten; a rerun of mail clears them"
         verification_repairs.enable(d, operator=True)
     finally:
         d.close()

@@ -87,6 +87,23 @@ def _insert(gm, new_raw: str, labels: list, thread: str | None) -> dict:
             os.remove(path)
 
 
+def replace_copy(gm, purge, mid: str, new_raw: str, labels: list, thread: str | None, dms_id: str, n: int) -> dict | None:
+    """Put the rewritten email in place of its DMS copy: insert it (same labels, same conversation), read it back, and
+    only then delete the DMS copy for good. None when the read-back differs: both copies stay, for a person.
+    Shared by this tool and the engine's split mail pass (gmail_engine, which meets the same copies on a rerun)."""
+    from migration_checks import verify_written_mail
+    new = _insert(gm, new_raw, labels, thread)
+    gm.db.record_mapping(gm.source_user, mid, new["id"], "message")
+    if not verify_written_mail(gm, mid, new["id"], new_raw, labels):
+        return None
+    gm._retry(lambda: purge.users().messages().delete(userId="me", id=dms_id).execute(),
+              label="gmail.dms_rewrite.delete")
+    gm.db.log_audit(gm.source_user, mid, "link_rewrite", "SUCCESS",
+                    f"{n} Drive link(s) repointed after the DMS; its copy {dms_id} deleted")
+    gm.db.log_audit(gm.source_user, mid, "message", "SUCCESS", "rewritten after the DMS")
+    return new
+
+
 def rewrite_user(gm, purge, apply: bool = False, say=print, complete_only: bool = False) -> dict:
     """One user. `purge` is a target Gmail client with the full-mail scope (permanent delete).
 
@@ -94,7 +111,6 @@ def rewrite_user(gm, purge, apply: bool = False, say=print, complete_only: bool 
     recorded as done and never looked at again, so a half-rewritten one would keep its other links on the source for
     good; early passes (while Drive waits at Google's daily limit) leave such an email for the final, plain pass."""
     from link_rewrite import rewrite_raw
-    from migration_checks import verify_written_mail
     from verification_reads import gmail_raw
     out: collections.Counter = collections.Counter()
     left: list = []
@@ -143,18 +159,11 @@ def rewrite_user(gm, purge, apply: bool = False, say=print, complete_only: bool 
         if not apply:
             out["would rewrite"] += 1
             continue
-        labels = list(dms.get("labelIds") or [])
-        new = _insert(gm, new_raw, labels, dms.get("threadId"))
-        gm.db.record_mapping(gm.source_user, mid, new["id"], "message")
-        if not verify_written_mail(gm, mid, new["id"], new_raw, labels):
+        new = replace_copy(gm, purge, mid, new_raw, list(dms.get("labelIds") or []), dms.get("threadId"), dms["id"], n)
+        if new is None:
             out["rewritten copy failed its check: both kept"] += 1
-            left.append({"source": mid, "target": new["id"], "dms": dms["id"], "why": "rewritten copy differs"})
+            left.append({"source": mid, "dms": dms["id"], "why": "rewritten copy differs"})
             continue
-        gm._retry(lambda: purge.users().messages().delete(userId="me", id=dms["id"]).execute(),
-                  label="gmail.dms_rewrite.delete")
-        gm.db.log_audit(gm.source_user, mid, "link_rewrite", "SUCCESS",
-                        f"{n} Drive link(s) repointed after the DMS; its copy {dms['id']} deleted")
-        gm.db.log_audit(gm.source_user, mid, "message", "SUCCESS", "rewritten after the DMS")
         out["rewritten"] += 1
     say(f"{gm.source_user}: " + ", ".join(f"{v} {k}" for k, v in sorted(out.items())) if out
         else f"{gm.source_user}: no candidate emails")

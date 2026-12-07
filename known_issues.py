@@ -644,6 +644,13 @@ RUN_KINDS = [
      "a 429 RESOURCE_EXHAUSTED got the standard six tries, about a minute (P3.5 run 2, 20 Nov 2026: three link rewrites).",
      "Fixed 2026-11-20: every 429 gets the rate-limit budget (resilience.RATE_LIMIT_RETRY_BUDGET, about three minutes); a "
      "link rewrite still lost is repointed by the verify's repair (repair_verified_native_links).", True),
+    ("gmail.dms_copy_unrewritten", ("message",),
+     lambda t: "DMS copy awaits its link rewrite" in t,
+     "A DMS copy's rewritten email did not read back the same",
+     "The split mail pass found the DMS's copy of a link email (the source email, links unrewritten), inserted the "
+     "rewritten one and read it back, and the read-back differed; both copies were kept (a. -> b., 7 Dec 2026: the "
+     "pass now replaces such copies itself, 9,234 of them were the reason 280 users read FAILED).",
+     "Needs a person: compare the two copies on the target, keep the rewritten one, delete the other.", False),
     ("gmail.reset_leftover", ("message", "draft"),
      lambda t: "Existing destination Message-ID has different content" in t,
      "The target already holds this Message-ID with other content",

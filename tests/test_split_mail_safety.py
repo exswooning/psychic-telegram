@@ -106,14 +106,37 @@ def test_internal_unmapped_link_blocks(gmail_migrator, auth, settings, db):
     assert auth.target_gmail(TGT_USER).call_count("messages.insert") == 0
 
 
-def test_existing_unrewritten_copy_is_not_adopted_or_overwritten(
+def test_a_dms_copy_of_the_source_email_is_replaced_by_its_rewritten_copy(
+    gmail_migrator, auth, settings, db
+):
+    """a. -> b., 7 Dec 2026: the DMS delivered link mail before the final run; the run refused 9,234 such copies
+    (280 users FAILED) and they were rewritten by hand. A live copy that IS the source email, links and all, is now
+    replaced: the rewritten one inserted and read back, then the DMS copy deleted."""
+    settings.mail_only_with_links = True
+    settings.rewrite_drive_links = True
+    db.record_mapping(SRC_USER, SRC_FILE, TGT_FILE, "file")
+    gmail_migrator._purge = auth.target_gmail(TGT_USER)
+    mid = auth.source_gmail(SRC_USER).add_message(LINKED)
+    tid = auth.target_gmail(TGT_USER).add_message(LINKED)
+    gmail_migrator._migrate_one_message({"id": mid})
+    tgt = auth.target_gmail(TGT_USER)
+    assert db.get_audit(SRC_USER, mid, "message")["status"] == "SUCCESS"
+    assert tid not in tgt.messages                                         # the DMS copy is gone
+    new = db.get_target_id(SRC_USER, mid, "message")
+    raw = base64.urlsafe_b64decode(tgt.messages[new]["raw"] + "==").decode()
+    assert TGT_FILE in raw and SRC_FILE not in raw
+    assert db.get_audit(SRC_USER, mid, "link_rewrite")["status"] == "SUCCESS"
+
+
+def test_a_live_copy_that_is_not_the_source_email_is_never_overwritten(
     gmail_migrator, auth, settings, db
 ):
     settings.mail_only_with_links = True
     settings.rewrite_drive_links = True
     db.record_mapping(SRC_USER, SRC_FILE, TGT_FILE, "file")
+    gmail_migrator._purge = auth.target_gmail(TGT_USER)
     mid = auth.source_gmail(SRC_USER).add_message(LINKED)
-    tid = auth.target_gmail(TGT_USER).add_message(LINKED)
+    tid = auth.target_gmail(TGT_USER).add_message(LINKED.replace(b"Here it is", b"The user edited this"))
     before = dict(auth.target_gmail(TGT_USER).messages[tid])
     gmail_migrator._migrate_one_message({"id": mid})
     assert db.get_audit(SRC_USER, mid, "message")["status"] == "FAILED_SPLIT"
