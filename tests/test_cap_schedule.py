@@ -236,3 +236,48 @@ def test_a_ledger_made_before_sleep_work_gets_the_services_column(tmp_path):
     C.ensure_tables(d)
     assert C.view(d)["batches"][0]["services"] == ["drive"]
     d.close()
+
+
+# ---- batching only when Google's limit shows ----------------------------------------------------------------------------------
+
+def _run_job(now):
+    return {"job_name": "migrate", "pid": 777, "started_at": C.iso(now - timedelta(minutes=10))}
+
+
+def test_a_plain_run_is_never_batched_until_the_limit_shows(sdb):
+    t = _now()
+    assert C.auto_plan(sdb, [_run_job(t)], t)["do"] == "idle"
+    assert C.has_plan(sdb.path if hasattr(sdb, "path") else sdb.conn.execute("PRAGMA database_list").fetchone()[2]) is False
+
+
+def test_refusals_across_the_tenant_stop_the_run_and_cut_the_plan(sdb):
+    t = _now()
+    for i, u in enumerate(USERS * 20):
+        sdb.log_audit(u, f"f{i}", "file", "FAILED", "HTTP 403 (userRateLimitExceeded)")
+    act = C.auto_plan(sdb, [_run_job(t)], t)
+    assert act["do"] == "stop" and act["pids"] == [777] and "3 user(s)" in act["why"]
+    assert C._get(sdb, "wake_at") and C.view(sdb)["batches"]
+    # the run goes, the schedule takes over: it sleeps, then starts the first batch
+    assert C.tick(sdb, [], t + timedelta(minutes=1))["do"] == "idle"
+    assert C.tick(sdb, [], C.parse(C._get(sdb, "wake_at")) + timedelta(seconds=5))["do"] == "start"
+
+
+def test_one_user_refused_while_others_copy_is_not_the_tenants_limit(sdb):
+    t = _now()
+    _refuse(sdb, C.STORM_FAILS + 5)                                    # all u1
+    for i, u in enumerate(USERS[1:] * 5):
+        sdb.log_audit(u, f"ok{i}", "file", "SUCCESS", None)
+    assert C.auto_plan(sdb, [_run_job(t)], t)["do"] == "idle"
+
+
+def test_a_run_alone_on_one_user_that_is_refused_is_the_limit(sdb):
+    t = _now()
+    _refuse(sdb, C.STORM_FAILS + 5)
+    assert C.auto_plan(sdb, [_run_job(t)], t)["do"] == "stop"
+
+
+def test_auto_batching_can_be_switched_off(sdb, monkeypatch):
+    monkeypatch.setattr(C, "AUTO", False)
+    t = _now()
+    _refuse(sdb, C.STORM_FAILS + 5)
+    assert C.auto_plan(sdb, [_run_job(t)], t)["do"] == "idle"

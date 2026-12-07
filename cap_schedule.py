@@ -15,6 +15,10 @@ Rules:
     in the last 24 h has aged out (`wake_time`), written to the ledger so a restart resumes the sleep;
   * a run that ends with users not DONE is tried again after 5 minutes, five tries at most, then the leftovers
     go to the final full run (never silently dropped: the batch's note names how many);
+  * NOTHING is batched up front: a plain run goes on as one run. Only when it meets the limit -- refused copies piling up
+    across the tenant's users, `detect_limit` -- does Bitport stop it, cut the users not yet DONE into batches (`auto_plan`),
+    sleep until the allowance is back and run them in turn; once every batch has had its turn it is a plain run again
+    (`CAP_AUTO=0` turns the detection off; a plan a person made still runs as before);
   * a person's Stop (an audited Stop naming the run's pid) PAUSES the schedule; nothing restarts it but a person;
   * nothing starts while another migrate/delta job of the account is live or queued, or while a deploy is waiting for the box to go
     idle (logs/deploy_pending, which `WAIT_FOR_GAP=<min> ./sync_vps.sh` touches);
@@ -32,6 +36,8 @@ FMT = "%Y-%m-%dT%H:%M:%SZ"
 DEFAULT_DAILY_GB = float(os.getenv("CAP_DAILY_GB", "700"))
 STORM_FAILS = int(os.getenv("CAP_STORM_FAILS", "40"))
 STORM_WINDOW_SEC = 90
+AUTO = os.getenv("CAP_AUTO", "1") != "0"        # a plain run is never batched until Google's limit shows; 0 = only a plan a person made
+STORM_USERS = int(os.getenv("CAP_STORM_USERS", "3"))    # "tenant-wide": refusals reach this many users (or all the run is copying for)
 RETRY_SEC = 300             # a run that ended with users left: look again in 5 minutes
 START_FAIL_SEC = 600        # a start the API refused: try again in 10 minutes
 STARTUP_GRACE_SEC = 120     # a run just started may not be in the admission table yet
@@ -215,6 +221,42 @@ def refused_since(db, since: datetime) -> int:
     return int(db.conn.execute(
         "SELECT COUNT(*) FROM audit_log WHERE item_type='file' AND status='FAILED' AND timestamp>=? "
         "AND error_message LIKE '%userRateLimitExceeded%'", (iso(since),)).fetchone()[0])
+
+
+def detect_limit(db, job: dict, now: datetime) -> int:
+    """How many copies Google refused for the daily limit in the last 90 s of this run, when it is tenant-wide -- else 0.
+    Tenant-wide: at least STORM_FAILS refusals, from at least STORM_USERS users, or from every user the run copied for in
+    that window when that is fewer (one user refused while the others copy is not the tenant's limit)."""
+    since = max(now - timedelta(seconds=STORM_WINDOW_SEC), parse(job.get("started_at") or iso(now - timedelta(seconds=STORM_WINDOW_SEC))))
+    n = refused_since(db, since)
+    if n < STORM_FAILS:
+        return 0
+    refused = db.conn.execute(
+        "SELECT COUNT(DISTINCT source_user) FROM audit_log WHERE item_type='file' AND status='FAILED' AND timestamp>=? "
+        "AND error_message LIKE '%userRateLimitExceeded%'", (iso(since),)).fetchone()[0]
+    active = db.conn.execute("SELECT COUNT(DISTINCT source_user) FROM audit_log WHERE item_type='file' AND timestamp>=?",
+                             (iso(since),)).fetchone()[0]
+    return n if refused >= min(STORM_USERS, max(active, 1)) else 0
+
+
+def auto_plan(db, live: list[dict], now: datetime) -> dict:
+    """An account with no plan and a run going: the limit showing is the one reason to batch. Cuts the users not yet DONE into
+    batches, sets the sleep, and asks for the run to be stopped; `tick` takes it from there once the run is gone."""
+    mine = [j for j in live if j.get("job_name") in RUN_JOBS]
+    if not AUTO or not mine:
+        return _idle("no run, or batching only on a limit is off")
+    n = max((detect_limit(db, j, now) for j in mine), default=0)
+    if not n:
+        return _idle("the run is copying within the limit")
+    users = pending_users(db)
+    sizes, _ = user_sizes(db, users)
+    batches = plan_batches(sizes, int(DEFAULT_DAILY_GB * 1024 ** 3))
+    save_plan(db, batches, sizes, {}, now)
+    wake = wake_time(copies_in_window(db, now), now)
+    _put(db, "wake_at", iso(wake))
+    return {"do": "stop", "pids": [j["pid"] for j in mine if j.get("pid")],
+            "why": f"{n} copies refused in {STORM_WINDOW_SEC} s across the tenant: the daily limit is spent; "
+                   f"{len(users)} user(s) go into {len(batches)} batch(es) from {iso(wake)}"}
 
 
 # ---- the state machine ------------------------------------------------------------------------------------

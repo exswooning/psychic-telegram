@@ -3955,7 +3955,22 @@ def _cap_schedule_ticks() -> list[tuple[int, str, dict]]:
     for acct in accounts_auth.list_accounts():
         aid = acct.get("id") if isinstance(acct, dict) else acct
         path = _account_db_path(aid)
-        if not path or not os.path.isfile(path) or not cap_schedule.has_plan(path):
+        if not path or not os.path.isfile(path):
+            continue
+        if not cap_schedule.has_plan(path):
+            # No plan: a run is never batched up front. Only Google's limit showing across the tenant makes one.
+            live = [j for j in _account_jobs(aid) if j.get("job_name") in cap_schedule.RUN_JOBS]
+            if not (cap_schedule.AUTO and live):
+                continue
+            d = MigrationDB(path)
+            try:
+                act = cap_schedule.auto_plan(d, live, datetime.now(timezone.utc))
+                if act["do"] == "stop":
+                    for pid in act["pids"]:
+                        _cap_signal(aid, pid, False, act["why"])
+                    log.warning("cap schedule, account %s: %s", aid, act["why"])
+            finally:
+                d.close()
             continue
         d = MigrationDB(path)
         try:

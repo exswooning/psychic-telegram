@@ -932,6 +932,8 @@ admin, and a shared one was deleted by whichever finished first), and the engine
 the member's *name* (`reader`), resolved per thread -- a client built on the caller's thread
 was driven by the whole file pool.
 
+**Batches exist only once Google's limit shows** (`cap_schedule.auto_plan`, `CAP_AUTO`, default on; 7 Dec 2026, operator): a plain migrate/delta run on an account with no plan is never batched up front. When a tick sees `CAP_STORM_FAILS` (40) `userRateLimitExceeded` refusals in 90 s of that run, from `CAP_STORM_USERS` (3) users -- or from every user it copied for in that window, when fewer -- it is the tenant's limit, not one user's: Bitport stops the run (audited `cap-schedule.stop`), cuts the users not yet DONE into batches sized to `CAP_DAILY_GB`, sleeps until `wake_time`, and runs them in turn. After the last batch it is a plain run again; a later run that meets the limit again re-plans. A plan a person makes (`POST /api/v2/cap-schedule plan`) still runs as before.
+
 **Drive under a daily copy limit runs as a schedule of batches, decided by `cap_schedule.py`** (a. -> b., Dec 2026: Google refused
 copies tenant-wide once ~1.1 TB had been copied in a rolling 24 h; probed, the limit is on copies made on the SOURCE tenant, not
 on uploads or on the target). `POST /api/v2/cap-schedule {action: plan}` cuts the users still not DONE into batches sized to
