@@ -32,6 +32,7 @@ OPERATOR = {
     "form_relink.py": "operator relinking of a form it created",
     "reset_target.py": "Reset target: sandbox only, typed domain; deletes only what the ledger says a migration wrote",
     "campaign_changes.py": "campaign primitives: refused off a declared sandbox and on any government domain",
+    "delta_mutate.py": "operator CLI for P5.7: changes a declared-sandbox SOURCE only (campaign_changes._guard), never the target",
 }
 
 
