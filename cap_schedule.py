@@ -256,6 +256,7 @@ def auto_plan(db, live: list[dict], now: datetime) -> dict:
     save_plan(db, batches, sizes, {"sleep_services": list(SLEEP_SERVICES)}, now)
     wake = wake_time(copies_in_window(db, now), now)
     _put(db, "wake_at", iso(wake))
+    _put(db, "wake_kind", "limit")
     return {"do": "stop", "pids": [j["pid"] for j in mine if j.get("pid")],
             "why": f"{n} copies refused in {STORM_WINDOW_SEC} s across the tenant: the daily limit is spent; "
                    f"{len(users)} user(s) go into {len(batches)} batch(es) from {iso(wake)}"}
@@ -302,6 +303,8 @@ def mail_delivered_users(db) -> list[str]:
 def _sleep_work(db, now: datetime, wake: str) -> dict | None:
     """Start work that copies nothing Drive counts, once per sleep and per kind. None when there is none to do or it already ran:
     contacts/tasks for finished users, then the link mail whose files have all landed."""
+    if _get(db, "wake_kind", "limit") != "limit":
+        return None     # a five-minute retry wait is not a sleep at the limit (7 Dec 2026: contacts/tasks started, then were stopped)
     chosen = [x for x in (options(db).get("sleep_services") or []) if x in SLEEP_SERVICES]
     for services, key, pick in (([x for x in chosen if x != LINK_REWRITE], "sleepwork_for", None),
                                 ([LINK_REWRITE] if LINK_REWRITE in chosen else [], "sleepwork_link_for", mail_delivered_users)):
@@ -334,6 +337,7 @@ def _finish_run(db, batch: dict, now: datetime, ended_by_person) -> None:
     if batch["stormed_at"]:
         wake = wake_time(copies_in_window(db, now), now)
         _put(db, "wake_at", iso(wake))
+        _put(db, "wake_kind", "limit")
         _update(db, bid, now, status="PENDING", note=f"stopped at the daily limit; resumes {iso(wake)}",
                 stormed_at=None, stop_asked_at=None, pid=None)
         return
@@ -351,6 +355,7 @@ def _finish_run(db, batch: dict, now: datetime, ended_by_person) -> None:
                 note=f"{len(left)} user(s) not DONE after {tries} tries: left for the final full run")
     else:
         _put(db, "wake_at", iso(now + timedelta(seconds=RETRY_SEC)))
+        _put(db, "wake_kind", "retry")
         _update(db, bid, now, status="PENDING", tries=tries, pid=None,
                 note=f"{len(left)} user(s) left; trying again in {RETRY_SEC // 60} minutes")
 
@@ -422,6 +427,7 @@ def start_failed(db, batch_id: int, why: str, now: datetime | None = None) -> No
         _update(db, batch_id, now, status="DONE", pid=None, note=f"could not start ({why[:160]}): left for the final full run")
         return
     _put(db, "wake_at", iso(now + timedelta(seconds=START_FAIL_SEC)))
+    _put(db, "wake_kind", "retry")
     _update(db, batch_id, now, status="PENDING", pid=None, note=f"could not start ({why[:160]}); trying again in "
             f"{START_FAIL_SEC // 60} minutes")
 
@@ -434,6 +440,7 @@ def set_paused(db, paused: bool) -> None:
 def set_first_wake(db, wake: datetime | None) -> None:
     ensure_tables(db)
     _put(db, "wake_at", iso(wake) if wake else None)
+    _put(db, "wake_kind", "limit" if wake else None)
 
 
 def view(db, now: datetime | None = None) -> dict:

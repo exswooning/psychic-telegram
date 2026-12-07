@@ -332,3 +332,14 @@ def test_sleep_work_still_running_at_the_wake_time_is_stopped_so_the_drive_batch
     assert C.tick(sdb, [job], wake + timedelta(seconds=5 + C.FORCE_AFTER_SEC + 5))["do"] == "force_stop"
     nxt = C.tick(sdb, [], wake + timedelta(minutes=5))                                # gone: the Drive batch starts
     assert nxt["do"] == "start" and nxt["batch"]["name"] == "batch-1"
+
+
+def test_a_retry_wait_is_not_a_sleep_at_the_limit_so_no_sleep_work_starts(sdb):
+    _plan(sdb, USERS)
+    C._put(sdb, "options", json.dumps({"sleep_services": ["contacts", "tasks"]}))
+    _done(sdb, USERS[1], "drive")
+    t = _now()
+    assert C.tick(sdb, [], t)["do"] == "start"                                     # batch-1
+    after = C.tick(sdb, [], t + timedelta(minutes=10))                              # ended with users left: retry wait
+    assert after["do"] == "idle" and C._get(sdb, "wake_kind") == "retry"
+    assert C.tick(sdb, [], t + timedelta(minutes=11))["do"] == "idle"               # no contacts/tasks during it
