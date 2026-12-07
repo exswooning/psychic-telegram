@@ -525,8 +525,20 @@ Done when a dry plan for N users passes P4.5 and its estimate fits the window of
 - [ ] P5.6 After the follow-ons: the parity gate, the tally, `fidelity_audit.py`,
   `form_deep_check.py`, `mail_dead_links.py`, `sharing_report.py` and `ui_check.py`. Every
   difference is explained or fixed (rule 4), then verified again. Row 6.
-- [ ] P5.7 A delta. Change a. with a seeder mode `--mutate` (new mail, edited files, new shares,
-  deleted items; `rehearsal.py`'s delta phase is the model). Run Delta from the UI, verify, gate.
+- [ ] P5.7 A FULL delta check (operator, 7 Dec 2026: "need a full delta check as well"). Not a sample.
+  1. `delta_mutate.py` (to build; sandbox source only, refused on a protected or government domain): changes a.
+     across every service for a spread of users (every profile kind, ~30 users) and writes an exact manifest of
+     each change: Drive (new files and folders, edited content, renamed, moved, new and removed shares, a native
+     Doc edited, a file deleted, a new shared-drive file); mail (new mail incl. one carrying a Drive link to a NEW
+     file, a label added, a message trashed); calendar (new, edited, cancelled event); contacts and tasks (new,
+     edited, deleted). The source guard is re-baselined after it.
+  2. Delta from the UI (all services, split mail, DMS delta after).
+  3. Manifest check, item by item: every change is on b. as changed (content, name, parent, grants, labels, times),
+     a new link in new mail points at b.'s copy, nothing outside the manifest changed on b. (counts per user equal
+     before + manifest), and a deletion follows the product's rule: a Delta never deletes on b. (only the Mirror proposes a deletion,
+     held for a person), so each deleted item is still on b. and is named in the check, never counted as a miss.
+  4. A full, unsampled one-to-one check of every user and service (`verify_sample --limit 0`), the tally and the
+     parity gate, all clean or each difference explained. Then the gate again.
 - [ ] P5.8 The final report and section 10's scorecard, filled with measured numbers. Update
   CLAUDE.md's state. Approval is the operator's click.
 
