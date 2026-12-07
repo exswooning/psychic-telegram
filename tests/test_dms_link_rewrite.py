@@ -66,3 +66,24 @@ def test_not_yet_imported_mail_waits(gmail_migrator, auth, db, settings):
     auth.source_gmail(SRC_USER).add_message(LINKED, ["INBOX"])
     r = R.rewrite_user(gmail_migrator, auth.target_gmail(TGT_USER), apply=True, say=lambda *_: None)
     assert r["counts"] == {"not on the target yet": 1}
+
+
+OTHER_FILE = "1QqWwEeRrTtYyUuIiOoPpAaSsDdFfGgHh"
+TWO = LINKED.replace(b"\r\n\r\nHere", b"\r\n\r\nAlso https://drive.google.com/file/d/" + OTHER_FILE.encode() + b"/view\r\nHere")
+
+
+def test_complete_only_leaves_an_email_with_a_file_not_yet_copied_and_rewrites_it_when_all_are(gmail_migrator, auth, db, settings):
+    settings.rewrite_drive_links = True
+    db.record_mapping(SRC_USER, SRC_FILE, TGT_FILE, "file")                # one of its two files is copied
+    auth.source_gmail(SRC_USER).add_message(TWO, ["INBOX"])
+    tgt = auth.target_gmail(TGT_USER)
+    tgt.add_message(TWO + b"\r\n", ["INBOX"])
+    before = dict(_raws(tgt))
+    r = R.rewrite_user(gmail_migrator, tgt, apply=True, say=lambda *_: None, complete_only=True)
+    assert r["counts"] == {"waiting for more files": 1} and _raws(tgt) == before          # untouched, not half-rewritten
+    db.record_mapping(SRC_USER, OTHER_FILE, "1ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ", "file")   # the second one lands
+    gmail_migrator._link_map.clear()                                     # a fresh run reads the ledger afresh
+    r = R.rewrite_user(gmail_migrator, tgt, apply=True, say=lambda *_: None, complete_only=True)
+    assert r["counts"] == {"rewritten": 1}
+    (raw,) = _raws(tgt).values()
+    assert SRC_FILE.encode() not in raw and OTHER_FILE.encode() not in raw

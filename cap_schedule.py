@@ -46,7 +46,7 @@ MAX_TRIES = 5
 BURST_GAP = timedelta(minutes=30)
 WINDOW_MARGIN = timedelta(hours=24, minutes=5)
 MIN_WAIT = timedelta(minutes=15)
-RUN_JOBS = ("migrate", "delta")
+RUN_JOBS = ("migrate", "delta", "link-rewrite")
 SEED_FALLBACK_BYTES = 1 << 30
 
 _SCHEMA = (
@@ -251,7 +251,7 @@ def auto_plan(db, live: list[dict], now: datetime) -> dict:
     users = pending_users(db)
     sizes, _ = user_sizes(db, users)
     batches = plan_batches(sizes, int(DEFAULT_DAILY_GB * 1024 ** 3))
-    save_plan(db, batches, sizes, {}, now)
+    save_plan(db, batches, sizes, {"sleep_services": list(SLEEP_SERVICES)}, now)
     wake = wake_time(copies_in_window(db, now), now)
     _put(db, "wake_at", iso(wake))
     return {"do": "stop", "pids": [j["pid"] for j in mine if j.get("pid")],
@@ -265,7 +265,8 @@ def _idle(why: str) -> dict:
     return {"do": "idle", "why": why}
 
 
-SLEEP_SERVICES = ("contacts", "tasks")      # calendar waits for Drive: an event links to files that may not be copied yet
+SLEEP_SERVICES = ("contacts", "tasks", "link_rewrite")   # calendar waits for Drive: an event links to files that may not be copied yet
+LINK_REWRITE = "link_rewrite"   # mail the DMS delivered, rewritten once EVERY file it links to has landed (dms_link_rewrite --complete-only)
 
 
 def is_sleep_work(batch: dict) -> bool:
@@ -283,25 +284,46 @@ def users_missing(db, services, users=None) -> list[str]:
     return out
 
 
+def mail_delivered_users(db) -> list[str]:
+    """Users whose newest mailbox count verdict says their mail is on the target."""
+    from mail_completion import OK_VERDICTS
+    latest: dict[str, str] = {}
+    try:
+        for (report,) in db.conn.execute("SELECT report FROM mail_count_checks ORDER BY checked_at DESC"):
+            for u in json.loads(report).get("users") or []:
+                latest.setdefault(u.get("source") or "", u.get("verdict") or "")
+    except (sqlite3.Error, ValueError, TypeError, AttributeError):
+        return []
+    return sorted(u for u, v in latest.items() if u and v in OK_VERDICTS)
+
+
 def _sleep_work(db, now: datetime, wake: str) -> dict | None:
-    """Start the non-copy services for finished users, once per sleep. None when there is none to do or it already ran."""
-    services = [x for x in (options(db).get("sleep_services") or []) if x in SLEEP_SERVICES]
-    if not services or _get(db, "sleepwork_for") == wake:
-        return None
-    _put(db, "sleepwork_for", wake)
-    users = users_missing(db, services)
-    if not users:
-        return None
-    with db.write() as c:
-        cur = c.execute("INSERT INTO cap_batches(name, users, status, note, started_at, updated_at, services) VALUES (?,?,?,?,?,?,?)",
-                        ("sleep-work", json.dumps(users), "RUNNING", f"{'/'.join(services)} for {len(users)} finished users",
-                         iso(now), iso(now), json.dumps(services)))
-    return _row(db, "id=?", (cur.lastrowid,))
+    """Start work that copies nothing Drive counts, once per sleep and per kind. None when there is none to do or it already ran:
+    contacts/tasks for finished users, then the link mail whose files have all landed."""
+    chosen = [x for x in (options(db).get("sleep_services") or []) if x in SLEEP_SERVICES]
+    for services, key, pick in (([x for x in chosen if x != LINK_REWRITE], "sleepwork_for", None),
+                                ([LINK_REWRITE] if LINK_REWRITE in chosen else [], "sleepwork_link_for", mail_delivered_users)):
+        if not services or _get(db, key) == wake:
+            continue
+        _put(db, key, wake)
+        users = pick(db) if pick else users_missing(db, services)
+        if not users:
+            continue
+        with db.write() as c:
+            cur = c.execute("INSERT INTO cap_batches(name, users, status, note, started_at, updated_at, services) VALUES (?,?,?,?,?,?,?)",
+                            ("sleep-work", json.dumps(users), "RUNNING", f"{'/'.join(services)} for {len(users)} users",
+                             iso(now), iso(now), json.dumps(services)))
+        return _row(db, "id=?", (cur.lastrowid,))
+    return None
 
 
 def _finish_run(db, batch: dict, now: datetime, ended_by_person) -> None:
     """The run of a RUNNING batch is gone: decide what that meant."""
     bid = batch["id"]
+    if is_sleep_work(batch) and json.loads(batch["services"]) == [LINK_REWRITE]:
+        _update(db, bid, now, status="DONE", tries=1, pid=None,
+                note="link mail whose files had all landed was rewritten; the rest waits for the final pass")
+        return
     if is_sleep_work(batch):          # no retries and no limit logic: it copies nothing Drive counts
         left = users_missing(db, json.loads(batch["services"]), json.loads(batch["users"]))
         _update(db, bid, now, status="DONE", tries=1, pid=None,

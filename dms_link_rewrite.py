@@ -87,8 +87,12 @@ def _insert(gm, new_raw: str, labels: list, thread: str | None) -> dict:
             os.remove(path)
 
 
-def rewrite_user(gm, purge, apply: bool = False, say=print) -> dict:
-    """One user. `purge` is a target Gmail client with the full-mail scope (permanent delete)."""
+def rewrite_user(gm, purge, apply: bool = False, say=print, complete_only: bool = False) -> dict:
+    """One user. `purge` is a target Gmail client with the full-mail scope (permanent delete).
+
+    `complete_only`: rewrite an email only when EVERY Drive id it names already has a copy. A rewritten email is
+    recorded as done and never looked at again, so a half-rewritten one would keep its other links on the source for
+    good; early passes (while Drive waits at Google's daily limit) leave such an email for the final, plain pass."""
     from link_rewrite import rewrite_raw
     from migration_checks import verify_written_mail
     from verification_reads import gmail_raw
@@ -109,6 +113,11 @@ def rewrite_user(gm, purge, apply: bool = False, say=print) -> dict:
         if not n:
             out["no link to a migrated file"] += 1
             continue
+        if complete_only:
+            from split_mail import ids_in_raw
+            if any(gm._drive_link_target(i) is None for i in ids_in_raw(_decode(raw))):
+                out["waiting for more files"] += 1
+                continue
         msgid = gm._message_id_header(raw)
         if not msgid:
             out["no Message-ID: cannot find its DMS copy"] += 1
@@ -156,6 +165,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--user", action="append", required=True, help="source user (repeat)")
     ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--account-id", type=int, default=None)
+    ap.add_argument("--complete-only", action="store_true",
+                    help="rewrite only emails whose every Drive link already has a copy (safe while Drive is unfinished)")
     args = ap.parse_args(argv)
     import domain_guard
     from auth import AuthManager
@@ -163,7 +175,7 @@ def main(argv=None) -> int:
     from db import MigrationDB
     from gmail_engine import GmailMigrator
     from wipe_dms_mail import _client
-    st = Settings()
+    st = Settings(account_id=args.account_id)
     domain_guard.require_not_source(st.target_domain, st.source_domain)
     db = MigrationDB(st.db_path)
     ledger = {r["source_email"].lower(): r["target_email"] for r in db.all_identities()
@@ -181,7 +193,8 @@ def main(argv=None) -> int:
         except Exception as exc:      # noqa: BLE001 - no full-mail scope: refuse, never bin instead
             print(f"REFUSED for {target}: cannot delete there ({str(exc)[:160]})")
             return 2
-        r = rewrite_user(GmailMigrator(auth, db, st, u, target), purge, apply=args.apply)
+        r = rewrite_user(GmailMigrator(auth, db, st, u, target), purge, apply=args.apply,
+                         complete_only=args.complete_only)
         report[u] = r
         rc = rc or (1 if r["left"] else 0)
     d = os.path.join(HERE, "logs", "dms", str(getattr(st, "account_id", None) or "box"))

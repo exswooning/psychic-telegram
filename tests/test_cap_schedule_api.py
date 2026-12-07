@@ -173,3 +173,28 @@ def test_a_waiting_deploy_reaches_the_scheduler_so_no_batch_starts(ledger, monke
     assert A._cap_schedule_ticks() == []
     monkeypatch.setattr(verification_repairs, "deploy_pending", lambda: False)
     assert len(A._cap_schedule_ticks()) == 1
+
+
+def test_the_loop_starts_the_link_rewrite_for_delivered_mailboxes_complete_only(ledger, monkeypatch):
+    d = MigrationDB(ledger)
+    with d.write() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS mail_count_checks (checked_at TEXT NOT NULL, report TEXT NOT NULL)")
+        c.execute("INSERT INTO mail_count_checks VALUES (?,?)", ("2026-12-01T00:00:00Z", __import__("json").dumps(
+            {"users": [{"source": "u1@a.test", "verdict": "COUNTS_MATCH"}]})))
+    d.close()
+    _post(action="plan", daily_gb=700, sleep_services=["link_rewrite"])
+    d = MigrationDB(ledger)
+    C.set_first_wake(d, datetime.now(timezone.utc) + timedelta(hours=5))
+    d.close()
+    monkeypatch.setattr(A, "_account_jobs", lambda aid: [])
+    import job_queue
+    monkeypatch.setattr(job_queue, "waiting", lambda aid=None: [])
+    (aid, path, batch, opts), = A._cap_schedule_ticks()
+    seen = {}
+    monkeypatch.setattr(A, "_run_admitted", lambda argv, a, name, **kw: seen.update(argv=argv, name=name) or (True, "started pid 66: x"))
+    asyncio.run(A._cap_start_batch(aid, path, batch, opts))
+    assert seen["name"] == "link-rewrite" and "--complete-only" in seen["argv"] and "--apply" in seen["argv"]
+    assert seen["argv"][seen["argv"].index("--user") + 1] == "u1@a.test" and str(aid) in seen["argv"]
+    d = MigrationDB(ledger)
+    assert d.conn.execute("SELECT pid FROM cap_batches WHERE id=?", (batch["id"],)).fetchone()[0] == 66
+    d.close()

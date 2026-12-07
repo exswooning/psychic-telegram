@@ -281,3 +281,36 @@ def test_auto_batching_can_be_switched_off(sdb, monkeypatch):
     t = _now()
     _refuse(sdb, C.STORM_FAILS + 5)
     assert C.auto_plan(sdb, [_run_job(t)], t)["do"] == "idle"
+
+
+def _delivered(sdb, *users, verdict="COUNTS_MATCH"):
+    with sdb.write() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS mail_count_checks (checked_at TEXT NOT NULL, report TEXT NOT NULL)")
+        c.execute("INSERT INTO mail_count_checks VALUES (?,?)", ("2026-12-01T00:00:00Z", json.dumps(
+            {"users": [{"source": u, "verdict": verdict} for u in users]})))
+
+
+def test_while_drive_sleeps_the_link_mail_whose_files_have_landed_is_rewritten_once_for_delivered_mailboxes(sdb):
+    _plan(sdb, USERS)
+    C.set_first_wake(sdb, _now() + timedelta(hours=5))
+    C._put(sdb, "options", json.dumps({"sleep_services": ["link_rewrite"]}))
+    _delivered(sdb, USERS[0], USERS[1])
+    t = _now()
+    act = C.tick(sdb, [], t)
+    assert act["do"] == "start" and json.loads(act["batch"]["services"]) == ["link_rewrite"]
+    assert json.loads(act["batch"]["users"]) == [USERS[0], USERS[1]]                     # not the undelivered mailbox
+    assert C.tick(sdb, [{"job_name": "link-rewrite", "pid": 9}], t + timedelta(seconds=60))["do"] == "idle"
+    assert C.tick(sdb, [], t + timedelta(minutes=10))["do"] == "idle"                    # ended: asleep again, not asked twice
+    assert C.view(sdb)["batches"][-1]["status"] == "DONE" and "final pass" in C.view(sdb)["batches"][-1]["note"]
+
+
+def test_a_mailbox_whose_count_is_short_is_not_given_to_the_link_rewrite(sdb):
+    _delivered(sdb, USERS[0], verdict="TARGET_SHORT")
+    assert C.mail_delivered_users(sdb) == []
+
+
+def test_a_plan_made_on_the_limit_includes_the_link_rewrite_among_its_sleep_work(sdb):
+    t = _now()
+    _refuse(sdb, C.STORM_FAILS + 5)
+    C.auto_plan(sdb, [_run_job(t)], t)
+    assert "link_rewrite" in C.options(sdb)["sleep_services"]

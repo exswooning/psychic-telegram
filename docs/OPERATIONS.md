@@ -68,6 +68,8 @@ Times on the boxes and in logs are UTC; report to the operator in Nepal time (UT
 **Batches only when Google's limit shows (7 Dec 2026):** you do not need to plan. A plain run goes on as one run; if refused copies
 pile up across the tenant (40 in 90 s from 3+ users), Bitport stops it, plans batches for the users not DONE, sleeps and runs them.
 `CAP_AUTO=0` turns that off. A manual plan below still works.
+While it sleeps it also rewrites DMS-delivered link mail whose files have all landed (`link_rewrite` sleep work, `dms_link_rewrite.py
+--complete-only`); mail with a file still missing waits for the final pass.
 
 `cap_schedule.py` (in the product since 6 Dec 2026; replaces the box-only script `/root/drive-batches/driver.py`, kept there
 disabled). Plan: `POST /api/v2/cap-schedule {"action":"plan","account_id":N,"reason":"...","daily_gb":700,"user_workers":48}`

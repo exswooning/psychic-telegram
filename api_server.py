@@ -4000,6 +4000,22 @@ async def _cap_start_batch(aid: int, path: str, batch: dict, opts: dict) -> None
     why = None
     try:
         services = _json.loads(batch.get("services") or '["drive"]')
+        if services == [cap_schedule.LINK_REWRITE]:
+            # Mail the DMS delivered: rewrite only what links to files that have all landed (nothing half-rewritten).
+            argv = [PY, "dms_link_rewrite.py", "--account-id", str(aid), "--apply", "--complete-only"]
+            for u in users:
+                argv += ["--user", u]
+            ok, detail = _run_admitted(argv, aid, "link-rewrite")
+            if not ok:
+                raise HTTPException(409, detail)
+            d = MigrationDB(path)
+            try:
+                m = re.search(r"pid (\d+)", detail)
+                cap_schedule.mark_started(d, batch["id"], int(m.group(1)) if m else None)
+            finally:
+                d.close()
+            log.info("cap schedule, account %s: link rewrite for %d users started (%s)", aid, len(users), detail[:120])
+            return
         if cap_schedule.is_sleep_work(batch):
             # Contacts/tasks need no copy allowance; Gmail's settings ride along (mail_mode "dms" moves no mail), and no DMS follows.
             body = StartMigration(
@@ -4097,7 +4113,7 @@ class CapScheduleAction(WriteAction):
     user_workers: int | None = Field(default=None, ge=1, le=64)
     drive_file_workers: int | None = Field(default=None, ge=1, le=16)
     wait_for_window: bool = True           # plan: if the last 24 h already used the allowance, start when it is back
-    sleep_services: list[Literal["contacts", "tasks"]] = []     # plan: work for finished users while Drive sleeps at the limit
+    sleep_services: list[Literal["contacts", "tasks", "link_rewrite"]] = []     # plan: work for finished users while Drive sleeps at the limit
 
 
 @app.get("/api/v2/cap-schedule")
