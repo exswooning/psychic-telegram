@@ -21,3 +21,11 @@ def test_pass_markers_and_the_runs_pid_are_read_from_its_log(tmp_path, monkeypat
     assert C.wait_pass(str(log), 1, 5) is True
     monkeypatch.setattr(C, "alive", lambda pid: False)
     assert C.wait_pass(str(log), 2, 5) is False      # the run is gone: never waits out the timeout
+
+
+def test_a_run_that_has_not_printed_its_first_pass_is_not_dead(tmp_path, monkeypatch):
+    log = tmp_path / "migrate.y.log"
+    log.write_text("READINESS: ok\n")
+    monkeypatch.setattr(C, "alive", lambda pid: False)
+    monkeypatch.setattr(C.time, "sleep", lambda s: log.write_text("PASS 1/3 pid=7: drive\n"))      # the marker appears while it waits
+    assert C.wait_pass(str(log), 1, 60) is True

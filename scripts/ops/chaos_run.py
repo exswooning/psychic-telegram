@@ -83,7 +83,8 @@ def wait_pass(log: str, n: int, timeout: float) -> bool:
         text = open(log, encoding="utf-8", errors="replace").read()
         if re.search(rf"PASS {n}/\d+ pid=", text):
             return True
-        if "=== run finished" in text or not alive(run_pid(log)):
+        pid = run_pid(log)      # None until the first PASS marker: not yet known is not dead
+        if "=== run finished" in text or (pid and not alive(pid)):
             return False
         time.sleep(15)
     return False
