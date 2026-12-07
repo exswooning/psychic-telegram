@@ -88,3 +88,34 @@ def test_a_rerun_copies_nothing_and_a_lost_replys_copy_is_adopted(db, settings, 
                           tgt_notes=[{"name": "notes/landed", "title": "Plan", "body": {"text": {"text": "call the vendor"}}}],
                           monkeypatch=monkeypatch)
     assert stats["adopted"] == 1 and tgt3.created == []
+
+
+def test_a_per_minute_read_quota_429_is_retried_not_failed(db, settings, monkeypatch):
+    """a. -> b., 7 Dec 2026: 150 users failed Keep on one 429 'Read requests per minute'; the list call had no retry."""
+    import httplib2
+    import resilience
+    from googleapiclient.errors import HttpError
+    monkeypatch.setattr(resilience.time, "sleep", lambda s: None)
+    src = FakeKeep([TEXT])
+    real, calls = src.notes, []
+
+    def notes():
+        n = real()
+        ok = n.list
+
+        def lst(**k):
+            def go():
+                calls.append(1)
+                if len(calls) == 1:      # the same request, executed again by the retry, succeeds
+                    raise HttpError(httplib2.Response({"status": 429}),
+                                    b'{"error":{"code":429,"message":"Quota exceeded for quota metric Read requests",'
+                                    b'"errors":[{"reason":"rateLimitExceeded"}]}}')
+                return ok(**k).execute()
+            return Exec(go)
+        n.list = lst
+        return n
+    src.notes = notes
+    tgt, drive = FakeKeep(), FakeDrive()
+    auth = SimpleNamespace(api=lambda side, api, user: src if side == "source" else tgt, target_drive=lambda u: drive)
+    out = K.KeepMigrator(auth, db, settings, "u@src.test", "u@tgt.test").run()
+    assert out["notes"] == 1 and len(calls) == 2

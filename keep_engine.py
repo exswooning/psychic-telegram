@@ -82,7 +82,10 @@ class KeepMigrator:
         while True:
             # No server-side filter: Keep answered 400 "invalid filter" to 'trashed = false' (field test 28 Nov 2026);
             # trashed notes are left out here instead.
-            r = svc.notes().list(pageSize=100, pageToken=token).execute()
+            # Retried: Keep's read quota is per minute, and 48 workers spent it at once (a. -> b., 7 Dec 2026: 150
+            # users failed on 429 'Read requests per minute'). Reads only: a retried create could make a duplicate.
+            from resilience import retry_on_google_error
+            r = retry_on_google_error(label="keep.notes.list")(svc.notes().list(pageSize=100, pageToken=token).execute)()
             out += [n for n in r.get("notes", []) if not n.get("trashed")]
             token = r.get("nextPageToken")
             if not token:
@@ -93,7 +96,9 @@ class KeepMigrator:
         for att in note.get("attachments") or []:
             mime = (att.get("mimeType") or ["application/octet-stream"])[0]
             try:
-                data = self.src.media().download(name=att["name"], mimeType=mime).execute()
+                from resilience import retry_on_google_error
+                data = retry_on_google_error(label="keep.media.download")(
+                    self.src.media().download(name=att["name"], mimeType=mime).execute)()
                 drive = self.auth.target_drive(self.target_user)
                 if self._folder is None:
                     self._folder = drive.files().create(body={"name": FOLDER, "mimeType": "application/vnd.google-apps.folder"},
