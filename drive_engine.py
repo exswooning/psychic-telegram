@@ -2146,6 +2146,14 @@ class DriveMigrator:
         teardown refuses to delete a non-empty staging drive.
         """
         size = int(item.get("size") or 0)
+        relay_above = int(os.getenv("RELAY_ABOVE_BYTES", "0") or 0)
+        if relay_above and size >= relay_above and item.get("md5Checksum"):
+            import drive_relay
+            if drive_relay.client():
+                # Google's daily limit counts the bytes the SOURCE copies, not uploads: a big file uploaded through the
+                # relay leaves the allowance for many small copies (cloud VM plan, route 3, 7 Dec 2026).
+                self._upload_streamed(item, tgt_parent, "", daily_cap=False)
+                return
         # Native files report no size; they still consume target storage, but
         # there is nothing to reserve against up front.
         try:
@@ -2488,8 +2496,15 @@ class DriveMigrator:
                                           fields="id,md5Checksum,modifiedTime")
             return self._retry(req.execute, label="drive.files.create")   # same request: resumes
 
-        log.info("[%s] %s: streaming it through this host, nothing on disk (%s GB)%s",
-                 self.source_user, item.get("name"), f"{size / 1024 ** 3:,.1f}",
+        import drive_relay
+        relay = drive_relay.client()
+        if relay:
+            # Another host with a fast line moves the bytes (drive_relay.py); this one keeps the ledger.
+            def upload(b):      # noqa: F811 - the relay replaces the local stream
+                return relay(item, b, self.source_user, self.target_user)
+
+        log.info("[%s] %s: streaming it through %s, nothing on disk (%s GB)%s",
+                 self.source_user, item.get("name"), "the relay" if relay else "this host", f"{size / 1024 ** 3:,.1f}",
                  " -- too big to copy in a day" if daily_cap else "")
         try:
             result = with_carried_fallback(upload, body)
@@ -2553,7 +2568,8 @@ class DriveMigrator:
     def _sync_binary(self, item: dict, tgt_parent: str) -> None:
         size = int(item.get("size") or 0)
         self.quota.reserve(size)   # QuotaExhausted propagates and halts the user
-        if size >= STREAM_ABOVE_BYTES:
+        import drive_relay
+        if size >= STREAM_ABOVE_BYTES or (size and drive_relay.client()):
             # A large file is never staged on disk: live, dharan -> s., four 2.4-3.4 GB files
             # downloading at once held 11 GB of a 38 GB disk, and an earlier full disk failed
             # every ledger write. Streamed by byte range straight into the upload instead.

@@ -2,6 +2,7 @@
 
     python scripts/ops/limit_probe.py --account-id 5            # run at a cap stop: the answer only shows while Google is refusing
     python scripts/ops/limit_probe.py --account-id 5 --no-source   # the target side only: writes nothing to the source
+    python scripts/ops/limit_probe.py --account-id 5 --pull        # also: may a TARGET user copy a source file while the source is refused?
 
 Measured on a. -> b. (6 Dec 2026): the target accepted both, the source accepted the upload but refused the copy -- the limit is on
 copies made on the source tenant, so a download-and-upload route into the target is not under it.
@@ -47,6 +48,31 @@ def verdict(target: dict, source: dict | None) -> str:
     return f"Unclear: target {target}, source {source}."
 
 
+def pull_verdict(source: dict | None, pull: str | None) -> str:
+    """Route 2 of the cloud VM plan: copies made by the target user, of a source file shared to them."""
+    if pull is None:
+        return ""
+    if pull == "OK" and (source or {}).get("copy") == "REFUSED":
+        return "PULL WORKS: the target user's copy of a source file was accepted while the source's own copy was refused."
+    if pull == "REFUSED":
+        return "PULL REFUSED: a copy of a source file is counted against the limit whoever makes it."
+    if pull == "OK":
+        return "Pull accepted, but the source was not refusing either: run it again at a cap stop."
+    return f"Pull unclear: {pull}"
+
+
+def probe_pull(sd, td, tag: str, size: int, target_user: str) -> str:
+    """Upload a test file as the source user, share it (reader, no e-mail) with the target user, copy it as them."""
+    from googleapiclient.http import MediaIoBaseUpload
+    fid = sd.files().create(body={"name": f"{tag}-source-pull"}, fields="id", media_body=MediaIoBaseUpload(
+        io.BytesIO(os.urandom(size)), mimetype="application/octet-stream", resumable=True, chunksize=32 * 2 ** 20)).execute()["id"]
+    sd.permissions().create(fileId=fid, sendNotificationEmail=False,
+                            body={"type": "user", "role": "reader", "emailAddress": target_user}).execute()
+    state, val = _try(lambda: td.files().copy(fileId=fid, body={"name": f"{tag}-target-pull"}, fields="id").execute()["id"])
+    print(f"  pull (target copies a shared source file): {state}" + ("" if state == "OK" else f" ({val})"), flush=True)
+    return state
+
+
 def _try(fn) -> tuple[str, str]:
     try:
         return "OK", fn()
@@ -83,6 +109,7 @@ def main(argv=None) -> int:
     ap.add_argument("--account-id", type=int, required=True)
     ap.add_argument("--no-source", action="store_true", help="probe the target only; write nothing to the source")
     ap.add_argument("--size-mb", type=int, default=200)
+    ap.add_argument("--pull", action="store_true", help="also probe a copy made by the target user of a shared source file")
     ap.add_argument("--target-user", help="a target user to probe as (default: the first mapped one)")
     ap.add_argument("--source-user", help="a source user that copied nothing in the last 24 h (default: the first such DONE user)")
     args = ap.parse_args(argv)
@@ -111,16 +138,20 @@ def main(argv=None) -> int:
     tag = "bitport-limit-probe-" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S")
     size = args.size_mb * 2 ** 20
     print(f"probing as {buser} (target)" + ("" if args.no_source else f" and {auser} (source)"), flush=True)
-    target = source = None
+    target = source = pull = None
     td = auth.target_drive(buser)
     sd = None if args.no_source else auth.source_drive(auser, writable=True)
     try:
         target = probe_side("target", td, tag, size)
         source = None if args.no_source else probe_side("source", sd, tag, size)
+        if args.pull and sd is not None:
+            pull = probe_pull(sd, td, tag, size, buser)
     finally:
         left = cleanup(td, tag, "target") + (0 if sd is None else cleanup(sd, tag, "source"))
         print(f"cleaned up {left} test file(s)", flush=True)
     print(verdict(target, source))
+    if pull is not None:
+        print(pull_verdict(source, pull))
     if sd is None:
         return 0
     print("re-taking the source-guard baseline and checking it (about half an hour) ...", flush=True)

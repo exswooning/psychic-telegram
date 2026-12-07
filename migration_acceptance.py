@@ -11,6 +11,19 @@ import uuid
 
 from db import utc_now
 
+# What no API can copy (a Site, a My Map, a Jamboard): recorded once with its name and listed for a person
+# (api_server.UNCOPYABLE, Migration detail). Not a mapping gap: counting it failed c09 on a. -> b. five times over one
+# My Map (7 Dec 2026). Owed statuses (OVER_DAILY_CAP, OWED_*) stay gaps -- those still move.
+HAND_WORK = ("SKIPPED_UNEXPORTABLE",)
+
+
+def _hand_work(db, source: str, sid: str, kind: str) -> bool:
+    try:
+        row = db.get_audit(source, sid, kind)
+    except Exception:      # noqa: BLE001 - unknown is a gap, never an excuse
+        return False
+    return bool(row) and row["status"] in HAND_WORK
+
 
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
@@ -373,6 +386,7 @@ class Acceptance:
             {"service": service, "kind": kind, "id": sid}
             for service, kind, sid in sorted(set(self.before) | set(after))
             if kind in mapping_kinds and not self.db.get_target_id(self.source, sid, kind)
+            and not _hand_work(self.db, self.source, sid, kind)
         ]
         # Persist independent manifest findings through the same durable queue
         # and saved service results as content findings. They cannot be hidden

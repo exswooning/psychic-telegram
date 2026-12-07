@@ -952,6 +952,8 @@ costs the loop one read-only query. It also holds back while a deploy waits (`WA
 to), and while it sleeps at the limit it runs `sleep_services` (contacts, tasks; Gmail settings ride along with `mail_mode=dms`, no
 DMS follows) once per sleep for DONE users who lack them -- never calendar, whose events link to files not copied yet.
 
+**Past the daily copy limit: a relay on another host, in phases** ([docs/tasks/cloud-vm-plan.md](docs/tasks/cloud-vm-plan.md), 7 Dec 2026). Uploads are not counted against the source's copy limit, so `drive_relay.py` on a cloud VM (GCP free e2-micro, a./b. keys only, Tailscale + a token, `systemd/bitport-relay.service`, never enabled on the box) streams a file source -> target and answers with its id; the box keeps the ledger. With `DRIVE_RELAY_URL` + `DRIVE_RELAY_TOKEN_FILE` set, `_upload_streamed` and every download-and-upload binary go through it, and `RELAY_ABOVE_BYTES` sends large files there before any copy so the allowance buys small ones; unset, nothing changes. Route 2 (a copy made by the target user of a briefly shared source file) is a probe only (`limit_probe.py --pull`, at a cap stop; never on a protected source). **A file no API can copy is hand work, not a mapping gap** (`migration_acceptance.HAND_WORK`, `SKIPPED_UNEXPORTABLE` only): one My Map failed c09@ five batch tries.
+
 **An incident closes on evidence, and a recurring one has one standing instance** (`run_watch._cleared`, `sweep_cleared`): a held
 user (`dms_user_held`) closes once the DMS has delivered their mailbox (newest count verdict, after the hold, is fine); a DMS that
 exited 2 closes when every mailbox its own count check blocked now counts fine (never if it exited 2 for a reason that check does not

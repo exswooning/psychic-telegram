@@ -55,3 +55,14 @@ def test_cleanup_deletes_every_file_it_made_by_name():
     d = Drive()
     assert lp.cleanup(d, "bitport-limit-probe-X", "source") == 2 and deleted == ["a", "b"]
     assert "bitport-limit-probe-X-source" in d.q
+
+
+@pytest.mark.parametrize("source,pull,words", [
+    ({"copy": "REFUSED", "upload": "OK"}, "OK", "PULL WORKS"),
+    ({"copy": "REFUSED", "upload": "OK"}, "REFUSED", "whoever makes it"),
+    ({"copy": "OK", "upload": "OK"}, "OK", "at a cap stop"),
+    ({"copy": "OK"}, None, ""),
+])
+def test_the_pull_verdict_needs_the_source_to_be_refusing(source, pull, words):
+    out = lp.pull_verdict(source, pull)
+    assert (words in out) if words else out == ""
