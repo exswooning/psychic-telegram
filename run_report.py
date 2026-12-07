@@ -240,6 +240,12 @@ def _fidelity(conn) -> dict:
     return out
 
 
+# A per-user tally's service keys -> the ledger item types that show a run moved that service.
+TALLY_ITEM_TYPES = {"drive_files": ("file", "folder"), "drive_folders": ("file", "folder"), "mail": ("message", "draft"),
+                    "calendar": ("event", "calendar"), "contacts": ("contact", "contact_group"),
+                    "tasks": ("task", "task_list"), "chat": ("chat_message", "chat_space")}
+
+
 def _run_users_fidelity(conn, run: dict) -> dict:
     """Fidelity graded against the users this run wrote, from their own per-user tally
     (counts on both tenants) and one-to-one check (checksums, modified times, sharing) --
@@ -252,6 +258,10 @@ def _run_users_fidelity(conn, run: dict) -> dict:
         "SELECT DISTINCT source_user FROM audit_log WHERE timestamp >= ?", (began,))]
     if not users:
         return {}
+    # Only the services this run moved: a Drive-only batch read 66% against calendar, contacts and tasks it never touched
+    # (#441/#442, a. -> b., 7 Dec 2026). A tally key this map does not know is always counted.
+    touched = {r[0] for r in conn.execute("SELECT DISTINCT item_type FROM audit_log WHERE timestamp >= ?", (began,))}
+    scored = set()
     exp = got = checked = 0
     checksum = mtime = matched = missing_grants = extra = 0
     shared_seen = False
@@ -261,7 +271,10 @@ def _run_users_fidelity(conn, run: dict) -> dict:
                          "WHERE source_user=? AND service='drive'", (u,)).fetchone()
         if not t or not v or str(t[0])[:19] < began or str(v[0])[:19] < began:
             return {}
-        for c in (json.loads(t[1]).get("services") or {}).values():
+        for key, c in (json.loads(t[1]).get("services") or {}).items():
+            if key in TALLY_ITEM_TYPES and not touched & set(TALLY_ITEM_TYPES[key]):
+                continue
+            scored.add(key)
             e = c.get("expected") or 0
             exp += e
             got += min(c.get("target") or 0, e)
@@ -277,7 +290,7 @@ def _run_users_fidelity(conn, run: dict) -> dict:
             m = re.match(r"sharing: (?:all )?(\d+) grants matched", n)
             if m:
                 matched += int(m.group(1)); shared_seen = True
-    return {"source": "run users", "users": len(users), "recordedAt": utc_now_iso(),
+    return {"source": "run users", "users": len(users), "recordedAt": utc_now_iso(), "services": sorted(scored),
             "countParity": (got / exp) if exp else None,
             "checksumFailures": checksum,
             "timestampsPreserved": (1 - mtime / checked) if checked else None,
