@@ -146,6 +146,12 @@ def end_of_pass(db, auth, settings, services, pass_results: list[dict], migrate_
                     done["retried"] += 1
                 except Exception as exc:      # noqa: BLE001 - report, never abort the run
                     log.warning("pass retry of %s failed: %s", u, str(exc)[:160])
+        if "drive" in services and not stop():
+            # A re-walk skips a mapped file, so its comments and share list are retried only by repair's re-read.
+            try:
+                done["reread"] = repair.retry_unreadable_reads(auth, db, st, apply=True)
+            except Exception as exc:      # noqa: BLE001 - advisory, like the rest of this
+                log.warning("pass retry: re-reading comments and shares failed: %s", str(exc)[:160])
         f = failures(db, users, services)
         done["left"] = {k: len(v) for k, v in f.items() if v}
         unexplained = sorted({u for u, _ in f["unexplained"]})

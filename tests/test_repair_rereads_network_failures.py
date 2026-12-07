@@ -18,3 +18,13 @@ def test_a_comment_whose_reply_was_lost_is_reconciled_by_the_repair(db):
     db.log_audit("u@src", "f1", "comment", "FAILED", "failpoint drive.comment.created@1: reply lost")
     db.log_audit("u@src", "f2", "comment", "FAILED", "HTTP 403 something permanent")
     assert repair.retry_unreadable_reads(None, db, None)["candidates"] == 1
+
+
+def test_a_bare_forbidden_comment_read_is_a_candidate_and_a_named_refusal_is_not(db):
+    """t20, a. -> b., 2 Dec 2026: 44 comment lists answered a bare 403 'Forbidden' and read fine on 7 Dec; nothing retried
+    them and the failures held t20's mail. A named refusal (insufficientPermissions) still stays for a person."""
+    bare = ("HTTP 403 (forbidden): <HttpError 403 ... returned \"Forbidden\". Details: "
+            "\"[{'message': 'Forbidden', 'domain': 'global', 'reason': 'forbidden'}]\">")
+    db.log_audit("u@src", "f1", "comment", "FAILED", bare)
+    db.log_audit("u@src", "f2", "comment", "FAILED", "The caller does not have permission ('reason': 'insufficientPermissions')")
+    assert repair.retry_unreadable_reads(None, db, None)["candidates"] == 1

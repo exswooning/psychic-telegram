@@ -1,5 +1,7 @@
 """End-of-pass retry by class: transient retried, quota waited for, explained left, unexplained held."""
 import os
+
+import pytest
 from types import SimpleNamespace
 
 import db as dbmod
@@ -90,3 +92,20 @@ def test_a_dry_run_and_a_stop_do_nothing(tmp_path):
     s.dry_run = True
     P.end_of_pass(d, None, s, {"drive"}, _pass("a@s"), boom)
     P.end_of_pass(d, None, _settings(), {"drive"}, _pass("a@s"), boom, stop=lambda: True)
+
+
+def test_a_comment_the_reread_fixes_holds_nobody(tmp_path, monkeypatch):
+    """t20, a. -> b., 7 Dec 2026: 44 comment reads failed on 2 Dec; a re-walk skips the mapped file, so only repair's re-read
+    can retry them -- and it ran after the hold, never before it."""
+    import repair
+    d = _db(tmp_path, [("a@s", "comment", "HTTP 403 \"Forbidden\" 'reason': 'forbidden'")])
+    monkeypatch.setenv("DRIVE_FAILED_USERS", "")
+    monkeypatch.setattr(P, "_incident", lambda *a: pytest.fail("no incident"))
+
+    def reread(auth, db, settings, apply=False):
+        db.log_audit("a@s", "item0", "comment", "SUCCESS", "read again by repair")
+        return {"candidates": 1, "fixed": 1, "errors": []}
+    monkeypatch.setattr(repair, "retry_unreadable_reads", reread)
+    done = P.end_of_pass(d, None, _settings(), {"drive"}, _pass("a@s"), lambda *a, **k: None, wait=lambda *a: None)
+    assert done["held"] == [] and os.environ["DRIVE_FAILED_USERS"] == ""
+    assert done["reread"]["fixed"] == 1

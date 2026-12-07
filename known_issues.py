@@ -498,6 +498,13 @@ RUN_KINDS = [
      "2026: one Sheet's link check, Sheets API 503 six times); nothing was written.",
      "Repair re-runs what failed: a link repoint (repair.pending_share_users), a file "
      "(repair.retry_drive_stragglers).", True),
+    ("run.shared_drive_5xx", ("shared_drive",),
+     lambda t: any(f"HttpError {c} " in t for c in (500, 502, 503, 504)),
+     "Google failed a shared drive lookup for a moment",
+     "Drive answered 500 Internal Error to the target lookup of one shared drive by name (a. -> b., 7 Dec 2026: "
+     "SEEDED-SD-4, during the final run); nothing was created.",
+     "The next whole-tenant run's shared-drive step looks it up again, and repair re-creates a FAILED, unmapped "
+     "shared drive.", True),
     ("run.coverage_incomplete", ("drive", "gmail", "calendar", "contacts", "tasks"),
      lambda t: "ID coverage is incomplete" in t,
      "A user's pass ended with its coverage check incomplete",

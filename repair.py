@@ -766,6 +766,7 @@ def unresolved_shortcut_users(db) -> list[str]:
 
 
 NOT_FOUND = "File not found"
+FORBIDDEN_BARE = "'reason': 'forbidden'"     # Google's unnamed 403, as resilience leaves it in the text
 
 
 def retry_unreadable_reads(auth, db, settings, apply: bool = False) -> dict:
@@ -788,7 +789,11 @@ def retry_unreadable_reads(auth, db, settings, apply: bool = False) -> dict:
     # (comment_delivery_attempts) before it writes, so the comment that landed is adopted, never posted twice.
     import known_issues
     import resilience
-    rows = [r[:3] for r in rows if NOT_FOUND in (r[3] or "") or resilience.network_down(RuntimeError(r[3] or ""))
+    # And Google's bare 403 "Forbidden" (reason 'forbidden', not a named permission refusal): t20's comment lists answered
+    # it 44 times on 2 Dec 2026 (a. -> b.) and read fine on 7 Dec, while the failures held t20's mail for days.
+    # _sync_comments reconciles before it writes, so a retry never posts a comment twice.
+    rows = [r[:3] for r in rows if NOT_FOUND in (r[3] or "") or FORBIDDEN_BARE in (r[3] or "")
+            or resilience.network_down(RuntimeError(r[3] or ""))
             or known_issues.classify_failure(r[2], r[3] or "") == "run.reply_lost"]
     out = {"candidates": len(rows), "fixed": 0, "errors": []}
     if not apply or not rows:
@@ -815,7 +820,7 @@ def retry_unreadable_reads(auth, db, settings, apply: bool = False) -> dict:
                     m._restore_modified_time(tid, {"id": sid, "modifiedTime": mtime}, n, late_bump=True)
             latest = db.get_audit(user, item_id, kind)
             if latest is None or latest["status"] == "FAILED":
-                db.log_audit(user, item_id, kind, "SUCCESS", "re-read with the file's resource key")
+                db.log_audit(user, item_id, kind, "SUCCESS", "read again by repair")
             out["fixed"] += 1
         except Exception as exc:      # noqa: BLE001 - one item never stops the rest
             out["errors"].append(f"{user} {sid} {kind}: {str(exc)[:160]}")

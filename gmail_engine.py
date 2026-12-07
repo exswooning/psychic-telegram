@@ -1244,7 +1244,8 @@ class GmailMigrator:
             "SELECT message_id, plan FROM gmail_split_scan "
             "WHERE source_user=? AND scan_id=? AND plan IS NOT NULL",
             (self.source_user, scan_id),
-        )
+        ).fetchall()     # read it all first: a write while this cursor is open upgrades a stale WAL snapshot,
+        # which fails at once as "database is locked" once another shard has committed (a. -> b., 7 Dec 2026: 35 errors)
         for mid, plan_json in rows:
             plan = json.loads(plan_json)
             if not plan or plan.get("route") != "DMS" or self.db.get_target_id(self.source_user, mid, "message"):
