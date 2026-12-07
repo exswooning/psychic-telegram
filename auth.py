@@ -414,9 +414,13 @@ class AuthManager:
                 return
             try:
                 import fidelity
-                for note in fidelity.drop_ungranted(self.settings,
-                                                    fidelity.probe_for(self.settings)):
-                    log.warning("%s", note)
+                # Named: the long-lived API runs this for whichever account a page asked about, and its bare
+                # "MIGRATE_CONTACTS off" lines read as the running migration's (l3novo, 7 Dec 2026).
+                st = self.settings
+                who = (f"account {getattr(st, 'account_id', None) or '-'} "
+                       f"({getattr(st, 'source_domain', '') or '?'} -> {getattr(st, 'target_domain', '') or '?'})")
+                for note in fidelity.drop_ungranted(st, fidelity.probe_for(st)):
+                    log.warning("%s: %s (this process only)", who, note)
             except Exception as exc:      # noqa: BLE001 - never blocks a credential
                 log.warning("could not check which optional passes are granted: %s", exc)
 

@@ -177,6 +177,21 @@ class TestEveryProcessChecksBeforeItsFirstCredential:
         a._scopes("target")
         assert called == [1]
 
+    def test_its_note_names_the_account_and_pair(self, settings, monkeypatch, tmp_path, caplog):
+        """The API's bare 'MIGRATE_CONTACTS off' lines read as the running migration's (l3novo, 7 Dec 2026)."""
+        import logging
+        import auth
+        monkeypatch.setattr(fidelity, "drop_ungranted", lambda s, probe, **k: ["MIGRATE_SSO off: x"])
+        for side in ("source", "target"):
+            p = tmp_path / f"{side}.json"
+            p.write_text("{}")
+            setattr(settings, f"{side}_sa_key", str(p))
+        settings.auth_mode = "key"
+        settings.account_id = 7
+        with caplog.at_level(logging.WARNING):
+            auth.AuthManager(settings)._scopes("source")
+        assert f"account 7 ({settings.source_domain} -> {settings.target_domain}): MIGRATE_SSO off" in caplog.text
+
 
 def test_a_run_creates_sso_profiles_unassigned(monkeypatch, db, settings):
     import main

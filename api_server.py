@@ -10516,7 +10516,10 @@ def main(argv: list[str] | None = None) -> int:
         print("WARNING: this process can start migrations and revoke ACLs on "
               "both tenants. Binding it off loopback exposes that to anyone "
               "who finds the port. Use an SSH tunnel instead.", file=sys.stderr)
-    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    # Open browser tabs hold a /ws handler each; without a bound uvicorn waited on them until systemd killed it after
+    # 90 s, on every restart and deploy (l3novo, 7 Dec 2026). Runs are their own processes and are not affected.
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info",
+                timeout_graceful_shutdown=int(os.getenv("API_GRACEFUL_SHUTDOWN_SEC", "5")))
     return 0
 
 

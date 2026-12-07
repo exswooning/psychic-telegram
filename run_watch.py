@@ -449,11 +449,18 @@ def _cleared(inc: dict, ledger_path_for) -> str | None:
     if kind == "dms_user_held":
         # The hold was a reason not to hand this mailbox to the DMS yet. Cleared once the DMS has delivered it: its newest
         # count verdict, taken after the hold, is fine.
+        # One incident per DMS decision lists them all on its summary's first line (dms_pipeline.HELD_PREFIX); an older
+        # one names its single user in the title.
         from mail_completion import OK_VERDICTS
-        user = (inc["title"] or "").split(" ", 1)[0].lower()
-        got = _latest_mail_verdicts(path).get(user)
-        if got and got[1] in OK_VERDICTS and got[0] > inc["last_seen_at"]:
-            return f"the DMS delivered {user}'s mailbox: its count check at {got[0]} reads {got[1]}"
+        first = (inc["summary"] or "").split("\n", 1)[0]
+        users = ([u.strip().lower() for u in first[len("held users: "):].split(",") if u.strip()]
+                 if first.startswith("held users: ") else [(inc["title"] or "").split(" ", 1)[0].lower()])
+        verdicts = _latest_mail_verdicts(path)
+        waiting = [u for u in users if not (verdicts.get(u) and verdicts[u][1] in OK_VERDICTS
+                                            and verdicts[u][0] > inc["last_seen_at"])]
+        if users and not waiting:
+            return (f"the DMS delivered {users[0]}'s mailbox" if len(users) == 1
+                    else f"the DMS delivered all {len(users)} held mailboxes")
         return None
     if kind in ("failing", "pass_unexplained"):
         # failing:{account}:{job}:{normalised message}, from _watch_migration;

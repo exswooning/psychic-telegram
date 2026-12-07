@@ -36,6 +36,9 @@ REMAINDER = 4      # the import finished and a delta no longer lowers its failed
 STILL_WAITING = ("waiting for the source admin to approve", "another import is driving the console")
 
 
+HELD_PREFIX = "held users: "
+
+
 def _incident(**kw) -> None:
     try:
         import run_watch
@@ -202,9 +205,14 @@ def main(argv=None) -> int:
         json.dump(decision, fh, indent=1)
     print(f"dms: DECISION ready={ready} held={held or 'none'} notes={notes or 'none'} "
           f"nothing owed={len(idle)}", flush=True)
-    for user, why in held.items():
-        _incident(kind="dms_user_held", title=f"{user} held back from the DMS", summary=why,
-                  account_id=args.account_id, job_name="dms", fingerprint=f"dms_user_held:{args.account_id}:{user}",
+    if held:
+        # One incident for the decision, not one per user: 254 separate ones opened on a. -> b. (7 Dec 2026). Its first
+        # line lists every held user (run_watch clears it once the DMS has delivered them all).
+        reasons = "\n".join(f"- {u}: {why}" for u, why in list(held.items())[:40])
+        more = f"\n... and {len(held) - 40} more" if len(held) > 40 else ""
+        _incident(kind="dms_user_held", title=f"{len(held)} user(s) held back from the DMS",
+                  summary=f"{HELD_PREFIX}{', '.join(sorted(held))}\n{reasons}{more}",
+                  account_id=args.account_id, job_name="dms", fingerprint=f"dms_user_held:{args.account_id}",
                   severity="warn")
     if not ready:
         print("dms: no user is ready; nothing started", flush=True)

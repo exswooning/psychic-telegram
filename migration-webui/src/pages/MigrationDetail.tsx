@@ -1,8 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Alert, Autocomplete, Box, Button, Chip, CircularProgress, IconButton, Paper, Stack,
-  Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography,
+  Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography, type TextFieldProps,
   RadioGroup,
   Radio,
   Checkbox,
@@ -109,11 +109,9 @@ export const MigrationDetail: React.FC = () => {
   useEffect(() => {
     if (wantCard && loaded) document.getElementById('migrate-card')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
   }, [wantCard, loaded])
-  const [tuneUserWorkers, setTuneUserWorkers] = useState('')
-  const [tuneFileWorkers, setTuneFileWorkers] = useState('')
-  const [tuneCacheCap, setTuneCacheCap] = useState('')
-  const [tuneProcesses, setTuneProcesses] = useState('')
-  const [startAt, setStartAt] = useState('')
+  // Kept in a ref, typed into by StoredField: as page state, every keystroke re-rendered the whole page (300 user
+  // rows) and one field took about a minute on l3novo (7 Dec 2026). Read only when Confirm is pressed.
+  const fullOpts = useRef<Record<string, string>>({})
   const [fullBusy, setFullBusy] = useState(false)
   // Quick migrate: a small slice of each user's data, small enough to check one to
   // one. See the dialog.
@@ -1109,8 +1107,8 @@ export const MigrationDetail: React.FC = () => {
               )}
             </Box>
             <Box sx={{ mt: 2 }}>
-              <TextField size="small" type="datetime-local" label="Start at (optional)" value={startAt}
-                         onChange={(e) => setStartAt(e.target.value)} InputLabelProps={{ shrink: true }}
+              <StoredField store={fullOpts} k="startAt" size="small" type="datetime-local" label="Start at (optional)"
+                         InputLabelProps={{ shrink: true }}
                          helperText="Blank starts now. A time starts the run on its own, in your time zone; it is skipped if this server is down then."
                          inputProps={{ 'data-testid': 'run-full-start-at' }} />
             </Box>
@@ -1123,17 +1121,13 @@ export const MigrationDetail: React.FC = () => {
               </Typography>
               <Stack spacing={1.5}>
                 <Stack direction="row" spacing={1.5}>
-                  <TextField size="small" type="number" label="User workers" value={tuneUserWorkers}
-                             onChange={(e) => setTuneUserWorkers(e.target.value)}
+                  <StoredField store={fullOpts} k="userWorkers" size="small" type="number" label="User workers"
                              inputProps={{ min: 1, max: 64, 'data-testid': 'run-full-user-workers' }} />
-                  <TextField size="small" type="number" label="File workers per user" value={tuneFileWorkers}
-                             onChange={(e) => setTuneFileWorkers(e.target.value)}
+                  <StoredField store={fullOpts} k="fileWorkers" size="small" type="number" label="File workers per user"
                              inputProps={{ min: 1, max: 16, 'data-testid': 'run-full-file-workers' }} />
-                  <TextField size="small" type="number" label="Mapping cache users (0 = no cap)"
-                             value={tuneCacheCap} onChange={(e) => setTuneCacheCap(e.target.value)}
+                  <StoredField store={fullOpts} k="cacheCap" size="small" type="number" label="Mapping cache users (0 = no cap)"
                              inputProps={{ min: 0, max: 100000, 'data-testid': 'run-full-cache-cap' }} />
-                  <TextField size="small" type="number" label="Processes" value={tuneProcesses}
-                             onChange={(e) => setTuneProcesses(e.target.value)}
+                  <StoredField store={fullOpts} k="processes" size="small" type="number" label="Processes"
                              inputProps={{ min: 1, max: 8, 'data-testid': 'run-full-processes' }} />
                 </Stack>
               </Stack>
@@ -1149,7 +1143,8 @@ export const MigrationDetail: React.FC = () => {
             // ordering and the rewriting (see _mail_plan in api_server.py). Sending
             // the services here as well is what let "DMS" and "engine" drift apart.
             // dmsAfter goes only when it was switched off; the server's default is on.
-            const num = (v: string) => (v.trim() === '' ? undefined : Number(v))
+            const o = fullOpts.current
+            const num = (v: string | undefined) => (!v || v.trim() === '' ? undefined : Number(v))
             if (who === 'some' && picked.length === 0) {
               throw new Error('Choose at least one user, or pick All users.')
             }
@@ -1161,16 +1156,16 @@ export const MigrationDetail: React.FC = () => {
                                            Number(accountId), mailBy, undefined,
                                            dmsAuto ? undefined : false,
                                            transferMode || undefined,
-                                           { userWorkers: num(tuneUserWorkers),
-                                             driveFileWorkers: num(tuneFileWorkers),
-                                             mappingCacheUserCap: num(tuneCacheCap),
-                                             processes: num(tuneProcesses) },
+                                           { userWorkers: num(o.userWorkers),
+                                             driveFileWorkers: num(o.fileWorkers),
+                                             mappingCacheUserCap: num(o.cacheCap),
+                                             processes: num(o.processes) },
                                            who === 'some' && redoLinks,
                                            transferMode === 'move' ? confirmMove : undefined,
                                            mailBy === 'split' ? linkScan : undefined,
-                                           startAt ? new Date(startAt).toISOString() : undefined)
+                                           o.startAt ? new Date(o.startAt).toISOString() : undefined)
             if (!r.ok) throw new Error(r.detail || 'could not start')
-            setStartAt('')
+            fullOpts.current = {}
             setAskFull(false)
             setStarted(r.detail || 'migration started')
             refresh()
@@ -1300,3 +1295,11 @@ export const MigrationDetail: React.FC = () => {
 }
 
 export default MigrationDetail
+
+
+/** A text field that keeps its own value and writes it to `store.current[k]`, so typing re-renders only the field. */
+function StoredField({ store, k, ...props }:
+  { store: React.MutableRefObject<Record<string, string>>; k: string } & TextFieldProps) {
+  const [v, setV] = useState(() => store.current[k] ?? '')
+  return <TextField {...props} value={v} onChange={(e) => { setV(e.target.value); store.current[k] = e.target.value }} />
+}

@@ -40,8 +40,8 @@ def _check(path, at, users):
     d.close()
 
 
-def _open(kind, title="t", job="dms", fp=None, aid=2):
-    return W.open_incident(kind=kind, title=title, summary="s", account_id=aid, job_name=job,
+def _open(kind, title="t", job="dms", fp=None, aid=2, summary="s"):
+    return W.open_incident(kind=kind, title=title, summary=summary, account_id=aid, job_name=job,
                            fingerprint=fp or f"{kind}:{aid}:{title}")[0]
 
 
@@ -58,6 +58,17 @@ def test_a_held_user_closes_only_when_the_dms_delivered_their_mailbox_after_the_
     assert _sweep(ledger) == {}                                                          # still short
     _check(ledger, "2099-01-02T00:00:00Z", [{"source": "c01@a.test", "verdict": "SOURCE_DUPLICATES"}])
     assert "delivered c01@a.test's mailbox" in _sweep(ledger)[i]
+
+
+def test_one_held_incident_per_decision_closes_only_when_every_listed_mailbox_is_delivered(cp, ledger):
+    """254 separate dms_user_held incidents on a. -> b. (7 Dec 2026); now one per decision, listing them."""
+    import dms_pipeline
+    i = _open("dms_user_held", "2 user(s) held back from the DMS", fp="dms_user_held:2",
+              summary=f"{dms_pipeline.HELD_PREFIX}c01@a.test, c02@a.test\n- c01@a.test: why")
+    _check(ledger, "2099-01-01T00:00:00Z", [{"source": "c01@a.test", "verdict": "COUNTS_MATCH"}])
+    assert _sweep(ledger) == {}                                                          # c02 not yet
+    _check(ledger, "2099-01-02T00:00:00Z", [{"source": "c02@a.test", "verdict": "TARGET_HAS_EXTRAS_WELCOME"}])
+    assert "all 2 held mailboxes" in _sweep(ledger)[i]
 
 
 def test_a_dms_exit_2_closes_when_every_mailbox_its_check_blocked_now_counts_fine(cp, ledger):
