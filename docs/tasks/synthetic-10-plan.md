@@ -580,6 +580,24 @@ OPERATOR, security. The score cannot reach 10 without these: rotate the SSH and 
 Bitport admin password and the tenant admin passwords; switch off SSH password login; remove the
 old keys from root's `authorized_keys`; decide on rewriting the git history that holds a password.
 
+### Manual work to make automatic (review of 7 Dec 2026, operator: "see all manual work ... integrated into bitport as an auto thing")
+
+- [ ] **A1 (largest) The run rewrites DMS link mail itself.** The final run met 9,234 link emails the DMS had delivered
+  unrewritten, refused them (FAILED_SPLIT "Existing destination Message-ID has different content") and read 280 users
+  FAILED; the fix was `dms_link_rewrite --apply` by hand over SSH (8 processes, ~5 h, outside job_admission: invisible to
+  Jobs, watchers and the deploy refusal). The mail pass should replace a DMS copy that equals the source with the
+  rewritten one (the same check, insert, verify, delete), and until then a Migration-detail action runs it as an
+  admitted `link-rewrite` job. A known kind names it; nothing reads as a failed user.
+- [ ] **A2 Follow-ons wait for pending link rewrites** (I stopped a verify-and-repair follow-on that would read 9k stale
+  differences): rewrite -> mail rerun -> DMS -> verify.
+- [ ] **A3 Remove `bitport-api.service.d/laptop.conf`'s USER_WORKERS=2** (every UI start needs 48 typed by hand).
+- [ ] **A4 The start dialog does not re-render the 300-row profile table per keystroke** (a field took ~1 min; my session
+  timed out in it).
+- [ ] **A5 One `dms_user_held` incident per DMS run listing its users** (254 separate ones on 7 Dec).
+- [ ] **A6 bitport-api stops in seconds** (its background loops ignore shutdown; systemd kills it after 90 s on every restart).
+- [ ] **A7 The API's own scope probe names its tenant/account** (its "contacts not delegated" lines were not about the run).
+- Stay manual by rule: restart after an error, approval and teardown, wipes and resets, reusing a licence, chaos tests.
+
 ## 10. Scorecard
 
 | Area | 13 Nov | 22 Nov | Evidence now | What lifts it to 10 |
