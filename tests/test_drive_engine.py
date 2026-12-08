@@ -2310,3 +2310,32 @@ def test_without_the_switch_the_grant_follows_the_move_and_the_time_is_put_back(
     src.add_permission(fid, "user", "writer", email="bob@tenanta.com")
     drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota).run()
     assert _file_writes(auth) == ["move", "grant", "restore"], _file_writes(auth)
+
+
+def test_delta_carries_a_rename_and_a_move_in_place_without_copying_again(migrator, auth, db, settings, quota):
+    """A Delta used to re-send content only: a rename or a move between the bulk copy and the cutover stayed on the
+    source (a. -> b., 8 Dec 2026: 29 of 29 of each missed)."""
+    import drive_engine
+
+    src = auth.source_drive(SRC_USER)
+    a, b = src.add_folder("A"), src.add_folder("B")
+    fid = src.add_binary("old name.pdf", parent=a, data=b"same", mtime="2024-01-01T00:00:00Z")
+    migrator.run()
+    tgt = auth.target_drive(TGT_USER)
+    target_id = db.get_target_id(SRC_USER, fid, "file")
+    tgt_b = db.get_target_id(SRC_USER, b, "folder")
+    tgt.reset_calls()
+
+    src.rename(fid, "new name.pdf")
+    src.move(fid, b)
+    delta = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    delta.run(delta=True)
+
+    assert db.get_target_id(SRC_USER, fid, "file") == target_id, "the same target file, not a new one"
+    assert tgt.call_count("files.create") == 0 and tgt.call_count("files.copy") == 0
+    assert delta.stats.get("renamed") == 1
+    assert tgt.store[target_id]["name"] == "new name.pdf" and tgt.store[target_id]["parents"] == [tgt_b]
+    again = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    tgt.reset_calls()
+    again.run(delta=True)
+    assert tgt.call_count("files.update") == 0, "a second Delta finds nothing left to carry"

@@ -1581,6 +1581,8 @@ class DriveMigrator:
         if existing:
             if self.db.acl_pending(self.source_user, item["id"]) and not self.settings.dry_run:
                 self._finish_item(item, existing, comments=False, resume=True)
+            if self.delta:
+                self._delta_rename_move(item, existing, tgt_parent, "folder")
             return existing
 
         if self.settings.dry_run:
@@ -1643,6 +1645,7 @@ class DriveMigrator:
             if self.db.acl_pending(self.source_user, item["id"]) and not self.settings.dry_run:
                 self._finish_item(item, existing, resume=True)
             if self.delta:
+                self._delta_rename_move(item, existing, tgt_parent, "file")
                 self._maybe_delta_update(item, existing, is_native)
             else:
                 self._bump("skipped")
@@ -2975,6 +2978,46 @@ class DriveMigrator:
             pass
 
     # -- delta pass ----------------------------------------------------------
+    def _delta_rename_move(self, item: dict, target_id: str, tgt_parent: str, kind: str) -> None:
+        """A renamed or moved item is renamed or moved on the target, in place (same id, grants and comments).
+
+        The listing already names every item and its folder, and the ledger kept both at copy time
+        (`source_name`, `parent_target_id`), so finding the change costs no request; only a changed item
+        writes. Before this a Delta carried content alone: a rename or a move made between the bulk copy and
+        the cutover stayed on the source (a. -> b., 8 Dec 2026: 29 of 29 renames and moves missed).
+        A mapping with no recorded name or folder (an old ledger) is left alone."""
+        if self.settings.dry_run or str(tgt_parent).startswith("dryrun:"):
+            return
+        row = self.db.conn.execute(
+            "SELECT parent_target_id, source_name FROM id_mapping WHERE source_user=? AND source_id=? AND type=?",
+            (self.source_user, item["id"], kind)).fetchone()
+        if not row:
+            return
+        old_parent, old_name = row[0], row[1]
+        rename = bool(old_name) and bool(item.get("name")) and item["name"] != old_name
+        move = bool(old_parent) and bool(tgt_parent) and old_parent != tgt_parent
+        if not (rename or move):
+            return
+        try:
+            extra = {}
+            if move:
+                now = self._retry(lambda: self.tgt.files().get(
+                    fileId=target_id, fields="parents", supportsAllDrives=True).execute())
+                gone = ",".join(p for p in (now or {}).get("parents", []) if p != tgt_parent)
+                extra = {"addParents": tgt_parent, **({"removeParents": gone} if gone else {})}
+            self._retry(lambda: self.tgt.files().update(
+                fileId=target_id, body={"name": item["name"]} if rename else {},
+                fields="id", supportsAllDrives=True, **extra).execute(), label="drive.files.move")
+        except (PermanentAPIError, RuntimeError) as exc:
+            self.db.log_audit(self.source_user, item["id"], kind, "FAILED", f"delta {'rename' if rename else 'move'}: {exc}")
+            self._bump("failed")
+            return
+        self.db.record_mapping(self.source_user, item["id"], target_id, kind,
+                               parent_target_id=tgt_parent, source_name=item["name"])
+        if kind == "file":
+            self._restore_modified_time(target_id, item, 1)      # a rename or a move stamps the target's time with now
+        self._bump("renamed" if rename else "moved")
+
     def _maybe_delta_update(self, item: dict, target_id: str, is_native: bool) -> None:
         if item.get("mimeType") == FOLDER_MIME:
             self._bump("skipped")
