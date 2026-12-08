@@ -169,6 +169,11 @@ def _seconds(line: str, field: str) -> int:
     return int(m.group(1)) if m else 0
 
 
+def _when(line: str):
+    m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", line)
+    return datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S") if m else None
+
+
 def watch_slow_file(ctx: Context) -> list[dict]:
     budget = float(os.getenv("VERIFY_DOC_BUDGET_SEC", "300"))
     out = []
@@ -176,7 +181,12 @@ def watch_slow_file(ctx: Context) -> list[dict]:
         aid, name = job.get("account_id"), (job.get("job_name") or "").split(":")[0].strip()
         if not name:
             continue
-        lines = _tail(os.path.join(ctx.logs_root, "_none" if aid is None else str(aid), f"{name}.log"))[-40:]
+        big = _tail(os.path.join(ctx.logs_root, "_none" if aid is None else str(aid), f"{name}.log"), 524288)
+        lines, finished = big[-40:], {}
+        for ln in big:       # when each user last finished: a heartbeat that began before it is a stale entry, not a stall
+            m = re.search(r"\[(\S+@\S+)\] finished in", ln)
+            if m and _when(ln):
+                finished[m.group(1)] = _when(ln)
         latest = {}
         for ln in lines:
             m = re.search(r"heartbeat (\S+@\S+) \|", ln)
@@ -192,6 +202,9 @@ def watch_slow_file(ctx: Context) -> list[dict]:
                                    f"{SLOW_FILE_FACTOR:g}x its {budget:g}s budget. A step inside it has no "
                                    f"deadline of its own.\n\nLast heartbeat:\n{ln[:1500]}", "error"))
             elif stalled >= NO_PROGRESS_SEC:
+                began = _when(ln)
+                if began and user in finished and finished[user] >= began - timedelta(seconds=_seconds(ln, "serviceElapsed")):
+                    continue     # a late tick re-opened a finished user's entry (info@, 8 Dec 2026: #763, #768)
                 out.append(finding("watch_slow_file", aid, f"{name}:{user}:stalled",
                                    f"{name}: no progress for {stalled}s on {user}",
                                    f"Last heartbeat:\n{ln[:1500]}", "error"))

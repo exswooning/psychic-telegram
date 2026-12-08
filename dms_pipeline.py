@@ -33,7 +33,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
 CONFIRMED = "import status:"
 REMAINDER = 4      # the import finished and a delta no longer lowers its failed count: named, not unknown
-STILL_WAITING = ("waiting for the source admin to approve", "another import is driving the console")
+# "DMS reconciliation:" is the delivery check reading mailboxes (the stale-map path before an import): progress, not silence.
+STILL_WAITING = ("waiting for the source admin to approve", "another import is driving the console",
+                 "DMS reconciliation:")
 
 
 HELD_PREFIX = "held users: "

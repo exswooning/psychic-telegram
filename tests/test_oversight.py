@@ -409,3 +409,15 @@ def test_a_finding_the_repair_handed_to_a_person_is_not_a_loop(db, tmp_path):
         c.execute("UPDATE verification_repair_queue SET state='QUEUED'")
     [f] = O.watch_repair_loop(ctx(db, tmp_path))
     assert f["key"] == SRC_USER
+
+
+def test_a_finished_users_stale_heartbeat_is_not_a_stall(db, tmp_path):
+    """8 Dec 2026 (#763, #768): info@ finished at 11:28 but its drive entry, begun 11:09, kept printing 'no progress'."""
+    _job_log(tmp_path, "2026-12-08 11:28:28,575 INFO [info] migrate: [info@a.example] finished in 492.5s: {}\n"
+                       "2026-12-08 11:40:34,729 INFO [heartbeat] migrate: heartbeat info@a.example | service=drive | "
+                       "items=200 | serviceElapsed=1858s | noItemProgress=1823s\n"
+                       "2026-12-08 11:40:34,730 INFO [heartbeat] migrate: heartbeat p1@a.example | service=drive | "
+                       "items=5 | serviceElapsed=900s | noItemProgress=700s\n")
+    c = ctx(db, tmp_path, active_jobs=lambda: [{"account_id": 3, "job_name": "verify"}])
+    [f] = O.watch_slow_file(c)
+    assert "p1@a.example" in f["title"]

@@ -965,7 +965,8 @@ class GmailMigrator:
         rows = self.db.conn.execute(
             "SELECT item_id FROM audit_log WHERE source_user=? AND ("
             "(item_type='link_rewrite' AND status='SUCCESS') OR (item_type='message' "
-            "AND status='FAILED_SPLIT' AND error_message LIKE '%Unresolved Drive link%'))",
+            "AND status='FAILED_SPLIT' AND (error_message LIKE '%Unresolved Drive link%' "
+            "OR error_message LIKE 'Pre-delivery link scan:%')))",
             (self.source_user,)).fetchall()
         # 'link_rewrite' rows are also written for a native Doc/Sheet whose inner links the Drive pass repointed, and their
         # item_id is a Drive file id: dms_link_rewrite then tried to read it as a message (Gmail 400 invalidArgument, c01,
@@ -1034,7 +1035,8 @@ class GmailMigrator:
         """Add prior proven link IDs missed by Gmail search, using SQL set operations."""
         known_where = "(item_type='link_rewrite' AND status='SUCCESS') OR " \
                       "(item_type='message' AND status='FAILED_SPLIT' " \
-                      "AND error_message LIKE '%Unresolved Drive link%')"
+                      "AND (error_message LIKE '%Unresolved Drive link%' " \
+                      "OR error_message LIKE 'Pre-delivery link scan:%'))"
         with self.db.write() as conn:
             total = int(conn.execute(
                 f"SELECT COUNT(DISTINCT item_id) FROM audit_log WHERE source_user=? AND ({known_where})",
