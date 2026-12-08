@@ -2855,7 +2855,8 @@ def cmd_delta(args, settings: Settings, db: MigrationDB, auth: AuthManager):
     _source_guard_baseline(auth, db, settings)
     results = _run_with_memory_pause(
         auth, db, settings, services, delta=True, delta_days=args.days,
-        only=args.user)
+        only=args.user,
+        passes=ordered_passes(services) if getattr(args, "ordered", False) else None)
     _print_batch_summary(results, services)
 
 
@@ -3446,6 +3447,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--days", type=int, default=2,
                    help="look-back window for Gmail/Calendar delta queries")
     s.add_argument("--user", action="append")
+    s.add_argument("--ordered", action="store_true",
+                   help="as migrate: Drive for every user first, then mail, so a new mail's link to another "
+                        "user's new file resolves in this same run")
     s.set_defaults(func=cmd_delta)
 
     s = sub.add_parser("run-shard", help=argparse.SUPPRESS)

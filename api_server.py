@@ -453,6 +453,11 @@ class StartDelta(WriteAction):
     services: list[str] = Field(default_factory=lambda: ["all"])
     users: list[str] = Field(default_factory=list)   # empty = whole batch
     days: int = Field(default=2, ge=1, le=90)
+    # Who moves the mail, as for a migration. None = split whenever Gmail is in the run: the engine moves
+    # only mail carrying a Drive link (rewritten, held link mail retried once its file exists) and the
+    # DMS the rest. A delta without it moved every new message by the engine (a. -> b., 8 Dec 2026) and
+    # never retried a held link mail.
+    mail_mode: Literal["engine", "dms", "split"] | None = None
     # Which migration to run against. None means the caller's own account,
     # which is what a tenant self-serving always wants; the console sends the
     # id of the migration on screen, because a superadmin is usually looking
@@ -4203,14 +4208,19 @@ async def migrate_delta(body: StartDelta, op: Operator = Depends(operator)):
     # migration on screen untouched. Authorised the same way repair is.
     account_id = _resolve_account(body, op)
 
+    from config import Settings
+    mode = body.mail_mode or ("split" if "gmail" in _expand_all(body.services) else "engine")
+    services, env, ordered = _mail_plan(body.services, mode, Settings(account_id=account_id).rewrite_drive_links)
     argv = ([PY, "main.py"] + _account_argv(account_id)
-            + ["delta", "--services", ",".join(body.services),
+            + ["delta", "--services", ",".join(services),
                "--days", str(body.days)])
+    if ordered:
+        argv.append("--ordered")
     for u in body.users:
         argv += ["--user", u]
     target = ",".join(body.users) if body.users else "ALL"
     return await _gated(op, "migrate.delta", body, target,
-                        lambda: _run_admitted(argv, account_id, "delta"))
+                        lambda: _run_admitted(argv, account_id, "delta", env=env))
 
 
 @app.post("/api/v2/seed/trim-filler")
