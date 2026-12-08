@@ -125,6 +125,7 @@ def hold_ledger(db_path: str, sec: float = 45) -> None:
 
 def source_chaos(aid: int, minutes: float) -> subprocess.Popen:
     path = os.path.join(HERE, "logs", "delta", str(aid), f"manifest-chaos-{datetime.now(timezone.utc):%m%d%H%M}.json")
+    os.makedirs(os.path.dirname(path), exist_ok=True)      # the first run on an account has no logs/delta/<id> yet
     p = subprocess.Popen([PY, "delta_mutate.py", "--account-id", str(aid), "chaos", "--minutes", str(minutes),
                           "--users", "30", "--manifest", path], cwd=HERE,
                          stdout=open(path.replace(".json", ".log"), "w"), stderr=subprocess.STDOUT)

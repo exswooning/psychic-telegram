@@ -109,3 +109,38 @@ def test_a_comment_the_reread_fixes_holds_nobody(tmp_path, monkeypatch):
     done = P.end_of_pass(d, None, _settings(), {"drive"}, _pass("a@s"), lambda *a, **k: None, wait=lambda *a: None)
     assert done["held"] == [] and os.environ["DRIVE_FAILED_USERS"] == ""
     assert done["reread"]["fixed"] == 1
+
+
+def test_a_whole_service_failing_for_a_user_is_seen_and_retried(tmp_path):
+    """7 Dec 2026: a 3-minute outage filed 17 users under item type 'gmail', 72 more as 'Mail link scan blocked' (the
+    cause in their FAILED_SPLIT rows), one Keep 429: pass_retry read only message/label/draft, so none was retried."""
+    d = _db(tmp_path, [("a@s", "gmail", "exhausted 6 retries on TimeoutError: [Errno 110] Connection timed out"),
+                       ("b@s", "gmail", "Mail link scan blocked on 6 messages; DMS not ready"),
+                       ("c@s", "gmail", "Mail link scan blocked on 2 messages; DMS not ready"),
+                       ("d@s", "keep", "exhausted 6 retries on HTTP 429 (RESOURCE_EXHAUSTED): keep")])
+    d.log_audit("b@s", "m1", "message", "FAILED_SPLIT", "Pre-delivery link scan: exhausted 6 retries on TimeoutError: [Errno 110] Connection timed out")
+    d.log_audit("c@s", "m2", "message", "FAILED_SPLIT", "Ambiguous destination Message-ID; split delivery blocked")
+    f = P.failures(d, ["a@s", "b@s", "c@s", "d@s"], {"gmail", "keep"})
+    assert sorted(u for u, _ in f["transient"]) == ["a@s", "b@s"]
+    assert [u for u, _ in f["quota"]] == ["d@s"]
+    assert [u for u, _ in f["explained"]] == ["c@s"] and not f["unexplained"]      # an ambiguous id is a person's call: no loop, no hold
+
+
+def test_the_retry_runs_several_users_at_once(tmp_path):
+    d = _db(tmp_path, [(f"u{i}@s", "gmail", "TimeoutError: [Errno 110] Connection timed out") for i in range(6)])
+    import threading
+    import time
+    live, peak, lock = 0, 0, threading.Lock()
+
+    def migrate_user(auth, db, st, src, *a, **k):
+        nonlocal live, peak
+        with lock:
+            live += 1
+            peak = max(peak, live)
+        time.sleep(0.05)
+        with lock:
+            live -= 1
+            db.conn.execute("DELETE FROM audit_log WHERE source_user=?", (src,))
+            db.conn.commit()
+    P.end_of_pass(d, None, _settings(), {"gmail"}, _pass(*[f"u{i}@s" for i in range(6)]), migrate_user, wait=lambda *a: None)
+    assert peak > 1
