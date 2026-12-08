@@ -2990,8 +2990,9 @@ def run(auth, db, settings, users: list[str] | None = None, services=ALL_SERVICE
     # selection never starts idle workers; a large account does not exceed the cap.
     max_workers = 4
     try:
-        configured_cap = int(os.getenv("VERIFY_MAX_WORKERS", str(max_workers)) or max_workers)
-        max_workers = min(max_workers, max(1, configured_cap))
+        # The setting IS the ceiling (default 4). It was min(4, setting): VERIFY_MAX_WORKERS=8 on the box never
+        # raised it, and a full check of 300 users ran 4 at a time on an idle 8-core box (8 Dec 2026).
+        max_workers = max(1, int(os.getenv("VERIFY_MAX_WORKERS", str(max_workers)) or max_workers))
     except (TypeError, ValueError):
         pass
     worker_setting = (os.getenv("VERIFY_WORKERS", "auto") or "auto").strip().lower()
