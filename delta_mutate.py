@@ -322,12 +322,16 @@ def _guard_and_mark(settings) -> None:
 def apply(settings, db, users: list[str], tag: str) -> list[dict]:
     _guard_and_mark(settings)
     out, clients = [], {}
-    for i, u in enumerate(users):
-        peer = users[(i + 1) % len(users)] if len(users) > 1 else None
-        for ch in CHANGES:
-            e = _do(ch, settings, db, u, f"{tag}-{i}", peer, clients)
-            out.append(e)
-            print(json.dumps(e, ensure_ascii=False)[:240], flush=True)
+    try:
+        for i, u in enumerate(users):
+            peer = users[(i + 1) % len(users)] if len(users) > 1 else None
+            for ch in CHANGES:
+                e = _do(ch, settings, db, u, f"{tag}-{i}", peer, clients)
+                out.append(e)
+                print(json.dumps(e, ensure_ascii=False)[:240], flush=True)
+            _guard_and_mark(settings)      # per user, as chaos does: a writer that runs for minutes is marked as it goes
+    finally:
+        _guard_and_mark(settings)
     return out
 
 
