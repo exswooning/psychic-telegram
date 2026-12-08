@@ -72,3 +72,16 @@ def test_a_long_writer_marks_the_guard_after_every_change_and_when_it_stops(monk
     monkeypatch.setattr(M.time, "sleep", lambda s: None)
     out = M.chaos(SimpleNamespace(source_domain="a.test"), None, ["u@a.test", "v@a.test"], "t", 0.0005, pause=0)
     assert len(marks) == len(out) + 2      # at the start, after each change, and once when it stops
+
+
+def test_plain_new_mail_is_named_as_owed_to_the_dms_only_when_the_ledger_owes_it(tmp_path):
+    from config import DEFERRED_TO_DMS
+    db = _db(tmp_path)
+    nothing = SimpleNamespace(users=lambda: SimpleNamespace(messages=lambda: SimpleNamespace(list=lambda **k: X({}))))
+    auth = SimpleNamespace(target_gmail=lambda u: nothing)
+    e = {"service": "gmail", "user": "u@a.test", "kind": "new_mail", "message_id": "<m@x>", "expect": {}, "at": "2026-12-08T13:53:39Z"}
+    assert M.check_entry(e, auth, db)[0] == "FAIL"        # absent and not owed: lost
+    db.conn.execute("INSERT INTO audit_log(source_user, item_id, item_type, status, timestamp) VALUES (?,?,?,?,?)",
+                    ("u@a.test", "g1", "message", DEFERRED_TO_DMS, "2026-12-08T16:30:00Z"))
+    db.conn.commit()
+    assert M.check_entry(e, auth, db)[0] == "NAMED"       # absent but owed to the DMS

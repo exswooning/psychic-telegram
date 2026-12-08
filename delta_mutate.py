@@ -405,10 +405,19 @@ def check_entry(e: dict, auth, db) -> tuple[str, str]:
                 return "FAIL", "the Doc's text is not the edited text"
         return "PASS", ""
     if svc == "gmail":
+        from config import DEFERRED_TO_DMS
         g = auth.target_gmail(tgt_user)
         hits = g.users().messages().list(userId="me", q=f"rfc822msgid:{e['message_id']}", includeSpamTrash=True).execute().get("messages", [])
         if x.get("deleted"):
             return "NAMED", f"trashed on the source; {len(hits)} copy(ies) on the target"
+        if not hits and e.get("kind") == "new_mail":
+            # Split mail: a plain new message is the DMS's, not the Delta's. The Delta must OWE it (a deferred row after the
+            # change); it reaches the target with the next DMS delta. Naming it, never passing it and never failing it.
+            owed = db.conn.execute(
+                "SELECT 1 FROM audit_log WHERE source_user=? AND item_type='message' AND status=? AND timestamp>=? LIMIT 1",
+                (e["user"], DEFERRED_TO_DMS, e["at"])).fetchone()
+            if owed:
+                return "NAMED", "plain new mail: owed to the DMS (deferred in the ledger), not on the target until the DMS delta"
         if len(hits) != 1:
             return "FAIL", f"{len(hits)} copies on the target"
         m = g.users().messages().get(userId="me", id=hits[0]["id"], format="raw").execute()
