@@ -2339,3 +2339,21 @@ def test_delta_carries_a_rename_and_a_move_in_place_without_copying_again(migrat
     tgt.reset_calls()
     again.run(delta=True)
     assert tgt.call_count("files.update") == 0, "a second Delta finds nothing left to carry"
+
+
+def test_delta_carries_a_share_added_after_the_copy(migrator, auth, db, settings, quota):
+    import drive_engine
+    from db import bulk_seed_identities
+
+    bulk_seed_identities(db, [("bob@tenanta.com", "bob@tenantb.com")])
+    src = auth.source_drive(SRC_USER)
+    fid = src.add_binary("plan.pdf", data=b"same", mtime="2024-01-01T00:00:00Z")
+    migrator.run()
+    assert _target_perms(auth, "plan.pdf") == []
+    src.add_permission(fid, "user", "writer", email="bob@tenanta.com")
+    delta = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    delta.run(delta=True)
+    assert [(p["emailAddress"], p["role"]) for p in _target_perms(auth, "plan.pdf")] == [("bob@tenantb.com", "writer")]
+    again = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    again.run(delta=True)
+    assert len(_target_perms(auth, "plan.pdf")) == 1, "a second Delta adds nothing"

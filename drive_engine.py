@@ -1583,6 +1583,7 @@ class DriveMigrator:
                 self._finish_item(item, existing, comments=False, resume=True)
             if self.delta:
                 self._delta_rename_move(item, existing, tgt_parent, "folder")
+                self._delta_shares(item, existing)
             return existing
 
         if self.settings.dry_run:
@@ -1646,6 +1647,7 @@ class DriveMigrator:
                 self._finish_item(item, existing, resume=True)
             if self.delta:
                 self._delta_rename_move(item, existing, tgt_parent, "file")
+                self._delta_shares(item, existing)
                 self._maybe_delta_update(item, existing, is_native)
             else:
                 self._bump("skipped")
@@ -3018,6 +3020,18 @@ class DriveMigrator:
             self._restore_modified_time(target_id, item, 1)      # a rename or a move stamps the target's time with now
         self._bump("renamed" if rename else "moved")
 
+    def _delta_shares(self, item: dict, target_id: str) -> None:
+        """A share added on the source since the copy reaches the target: only items the listing calls shared are read
+        (an unshared one costs no request), and grants already there are skipped. Nothing is ever taken away by a Delta."""
+        if self.settings.dry_run or not item.get("shared"):
+            return
+        try:
+            self.reapply_acls(item["id"], target_id, shared=True, skip_present=True)
+        except QuotaExhausted:
+            raise
+        except Exception as exc:      # noqa: BLE001 - a share that cannot be carried is logged; the content still goes
+            log.warning("[%s] delta share on %s: %s", self.source_user, item.get("name"), exc)
+
     def _maybe_delta_update(self, item: dict, target_id: str, is_native: bool) -> None:
         if item.get("mimeType") == FOLDER_MIME:
             self._bump("skipped")
@@ -3245,7 +3259,7 @@ class DriveMigrator:
     # -- ACL translation -----------------------------------------------------------
     def _sync_acls(self, source_id: str, target_id: str,
                    shared: bool | None = None, resume: bool = False,
-                   only: set[str] | None = None) -> int:
+                   only: set[str] | None = None, skip_present: bool = False) -> int:
         """
         Returns the number of grants actually applied -- the caller needs that
         to know whether modifiedTime has to be re-asserted.
@@ -3323,6 +3337,17 @@ class DriveMigrator:
         grants = self._translate_grants(source_id, perms, resume=resume)
         if only is not None:          # repair: just the grants it was asked to put back
             grants = [g for g in grants if g[1] in only]
+        if not moved and skip_present:
+            # A Delta reads the file's sharing again: grants the target already holds are not made twice.
+            try:
+                held = self._retry(lambda: self.tgt.permissions().list(
+                    fileId=target_id, supportsAllDrives=True,
+                    fields="permissions(id,type,role,emailAddress,domain)").execute(),
+                    label="drive.permissions.list", write=False).get("permissions", [])
+            except (PermanentAPIError, RuntimeError):
+                held = []
+            have = {_grant_key(p) for p in held}
+            return self._create_permissions_batched(target_id, [g for g in grants if _grant_key(g[0]) not in have])
         if not moved:
             return self._create_permissions_batched(target_id, grants)
         # What it already carries came with it -- an outsider, a link share -- and only
