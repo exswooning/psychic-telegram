@@ -1121,8 +1121,11 @@ def record_deliveries(st, db, users) -> int:
 
 
 def delivery_blocked(users: list[str] | None) -> int:
-    """How many of these users' mailboxes the DMS has not delivered (0 = all there), judged exactly as the
-    end of an import is: by the ledger's owed link mail in split mode, otherwise by counts. No browser."""
+    """How many of these users' mailboxes the DMS has not delivered (0 = all there). No browser, and cheap:
+    only users the ledger still owes mail are read email by email (each one recorded as it is confirmed, so a
+    retry resumes where the last stopped); everyone else is judged by counts. The 1:1 check of every message
+    is the verify after the DMS's, not this (a full read of 300 mailboxes outran the pipeline's 30-minute
+    watchdog on 8 Dec 2026 and opened a 'DMS did not start' incident)."""
     from config import Settings
     from auth import AuthManager
     from db import MigrationDB
@@ -1130,12 +1133,16 @@ def delivery_blocked(users: list[str] | None) -> int:
     st = Settings()
     db = MigrationDB(st.db_path)
     try:
-        if not full_mail_check(st) and not (users and owes_mail(db, users)):
-            checked = compare_mail_counts(AuthManager(st), db, st, progress=log, source_users=users or (),
-                                          repair_max=int(os.getenv("MAIL_GAP_REPAIR_MAX", "25")))
-            log("DMS count completion (not 1:1): " + json.dumps(checked))
-            return checked["blocked"]
-        return record_deliveries(st, db, users)
+        if users:
+            owed = [u for u in users if owes_mail(db, [u])]
+            if owed:
+                return record_deliveries(st, db, owed)
+        elif full_mail_check(st):
+            return record_deliveries(st, db, users)
+        checked = compare_mail_counts(AuthManager(st), db, st, progress=log, source_users=users or (),
+                                      repair_max=int(os.getenv("MAIL_GAP_REPAIR_MAX", "25")))
+        log("DMS count completion (not 1:1): " + json.dumps(checked))
+        return checked["blocked"]
     finally:
         db.close()
 

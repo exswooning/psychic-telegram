@@ -19,3 +19,29 @@ def test_everything_delivered_is_done_not_failed(monkeypatch):
 
 def test_mail_still_owed_stays_a_failure_a_person_decides(monkeypatch):
     assert _run(monkeypatch, 3) == 3
+
+
+def _fakes(monkeypatch, owed_users, blocked_counts=0):
+    import config, db, auth, mail_completion
+    seen = {"recorded": None, "counted": False}
+    monkeypatch.setattr(config, "Settings", lambda *a, **k: type("S", (), {"db_path": ":memory:"})())
+    monkeypatch.setattr(db, "MigrationDB", lambda p: type("D", (), {"close": lambda self: None})())
+    monkeypatch.setattr(auth, "AuthManager", lambda st: None)
+    monkeypatch.setattr(D, "owes_mail", lambda d, users: users[0] in owed_users)
+    monkeypatch.setattr(D, "record_deliveries", lambda st, d, users: seen.update(recorded=list(users)) or 0)
+    monkeypatch.setattr(mail_completion, "full_mail_check", lambda st: True)
+    monkeypatch.setattr(mail_completion, "compare_mail_counts",
+                        lambda *a, **k: seen.update(counted=True) or {"blocked": blocked_counts})
+    return seen
+
+
+def test_only_users_the_ledger_still_owes_are_read_email_by_email(monkeypatch):
+    seen = _fakes(monkeypatch, {"b@x"})
+    assert D.delivery_blocked(["a@x", "b@x", "c@x"]) == 0
+    assert seen["recorded"] == ["b@x"] and not seen["counted"]
+
+
+def test_nobody_owed_is_judged_by_counts_even_when_the_full_check_is_on(monkeypatch):
+    seen = _fakes(monkeypatch, set(), blocked_counts=2)
+    assert D.delivery_blocked(["a@x", "b@x"]) == 2
+    assert seen["recorded"] is None and seen["counted"]
