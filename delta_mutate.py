@@ -335,14 +335,20 @@ def chaos(settings, db, users: list[str], tag: str, minutes: float, pause: float
     """Random changes for `minutes`, meant to run while a Delta does: edits under its feet."""
     _guard_and_mark(settings)
     out, clients, end, n = [], {}, time.time() + minutes * 60, 0
-    while time.time() < end:
-        u = random.choice(users)
-        peer = random.choice([x for x in users if x != u] or [None])
-        e = _do(random.choice(CHANGES), settings, db, u, f"{tag}-c{n}", peer, clients)
-        out.append(e)
-        print(json.dumps(e, ensure_ascii=False)[:240], flush=True)
-        n += 1
-        time.sleep(pause)
+    try:
+        while time.time() < end:
+            u = random.choice(users)
+            peer = random.choice([x for x in users if x != u] or [None])
+            e = _do(random.choice(CHANGES), settings, db, u, f"{tag}-c{n}", peer, clients)
+            out.append(e)
+            print(json.dumps(e, ensure_ascii=False)[:240], flush=True)
+            n += 1
+            # The guard stands down only for the newest row's moment: a writer that runs for minutes marks again after every
+            # change, and once more when it stops (a single mark at the start let the guard stop the run, 8 Dec: 156 writes).
+            _guard_and_mark(settings)
+            time.sleep(pause)
+    finally:
+        _guard_and_mark(settings)
     return out
 
 

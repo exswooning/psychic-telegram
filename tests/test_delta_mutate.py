@@ -63,3 +63,12 @@ def test_a_government_source_is_refused_before_any_write():
     import campaign_changes
     with pytest.raises(campaign_changes.Refused):
         M._guard_and_mark(SimpleNamespace(source_domain="dharan.gov.np"))
+
+
+def test_a_long_writer_marks_the_guard_after_every_change_and_when_it_stops(monkeypatch):
+    marks = []
+    monkeypatch.setattr(M, "_guard_and_mark", lambda s: marks.append(1))
+    monkeypatch.setattr(M, "_do", lambda *a, **k: {"service": "drive", "kind": "k", "user": "u", "at": "t"})
+    monkeypatch.setattr(M.time, "sleep", lambda s: None)
+    out = M.chaos(SimpleNamespace(source_domain="a.test"), None, ["u@a.test", "v@a.test"], "t", 0.0005, pause=0)
+    assert len(marks) == len(out) + 2      # at the start, after each change, and once when it stops

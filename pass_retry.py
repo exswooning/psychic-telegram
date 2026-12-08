@@ -73,8 +73,9 @@ def classify(item_type: str, text: str | None) -> str:
 def failures(db, users: list[str], services) -> dict[str, list[tuple[str, str]]]:
     """{class: [(user, error text)]} for this pass's users still holding a FAILED row of its services."""
     # A whole service failing for a user (a network outage, a blocked link scan, a Keep 429) is filed under the service's
-    # own name or "user", not under an item type: the 3-minute outage of 7 Dec left 90 users FAILED, none retried.
-    types = sorted({t for s in services for t in (*PASS_TYPES.get(s, ()), s)} | {"user"})
+    # own name, not under an item type: the 3-minute outage of 7 Dec left 90 users FAILED, none retried. Not "user": those
+    # rows are never overwritten by a later success, so a 2 Dec timeout read as a failure of this pass (5 users, 2 rounds).
+    types = sorted({t for s in services for t in (*PASS_TYPES.get(s, ()), s)})
     out: dict[str, list[tuple[str, str]]] = {"transient": [], "quota": [], "explained": [], "unexplained": []}
     if not users or not types:
         return out
