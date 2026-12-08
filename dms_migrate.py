@@ -1120,6 +1120,26 @@ def record_deliveries(st, db, users) -> int:
     return checked["blocked"]
 
 
+def delivery_blocked(users: list[str] | None) -> int:
+    """How many of these users' mailboxes the DMS has not delivered (0 = all there), judged exactly as the
+    end of an import is: by the ledger's owed link mail in split mode, otherwise by counts. No browser."""
+    from config import Settings
+    from auth import AuthManager
+    from db import MigrationDB
+    from mail_completion import compare_mail_counts, full_mail_check
+    st = Settings()
+    db = MigrationDB(st.db_path)
+    try:
+        if not full_mail_check(st) and not (users and owes_mail(db, users)):
+            checked = compare_mail_counts(AuthManager(st), db, st, progress=log, source_users=users or (),
+                                          repair_max=int(os.getenv("MAIL_GAP_REPAIR_MAX", "25")))
+            log("DMS count completion (not 1:1): " + json.dumps(checked))
+            return checked["blocked"]
+        return record_deliveries(st, db, users)
+    finally:
+        db.close()
+
+
 def wait_then_tally(minutes: int, timeout: int, headful: bool, tally: bool = True,
                     users: list[str] | None = None) -> int:
     """Read the import's status until Google says it has stopped running, then
@@ -1292,6 +1312,18 @@ def _main(argv: list[str] | None = None) -> int:
         for d in approve_as_source(args.timeout, args.headful):
             log(f"approval: {d}")
         out = _run()
+    if args.apply and out.get("step") == "stale-map":
+        # The console still holds an earlier import's map. That is only a problem if mail is still owed: when
+        # every mailbox is already there, the import has nothing to do and this job is done, not failed
+        # (a. -> b., 7 Dec 2026: an hourly retry opened a crash incident each time over a finished import).
+        gone = delivery_blocked(identity_sources(identities))
+        if not gone:
+            log("the console holds an earlier import's map, but every mailbox is already delivered -- nothing to import")
+            if args.until_done and not args.no_tally:
+                import subprocess
+                return subprocess.call([sys.executable, "tally.py"], cwd=os.path.dirname(os.path.abspath(__file__)))
+            return 0
+        log(f"the console holds an earlier import's map and {gone} mailbox(es) are still short -- a person starts a fresh import")
     if args.watch and out.get("step") == "step1-pending":
         # The approval happens in the other tenant's mailbox, so the only
         # thing this side can do is keep asking. Each pass re-signs in,
