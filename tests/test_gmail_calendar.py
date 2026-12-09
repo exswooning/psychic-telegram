@@ -493,6 +493,27 @@ def test_orphan_exception_is_logged_not_lost(cal_migrator, auth, db):
         "SKIPPED_ORPHAN_EXCEPTION"
 
 
+def test_an_exception_the_target_cancelled_on_reimport_is_brought_back(cal_migrator, auth, db, monkeypatch):
+    """Re-importing a series the target already held cancelled its moved instance (c06, a. -> b., 7 Dec 2026)."""
+    src = auth.source_calendar(SRC_USER)
+    master = src.add_event("Weekly", ical="w@tenanta.com", recurrence=["RRULE:FREQ=WEEKLY"])
+    eid = src.add_event("Weekly (moved)", ical="w@tenanta.com", recurring_event_id=master,
+                        original_start="2024-06-10T09:00:00Z")
+    tgt = auth.target_calendar(TGT_USER)
+    events_cls = type(tgt.events())
+    real_import = events_cls._import
+
+    def import_then_cancel(self, *a, **kw):   # the target's instance of that week reads cancelled after the import
+        out = real_import(self, *a, **kw)
+        self._instances(calendarId="primary", eventId=out["id"], originalStart="2024-06-10T09:00:00Z")
+        self.s.store[out["id"] + "_inst"]["status"] = "cancelled"
+        return out
+    monkeypatch.setattr(events_cls, "_import", import_then_cancel)
+    cal_migrator.run()
+    assert db.get_audit(SRC_USER, eid, "event")["status"] == "SUCCESS"
+    assert tgt.calls_to("events.patch")[0]["body"]["status"] == "confirmed"
+
+
 def test_events_are_not_reimported_on_resume(cal_migrator, auth, db, settings):
     import calendar_engine
 

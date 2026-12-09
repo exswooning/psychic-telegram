@@ -3047,7 +3047,41 @@ class DriveMigrator:
             log.info("[DRY RUN] would update changed file %s", item["name"])
             self._bump("files")
             return
+        if self._content_unchanged(item, target_id, is_native, last_synced):
+            # A share, a rename or a move moves the source's modifiedTime too. Re-sending the bytes for it added a
+            # revision, and for a Doc a .docx round trip that changed how it renders (a. -> b., 8 Dec 2026: judy's
+            # shared PDF, Docs only renamed by the tests). Only the time is carried.
+            self._restore_modified_time(target_id, item, 1)
+            self.db.log_audit(self.source_user, item["id"], "file", "SUCCESS",
+                              modified_time=item.get("modifiedTime"))
+            self._bump("skipped")
+            return
         self._replace_content(item, target_id, is_native)
+
+    def _content_unchanged(self, item: dict, target_id: str, is_native: bool, last_synced: str | None) -> bool:
+        """True only on evidence: equal MD5 with the target copy, or (a native file) no source revision newer than
+        the last sync. Anything unreadable is a change, as before."""
+        try:
+            if not is_native:
+                md5 = item.get("md5Checksum")
+                got = self._retry(lambda: self.tgt.files().get(
+                    fileId=target_id, fields="md5Checksum", supportsAllDrives=True).execute())
+                return bool(md5) and (got or {}).get("md5Checksum") == md5
+            if not last_synced:
+                return False
+            revs, page = [], None
+            while True:
+                resp = self._retry(lambda p=page: self.src.revisions().list(
+                    fileId=item["id"], pageSize=1000, pageToken=p,
+                    fields="nextPageToken,revisions(modifiedTime)").execute())
+                revs += resp.get("revisions") or []
+                page = resp.get("nextPageToken")
+                if not page:
+                    break
+            latest = max((r.get("modifiedTime") or "" for r in revs), default="")
+            return bool(latest) and latest <= last_synced
+        except Exception:      # noqa: BLE001 - unknown is a change: sending the content is the safe side
+            return False
 
     def _replace_content(self, item: dict, target_id: str, is_native: bool) -> bool:
         """New content for the SAME target file: the delta's update, and the mirror's.

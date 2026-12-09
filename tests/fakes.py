@@ -1912,7 +1912,8 @@ class _CalEvents:
     def instances(self, **kw):
         return _Call(self.s, "events.instances", self._instances, kw)
 
-    def _instances(self, calendarId: str, eventId: str, originalStart: Optional[str] = None, **_):  # required, as in Google's client
+    def _instances(self, calendarId: str, eventId: str, originalStart: Optional[str] = None,
+                   showDeleted: bool = False, **_):  # required, as in Google's client
         master = self.s.store.get(eventId)
         if not master:
             raise http_error(404, "notFound", eventId)
@@ -1923,7 +1924,10 @@ class _CalEvents:
             inst["recurringEventId"] = eventId
             inst["originalStartTime"] = {"dateTime": originalStart}
             self.s.store[inst_id] = inst
-        return {"items": [copy.deepcopy(self.s.store[inst_id])]}
+        inst = self.s.store[inst_id]
+        if inst.get("status") == "cancelled" and not showDeleted:      # Google leaves cancelled instances out
+            return {"items": []}
+        return {"items": [copy.deepcopy(inst)]}
 
     def patch(self, **kw):
         return _Call(self.s, "events.patch", self._patch, kw)

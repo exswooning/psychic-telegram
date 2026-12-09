@@ -790,9 +790,16 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                 out["changed"] += changes.get("changed", 0)
                 out["verified"] += changes.get("verified", 0)
             if any(d.startswith("grant missing on the target:") for d in diffs):
-                out["changed"] += _repair_grants(
+                granted = _repair_grants(
                     auth, db, settings, user, target, sid, tid
                 )
+                out["changed"] += granted
+                if granted and sm.get("modifiedTime"):
+                    # A grant moves the file's modifiedTime at once: put the source's back, as every other granting
+                    # path does. Left out, each grant this repair added read "modified time not preserved" on the very
+                    # next check (a. -> b., 8 Dec 2026: 6 files of the share_add tests).
+                    tgt.files().update(fileId=tid, supportsAllDrives=True, fields="id",
+                                       body={"modifiedTime": sm["modifiedTime"]}).execute()
                 out["verified"] += 1
             record(
                 db,

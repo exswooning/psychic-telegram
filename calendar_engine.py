@@ -749,6 +749,16 @@ class CalendarMigrator:
             return
 
         instances = inst_resp.get("items", [])
+        if not instances and item.get("status") != "cancelled":
+            # Re-importing a series the target already held cancels the exceptions it had (c06, a. -> b., 7 Dec 2026:
+            # the moved 8 Dec meeting read cancelled from the second of the master's import). Instances leave cancelled
+            # ones out; the patch below carries the source's live status back onto that same instance.
+            try:
+                instances = [i for i in self._retry(lambda: self.tgt.events().instances(
+                    calendarId=tgt_cal_id, eventId=target_master_id, originalStart=original_start,
+                    showDeleted=True).execute()).get("items", []) if i.get("status") == "cancelled"]
+            except (PermanentAPIError, RuntimeError):
+                instances = []
         if not instances:
             self.db.log_audit(self.source_user, eid, "event", "SKIPPED_ORPHAN_EXCEPTION",
                               "no matching instance on the target series")

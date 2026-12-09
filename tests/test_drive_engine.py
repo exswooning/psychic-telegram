@@ -2357,3 +2357,40 @@ def test_delta_carries_a_share_added_after_the_copy(migrator, auth, db, settings
     again = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
     again.run(delta=True)
     assert len(_target_perms(auth, "plan.pdf")) == 1, "a second Delta adds nothing"
+
+
+def test_delta_does_not_resend_a_file_whose_only_change_moved_its_time(migrator, auth, db, settings, quota):
+    """A share, rename or move moves the source's modifiedTime too; the bytes are the same (judy's PDF, 8 Dec 2026)."""
+    import drive_engine
+    src = auth.source_drive(SRC_USER)
+    fid = src.add_binary("shared.pdf", data=b"same bytes", mtime="2024-01-01T00:00:00Z")
+    migrator.run()
+    tgt = auth.target_drive(TGT_USER)
+    tid = db.get_target_id(SRC_USER, fid, "file")
+    tgt.reset_calls()
+    src.touch(fid, mtime="2026-12-08T03:33:25.139Z")          # shared: time moved, bytes did not
+    delta = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    delta.run(delta=True)
+    assert delta.stats["files"] == 0
+    assert not [c for c in tgt.calls_to("files.update") if c.get("media_body")]
+    assert tgt.store[tid]["modifiedTime"] == "2026-12-08T03:33:25.139Z"
+
+
+def test_delta_does_not_reimport_a_doc_with_no_newer_revision(migrator, auth, db, settings, quota):
+    """A re-import goes through .docx and changes how the Doc renders: only for a real edit."""
+    import drive_engine
+    src = auth.source_drive(SRC_USER)
+    fid = src.add_native("Plan", kind="document", mtime="2024-01-01T00:00:00Z")
+    src._new_revision(fid)
+    migrator.run()
+    tgt = auth.target_drive(TGT_USER)
+    tgt.reset_calls()
+    src.touch(fid, mtime="2026-12-08T04:00:00Z")                # renamed: no new revision
+    delta = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    delta.run(delta=True)
+    assert delta.stats["files"] == 0
+    assert not [c for c in tgt.calls_to("files.update") if c.get("media_body")]
+    src.edit_native(fid, b"edited text " * 10, "2026-12-08T05:00:00Z")   # a real edit still goes
+    again = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    again.run(delta=True)
+    assert again.stats["files"] == 1

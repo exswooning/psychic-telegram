@@ -212,6 +212,26 @@ def target_copies(gm, msgid: str, cap: int = 3) -> list[dict]:
             return out
 
 
+def keep_one_of_identical(gm, db, source: str, mid: str, source_raw: str, matches: list[dict]) -> list[dict]:
+    """Several target copies, none of them mapped: when EVERY one is the source email they are the same email, so
+    keep one (a live one, else the lowest id) and trash the rest through trash_dms_duplicate. Gmail drops a
+    re-imported email it already holds, but not one in SPAM: each DMS import brought spam again (a. -> b., 9 Dec 2026:
+    720 source SPAM messages, two copies each). A copy that differs is left, and the message stays ambiguous for a
+    person -- the "never choose by order" rule is about copies that are not the same."""
+    from verify_sample import compare_message
+    decode = lambda r: base64.urlsafe_b64decode(r + "=" * (-len(r) % 4))  # noqa: E731
+    reads = {m["id"]: gm._retry(lambda i=m["id"]: gm.tgt.users().messages().get(
+        userId="me", id=i, format="raw").execute()) for m in matches}
+    if any(compare_message(decode(source_raw), decode(g.get("raw", "")))[0] == "different" for g in reads.values()):
+        raise RuntimeError("DMS destination match is absent or ambiguous: a copy differs from the source")
+    live = sorted(i for i, g in reads.items() if "TRASH" not in (g.get("labelIds") or []))
+    keep = (live or sorted(reads))[0]
+    for other in sorted(reads):
+        if other != keep:
+            trash_dms_duplicate(gm, db, source, mid, source_raw, other)
+    return [{"id": keep}]
+
+
 def trash_dms_duplicate(gm, db, source: str, mid: str, source_raw: str, other: str) -> None:
     """Trash the DMS's copy that sits beside the mapped one, if and only if it is the unrewritten source byte for
     byte. Already in the trash: nothing to do. Anything else raises -- a person decides. DMS_TRASH_DUPLICATES=0
@@ -231,7 +251,7 @@ def trash_dms_duplicate(gm, db, source: str, mid: str, source_raw: str, other: s
     gm.limiter.acquire()
     gm._retry(lambda: gm.tgt.users().messages().trash(userId="me", id=other).execute())
     db.log_audit(source, mid, "dms_duplicate", "TRASHED",
-                 f"kept the mapped copy; trashed {other}, the DMS's unrewritten copy (recoverable 30 days)")
+                 f"kept the other copy; trashed {other}, the DMS's second copy of the source email (recoverable 30 days)")
 
 
 def trash_dms_drafts(gm, db, source: str) -> int:
@@ -481,6 +501,8 @@ def reconcile_dms(auth, db, settings, progress=None, users=None):
                         other = next(m["id"] for m in matches if m["id"] != mapped)
                         trash_dms_duplicate(gm, db, source, mid, full["raw"], other)
                         matches = [{"id": mapped}]
+                    if len(matches) > 1 and not mapped:
+                        matches = keep_one_of_identical(gm, db, source, mid, full["raw"], matches)
                     if len(matches) != 1:
                         raise RuntimeError(
                             "DMS destination match is absent or ambiguous"

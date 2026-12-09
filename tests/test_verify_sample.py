@@ -452,6 +452,12 @@ class TestACopyThatDidNothingIsNotVerified:
         assert r["users"][SRC_USER]["drive"]["emptySource"] is True
         assert r["verdict"] == "IDENTICAL", r["users"][SRC_USER]["drive"]["errors"]
 
+    def test_an_empty_source_mailbox_is_identical_not_incomplete(self, auth, db, settings, identity):
+        """15 mailboxes empty on a. read INCOMPLETE for ever: 'checked no items' (8 Dec 2026)."""
+        r = V.run(auth, db, settings, [SRC_USER], ("gmail",), progress=lambda *_: None)
+        assert r["users"][SRC_USER]["gmail"]["emptySource"] is True
+        assert r["verdict"] == "IDENTICAL", r["reasons"]
+
     def test_unmapped_nonempty_drive_is_explicitly_not_copied(self, auth, db, settings, identity):
         auth.source_drive(SRC_USER).add_binary("not-copied.txt", data=b"source data")
         r = V.run(auth, db, settings, [SRC_USER], ("drive",), progress=lambda *_: None)

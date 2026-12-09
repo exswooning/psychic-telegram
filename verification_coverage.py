@@ -70,6 +70,16 @@ def _is_form(svc, fid, execute=lambda fn: fn()) -> bool:
         return False
 
 
+def _source_gone(svc, fid, execute=lambda fn: fn()) -> bool:
+    """The source file was deleted or trashed after it was copied: its threads answer 404 because it is gone, and the
+    target keeps its copy (Bitport holds deletions). True only when the source says so; anything else is unknown."""
+    try:
+        return bool(execute(lambda: svc.files().get(fileId=fid, fields="trashed", supportsAllDrives=True)
+                            .execute()).get("trashed"))
+    except Exception as exc:      # noqa: BLE001
+        return "404" in str(exc)
+
+
 def add(v, result, key, label, fn):
     try:
         result.setdefault("checks", []).append(fn())
@@ -373,7 +383,7 @@ def drive(v, result):
             # where it is. Live (info@, 6 Nov 2026) it ran under the stale "Drive stray check" label
             # with no counter and read as stuck.
             pairs,sampled,others=_comment_pairs(v,v._pairs("file",sample=True))
-            unread,google=[],[]
+            unread,google,gone=[],[],[]
             from resilience import RetryBudgetExceeded
             import copy
             from concurrent.futures import ThreadPoolExecutor
@@ -399,6 +409,8 @@ def drive(v, result):
                             # comments, not an unreadable file -- confirmed by its type, never assumed.
                             if "404" in str(exc) and _is_form(s,sid,w._x):
                                 return None
+                            if "404" in str(exc) and _source_gone(s,sid,w._x):
+                                return ("gone",None)
                             # A file whose bytes are not the type it claims: Google answers 500 for its comments every
                             # time, on either tenant, so nobody can read them -- the migration did not either. Named,
                             # not blocking (operator, 6 Dec 2026), and only when the target's are unreadable or empty.
@@ -438,6 +450,9 @@ def drive(v, result):
                         if got[0]=="google":
                             google.append(sid)
                             continue
+                        if got[0]=="gone":
+                            gone.append(sid)
+                            continue
                         if got[0]=="error":
                             unread.append(sid)
                             result["errors"].append(f"Comment threads: {got[1]} ({sid})")
@@ -451,6 +466,9 @@ def drive(v, result):
             if google:
                 note=(f"{len(google)} file(s) whose comments Google cannot read on either tenant -- their bytes are not "
                       f"the type they claim (named, not blocking): {', '.join(google[:5])}. "+note)
+            if gone:
+                note=(f"{len(gone)} file(s) deleted on the source after the copy (the target keeps its copy; deletions "
+                      f"are held): their comments were not compared: {', '.join(gone[:5])}. "+note)
             if others:
                 note=(f"Read every file the ledger records comments for, and {sampled} of the {others} files it records none "
                       "for (an even sample). "+note)

@@ -368,3 +368,34 @@ def test_a_contact_added_on_the_source_after_the_run_is_copied_by_the_repair(aut
     per = {"contacts": {"unmappedSource": 1, "errors": ["1 source contact(s) have no ledger mapping"], "missing": []}}
     out = F.recopy_gone_items(auth, db, settings, SRC_USER, per)
     assert ran == [SRC_USER] and out["recopied"] == ["contacts"] and out["changed"] == 1
+
+
+def test_a_repaired_grant_puts_the_source_modified_time_back(auth, db, settings, identity):
+    """Drive moves a file's modifiedTime the moment a grant lands; the repair's own grant must not leave it moved."""
+    import os
+    settings.source_read_only = True
+    source = auth._get("source", "drive", SRC_USER)
+    target = auth.target_drive(TGT_USER)
+    sid = source.add_binary("shared.pdf", data=b"x")
+    tid = target.add_binary("shared.pdf", data=b"x")
+    target.store[tid]["ownedByMe"] = True
+    db.record_mapping(SRC_USER, sid, tid, "file")
+    source.store[sid]["modifiedTime"] = "2026-12-08T03:33:25.139Z"
+    target.store[tid]["modifiedTime"] = "2026-12-08T03:33:25.139Z"
+    source.add_permission(sid, "domain", "reader", domain=os.getenv("SOURCE_DOMAIN"))
+    real_create = type(target.permissions()).create
+
+    def create_and_bump(self, **kw):          # what Drive does to the file's time on a grant
+        target.store[kw["fileId"]]["modifiedTime"] = "2026-12-08T22:25:11.993Z"
+        return real_create(self, **kw)
+    import pytest
+    mp = pytest.MonkeyPatch()
+    mp.setattr(type(target.permissions()), "create", create_and_bump)
+    try:
+        report = _drive_result(differences=[{"source": sid, "target": tid,
+                                             "diffs": ["grant missing on the target: ['domain', 'x', 'reader']"]}])
+        got = F.repair_drive(auth, db, settings, SRC_USER, report, apply=True)
+    finally:
+        mp.undo()
+    assert got["changed"] == 1, got
+    assert target.store[tid]["modifiedTime"] == "2026-12-08T03:33:25.139Z"

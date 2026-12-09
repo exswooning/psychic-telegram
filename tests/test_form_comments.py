@@ -44,3 +44,28 @@ def test_an_unreadable_type_is_not_taken_for_a_form():
         def files(self):
             raise RuntimeError("down")
     assert VC._is_form(Broken(), "x") is False
+
+
+def test_a_file_deleted_on_the_source_is_named_not_unreadable():
+    """The tests deleted source files after the copy; their threads answered 404 and four users' checks read
+    INCOMPLETE (a. -> b., 8 Dec 2026). Gone or trashed on the source is named; any other failure is not."""
+    class Gone:
+        def files(self):
+            class F:
+                def get(self, **kw):
+                    def execute():
+                        raise RuntimeError("<HttpError 404 when requesting ... File not found>")
+                    return type("C", (), {"execute": lambda s: execute()})()
+            return F()
+
+    class Trashed:
+        def files(self):
+            return type("F", (), {"get": lambda s, **kw: type("C", (), {"execute": lambda c: {"trashed": True}})()})()
+
+    class Down:
+        def files(self):
+            raise RuntimeError("HTTP 500")
+    assert VC._source_gone(Gone(), "x") is True
+    assert VC._source_gone(Trashed(), "x") is True
+    assert VC._source_gone(_Svc("application/pdf"), "x") is False      # present, not trashed
+    assert VC._source_gone(Down(), "x") is False

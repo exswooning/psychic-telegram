@@ -445,7 +445,10 @@ def repair_verified_gmail_labels(auth, db, settings, report: dict,
                 current = set(target_raw.get("labelIds") or [])
                 source = source_raw
                 user_labels = set(db.get_label_map(source_user).values())
-                manageable = (user_labels | (desired | current) & SYSTEM_LABELS) - immutable
+                # Primary (CATEGORY_PERSONAL) is the verifier's "no category" (_primary_is_no_category): Gmail puts it
+                # back the moment it is removed, so removing it and then checking for it never converged (a. -> b.,
+                # 8 Dec 2026: 3,749 repairs in 211 users read ERROR, still extra=['CATEGORY_PERSONAL']).
+                manageable = (user_labels | (desired | current) & SYSTEM_LABELS) - immutable - {"CATEGORY_PERSONAL"}
                 add = sorted((desired - current) & manageable)
                 remove = sorted((current - desired) & manageable)
                 out["inspected"] += 1
@@ -457,7 +460,7 @@ def repair_verified_gmail_labels(auth, db, settings, report: dict,
                 def content_key(raw):
                     headers, body = V.normalise_message(raw)
                     return hashlib.sha256(json.dumps(headers, sort_keys=True).encode() + b"\0" + body).hexdigest()
-                fingerprint = hashlib.sha256(json.dumps({"rule":1, "target":target_id,
+                fingerprint = hashlib.sha256(json.dumps({"rule":2, "target":target_id,
                     "desired":sorted(desired), "current":sorted(current),
                     "expected":content_key(expected),
                     "actual":content_key(decode(actual))}, sort_keys=True).encode()).hexdigest()

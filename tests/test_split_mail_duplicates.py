@@ -174,3 +174,45 @@ def test_a_trashed_copy_whose_body_was_reencoded_is_still_the_previous_runs_copy
     gmail_engine.GmailMigrator(auth, db, settings, SRC_USER, TGT_USER).run()
     msgs = auth.target_gmail(TGT_USER).messages
     assert len([m for m in msgs.values() if "TRASH" not in (m.get("labelIds") or [])]) == 1
+
+
+def _copies_gm(tmp_path, copies):
+    """copies {target id: (raw bytes, labels)}"""
+    from db import MigrationDB
+    db = MigrationDB(str(tmp_path / "l.db"))
+    trashed = []
+    enc = lambda r: base64.urlsafe_b64encode(r).decode().rstrip("=")  # noqa: E731
+
+    class Msgs:
+        def get(self, userId, id, format):
+            raw, labels = copies[id]
+            return SimpleNamespace(execute=lambda: {"raw": enc(raw), "labelIds": labels})
+
+        def trash(self, userId, id):
+            return SimpleNamespace(execute=lambda: trashed.append(id) or {})
+    tgt = SimpleNamespace(users=lambda: SimpleNamespace(messages=lambda: Msgs()))
+    gm = SimpleNamespace(tgt=tgt, _retry=lambda f, **k: f(), limiter=SimpleNamespace(acquire=lambda: None),
+                         target_user="u@b.test", settings=SimpleNamespace(dry_run=False, source_domain="a.test"))
+    return gm, db, trashed, enc
+
+
+def test_two_identical_dms_copies_of_a_spam_email_keep_one(tmp_path, monkeypatch):
+    """Each DMS import brought SPAM again; neither copy mapped, both the source email (a. -> b., 9 Dec 2026: 720)."""
+    import domain_guard
+    monkeypatch.setattr(domain_guard, "require_not_source", lambda *a: None)
+    raw = b"Message-ID: <spam@seed.test>\r\nSubject: Re: Renewal\r\n\r\nbody\r\n"
+    gm, db, trashed, enc = _copies_gm(tmp_path, {"t2": (raw, ["SPAM"]), "t1": (raw, ["SPAM"])})
+    kept = split_mail.keep_one_of_identical(gm, db, "u@a.test", "s1", enc(raw), [{"id": "t2"}, {"id": "t1"}])
+    assert kept == [{"id": "t1"}] and trashed == ["t2"]
+    note = db.conn.execute("SELECT error_message FROM audit_log WHERE item_type='dms_duplicate'").fetchone()[0]
+    assert re.search(r"trashed ([\w-]+)", note).group(1) == "t2", "the verifier reads the trashed id from this note"
+
+
+def test_copies_that_are_not_all_the_source_email_stay_for_a_person(tmp_path):
+    import pytest
+    raw = b"Message-ID: <spam@seed.test>\r\n\r\nbody\r\n"
+    gm, db, trashed, enc = _copies_gm(tmp_path, {"t1": (raw, ["SPAM"]),
+                                                 "t2": (b"Message-ID: <spam@seed.test>\r\n\r\nedited\r\n", ["SPAM"])})
+    with pytest.raises(RuntimeError, match="absent or ambiguous"):
+        split_mail.keep_one_of_identical(gm, db, "u@a.test", "s1", enc(raw), [{"id": "t1"}, {"id": "t2"}])
+    assert trashed == []

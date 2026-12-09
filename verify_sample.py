@@ -2354,6 +2354,10 @@ class Verifier:
                         "status": "UNMAPPED_SOURCE", "error": "Live source message has no migration mapping; destination coverage is not established"})
                     existing.add(("message", sid))
             res["notes"].append(f"Source coverage: inventoried {scanned} live email IDs, including spam and trash; checked unmapped emails and drafts")
+            if not scanned and not draft_messages:
+                # Nothing to copy is a complete answer, not an unmade check (a. -> b., 8 Dec 2026: 15 mailboxes
+                # empty on the source read INCOMPLETE). Strays on the target are still judged as extras.
+                res["emptySource"] = True
             if owed:
                 res["notes"].append(f"{owed} email(s) without a Drive link are owed to Google's DMS, not missing")
             if deliberately_skipped:

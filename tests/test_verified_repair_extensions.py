@@ -140,3 +140,40 @@ def test_label_repair_accepts_a_link_to_any_genuine_copy_of_a_shared_file(auth, 
     report = {'users': {SRC_USER: {'gmail': {'differences': [{'source': sid, 'target': tid, 'diffs': ['unread state differs']}]}}}}
     result = repair.repair_verified_gmail_labels(auth, db, settings, report, apply=True)
     assert 'content differs' not in str(result['errors']), result
+
+
+def test_label_repair_converges_when_gmail_puts_primary_back(monkeypatch):
+    """Gmail re-adds CATEGORY_PERSONAL to DMS mail the moment it is removed; the verifier reads Primary as no
+    category, so the repair must neither remove it nor fail its own read-back over it (a. -> b., 8 Dec 2026)."""
+    import gmail_engine
+    changed = []
+
+    class Mail:
+        def __init__(self, labels, sticky=()):
+            self.labels, self.sticky = labels, set(sticky)
+        def users(self): return self
+        def messages(self): return self
+        def get(self, **kw):
+            return SimpleNamespace(execute=lambda: {'labelIds': list(self.labels),
+                                                    'raw': 'TWVzc2FnZS1JRDogPG9uZUBleGFtcGxlPlxyXG5cclxuYm9keQ=='})
+        def batchModify(self, **kw):
+            def apply():
+                changed.append(kw['body'])
+                self.labels = list((set(self.labels) | set(kw['body']['addLabelIds']))
+                                   - set(kw['body']['removeLabelIds']) | self.sticky)
+            return SimpleNamespace(execute=apply)
+    gm = SimpleNamespace(src=Mail(['INBOX']), tgt=Mail(['INBOX', 'IMPORTANT', 'CATEGORY_PERSONAL'],
+                                                       sticky=['CATEGORY_PERSONAL']),
+                         sync_labels=lambda: None, _retry=lambda fn, **kw: fn(),
+                         _map_label_ids=lambda labels: labels, limiter=SimpleNamespace(acquire=lambda: None))
+    monkeypatch.setattr(gmail_engine, 'GmailMigrator', lambda *a: gm)
+    monkeypatch.setattr(repair, '_claim_label_attempt', lambda *a: True)
+    import finding_repairs
+    monkeypatch.setattr(finding_repairs, 'record', lambda *a, **kw: None)
+    db = SimpleNamespace(get_target_id=lambda *a: 'tid', resolve_identity=lambda u: 'u@target',
+                         get_label_map=lambda u: {})
+    item = {'source': 'sid', 'target': 'tid', 'diffs': ["labels added on the target: ['IMPORTANT']"]}
+    result = repair.repair_verified_gmail_labels(None, db, SimpleNamespace(dry_run=False),
+                                                 {'users': {'u@source': {'gmail': {'differences': [item]}}}}, apply=True)
+    assert result['errors'] == [] and result['changed'] == 1
+    assert changed == [{'ids': ['tid'], 'addLabelIds': [], 'removeLabelIds': ['IMPORTANT']}]
