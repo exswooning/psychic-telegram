@@ -645,6 +645,20 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 10 Dec 2026, 2:50 am NPT (Claude, overnight): **P5 steps 1-3 done, 4-5 riding the API's own DMS run, P5.6 partly done.**
+  Trash purge 375/375 (0 errors; p121's triple left, named). Label run 239 aligned, NEEDS_RECHECK 281 -> 42 (content, step 3's).
+  Link mail: of 246 FAILED_SPLIT, 203 were stale (rewritten 7 Dec + verified; an 8 Dec scan timeout had overwritten them --
+  fixed, 00f47e7, and cleared in the ledger), 6 spam link emails lost their extra DMS copies, p194 rewritten; 2 left (p197,
+  receipts point at deleted copies: the next Gmail check clears them). The 78-user pass crashed one process (glibc double
+  free: a Gmail client shared by threads) and exited 0 with ~50 users unprocessed -- fixed and deployed (3c96242: client per
+  thread, a dead pass process is rerun once, twice fails the run). The 30-user DMS delta cannot run beside the console's
+  300-user map (stale-map) and the engine's gap repair refuses DMS-owed mail by design, so the API's automatic DMS run
+  (20:09 UTC, 202 users ready) carries it: it reconciles before it starts the import -- slow (~8 users in 45 min).
+  My adminless sharing test wrote to a. and the source guard auto-stopped the first DMS delta (action 771); re-baselined CLEAN.
+  P5.6 so far: form_deep_check 2/2 Forms at parity (2 rows = PDFs the delta test deleted); ui_check version ok, pages 37/37,
+  metrics ok, settings 7/7, actions 72/74 (the 2 are shown only when they apply); ui_check fixed to run on l3novo (393c012).
+  fidelity_audit running. p100's chaos-deleted mapping forgotten (the P5.7 Delta recopies it). Waiting on the DMS run: tally,
+  parity gate, mail_dead_links, ui links/duplicates, the Gmail re-check, then P5.7 (writes to a.: only once no job is open).
 - 9 Dec 2026, 12:45 pm NPT (Claude): **Phase 5 is at P5.6/P5.7 (checks), P5.8 not started.** Done since 6 Dec: the 300-user run's
   Drive and DMS finished; chaos run (row 8: shard SIGKILL, ledger lock, API/webui restart, 3-min network cut, disk to 91%, a
   suspended user held from the DMS); delta_mutate rounds a1/a2 (540 changes) + Delta (split + ordered by default now) + a Drive-only
