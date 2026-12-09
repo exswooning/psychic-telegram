@@ -21,7 +21,9 @@ import os
 LIGHT_HEADERS = ["Message-ID", "Date", "Subject", "From", "To", "Cc"]
 COMPARED = ("date", "subject", "from", "to", "cc")
 SIZE_SLACK = 16384          # bytes Gmail may add on delivery (Received, Delivered-To, X-Forwarded-Encrypted...)
-DEFERRED = ("SKIPPED_NO_DRIVE_LINK",)
+# Delivered by the DMS is still DMS mail: a second reconcile over what the first one marked (a. -> b., 9 Dec 2026: 159
+# blocked users re-run at 0.25 messages a second, 30 times slower, because only the owed state counted as light-proofable).
+DEFERRED = ("SKIPPED_NO_DRIVE_LINK", "DELIVERED_BY_DMS")
 
 
 def enabled() -> bool:

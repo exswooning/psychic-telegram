@@ -110,6 +110,10 @@ def test_engine_link_mail_is_always_proven_in_full(db, auth, settings, identity,
     assert not dms_light_proof.eligible(db, SRC_USER, sid)
     db.log_audit(SRC_USER, "deferred", "message", DEFERRED_TO_DMS)
     assert dms_light_proof.eligible(db, SRC_USER, "deferred") and dms_light_proof.eligible(db, SRC_USER, "new")
+    # What a first reconcile already marked delivered is still DMS mail: a second pass proves it lightly too, not
+    # in full at 30 times the cost (a. -> b., 9 Dec 2026).
+    db.log_audit(SRC_USER, "delivered", "message", "DELIVERED_BY_DMS")
+    assert dms_light_proof.eligible(db, SRC_USER, "delivered")
 
 
 def test_the_per_message_findings_lookup_uses_an_index(db):
