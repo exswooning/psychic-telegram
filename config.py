@@ -1066,6 +1066,10 @@ class Settings:
             # A user's own grant reads only that user's own data: nothing that needs the source admin.
             for flag in USER_AUTH_OFF:
                 setattr(self, flag, False)
+            # No source admin means no DMS (Google's migration app needs the source admin's approval), so nothing would
+            # ever move the mail split mode defers -- and one link to a colleague who never signs in held the whole
+            # mailbox (proof run, p137, 9 Dec 2026). The engine moves all of it, rewriting what it can map.
+            self.mail_only_with_links = False
             keys = os.path.dirname(self.target_sa_key or "") or "."
             self.user_oauth_client = self.user_oauth_client or os.path.join(keys, "user-oauth-client.json")
             self.user_token_dir = self.user_token_dir or os.path.join(keys, "user-tokens")

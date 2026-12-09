@@ -97,3 +97,9 @@ def test_start_asks_for_offline_consent_with_pkce(tmp_path, monkeypatch):
     url, state, verifier = user_signin.start(st, {"web": {"client_id": "c"}}, "http://x/oauth/user-callback", "ann@src.example")
     assert "access_type=offline" in url and "prompt=consent" in url and "code_challenge_method=S256" in url
     assert "login_hint=ann%40src.example" in url and state in url and verifier not in url
+
+
+def test_user_mode_never_splits_mail(tmp_path, monkeypatch):
+    """No source admin, no DMS: the engine moves all of it."""
+    st = _settings(tmp_path, monkeypatch, MAIL_ONLY_WITH_LINKS="true")
+    assert st.mail_only_with_links is False
