@@ -1,0 +1,99 @@
+"""SOURCE_AUTH=user: each source user signs in for themselves; no source admin anywhere."""
+import json
+import os
+
+import pytest
+
+import oauth_store
+import user_signin
+from config import USER_AUTH_OFF, USER_SIGNIN_SCOPES, Settings
+
+
+def _settings(tmp_path, monkeypatch, **env):
+    monkeypatch.setenv("SOURCE_AUTH", "user")
+    monkeypatch.setenv("SOURCE_DOMAIN", "src.example")
+    monkeypatch.setenv("TARGET_SA_KEY", str(tmp_path / "keys" / "target-sa.json"))
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    return Settings()
+
+
+def test_user_mode_turns_off_admin_only_passes_and_keeps_tokens_beside_the_keys(tmp_path, monkeypatch):
+    st = _settings(tmp_path, monkeypatch)
+    assert all(getattr(st, f) is False for f in USER_AUTH_OFF)
+    assert st.user_token_dir == str(tmp_path / "keys" / "user-tokens")
+    assert st.user_oauth_client == str(tmp_path / "keys" / "user-oauth-client.json")
+
+
+def test_token_store_per_user_is_private_and_lists_who_signed_in(tmp_path):
+    d = str(tmp_path / "tok")
+    oauth_store.save_user(d, "Ann@src.example", {"account": "ann@src.example"})
+    assert oauth_store.signed_in(d) == ["ann@src.example"]
+    assert oauth_store.load_user(d, "ann@src.example")["account"] == "ann@src.example"
+    assert oct(os.stat(os.path.join(d, "ann@src.example.json")).st_mode & 0o777) == "0o600"
+    assert oauth_store.load_user(d, "bob@src.example") is None
+    with pytest.raises(ValueError):
+        oauth_store.save_user(d, "../x", {})
+
+
+def test_a_user_who_has_not_signed_in_gets_no_source_credential(tmp_path, monkeypatch):
+    from auth import AuthManager
+    st = _settings(tmp_path, monkeypatch)
+    a = AuthManager(st)
+    with pytest.raises(PermissionError, match="has not signed in"):
+        a._credentials("source", "admin@src.example")
+    oauth_store.save_user(st.user_token_dir, "ann@src.example", {"account": "bob@src.example", "refresh_token": "r"})
+    with pytest.raises(PermissionError, match="belongs to"):
+        a._credentials("source", "ann@src.example")
+
+
+def test_source_users_are_the_ones_who_signed_in(tmp_path, monkeypatch):
+    from auth import AuthManager, list_domain_users
+    st = _settings(tmp_path, monkeypatch)
+    for u in ("ann@src.example", "x@other.example"):
+        oauth_store.save_user(st.user_token_dir, u, {"account": u})
+    assert list_domain_users(AuthManager(st), "source", "src.example") == ["ann@src.example"]
+
+
+def test_scope_audit_skips_the_source_in_user_mode(tmp_path, monkeypatch):
+    import scope_guard
+    st = _settings(tmp_path, monkeypatch)
+    assert all(g.tenant != "source" for g in scope_guard.audit(st, ("source",)))
+
+
+def _finish(st, tok, who="ann@src.example", monkeypatch=None):
+    class Gmail:
+        def users(self): return self
+        def getProfile(self, userId): return self
+        def execute(self): return {"emailAddress": who}
+    monkeypatch.setattr("googleapiclient.discovery.build", lambda *a, **k: Gmail())
+    cfg = {"web": {"client_id": "c", "client_secret": "s"}}
+    return user_signin.finish(st, cfg, "http://x/oauth/user-callback", "code", "v", post=lambda url, data: tok)
+
+
+def test_finish_keeps_the_token_of_a_user_of_the_source(tmp_path, monkeypatch):
+    st = _settings(tmp_path, monkeypatch)
+    tok = {"access_token": "a", "refresh_token": "r", "scope": " ".join(USER_SIGNIN_SCOPES)}
+    assert _finish(st, tok, monkeypatch=monkeypatch) == "ann@src.example"
+    assert oauth_store.load_user(st.user_token_dir, "ann@src.example")["refresh_token"] == "r"
+
+
+def test_finish_refuses_unticked_permissions_another_domain_and_no_refresh_token(tmp_path, monkeypatch):
+    st = _settings(tmp_path, monkeypatch)
+    full = " ".join(USER_SIGNIN_SCOPES)
+    with pytest.raises(PermissionError, match="unticked"):
+        _finish(st, {"access_token": "a", "refresh_token": "r", "scope": full.replace(USER_SIGNIN_SCOPES[2], "")},
+                monkeypatch=monkeypatch)
+    with pytest.raises(PermissionError, match="not an account of"):
+        _finish(st, {"access_token": "a", "refresh_token": "r", "scope": full}, who="eve@else.example",
+                monkeypatch=monkeypatch)
+    with pytest.raises(PermissionError, match="no lasting"):
+        _finish(st, {"access_token": "a", "scope": full}, monkeypatch=monkeypatch)
+    assert oauth_store.signed_in(st.user_token_dir) == []
+
+
+def test_start_asks_for_offline_consent_with_pkce(tmp_path, monkeypatch):
+    st = _settings(tmp_path, monkeypatch)
+    url, state, verifier = user_signin.start(st, {"web": {"client_id": "c"}}, "http://x/oauth/user-callback", "ann@src.example")
+    assert "access_type=offline" in url and "prompt=consent" in url and "code_challenge_method=S256" in url
+    assert "login_hint=ann%40src.example" in url and state in url and verifier not in url

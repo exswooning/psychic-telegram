@@ -100,6 +100,8 @@ def audit(settings: Settings, tenants: tuple[str, ...] = ("source", "target"),
     """
     gaps: list[ScopeGap] = []
     for tenant in tenants:
+        if tenant == "source" and getattr(settings, "source_auth", "admin") == "user":
+            continue      # no delegation to check: each user's own sign-in (auth._user_credentials) is checked when used
         want = (scopes or {}).get(tenant) or verify_scopes.required_scopes(
             settings, tenant)
         key, subject = verify_scopes._key_and_subject(settings, tenant)

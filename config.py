@@ -277,6 +277,23 @@ def government_exact_copy(account_id) -> bool:
     return account_id is None or not os.path.isfile(read_only_flag(account_id))
 
 
+# Passes that read the source as its admin (directory, Cloud Identity, rooms, Chat's member lookups, Keep and the
+# shared-contacts feed are delegation-only): off when each user signs in for themselves (SOURCE_AUTH=user).
+USER_AUTH_OFF = ("migrate_sso", "migrate_groups", "migrate_chat", "migrate_resources", "migrate_shared_contacts",
+                 "migrate_keep", "migrate_form_links")
+
+# What a user is asked to allow when they sign in for themselves: their own data, read-only, plus `drive`
+# for a server-side copy (files.copy is a create call). openid/email say who signed in.
+USER_SIGNIN_SCOPES = ["openid", "https://www.googleapis.com/auth/userinfo.email",
+                      "https://www.googleapis.com/auth/drive",
+                      "https://www.googleapis.com/auth/gmail.readonly",
+                      "https://www.googleapis.com/auth/calendar.readonly",
+                      # A calendar's sharing list (calendars/{id}/acl) is not covered by calendar.readonly.
+                      "https://www.googleapis.com/auth/calendar.acls.readonly",
+                      "https://www.googleapis.com/auth/contacts.readonly",
+                      "https://www.googleapis.com/auth/tasks.readonly"]
+
+
 def source_scopes(settings: "Settings") -> list[str]:
     """Scopes the source service account actually needs for this run."""
     scopes = list(SOURCE_SCOPES)
@@ -508,6 +525,15 @@ class Settings:
     oauth_token_dir: str = field(
         default_factory=lambda: os.getenv("OAUTH_TOKEN_DIR", "./oauth")
     )
+    # Who the SOURCE is read as. "admin" (default): domain-wide delegation or an admin's grant, as
+    # always. "user": no source admin at all (a tenant bought from a vendor who keeps the admin, or
+    # personal accounts) -- each user signs in once (user_signin.py) and the source is read with that
+    # user's own token, so a run moves exactly the users who signed in. The target is unchanged.
+    source_auth: str = field(default_factory=lambda: os.getenv("SOURCE_AUTH", "admin"))
+    # The source org's own OAuth client (an Internal app in a Cloud project of that org) and where
+    # the users' tokens are kept. Empty: beside the account's keys (keys/<id>/), mode 0600.
+    user_oauth_client: str = field(default_factory=lambda: os.getenv("USER_OAUTH_CLIENT", ""))
+    user_token_dir: str = field(default_factory=lambda: os.getenv("USER_TOKEN_DIR", ""))
     source_sa_email: str = field(default_factory=lambda: os.getenv("SOURCE_SA_EMAIL", ""))
     target_sa_email: str = field(default_factory=lambda: os.getenv("TARGET_SA_EMAIL", ""))
 
@@ -1036,6 +1062,13 @@ class Settings:
         # Set only in an arm's child processes, never in a shared one.
         if os.getenv("BITPORT_LEDGER"):
             self.db_path = os.environ["BITPORT_LEDGER"]
+        if self.source_auth == "user":
+            # A user's own grant reads only that user's own data: nothing that needs the source admin.
+            for flag in USER_AUTH_OFF:
+                setattr(self, flag, False)
+            keys = os.path.dirname(self.target_sa_key or "") or "."
+            self.user_oauth_client = self.user_oauth_client or os.path.join(keys, "user-oauth-client.json")
+            self.user_token_dir = self.user_token_dir or os.path.join(keys, "user-tokens")
         if self.transfer_mode == "adaptive" and self.adaptive_sandbox_only and (
                 self.source_domain.lower(), self.target_domain.lower()) != ("s.sarafgloabalexim.com", "t.sarafgloabalexim.com"):
             raise ValueError("Adaptive transfer is restricted to the explicit s. to t. sandbox pair")

@@ -458,6 +458,18 @@ class AuthManager:
             )
         return oauth_store.credentials_from_dict(data)
 
+    def _user_credentials(self, user: str):
+        """SOURCE_AUTH=user: the source user's own grant from their sign-in (user_signin.py). Nobody else's: a
+        user who has not signed in, the source admin included, has no credential at all, so every admin-only
+        read refuses here by name instead of failing somewhere deep."""
+        import oauth_store
+        data = oauth_store.load_user(self.settings.user_token_dir, user)
+        if not data:
+            raise PermissionError(f"{user} has not signed in yet (no source admin: each user signs in for themselves)")
+        if (data.get("account") or "").lower() != user.lower():
+            raise PermissionError(f"the token kept for {user} belongs to {data.get('account')!r}")
+        return oauth_store.credentials_from_dict(data)
+
     def _sa_email(self, tenant: str) -> str:
         return (self.settings.source_sa_email if tenant == "source"
                 else self.settings.target_sa_email)
@@ -519,7 +531,9 @@ class AuthManager:
         with self._lock:
             creds = self._creds_cache.get(key)
             if creds is None:
-                if self.settings.auth_mode == "oauth":
+                if tenant == "source" and getattr(self.settings, "source_auth", "admin") == "user":
+                    creds = self._user_credentials(user)
+                elif self.settings.auth_mode == "oauth":
                     creds = self._oauth_credentials(tenant, user)
                 elif self.settings.auth_mode == "impersonate":
                     creds = self._impersonated_credentials(tenant, user)
@@ -770,6 +784,11 @@ def list_domain_users(auth: AuthManager, tenant: str, domain: str) -> list[str]:
     matching localparts. Requires admin.directory.user.readonly, granted to
     both service accounts (see README.md section 1.2).
     """
+    if tenant == "source" and getattr(auth.settings, "source_auth", "admin") == "user":
+        # No directory to read: the users are the ones who signed in.
+        import oauth_store
+        return [u for u in oauth_store.signed_in(auth.settings.user_token_dir)
+                if u.rsplit("@", 1)[-1] == domain.lower()]
     admin_email = auth.settings.source_admin if tenant == "source" else auth.settings.target_admin
     creds = auth._credentials(tenant, admin_email)
     http = google_auth_httplib2.AuthorizedHttp(creds, http=_http())
