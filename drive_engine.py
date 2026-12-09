@@ -3073,7 +3073,7 @@ class DriveMigrator:
             while True:
                 resp = self._retry(lambda p=page: self.src.revisions().list(
                     fileId=item["id"], pageSize=1000, pageToken=p,
-                    fields="nextPageToken,revisions(modifiedTime)").execute())
+                    fields="nextPageToken,revisions(modifiedTime)").execute(), write=False, tenant="source")
                 revs += resp.get("revisions") or []
                 page = resp.get("nextPageToken")
                 if not page:
