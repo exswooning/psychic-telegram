@@ -211,7 +211,27 @@ def watch_slow_file(ctx: Context) -> list[dict]:
     return out
 
 
+def _deploy_between(start: str, end: str, path: str | None = None) -> bool:
+    """A code deploy between two checks changes what the check reads (a. -> b., 9 Dec 2026: the empty-mailbox fix moved
+    15 Gmail verdicts INCOMPLETE -> IDENTICAL, each read as an unstable comparer and re-opened after a resolve)."""
+    path = path or os.path.join(HERE, "logs", "deploys.jsonl")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    at = (json.loads(line).get("at") or "")[:19]
+                except ValueError:
+                    continue
+                if start[:19] <= at <= end[:19]:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
 def _activity_between(ctx: Context, aid, user, start: str, end: str, conn) -> bool:
+    if _deploy_between(start, end):
+        return True
     for ev in ctx.run_events(start):
         if ev.get("account_id") == aid and start <= (ev.get("at") or "") <= end \
                 and not any((ev.get("job_name") or "").startswith(j) for j in READ_ONLY_JOBS):

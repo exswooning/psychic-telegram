@@ -421,3 +421,14 @@ def test_a_finished_users_stale_heartbeat_is_not_a_stall(db, tmp_path):
     c = ctx(db, tmp_path, active_jobs=lambda: [{"account_id": 3, "job_name": "verify"}])
     [f] = O.watch_slow_file(c)
     assert "p1@a.example" in f["title"]
+
+
+def test_a_deploy_between_two_checks_explains_a_verdict_flip(tmp_path):
+    """The empty-mailbox fix moved verdicts on deploy; each read as an unstable comparer (a. -> b., 9 Dec 2026)."""
+    import json as _json
+    import oversight
+    log = tmp_path / "deploys.jsonl"
+    log.write_text(_json.dumps({"at": "2026-12-09T05:18:08Z", "commit": "x"}) + "\n" + "not json\n")
+    assert oversight._deploy_between("2026-12-08T23:29:31Z", "2026-12-09T05:58:15Z", str(log))
+    assert not oversight._deploy_between("2026-12-09T06:00:00Z", "2026-12-09T07:00:00Z", str(log))
+    assert not oversight._deploy_between("2026-12-08T00:00:00Z", "2026-12-09T00:00:00Z", str(tmp_path / "none"))

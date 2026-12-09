@@ -349,6 +349,26 @@ def repair_verified_missing_mail(auth, db, settings, report: dict, apply: bool =
     return out
 
 
+def _content_proof(db, user, source_id, target_id):
+    """The receipt that proved this exact pair's content (engine write, DMS reconcile, full or light proof), as a short
+    key for the attempt fingerprint; None when there is none, and the repair then reads both messages in full."""
+    try:
+        row = db.conn.execute(
+            "SELECT verified_at, evidence FROM migration_item_receipts WHERE source_user=? AND source_id=? "
+            "AND target_id=? AND service='gmail'", (user, source_id, target_id)).fetchone()
+    except Exception:      # noqa: BLE001 - no receipts table (or no ledger): nothing proven, read in full
+        return None
+    if not row:
+        return None
+    try:
+        evidence = json.loads(row[1] or "{}")
+    except ValueError:
+        return None
+    if evidence.get("contentProven") is not True or (evidence.get("findings") or {}).get("errors"):
+        return None
+    return "receipt:" + str(row[0])
+
+
 def _claim_label_attempt(db, user, source_id, fingerprint):
     """One write attempt for unchanged evidence, including across restarts."""
     from db import utc_now
@@ -417,27 +437,37 @@ def repair_verified_gmail_labels(auth, db, settings, report: dict,
                     userId="me", id=source_id, format="metadata").execute(),
                     label="repair.gmail.source-labels")
                 # A stored label finding may outlive a target edit. Confirm content
-                # again immediately before changing its labels.
+                # again immediately before changing its labels -- unless this exact pair already has a content proof:
+                # Gmail cannot change a message's content after it is written (the verifier's receipts rest on the
+                # same fact), so reading both whole messages again proves nothing new. It cost ~50 s a message on
+                # mail with attachments (a. -> b., 9 Dec 2026: 270 of ~37,000 IMPORTANT labels in an hour).
                 import base64
                 import verify_sample as V
                 from link_rewrite import rewrite_raw
-                source_raw = gm._retry(lambda: gm.src.users().messages().get(
-                    userId="me", id=source_id, format="raw").execute(), label="repair.gmail.source-content")
-                target_raw = gm._retry(lambda: gm.tgt.users().messages().get(
-                    userId="me", id=target_id, format="raw").execute(), label="repair.gmail.target-content")
                 decode = lambda value: base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
-                expected = source_raw.get("raw")
-                actual = target_raw.get("raw")
-                if not isinstance(expected, str) or not isinstance(actual, str):
-                    raise RuntimeError("Fresh message content unavailable; label repair held")
-                if getattr(settings, "rewrite_drive_links", False):
-                    # rewrite_raw takes the base64 text, not bytes (passed bytes it did nothing, so every message whose
-                    # links were rewritten was held), and the copy the target names counts when it is one of the file's
-                    # genuine copies (one source file shared with many users has a copy per user): the verifier's rule
-                    expected = rewrite_raw(expected, V.copy_lookup(db, decode(actual)))[0]
-                expected = decode(expected)
-                if V.compare_message(expected, decode(actual))[0] == "different":
-                    raise RuntimeError("Fresh message content differs; label repair held")
+                proof = _content_proof(db, source_user, source_id, target_id)
+                if proof:
+                    source_raw = source
+                    target_raw = gm._retry(lambda: gm.tgt.users().messages().get(
+                        userId="me", id=target_id, format="minimal").execute(), label="repair.gmail.target-labels")
+                    expected = actual = None
+                else:
+                    source_raw = gm._retry(lambda: gm.src.users().messages().get(
+                        userId="me", id=source_id, format="raw").execute(), label="repair.gmail.source-content")
+                    target_raw = gm._retry(lambda: gm.tgt.users().messages().get(
+                        userId="me", id=target_id, format="raw").execute(), label="repair.gmail.target-content")
+                    expected = source_raw.get("raw")
+                    actual = target_raw.get("raw")
+                    if not isinstance(expected, str) or not isinstance(actual, str):
+                        raise RuntimeError("Fresh message content unavailable; label repair held")
+                    if getattr(settings, "rewrite_drive_links", False):
+                        # rewrite_raw takes the base64 text, not bytes (passed bytes it did nothing, so every message whose
+                        # links were rewritten was held), and the copy the target names counts when it is one of the file's
+                        # genuine copies (one source file shared with many users has a copy per user): the verifier's rule
+                        expected = rewrite_raw(expected, V.copy_lookup(db, decode(actual)))[0]
+                    expected = decode(expected)
+                    if V.compare_message(expected, decode(actual))[0] == "different":
+                        raise RuntimeError("Fresh message content differs; label repair held")
                 if db.get_target_id(source_user, source_id, "message") != target_id:
                     raise RuntimeError("Verification mapping changed during inspection; label repair held")
                 gm.sync_labels()
@@ -462,8 +492,8 @@ def repair_verified_gmail_labels(auth, db, settings, report: dict,
                     return hashlib.sha256(json.dumps(headers, sort_keys=True).encode() + b"\0" + body).hexdigest()
                 fingerprint = hashlib.sha256(json.dumps({"rule":2, "target":target_id,
                     "desired":sorted(desired), "current":sorted(current),
-                    "expected":content_key(expected),
-                    "actual":content_key(decode(actual))}, sort_keys=True).encode()).hexdigest()
+                    "expected":proof if proof else content_key(expected),
+                    "actual":proof if proof else content_key(decode(actual))}, sort_keys=True).encode()).hexdigest()
                 if not _claim_label_attempt(db, source_user, source_id, fingerprint):
                     fingerprint = None
                     raise RuntimeError("Unchanged label repair already attempted; investigation required before another write")

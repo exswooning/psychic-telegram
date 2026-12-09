@@ -177,3 +177,41 @@ def test_label_repair_converges_when_gmail_puts_primary_back(monkeypatch):
                                                  {'users': {'u@source': {'gmail': {'differences': [item]}}}}, apply=True)
     assert result['errors'] == [] and result['changed'] == 1
     assert changed == [{'ids': ['tid'], 'addLabelIds': [], 'removeLabelIds': ['IMPORTANT']}]
+
+
+def test_label_repair_reads_no_whole_message_when_the_pair_has_a_content_proof(monkeypatch, tmp_path):
+    """Gmail cannot change a message after it is written: a pair the reconcile proved needs only its labels read.
+    Reading both whole messages again cost ~50 s each on mail with attachments (a. -> b., 9 Dec 2026)."""
+    import gmail_engine, json
+    from db import MigrationDB
+    reads = []
+
+    class Mail:
+        def __init__(self, labels): self.labels = labels
+        def users(self): return self
+        def messages(self): return self
+        def get(self, **kw):
+            reads.append(kw["format"])
+            return SimpleNamespace(execute=lambda: {"labelIds": list(self.labels), "raw": "TWVzc2FnZQ=="})
+        def batchModify(self, **kw):
+            def apply():
+                self.labels = list((set(self.labels) | set(kw["body"]["addLabelIds"])) - set(kw["body"]["removeLabelIds"]))
+            return SimpleNamespace(execute=apply)
+    gm = SimpleNamespace(src=Mail(["INBOX"]), tgt=Mail(["INBOX", "IMPORTANT"]), sync_labels=lambda: None,
+                         _retry=lambda fn, **kw: fn(), _map_label_ids=lambda labels: labels,
+                         limiter=SimpleNamespace(acquire=lambda: None))
+    monkeypatch.setattr(gmail_engine, "GmailMigrator", lambda *a: gm)
+    db = MigrationDB(str(tmp_path / "l.db"))
+    db.adopt_message_mapping("u@source", "sid", "tid")
+    monkeypatch.setattr(db, "resolve_identity", lambda u: "u@target")
+    with db.write() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS migration_item_receipts (source_user TEXT, service TEXT, source_id TEXT, "
+                  "target_id TEXT, verified_at TEXT, status TEXT, evidence TEXT)")
+        c.execute("INSERT INTO migration_item_receipts VALUES ('u@source','gmail','sid','tid','2026-12-09T05:00:00Z',"
+                  "'NEEDS_RECHECK',?)", (json.dumps({"contentProven": True, "labelDifferences": ["x"]}),))
+    item = {"source": "sid", "target": "tid", "diffs": ["labels added on the target: ['IMPORTANT']"]}
+    result = repair.repair_verified_gmail_labels(None, db, SimpleNamespace(dry_run=False),
+                                                 {"users": {"u@source": {"gmail": {"differences": [item]}}}}, apply=True)
+    assert result["errors"] == [] and result["changed"] == 1, result
+    assert "raw" not in reads, reads
+    assert gm.tgt.labels == ["INBOX"]
