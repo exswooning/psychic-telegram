@@ -169,6 +169,7 @@ class GmailMigrator:
         # and heavily repeated (one document linked across a whole thread),
         # so this turns a per-link query into a per-file one.
         self._link_map: dict[str, str | None] = {}
+        self._thread_purge = threading.local()       # _replace_dms_copy's full-mail client, per thread
 
     # -- API clients ------------------------------------------------------
     #
@@ -424,6 +425,16 @@ class GmailMigrator:
             return False
         return bool(hit) and not self.db.get_target_id(self.source_user, source_id, "message")
 
+    def _purge_client(self):
+        """The full-mail target client _replace_dms_copy deletes with: one per THREAD, like src/tgt. One cached on the
+        instance was shared by the mail workers and glibc aborted the process ("double free or corruption (!prev)",
+        rc=-6, a. -> b. 9 Dec 2026, mid-replace)."""
+        client = getattr(self._thread_purge, "client", None)
+        if client is None:
+            from wipe_dms_mail import _client
+            client = self._thread_purge.client = _client(self.settings, self.target_user)
+        return client
+
     def _replace_dms_copy(self, source_id, raw: str, body: dict, target: dict, decode):
         """A live copy that IS the source email, links and all: the DMS delivered it before this run could rewrite it.
         Replace it as dms_link_rewrite does (insert the rewritten one into its conversation, read it back, then delete
@@ -436,10 +447,7 @@ class GmailMigrator:
         original = self._retry(lambda: self.src.users().messages().get(userId="me", id=source_id, format="raw").execute())
         if not same_mail(decode(original.get("raw", "")), decode(target.get("raw", ""))):
             return None
-        if getattr(self, "_purge", None) is None:
-            from wipe_dms_mail import _client
-            self._purge = _client(self.settings, self.target_user)
-        new = replace_copy(self, self._purge, source_id, raw, list(body.get("labelIds") or target.get("labelIds") or []),
+        new = replace_copy(self, self._purge_client(), source_id, raw, list(body.get("labelIds") or target.get("labelIds") or []),
                            body.get("threadId") or target.get("threadId"), target["id"], 0)
         if new is None:
             raise RuntimeError("DMS copy awaits its link rewrite: the rewritten copy failed its check; both copies kept")

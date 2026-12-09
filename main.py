@@ -2194,23 +2194,53 @@ def _run_pass_in_processes(settings, services, delta, delta_days, only, n: int) 
         # to be in the child's environment: glibc reads it at process start.
         env.setdefault("MALLOC_ARENA_MAX", "2")
         env.setdefault("MALLOC_TRIM_THRESHOLD_", "262144")
-        procs.append((subprocess.Popen(argv, env=env), out))
+        procs.append((subprocess.Popen(argv, env=env), out, argv, env))
     log.info("pass %s split across %d processes", ",".join(sorted(services)), n)
     passed_on = False
-    while any(p.poll() is None for p, _ in procs):
-        if not passed_on and (SHUTDOWN.is_set() or MEMORY_PAUSE.is_set()):
-            for p, _ in procs:
-                if p.poll() is None:
-                    p.send_signal(signal.SIGINT)
-            passed_on = True
-        time.sleep(1)
-    results: list[dict] = []
-    for p, out in procs:
+    def wait_all(running):
+        nonlocal passed_on
+        while any(p.poll() is None for p, *_ in running):
+            if not passed_on and (SHUTDOWN.is_set() or MEMORY_PAUSE.is_set()):
+                for p, *_ in running:
+                    if p.poll() is None:
+                        p.send_signal(signal.SIGINT)
+                passed_on = True
+            time.sleep(1)
+
+    def read(out):
         try:
             with open(out, encoding="utf-8") as fh:
-                results += json.load(fh)
+                return json.load(fh)
         except (OSError, ValueError):
-            log.warning("a process of this pass left no results (rc=%s)", p.returncode)
+            return None
+
+    wait_all(procs)
+    results: list[dict] = []
+    dead = []
+    for p, out, argv, env in procs:
+        got = read(out)
+        if got is None:
+            log.warning("a process of this pass left no results (rc=%s); its users are run again", p.returncode)
+            dead.append((p.returncode, out, argv, env))
+        else:
+            results += got
+    # A process that died (rc=-6, a native abort: a. -> b. 9 Dec 2026) took its users with it, and nothing retried
+    # them: they stayed RUNNING and the run exited 0. Its slice is run once more (the ledger makes that a resume);
+    # dying twice stops the run, so it reads as the crash it is.
+    if dead and not (SHUTDOWN.is_set() or MEMORY_PAUSE.is_set()):
+        again = [(subprocess.Popen(argv, env=env), out, argv, env) for _, out, argv, env in dead]
+        wait_all(again)
+        still = []
+        for p, out, *_ in again:
+            got = read(out)
+            if got is None:
+                still.append(p.returncode)
+            else:
+                results += got
+        if still:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise RuntimeError(f"{len(still)} process(es) of the {','.join(sorted(services))} pass died twice "
+                               f"(rc={still}); their users were not finished")
     shutil.rmtree(tmp, ignore_errors=True)
     return results
 

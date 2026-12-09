@@ -115,7 +115,7 @@ def test_a_dms_copy_of_the_source_email_is_replaced_by_its_rewritten_copy(
     settings.mail_only_with_links = True
     settings.rewrite_drive_links = True
     db.record_mapping(SRC_USER, SRC_FILE, TGT_FILE, "file")
-    gmail_migrator._purge = auth.target_gmail(TGT_USER)
+    gmail_migrator._thread_purge.client = auth.target_gmail(TGT_USER)
     mid = auth.source_gmail(SRC_USER).add_message(LINKED)
     tid = auth.target_gmail(TGT_USER).add_message(LINKED)
     gmail_migrator._migrate_one_message({"id": mid})
@@ -134,7 +134,7 @@ def test_a_live_copy_that_is_not_the_source_email_is_never_overwritten(
     settings.mail_only_with_links = True
     settings.rewrite_drive_links = True
     db.record_mapping(SRC_USER, SRC_FILE, TGT_FILE, "file")
-    gmail_migrator._purge = auth.target_gmail(TGT_USER)
+    gmail_migrator._thread_purge.client = auth.target_gmail(TGT_USER)
     mid = auth.source_gmail(SRC_USER).add_message(LINKED)
     tid = auth.target_gmail(TGT_USER).add_message(LINKED.replace(b"Here it is", b"The user edited this"))
     before = dict(auth.target_gmail(TGT_USER).messages[tid])
