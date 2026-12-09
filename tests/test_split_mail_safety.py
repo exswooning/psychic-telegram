@@ -617,3 +617,14 @@ def test_labels_still_settling_are_pending_not_a_failed_user(auth, db, settings,
     assert status == "LABELS_PENDING" and gm.stats.get("labels_pending") == 1
     queued = db.conn.execute("SELECT COUNT(*) FROM verification_repair_queue WHERE source_user=?", (SRC_USER,)).fetchone()[0]
     assert queued, "still queued for the full verify, which repairs labels"
+
+
+def test_a_scan_failure_never_overwrites_a_mapped_message(gmail_migrator, db):
+    """8 Dec 2026: a link scan that timed out wrote FAILED_SPLIT over 203 emails already rewritten and verified."""
+    db.log_audit(SRC_USER, "m-done", "message", "DELIVERED_BY_DMS", "delivered")
+    db.record_mapping(SRC_USER, "m-done", "t-done", "message")
+    gmail_migrator._scan_failed("m-done", TimeoutError("[Errno 110] Connection timed out"))
+    assert db.get_audit(SRC_USER, "m-done", "message")["status"] == "DELIVERED_BY_DMS"
+    assert db.get_audit(SRC_USER, "m-done", "message_link")["status"] == "LINK_SCAN_FAILED"
+    gmail_migrator._scan_failed("m-new", TimeoutError("[Errno 110] Connection timed out"))
+    assert db.get_audit(SRC_USER, "m-new", "message")["status"] == "FAILED_SPLIT"

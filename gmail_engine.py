@@ -959,6 +959,18 @@ class GmailMigrator:
             if not token:
                 return
 
+    def _scan_failed(self, mid: str, exc: Exception) -> None:
+        """A pre-delivery scan that could not read one message. An unmapped message is held (FAILED_SPLIT) so the
+        DMS never carries its links unrewritten. A message already MAPPED is done -- moved, or the DMS copy adopted
+        and rewritten -- and keeps its status: the failure is its own row. On a. -> b. a scan that timed out on
+        8 Dec 2026 wrote FAILED_SPLIT over 203 emails rewritten (link_rewrite SUCCESS) and verified the day before,
+        and every count then read them as owed."""
+        note = "Pre-delivery link scan: " + str(exc)[:300]
+        if self.db.get_target_id(self.source_user, mid, "message"):
+            self.db.log_audit(self.source_user, mid, "message_link", "LINK_SCAN_FAILED", note)
+        else:
+            self.db.log_audit(self.source_user, mid, "message", "FAILED_SPLIT", note)
+
     def _known_link_ids(self):
         """Messages an earlier full read proved carry a Drive link: rewritten, or blocked
         on one. Independent of Gmail's search, so they measure its recall."""
@@ -1190,8 +1202,7 @@ class GmailMigrator:
                 try:
                     stage(mid, future.result())
                 except Exception as exc:
-                    self.db.log_audit(self.source_user, mid, "message", "FAILED_SPLIT",
-                                      "Pre-delivery link scan: " + str(exc)[:300])
+                    self._scan_failed(mid, exc)
                     self._scan_count("blocked", 1)
                 self._scan_count("examined", 1)
                 if self._link_scan["examined"] % 500 == 0:
