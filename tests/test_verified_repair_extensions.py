@@ -215,3 +215,39 @@ def test_label_repair_reads_no_whole_message_when_the_pair_has_a_content_proof(m
     assert result["errors"] == [] and result["changed"] == 1, result
     assert "raw" not in reads, reads
     assert gm.tgt.labels == ["INBOX"]
+
+
+def test_label_repair_reads_the_label_list_once_per_user_not_per_message(monkeypatch):
+    """sync_labels lists both mailboxes' labels: per message it was most of the repair's cost (a. -> b., 9 Dec 2026)."""
+    import gmail_engine
+    syncs = []
+
+    class Mail:
+        def __init__(self, labels): self.labels = labels
+        def users(self): return self
+        def messages(self): return self
+        def get(self, **kw):
+            return SimpleNamespace(execute=lambda: {'labelIds': list(self.labels),
+                                                    'raw': 'TWVzc2FnZS1JRDogPG9uZUBleGFtcGxlPlxyXG5cclxuYm9keQ=='})
+        def batchModify(self, **kw):
+            def apply():
+                self.labels = list((set(self.labels) | set(kw['body']['addLabelIds'])) - set(kw['body']['removeLabelIds']))
+            return SimpleNamespace(execute=apply)
+    boxes = {}
+
+    def migrator(*a):
+        tgt = Mail(['INBOX', 'IMPORTANT'])
+        return SimpleNamespace(src=Mail(['INBOX']), tgt=tgt, sync_labels=lambda: syncs.append(1),
+                               _retry=lambda fn, **kw: fn(), _map_label_ids=lambda labels: labels,
+                               limiter=SimpleNamespace(acquire=lambda: None))
+    monkeypatch.setattr(gmail_engine, 'GmailMigrator', migrator)
+    monkeypatch.setattr(repair, '_claim_label_attempt', lambda *a: True)
+    import finding_repairs
+    monkeypatch.setattr(finding_repairs, 'record', lambda *a, **kw: None)
+    db = SimpleNamespace(get_target_id=lambda u, s, t: 't' + s, resolve_identity=lambda u: 'u@target',
+                         get_label_map=lambda u: {})
+    items = [{'source': f's{i}', 'target': f'ts{i}', 'diffs': ["labels added on the target: ['IMPORTANT']"]}
+             for i in range(5)]
+    repair.repair_verified_gmail_labels(None, db, SimpleNamespace(dry_run=False),
+                                        {'users': {'u@source': {'gmail': {'differences': items}}}}, apply=True)
+    assert len(syncs) == 1

@@ -197,6 +197,16 @@ def _gmail_batch_size():
         return GMAIL_BATCH_SIZE
 
 
+def _gmail_meta_batch_size():
+    """Label-and-header reads per batch (VERIFY_GMAIL_META_BATCH, 1-50; default 50). A metadata reply is a few hundred
+    bytes, so the ten that bounds raw-message memory only cost round trips: a changed 12,225-message mailbox listed at
+    ~6 a second, one batch of ten at a time (a. -> b., 9 Dec 2026). The quota budget still paces every inner read."""
+    try:
+        return max(1, min(50, int(os.getenv("VERIFY_GMAIL_META_BATCH", "50"))))
+    except ValueError:
+        return 50
+
+
 def _gmail_read_window():
     """How many batch pairs are read ahead (VERIFY_GMAIL_WINDOW, 1-8; default 8). 4 ran a mailbox at about a
     tenth of Gmail's per-user quota (dharan, 2026-10-23); 8 stays near a fifth. info@'s check was 631 min."""
@@ -1778,7 +1788,7 @@ class Verifier:
                     or any(reason in text for reason in
                            ("ratelimitexceeded", "userratelimitexceeded", "quotaexceeded")))
 
-        batch_size = _gmail_batch_size()
+        batch_size = _gmail_batch_size() if fmt == "raw" else _gmail_meta_batch_size()
         for offset in range(0, len(message_ids), batch_size):
             chunk = message_ids[offset:offset + batch_size]
             batch_number = offset // batch_size + 1
@@ -2071,7 +2081,7 @@ class Verifier:
 
         records, missed = {}, set()
         # Bound retained API responses even when a mailbox is much larger than 40k.
-        window = max(10, _gmail_batch_size() * 20)
+        window = max(10, _gmail_meta_batch_size() * 20)
         for offset in range(0, len(message_ids), window):
             _stop_check()
             chunk = message_ids[offset:offset + window]

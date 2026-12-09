@@ -404,7 +404,7 @@ def repair_verified_gmail_labels(auth, db, settings, report: dict,
 
     out = {"candidates": 0, "inspected": 0, "changed": 0,
            "labelsAdded": 0, "labelsRemoved": 0, "errors": []}
-    migrators = {}
+    migrators, synced = {}, set()
     immutable = {"SENT", "DRAFT", "CHAT"}
     for source_user, services in (report.get("users") or {}).items():
         gmail = services.get("gmail") or {}
@@ -470,7 +470,9 @@ def repair_verified_gmail_labels(auth, db, settings, report: dict,
                         raise RuntimeError("Fresh message content differs; label repair held")
                 if db.get_target_id(source_user, source_id, "message") != target_id:
                     raise RuntimeError("Verification mapping changed during inspection; label repair held")
-                gm.sync_labels()
+                if source_user not in synced:      # once per user: two label lists a message was most of its cost
+                    gm.sync_labels()
+                    synced.add(source_user)
                 desired = set(gm._map_label_ids(source_raw.get("labelIds") or []))
                 current = set(target_raw.get("labelIds") or [])
                 source = source_raw
