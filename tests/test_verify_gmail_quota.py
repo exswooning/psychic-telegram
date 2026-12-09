@@ -220,3 +220,20 @@ def test_the_default_budget_is_the_measured_one_not_the_old_guess(tmp_path, monk
     assert b.ceiling == 800.0 and b.ceiling / Q.read_cost("metadata") == 40.0
     monkeypatch.setenv("VERIFY_GMAIL_UNITS_PER_MINUTE", "6000")
     assert Q.for_mailbox(SimpleNamespace(_credentials=lambda side, user: creds), SimpleNamespace(), "source", "u@x").ceiling == 80.0
+
+
+def test_a_busy_pacing_file_is_waited_out_never_a_failed_read(tmp_path, monkeypatch):
+    """Eight workers on one pacing file waited past its lock timeout and failed reads with "database is locked"
+    (a. -> b., 9 Dec 2026: 132 reads, 8 users INCOMPLETE). A busy file is a wait, not an error."""
+    import sqlite3, threading, time as _time
+    import verify_gmail_quota as Q
+    monkeypatch.setattr(Q.MailboxBudget, "LOCK_TIMEOUT", 0.05)
+    path = tmp_path / "quota.sqlite3"
+    budget = Q.MailboxBudget(path, "k", ceiling=1000.0)
+    holder = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
+    holder.execute("BEGIN IMMEDIATE")
+    threading.Timer(0.5, holder.rollback).start()
+    started = _time.time()
+    budget.acquire(1)                      # waits the lock out instead of raising
+    assert _time.time() - started >= 0.4
+    holder.close()

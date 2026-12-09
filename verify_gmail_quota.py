@@ -41,17 +41,27 @@ def is_quota_error(exc):
 
 
 class MailboxBudget:
+    # Every read takes this file's write lock for a moment. Eight check workers and their batch threads on one file
+    # waited past the old 10 s and failed the READ with "database is locked" (a. -> b., 9 Dec 2026: 8 users, 132
+    # reads INCOMPLETE). WAL makes each commit cheap; a lock that still times out is waited out, never a failed read.
+    LOCK_TIMEOUT = 60.0
+
     def __init__(self, path, key, ceiling=80.0, clock=time.time, sleep=time.sleep):
         self.path, self.key, self.ceiling = str(path), key, ceiling
         self.clock, self.sleep = clock, sleep
         # Each transaction opens its own connection: callers can be different threads.
         with self._connect() as db:
+            try:
+                db.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.OperationalError:      # another process mid-switch: the default journal still works
+                pass
             db.execute("CREATE TABLE IF NOT EXISTS budgets ("
                        "bucket TEXT PRIMARY KEY, next_at REAL, cooldown REAL, rate REAL, changed REAL)")
 
     @contextmanager
     def _connect(self):
-        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        db = sqlite3.connect(self.path, timeout=self.LOCK_TIMEOUT, isolation_level=None)
+        db.execute("PRAGMA synchronous=NORMAL")
         try:
             yield db
         finally:
@@ -66,19 +76,25 @@ class MailboxBudget:
         while True:
             stop()
             now = self.clock()
-            with self._connect() as db:
-                db.execute("BEGIN IMMEDIATE")
-                due, cooldown, rate, changed = self._state(db, now)
-                rate = min(rate, self.ceiling)
-                # Recover slowly only after a full clean minute; never exceed the budget.
-                if now - changed >= 60 and now >= cooldown:
-                    rate = min(self.ceiling, rate + self.ceiling * 0.05)
-                    changed = now
-                wait = max(due, cooldown) - now
-                if wait <= 0:
-                    db.execute("INSERT OR REPLACE INTO budgets VALUES (?,?,?,?,?)",
-                               (self.key, now + cost / rate, cooldown, rate, changed))
-                db.commit()
+            try:
+                with self._connect() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    due, cooldown, rate, changed = self._state(db, now)
+                    rate = min(rate, self.ceiling)
+                    # Recover slowly only after a full clean minute; never exceed the budget.
+                    if now - changed >= 60 and now >= cooldown:
+                        rate = min(self.ceiling, rate + self.ceiling * 0.05)
+                        changed = now
+                    wait = max(due, cooldown) - now
+                    if wait <= 0:
+                        db.execute("INSERT OR REPLACE INTO budgets VALUES (?,?,?,?,?)",
+                                   (self.key, now + cost / rate, cooldown, rate, changed))
+                    db.commit()
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
+                    raise
+                self.sleep(0.2)      # the pacing file is busy: wait and ask again; the read itself is fine
+                continue
             if wait <= 0:
                 return
             # Never hold a database lock while waiting. Recheck shared cooldown and stop.
