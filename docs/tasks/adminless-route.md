@@ -31,6 +31,18 @@ copies, so the copy is charged to the target's daily allowance, not the source's
 every flip bumps the SOURCE file's modifiedTime to the flip time (a re-flipped file carries it to the copy). Fixed
 (link_transfer: the time is saved with the ACL backup and put back after the restore); not deployed.
 
+## Proven end to end (p137@a -> p251@b, only p137's sign-in for the source, 9 Dec 2026)
+
+- Drive: all 204 files + 6 folders by server-side copy, 0 failed; the folder tree rebuilt.
+- Mail (engine mode): 378 emails; all 6 link emails that point at p137's own files and folders rewritten to b.'s
+  copies (checked in the delivered bytes). Links to files of users who never signed in stay pointing at a.
+- Sharing: a reader grant to a colleague on a.(p138@a) re-created on the copy as p138@b reader.
+- Split mail cannot work adminless (no DMS, and one unresolvable link holds the whole mailbox): `config` now forces
+  engine mode for SOURCE_AUTH=user. A user token also hits Gmail's per-user rate limit in the split scan.
+- Rule learned the hard way: a test that writes to the source (a grant, a flip) is seen by a running migration's
+  source guard and stops it -- the guard stopped account 5's DMS delta at 18:47 UTC. Write to a source only when no
+  migration of it is open.
+
 ## The 100-user cap (Google's documentation)
 
 - An External app that is not verified is capped at 100 new users that grant sensitive or restricted scopes (Gmail
