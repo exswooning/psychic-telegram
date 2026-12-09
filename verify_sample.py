@@ -198,13 +198,14 @@ def _gmail_batch_size():
 
 
 def _gmail_meta_batch_size():
-    """Label-and-header reads per batch (VERIFY_GMAIL_META_BATCH, 1-50; default 50). A metadata reply is a few hundred
-    bytes, so the ten that bounds raw-message memory only cost round trips: a changed 12,225-message mailbox listed at
-    ~6 a second, one batch of ten at a time (a. -> b., 9 Dec 2026). The quota budget still paces every inner read."""
+    """Label-and-header reads per batch (VERIFY_GMAIL_META_BATCH, 1-50; default 10). 50 was tried (a. -> b., 9 Dec 2026):
+    Gmail answered 429 to inner reads of nearly every 50-read batch -- it limits how many requests one mailbox has in
+    flight, not only how many a second -- and the budget fell to 80 units/s with 60 s cooldowns, slower than 10. Raise it
+    only after measuring a mailbox at the new size with no 429."""
     try:
-        return max(1, min(50, int(os.getenv("VERIFY_GMAIL_META_BATCH", "50"))))
+        return max(1, min(50, int(os.getenv("VERIFY_GMAIL_META_BATCH", "10"))))
     except ValueError:
-        return 50
+        return 10
 
 
 def _gmail_read_window():

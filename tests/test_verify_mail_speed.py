@@ -48,14 +48,18 @@ def test_raw_errors_stay_attached_to_their_item(monkeypatch):
     assert set(values) == {0,1,3} and errors == {2:exc}
 
 
-def test_label_reads_go_fifty_to_a_batch_while_whole_messages_stay_at_ten(monkeypatch):
-    """A changed 12,225-message mailbox listed ten at a time ran ~6 a second (a. -> b., 9 Dec 2026)."""
+def test_label_reads_have_their_own_batch_size_default_ten(monkeypatch):
+    """50 drew 429s from Gmail on nearly every batch (a. -> b., 9 Dec 2026): ten by default, its own knob."""
     monkeypatch.delenv('VERIFY_GMAIL_BATCH_SIZE', raising=False)
     monkeypatch.delenv('VERIFY_GMAIL_META_BATCH', raising=False)
     v = V.Verifier(None, None, None, 's', 't')
     meta = Mail()
-    v._raw_many(meta, [str(i) for i in range(120)], 'target', fmt='metadata')
-    assert [len(b) for b in meta.batches] == [50, 50, 20]
+    v._raw_many(meta, [str(i) for i in range(25)], 'target', fmt='metadata')
+    assert [len(b) for b in meta.batches] == [10, 10, 5]
+    monkeypatch.setenv('VERIFY_GMAIL_META_BATCH', '20')
+    meta = Mail()
+    v._raw_many(meta, [str(i) for i in range(45)], 'target', fmt='metadata')
+    assert [len(b) for b in meta.batches] == [20, 20, 5]
     raw = Mail()
     v._raw_many(raw, [str(i) for i in range(25)], 'target')
     assert [len(b) for b in raw.batches] == [10, 10, 5]
