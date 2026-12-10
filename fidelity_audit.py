@@ -44,7 +44,12 @@ def expected_key(p: dict, resolve, source_domain: str, target_domain: str) -> st
     if k.startswith("domain:") and k[7:] == source_domain.lower():
         return "domain:" + target_domain.lower()
     if "@" in k:
-        return (resolve(k) or k).lower()
+        got = resolve(k)
+        if not got and k.rsplit("@", 1)[-1] == source_domain.lower():
+            # A group (or any address the map does not hold) on the source's own domain is granted on the
+            # target domain, as the engine does: all-staff@a read as missing beside all-staff@b (c02, 10 Dec 2026).
+            got = k.rsplit("@", 1)[0] + "@" + target_domain.lower()
+        return (got or k).lower()
     return k
 
 

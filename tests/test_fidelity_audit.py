@@ -48,3 +48,12 @@ def test_each_thread_builds_its_own_clients():
     import inspect
     src = inspect.getsource(F.audit_user)
     assert "threading.local()" in src and "auth.source_drive(source)" in src.split("def clients")[1]
+
+
+def test_a_source_domain_group_is_expected_on_the_target_domain():
+    """c02, 10 Dec 2026: the map holds users, not groups; all-staff@a read as missing beside all-staff@b."""
+    import fidelity_audit
+    p = {"type": "group", "role": "reader", "emailAddress": "all-staff@a.example"}
+    assert fidelity_audit.expected_key(p, lambda k: None, "a.example", "b.example") == "all-staff@b.example"
+    outside = {"type": "user", "role": "reader", "emailAddress": "x@elsewhere.org"}
+    assert fidelity_audit.expected_key(outside, lambda k: None, "a.example", "b.example") == "x@elsewhere.org"
