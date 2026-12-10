@@ -9,7 +9,6 @@ mail scope on the target key (an ungranted scope refuses, never falls back to Tr
 `dms_duplicate DELETED` ledger line. Run as the account: MIGRATION_DB=... python scripts/ops/purge_trash_duplicates.py
 --account-id N [--user U ...] [--apply]."""
 import argparse
-import base64
 import collections
 import json
 import sys
@@ -18,46 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[min(2, len(Path(__file__).resolve().parents) - 1)]))
 
 
-def plan_user(gm, db, wipe_svc, source_user, dup, same):
-    """('delete'|'skip', why, target_id, source_id) for one `duplicates` entry of the user's Gmail check."""
-    t2, mid = dup["target"], dup["messageId"]
-    if "TRASH" not in (dup.get("labels") or []):
-        return "skip", "the listed copy is not in the Trash", t2, None
-    gm.limiter.acquire()
-    hits = gm._retry(lambda: wipe_svc.users().messages().list(
-        userId="me", q=f"rfc822msgid:{mid}", includeSpamTrash=True, maxResults=5).execute()).get("messages", [])
-    ids = {m["id"] for m in hits}
-    if t2 not in ids or len(ids) != 2:
-        return "skip", f"the target holds {len(ids)} copies, not two (or the listed one is gone)", t2, None
-    (t1,) = ids - {t2}
-    s1 = db.conn.execute("SELECT source_id FROM id_mapping WHERE source_user=? AND type='message' AND target_id=?",
-                         (source_user, t1)).fetchone()
-    if not s1 or db.conn.execute("SELECT 1 FROM id_mapping WHERE type='message' AND target_id=?", (t2,)).fetchone():
-        return "skip", "the mapped copy is not the other one (or the listed copy is mapped)", t2, None
-    sid = s1[0]
-    gm.limiter.acquire()
-    src_labels = gm._retry(lambda: gm.src.users().messages().get(
-        userId="me", id=sid, format="minimal").execute()).get("labelIds") or []
-    if "TRASH" not in src_labels:
-        return "skip", "the source email is not in the Trash", t2, sid
-    raws, labels = {}, {}
-    for who, svc, mid_ in (("src", gm.src, sid), ("t1", wipe_svc, t1), ("t2", wipe_svc, t2)):
-        gm.limiter.acquire()
-        got = gm._retry(lambda svc=svc, mid_=mid_: svc.users().messages().get(
-            userId="me", id=mid_, format="raw").execute())
-        raws[who], labels[who] = got.get("raw", ""), got.get("labelIds") or []
-    if "TRASH" not in labels["t1"] or "TRASH" not in labels["t2"]:
-        return "skip", "a target copy is not in the Trash", t2, sid
-    dec = lambda r: base64.urlsafe_b64decode(r + "=" * (-len(r) % 4))  # noqa: E731
-    # The copy to delete must be the source email itself (the DMS's unrewritten import): what it holds stays on
-    # the source. The kept copy is the ledger's: proven by its receipt, or equal to the source when nothing was rewritten.
-    if same(dec(raws["src"]), dec(raws["t2"]))[0] == "different":
-        return "skip", "the listed copy is not the unrewritten source email", t2, sid
-    receipt = db.conn.execute("SELECT status FROM migration_item_receipts WHERE source_user=? AND service='gmail' "
-                              "AND source_id=? AND target_id=?", (source_user, sid, t1)).fetchone()
-    if not (receipt and receipt[0] == "VERIFIED") and same(dec(raws["src"]), dec(raws["t1"]))[0] == "different":
-        return "skip", "the kept copy is neither verified nor equal to the source", t2, sid
-    return "delete", "", t2, sid
+from trash_duplicates import plan_user  # noqa: E402 - after the path insert
 
 
 def main(argv=None) -> int:

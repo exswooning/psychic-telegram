@@ -17,6 +17,8 @@ GUARDED = {"repair.py": "run_all and clean_staging_drives stand down while anoth
 WRITERS = {
     "drive_engine.py": "the migration itself: deletes only its own staging drive and its own rejected attempts",
     "mirror.py": "a registered Drive-writing job; admission keeps one job per account",
+    "trash_duplicates.py": "the repair after a Gmail check (dispatched only while the account is idle): deletes only "
+                           "the DMS's second Trash copy, proven the unrewritten source (operator, 9 Dec 2026)",
 }
 OPERATOR = {
     "wipe_tenant.py": "Wipe data button: sandbox only, typed domain",

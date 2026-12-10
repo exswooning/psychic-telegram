@@ -271,7 +271,10 @@ ISSUES = [
      "Automatic (operator, 16 Nov 2026: keep the better copy): the DMS check keeps the mapped copy with its "
      "links rewritten and trashes the import's copy -- only when it is byte for byte the unrewritten source "
      "(split_mail.trash_dms_duplicate; recoverable 30 days, DMS_TRASH_DUPLICATES=0 turns it off). Any other "
-     "second copy is left and listed.", True),
+     "second copy is left and listed. A pair in the Trash on both tenants (the source email trashed, imported "
+     "twice -- Gmail does not de-duplicate a re-import in Spam or Trash) is deleted permanently by the repair after "
+     "each Gmail check when the copy is the unrewritten source and the kept one is verified (operator, 9 Dec 2026; "
+     "trash_duplicates.py; DMS_PURGE_TRASH_DUPLICATES=0 turns it off).", True),
     ("gmail.rate_limited", "gmail", lambda t: "HTTP 429" in t or "rateLimitExceeded" in t,
      "Gmail refused a read during the check",
      "Gmail's per-user limit: a check reading the same mailbox as a running migration or "

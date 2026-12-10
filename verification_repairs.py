@@ -619,6 +619,10 @@ def scoped_repair(auth, db, settings, user, per, progress=print):
             auth, db, st, {"users": {user: per}}, apply=True)
     out["gmail_labels"] = repair.repair_verified_gmail_labels(
         auth, db, st, {"users": {user: per}}, apply=True)
+    if (per.get("gmail") or {}).get("duplicates"):
+        # The DMS's second Trash copy of a trashed email (operator, 9 Dec 2026: delete permanently).
+        import trash_duplicates
+        out["trash_duplicates"] = trash_duplicates.purge(auth, db, st, user, per["gmail"]["duplicates"])
     if any(i.get("type") == "draft" and i.get("status") == "UNMAPPED_SOURCE"
            for i in (per.get("gmail") or {}).get("notCopied", [])):
         import draft_recovery

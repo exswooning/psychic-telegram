@@ -716,7 +716,15 @@ def start(source_domain: str, source_admin: str, timeout: int,
             # done); re-uploading would restart the slow job, so skip it and
             # let the wait loop below ride out any remaining processing.
             ours = os.path.basename(path).lower() in s2seg
-            if ".csv" in s2seg and not ours and not fresh:
+            holds = None if (ours or fresh) else console_map_holds(s2seg, identities)
+            if ".csv" in s2seg and holds:
+                # The console's map already names every user of this run: reusing it is the delta these users need
+                # (the import moves only new mail; the others' mailboxes are already there). A 30-user delta stopped
+                # here instead (a. -> b., 9 Dec 2026), and the engine rightly refuses DMS-owed mail.
+                result["did"].append(f"the console's own import map ({holds} users) holds every user of this run: "
+                                     "run as a delta on it")
+                already = True
+            elif ".csv" in s2seg and not ours and not fresh:
                 # Another map is there. Reusing it re-runs ITS users and nothing else; saying so is the
                 # point. A different map needs a fresh import, which is the operator's choice.
                 result.update(ok=False, step="stale-map", detail=(
@@ -1083,6 +1091,22 @@ def approve_as_source(timeout: int, headful: bool) -> list[str]:
 # How often to read a running import. Each read is a fresh sign-in, and an
 # import runs for hours, so this is slow on purpose.
 DONE_POLL_SEC = int(os.getenv("DMS_POLL_SEC", "900"))
+
+
+def console_map_holds(shown: str, identities: str | None) -> int | None:
+    """How many users the console's import map holds, when it names EVERY user of `identities`; else None.
+    The console shows the map's file name (dms-map-<identities file>.csv, import_map_csv), and that identities file
+    sits beside this run's own."""
+    import re
+    m = re.search(r"dms-map-([a-z0-9._-]+?)\.csv", (shown or "").lower())
+    if not (m and identities):
+        return None
+    theirs = identity_sources(os.path.join(os.path.dirname(identities), m.group(1) + ".csv"))
+    mine = identity_sources(identities)
+    if not (theirs and mine):
+        return None
+    theirs_set = {u.lower() for u in theirs}
+    return len(theirs_set) if {u.lower() for u in mine} <= theirs_set else None
 
 
 def identity_sources(identities: str | None) -> list[str] | None:

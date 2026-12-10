@@ -494,12 +494,13 @@ def reconcile_dms(auth, db, settings, progress=None, users=None):
                     tid = mapped
                 else:
                     matches = target_copies(gm, msgid)
-                    if len(matches) == 2 and mapped and mapped in {m["id"] for m in matches}:
-                        # Two copies: ours (mapped, links rewritten) and one the DMS imported beside it anyway (4
-                        # sent emails on account 3, 15 Nov 2026). Keep the better copy -- ours -- and trash the other
-                        # only when it is byte-for-byte the unrewritten source (operator, 16 Nov 2026).
-                        other = next(m["id"] for m in matches if m["id"] != mapped)
-                        trash_dms_duplicate(gm, db, source, mid, full["raw"], other)
+                    if len(matches) >= 2 and mapped and mapped in {m["id"] for m in matches}:
+                        # Ours (mapped, links rewritten) and the DMS's copies beside it: one on account 3 (4 sent
+                        # emails, 15 Nov 2026), two or more for spam the DMS imported twice (p194/p197, a. -> b.,
+                        # 9 Dec 2026, cleared by hand). Keep ours; trash each other copy only when it is byte for
+                        # byte the unrewritten source (operator, 16 Nov 2026) -- one that differs still stops here.
+                        for other in [m["id"] for m in matches if m["id"] != mapped]:
+                            trash_dms_duplicate(gm, db, source, mid, full["raw"], other)
                         matches = [{"id": mapped}]
                     if len(matches) > 1 and not mapped:
                         matches = keep_one_of_identical(gm, db, source, mid, full["raw"], matches)

@@ -628,3 +628,25 @@ def test_a_scan_failure_never_overwrites_a_mapped_message(gmail_migrator, db):
     assert db.get_audit(SRC_USER, "m-done", "message_link")["status"] == "LINK_SCAN_FAILED"
     gmail_migrator._scan_failed("m-new", TimeoutError("[Errno 110] Connection timed out"))
     assert db.get_audit(SRC_USER, "m-new", "message")["status"] == "FAILED_SPLIT"
+
+
+def test_every_unrewritten_dms_copy_beside_ours_goes_to_the_trash(db, auth, settings, identity):
+    """p194/p197, a. -> b. 9 Dec 2026: the DMS imported a spam link email twice beside our rewritten copy, and the
+    reconcile handled only one extra copy -- three copies read 'ambiguous' and were cleaned by hand."""
+    from link_rewrite import rewrite_raw
+
+    settings.rewrite_drive_links = True
+    db.record_mapping(SRC_USER, SRC_FILE, TGT_FILE, "file")
+    mid = auth.source_gmail(SRC_USER).add_message(LINKED, ["SPAM"])
+    raw = base64.urlsafe_b64encode(LINKED).decode()
+    rewritten, _ = rewrite_raw(raw, lambda x: TGT_FILE)
+    target = auth.target_gmail(TGT_USER)
+    tid = target.add_message(base64.urlsafe_b64decode(rewritten), ["SPAM"])
+    dms1 = target.add_message(LINKED, ["SPAM"])
+    dms2 = target.add_message(LINKED, ["SPAM"])
+    db.record_mapping(SRC_USER, mid, tid, "message")
+    db.log_audit(SRC_USER, mid, "message", "SUCCESS")
+    out = reconcile_dms(auth, db, settings, progress=lambda m: None)
+    assert out["blocked"] == 0 and out["verified"] == 1
+    assert all("TRASH" in target.messages[d]["labelIds"] for d in (dms1, dms2))
+    assert "TRASH" not in target.messages[tid]["labelIds"]

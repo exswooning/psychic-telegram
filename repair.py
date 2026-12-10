@@ -1532,7 +1532,8 @@ def clean_staging_drives(auth, db, settings, apply: bool = False) -> dict:
     return out
 
 
-REPAIR_STEPS = ("file times", "owed shares", "leftover staging drives", "form links", "failure survey", "contact names",
+REPAIR_STEPS = ("file times", "owed shares", "leftover staging drives", "form links", "proven link-mail holds",
+                "failure survey", "contact names",
                 "stale grantees and users", "shared drives", "Drive stragglers (re-walk)", "items back in colleagues' folders", "unreadable shares and comments",
                 "folder grants and ACL reconcile", "stranded mail and events", "re-apply grants")
 
@@ -1625,6 +1626,42 @@ def relink_forms(db, settings, apply: bool) -> dict:
     return out
 
 
+def clear_proven_split_holds(db, apply: bool = False) -> dict:
+    """A link email held FAILED_SPLIT that the ledger itself proves is done: mapped, its receipt VERIFIED against
+    that same copy, and its links rewritten (link_rewrite SUCCESS) or its content proven. The hold is history, not
+    a debt: kept as a message_link row, and the message reads as delivered. Ledger only.
+
+    a. -> b., 9 Dec 2026: a link scan that timed out (8 Dec) wrote FAILED_SPLIT over 203 emails rewritten the day
+    before and verified; every count read them as owed and no pass cleared them (a mapped email is skipped), so
+    they were cleared by hand. The cause is fixed (gmail_engine._scan_failed); this clears any already written."""
+    out = {"held": 0, "cleared": 0, "left": 0}
+    rows = db.conn.execute("SELECT source_user, item_id, error_message FROM audit_log "
+                           "WHERE item_type='message' AND status='FAILED_SPLIT'").fetchall()
+    out["held"] = len(rows)
+    for user, mid, err in rows:
+        target = db.get_target_id(user, mid, "message")
+        receipt = db.conn.execute("SELECT status, target_id, evidence FROM migration_item_receipts "
+                                  "WHERE source_user=? AND source_id=? AND service='gmail'", (user, mid)).fetchone() \
+            if target else None
+        rewritten = db.conn.execute("SELECT status, error_message FROM audit_log WHERE source_user=? AND item_id=? "
+                                    "AND item_type='link_rewrite'", (user, mid)).fetchone()
+        try:
+            proven = bool(receipt) and json.loads(receipt[2] or "{}").get("contentProven") is True
+        except ValueError:
+            proven = False
+        if not (receipt and receipt[0] == "VERIFIED" and receipt[1] == target
+                and ((rewritten and rewritten[0] == "SUCCESS") or proven)):
+            out["left"] += 1
+            continue
+        out["cleared"] += 1
+        if apply:
+            status = "DELIVERED_BY_DMS" if rewritten and "after the DMS" in (rewritten[1] or "") else "SUCCESS"
+            db.log_audit(user, mid, "message_link", "LINK_SCAN_FAILED", err or "")
+            db.log_audit(user, mid, "message", status, "held FAILED_SPLIT, cleared: mapped, receipt VERIFIED"
+                         + ("; links rewritten" if rewritten and rewritten[0] == "SUCCESS" else "; content proven"))
+    return out
+
+
 def run_all(db, auth, settings, apply: bool = False,
             reconcile_limit: int | None = None,
             reapply_passes: int = 6, progress=None) -> dict:
@@ -1699,6 +1736,11 @@ def run_all(db, auth, settings, apply: bool = False,
         out["source_gone"] = resolve_gmail_source_gone(db, apply=apply)
     except Exception as exc:      # noqa: BLE001
         out["errors"].append(f"Gmail source-gone reconciliation: {str(exc)[:160]}")
+    step("proven link-mail holds")
+    try:
+        out["split_holds"] = clear_proven_split_holds(db, apply=apply)
+    except Exception as exc:      # noqa: BLE001
+        out["errors"].append(f"link-mail holds: {str(exc)[:160]}")
     step("failure survey")
     try:
         out["survey"] = survey(db)
