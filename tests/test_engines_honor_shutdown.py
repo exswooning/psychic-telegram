@@ -246,3 +246,15 @@ class TestDriveFilesAlreadyCollectedStopToo:
         monkeypatch.setattr(drive_engine, "shutdown_requested", lambda: True)
         m._run_file_task({"id": "f0"}, "tgt")
         assert m.copied == [] and m._file_slots.acquire(blocking=False)
+
+
+def test_the_shared_with_me_walk_stops(monkeypatch):
+    """designzgenius.com, 11 Dec 2026: a Stop waited on 53,000 outsider items; only a kill ended the run."""
+    copied = []
+    m = drive_engine.DriveMigrator.__new__(drive_engine.DriveMigrator)
+    m.settings = type("S", (), {"max_recursion_depth": 200})()
+    m._sync_file = lambda item, parent: copied.append(item["id"])
+    monkeypatch.setattr(drive_engine, "shutdown_requested", _after(2))
+    for i in range(5):
+        m._sync_shared_item({"id": f"f{i}", "mimeType": "text/plain"}, "root", depth=1)
+    assert copied == ["f0", "f1"]

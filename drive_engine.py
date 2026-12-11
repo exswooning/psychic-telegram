@@ -1298,6 +1298,10 @@ class DriveMigrator:
 
     def _sync_shared_item(self, item: dict, tgt_parent: str, depth: int) -> None:
         """Mirror one external-owned shared item into the target root."""
+        if shutdown_requested():
+            # A Stop used to wait for every outsider item: 550 more were copied over 27 minutes after one
+            # (designzgenius.com, 11 Dec 2026, 53,000 items shared in), and only a kill ended it.
+            return
         if depth > self.settings.max_recursion_depth:
             log.warning("[%s] max_recursion_depth %d exceeded under shared item "
                         "%s — pruning", self.source_user,
