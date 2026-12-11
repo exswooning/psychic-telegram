@@ -4077,6 +4077,48 @@ async def _cap_schedule_loop() -> None:
             log.warning("cap schedule sweep failed: %r", exc)
 
 
+# -- The client's WhatsApp update, on request (client_update.py; operator, 11 Dec 2026) -----------------------
+# Meta calls these without a Bitport session: the GET is its verify handshake (WHATSAPP_VERIFY_TOKEN), and every
+# POST is signed with the app secret (X-Hub-Signature-256), checked before anything is read. Only a "STATUS" from a
+# number in an account's root-only recipients file is answered, and only with that account's update.
+def _whatsapp_env() -> dict:
+    import client_update
+    try:
+        return client_update._env()
+    except OSError:
+        return {}
+
+
+@app.get("/api/v2/whatsapp/webhook")
+async def whatsapp_verify(request: Request):
+    q, env = request.query_params, _whatsapp_env()
+    token = env.get("WHATSAPP_VERIFY_TOKEN", "")
+    if q.get("hub.mode") == "subscribe" and token and hmac.compare_digest(q.get("hub.verify_token", ""), token):
+        return Response(q.get("hub.challenge", ""), media_type="text/plain")
+    raise HTTPException(403, "verification failed")
+
+
+@app.post("/api/v2/whatsapp/webhook")
+async def whatsapp_inbound(request: Request):
+    import client_update
+    body = await request.body()
+    if not client_update.verify_signature(body, request.headers.get("x-hub-signature-256"),
+                                          _whatsapp_env().get("WHATSAPP_APP_SECRET", "")):
+        raise HTTPException(403, "bad signature")
+    try:
+        wanted = client_update.asked(json.loads(body or b"{}"))
+    except ValueError:
+        wanted = []
+    for account_id, number in wanted:
+        def reply(a=account_id, n=number):
+            try:
+                log.info("whatsapp STATUS for account %s: %s", a, client_update.answer(a, n))
+            except Exception as exc:      # noqa: BLE001 - Meta only needs the 200; the failure is logged
+                log.warning("whatsapp STATUS for account %s failed: %s", a, exc)
+        threading.Thread(target=reply, daemon=True, name=f"whatsapp-{account_id}").start()
+    return {"ok": True}
+
+
 @app.get("/api/v2/status")
 async def migration_status(account_id: int | None = None, op: Operator = Depends(operator)):
     """Where this migration stands, in plain words (status_view.py). Anyone who may see the migration gets the progress; a

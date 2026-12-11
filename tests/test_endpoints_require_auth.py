@@ -44,6 +44,11 @@ PUBLIC = {
         "transaction that validates it), expires in 15 minutes, stored only "
         "as a SHA-256, 40 bits of entropy, and rate limited per source "
         "address. See join_codes.py and tests/test_join_codes.py"),
+    "/api/v2/whatsapp/webhook": (
+        "Meta's WhatsApp webhook has no Bitport session. GET is Meta's verify handshake (WHATSAPP_VERIFY_TOKEN, "
+        "compared in constant time); every POST must carry X-Hub-Signature-256, the HMAC of the raw body with the "
+        "app secret, checked before anything is read; only a STATUS from a number in an account's recipients file "
+        "is answered, with that account's update. See client_update.py and the test below"),
 }
 
 
@@ -62,6 +67,39 @@ def test_the_join_code_route_actually_has_those_protections():
     assert "expires_at" in redeem
     assert join_codes.LIFETIME_S <= 30 * 60
     assert "sha256" in inspect.getsource(join_codes._hash)
+
+
+def test_the_whatsapp_webhook_actually_checks_its_caller(monkeypatch, tmp_path):
+    """An unsigned or wrongly signed POST and a wrong verify token are refused before anything is read."""
+    import tempfile
+
+    from starlette.testclient import TestClient
+
+    import api_server
+    import client_update
+    import control_plane_db as cpdb
+    from db import MigrationDB
+    path = tempfile.mktemp(suffix=".db")
+    monkeypatch.setenv("MIGRATION_DB", path)
+    MigrationDB(path)
+    cpdb.apply_migrations()
+    env = tmp_path / "wa.env"
+    env.write_text("WHATSAPP_VERIFY_TOKEN=verify-me\nWHATSAPP_APP_SECRET=app-secret\n")
+    monkeypatch.setattr(client_update, "ENV_FILE", str(env))
+    asked = []
+    monkeypatch.setattr(client_update, "asked", lambda payload: asked.append(payload) or [])
+    with TestClient(api_server.app) as c:
+        url = "/api/v2/whatsapp/webhook"
+        assert c.get(url, params={"hub.mode": "subscribe", "hub.verify_token": "wrong", "hub.challenge": "x"}).status_code == 403
+        ok = c.get(url, params={"hub.mode": "subscribe", "hub.verify_token": "verify-me", "hub.challenge": "42"})
+        assert ok.status_code == 200 and ok.text == "42"
+        assert c.post(url, content=b"{}").status_code == 403
+        assert c.post(url, content=b"{}", headers={"X-Hub-Signature-256": "sha256=00"}).status_code == 403
+        assert not asked, "nothing is read before the signature holds"
+        import hashlib
+        import hmac
+        sig = "sha256=" + hmac.new(b"app-secret", b"{}", hashlib.sha256).hexdigest()
+        assert c.post(url, content=b"{}", headers={"X-Hub-Signature-256": sig}).status_code == 200 and asked == [{}]
 
 
 def _routes():
@@ -124,7 +162,9 @@ class TestEveryRouteEnforces:
         # protections -- checked by
         # test_the_join_code_route_actually_has_those_protections rather
         # than taken on the reason string's word.
-        assert len(PUBLIC) <= 7
+        # Raised to 8 for /api/v2/whatsapp/webhook (11 Dec 2026), deliberately and once: Meta cannot hold a session,
+        # so the signature carries the protection -- checked by test_the_whatsapp_webhook_actually_checks_its_caller.
+        assert len(PUBLIC) <= 8
         for path, reason in PUBLIC.items():
             assert reason and len(reason) > 15, path
 
