@@ -1,0 +1,64 @@
+# Every run makes Bitport better
+
+STANDING ORDER (operator, 11 Dec 2026): every run makes Bitport better. It applies to every run from now on
+(migrate, delta, DMS, verify, repair, seed, setup) on every account, and it must survive any context reset.
+
+**During every run.** Every error, stop, stall, refusal, unexpected number, or step Claude had to do by hand is an
+ISSUE. Note it as it happens in `logs/lessons/<account>/<run-id>.md` (box or repo): what happened, evidence (log
+line, ledger rows, incident id), cost (time, items, GB, operator minutes), and whether a person had to step in. The
+live-run rule still holds: an error stops the run, it is fixed (opus allowed), the run restarts.
+
+**After every run (before calling it done).**
+1. Collect: FAILED/SKIPPED rows by kind, open incidents, repair-queue findings read "unclassified",
+   operator_actions_log entries, every manual SSH/script step taken. Nothing may stay unexplained.
+2. Classify each issue:
+   - a. **Bug** -> root-cause fix (grep every caller; fix where they all route through) + a test that fails without it.
+   - b. **Google limit** -> a `known_issues` entry (cause, fix, automatic or not), handled on its own next time.
+   - c. **Missing pre-flight** -> add it to readiness / start_checks / tenant_capacity so the run refuses or warns
+     BEFORE it starts.
+   - d. **Manual step** -> automate it in the product (repair step, follow-on, setting, ops script under
+     `scripts/ops/` with a test) -- never a one-off left in /root or /tmp.
+   - e. **Operator decision** -> ask once, then record the answer as a rule (CLAUDE.md or memory).
+3. Prove it: each fix has a test; each new failure kind gets a campaign scenario (`campaign.py`, groups
+   errors/failures/watchers) that causes it on purpose on the sandbox and shows Bitport handling it.
+4. Ship it: commit -> gate (read pytest's own rc) -> hash-checked deploy on an idle box (patch only the approved
+   commit on l3novo). **A fix not deployed is not learned.**
+5. Record it: one row per lesson below; CLAUDE.md only for rules that must survive a reset.
+
+**Before every run.** Read this file and the `known_issues` for this kind of run and tenant. Pre-flight: readiness
+of both sides; target storage pool vs what the run will copy, INCLUDING files shared in from outsiders (bytes per
+outside owner); the daily copy cap; licences/seats; reboot pending; other jobs on the account; console logins for
+the DMS for THIS pair; source protection and government status. Say in one line which past issues this run is now
+protected against.
+
+**Report.** Each run's report ends with: issues met (n), fixed + tested + deployed (n), automatic next time (n),
+still open (each with its next step). Short. Times in NPT.
+
+**Rules (binding, unchanged):** split mail; every live-run error stops, is fixed, run restarts; deploy only on an
+idle box; never delete account 3's ledger; deletes sandbox-only; never notify external people; don't echo
+credentials; approval/teardown is the operator's click only; commit and push finished work each turn.
+
+## Operator decisions recorded as rules
+
+- 11 Dec 2026: files shared INTO a user by outsiders are not copied by default. The source user gives the new
+  account access (`outsider_access.py`, same role, no email); source-owned files go first; an item the user cannot
+  re-share must still end up reachable from the target account (see lesson 11).
+
+## Lessons
+
+`scripts/lessons_brief.py` (SessionStart hook) prints every row whose Automatic or Deployed is not Y.
+
+| # | Date | Account/run | Issue | Class | Fix commit | Test | Campaign scenario | Automatic | Deployed | Next step |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 11 Dec | 5 a.->b. DMS | Hourly DMS retry started a pipeline every hour for ~30 h (two at once): admission let a second job of one name in, release() freed the live one's slot | bug | 6c797ab | test_job_slot_reaping::TestOneJobOfANamePerAccount | - | Y | Y | Open: a watcher/incident when the same job name starts twice |
+| 2 | 11 Dec | 11 designzgenius migrate | Outsiders' shared files (313 GB; 44k from one Gmail owner) copied into a 64 GB pool | missing pre-flight | 30a0159 | test_outsider_access | - | N | Y | Pre-flight: shared-in bytes per outside owner vs the pool, propose grants; per-account MIGRATE_EXTERNAL_SHARES (today a global env: run launched by hand) |
+| 3 | 11 Dec | 11 designzgenius migrate | The shared-with-me walk ignored Stop: 550 files after SIGINT, SIGKILL needed | bug | (this turn) | test_engines_honor_shutdown::test_the_shared_with_me_walk_stops | - | Y | N | Deploy on an idle moment (drive_engine loads per run) |
+| 4 | 11 Dec | 5 a.->b. DMS | Reconcile ran one mailbox at a time (~14 h) | bug | 46b2b83 | test_dms_reconcile_parallel | - | Y | Y | Verify workers change only with an API restart: make it per-launch |
+| 5 | 11 Dec | 5 a.->b. DMS | Reconcile-trashed DMS duplicates never purged | manual step | 776688f | test_trash_duplicates | - | N | Y | Wire purge_trashed into the automatic repair, not a box loop |
+| 6 | 11 Dec | 11 designzgenius setup | dwd_helper left the Client ID empty; Authorize stayed disabled; done by hand | bug | - | - | - | N | N | Keep its failure dump somewhere durable (not /tmp); fix with that evidence |
+| 7 | 11 Dec | box reboot | Reboot erased /tmp (p35_dharan.sh, the adminless test copy) | manual step | - | - | - | N | N | Nothing durable in /tmp; check /tmp before any reboot |
+| 8 | 11 Dec | 11 designzgenius DMS | The client's DMS could not start from the API: dwd.env holds one pair's logins | manual step | - | - | - | N | N | Per-account console logins (root-only) so the API starts any account's DMS |
+| 9 | 11 Dec | 5 a.->b. verify | p197's proven link-mail holds would have blocked the verify-after-DMS gate | manual step | 44b1eda (clear_proven_split_holds) | test_repair (proven holds) | - | N | Y | Run clear_proven_split_holds automatically before that gate |
+| 10 | 11 Dec | 11 designzgenius | A filter echoed a secret (BITPORT_NODE_TOKEN) into tool output | operator decision | - | - | - | N | N | Rule: never read a process environ without a deny-list; rotate that token |
+| 11 | 11 Dec | 11 designzgenius | 546 outsider items the source user may only view cannot be granted (47.5k files of creative@'s, mostly sonamgears@gmail.com) | operator decision | - | - | - | N | N | Make them reachable from the target account (operator, 11 Dec); storage decides copy vs owner re-share |
+| 12 | 11 Dec | 5 a.->b. purge | 520 reconcile-trashed DMS duplicates are no longer in the Trash (back in mailboxes) | bug? | - | - | - | N | N | Find what un-trashed them; purge or re-trash |

@@ -8,6 +8,11 @@
 - [docs/CODE_GUIDE.md](docs/CODE_GUIDE.md): the why. State and history: the State section of
   [docs/tasks/synthetic-10-plan.md](docs/tasks/synthetic-10-plan.md). Ops tools: `scripts/ops/`.
 
+- **Every run makes Bitport better** (operator, 11 Dec 2026, binding): log each issue during the run, classify it
+  (bug / Google limit / missing pre-flight / manual step / operator decision), fix + test + campaign scenario,
+  deploy, one line in docs/tasks/lessons.md. Before each run read lessons.md and known_issues and run the
+  pre-flight checks. Full text: [docs/tasks/lessons.md](docs/tasks/lessons.md).
+
 ## Pending Claude implementation task
 
 - [ ] **Next after fableplan2 (21 Nov, operator: "finish fableplan2 before i move dharan.gov.np data"): migrate dharan.gov.np into new.mdharan.com** (23 Nov, operator: the target is new.mdharan.com, not a.; Bitport account 7; Bitport signs in to dharan once, for setup only). Finish the synthetic plan below first, as fast as possible. Mail by Google's DMS (dharan's admin approves Google's migration app); dharan access not sorted yet. Rehearse dharan's exact route on a. → b. (a. protected, Drive by download_upload, Forms rebuilt, split mail + DMS) with `/tmp/p35_dharan.sh N` on the box; then clear a.'s seed data and end the a. → b. campaign before the dharan run. Steps in [dharan-to-a.md](docs/tasks/dharan-to-a.md) apply again.
