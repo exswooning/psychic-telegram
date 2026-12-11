@@ -81,6 +81,12 @@ def try_admit(account_id: int | None, job_name: str, pid: int | None = None) -> 
         # every other job for this account, atomically with admission.
         same_account = conn.execute(
             "SELECT job_name FROM active_jobs WHERE account_id IS ?", (account_id,)).fetchall()
+        # One job of a name per account: release() frees by (name, account), so a second copy's exit freed
+        # the first's slot. The hourly DMS retry started a pipeline every hour for 30 h (a. -> b., 11 Dec 2026),
+        # each waiting on the console lock the first held.
+        if any(r[0] == job_name for r in same_account):
+            conn.rollback()
+            return False, f"{ALREADY_RUNNING}a {job_name} is already running for this account"
         # Two runs that write this account's ledger and target never overlap: a double click on
         # Run full migration started two full runs of account 3 72 s apart (2026-11-02), both
         # creating the same 42 target accounts (23 x 409) and both walking the same Drive.

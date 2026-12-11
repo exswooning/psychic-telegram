@@ -3028,7 +3028,7 @@ class TestDeltaTargetsTheMigrationOnScreen:
         api_server = self._boot(monkeypatch)
         seen = {}
 
-        def fake_admitted(argv, account_id, name):
+        def fake_admitted(argv, account_id, name, **_kw):
             seen["argv"] = argv
             seen["account_id"] = account_id
             return {"ok": True, "detail": "started"}
@@ -3052,7 +3052,7 @@ class TestDeltaTargetsTheMigrationOnScreen:
         api_server = self._boot(monkeypatch)
         seen = {}
         monkeypatch.setattr(api_server, "_run_admitted",
-                            lambda argv, aid, name: seen.update(account_id=aid)
+                            lambda argv, aid, name, **_kw: seen.update(account_id=aid)
                             or {"ok": True, "detail": ""})
         with TestClient(api_server.app) as client:
             client.post("/api/v2/auth/signup",
@@ -3065,7 +3065,7 @@ class TestDeltaTargetsTheMigrationOnScreen:
         api_server = self._boot(monkeypatch)
         seen = {}
         monkeypatch.setattr(api_server, "_run_admitted",
-                            lambda argv, aid, name: seen.update(account_id=aid)
+                            lambda argv, aid, name, **_kw: seen.update(account_id=aid)
                             or {"ok": True, "detail": ""})
         with TestClient(api_server.app) as client:
             client.post("/api/v2/auth/signup",
