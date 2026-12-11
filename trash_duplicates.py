@@ -178,7 +178,7 @@ def purge_trashed(auth, db, settings, source_user: str, apply: bool = True, clie
             verdict, why, t2 = plan_trashed(gm, db, svc, source_user, kind, note)
             if verdict == "skip":
                 out["skipped"][why] = out["skipped"].get(why, 0) + 1
-                if why == "already gone":
+                if why == "already gone" and apply and not settings.dry_run:
                     db.log_audit(source_user, item_id, kind, "GONE", f"{t2} is no longer on the target (was: {note})"[:500])
                 continue
             if apply and not settings.dry_run:
