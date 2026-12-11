@@ -53,3 +53,13 @@ def test_only_a_signed_status_request_from_a_registered_number_is_answered(tmp_p
     assert client_update.verify_signature(body, sig, "app-secret")
     assert not client_update.verify_signature(body, sig, "other") and not client_update.verify_signature(body, None, "app-secret")
     assert client_update.asked(json.loads(body)) == [(11, "9779800000001")]
+
+
+def test_many_owners_are_named_up_to_five_and_counted_after(db, identity):
+    for i in range(8):
+        db.log_audit(SRC_USER, f"i{i}", "outsider_access", "ASK_OWNER",
+                     json.dumps({"owner": f"o{i}@gmail.com", "bytes": (i + 1) * 1e9, "grantee": TGT_USER}))
+    text, summary = client_update.build(sqlite3.connect(db.path), db, ("s.example", "t.example"))
+    assert text.count("only the owner can share them. To fix") == 5 and "o7@gmail.com" in text and "o0@gmail.com" not in text
+    assert "3 more owner(s), 3 item(s), 6.0 GB" in text and "8 item(s) need your action" in summary
+    assert "0 emails" not in text and "0 emails" not in summary

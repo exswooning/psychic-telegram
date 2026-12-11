@@ -30,6 +30,7 @@ from datetime import datetime, timedelta, timezone
 ENV_FILE = os.getenv("BITPORT_WHATSAPP_ENV", "/etc/bitport/whatsapp.env")
 RECIPIENTS = os.getenv("BITPORT_CLIENTS_DIR", "/etc/bitport/clients") + "/{account}.whatsapp"
 MAX_CHARS = 4000          # WhatsApp takes 4,096 in one text message
+SHOWN = 5                 # owners named per kind; the rest are counted
 NPT = timezone(timedelta(hours=5, minutes=45))
 
 
@@ -59,10 +60,16 @@ def outsider_lines(conn) -> list[str]:
                    f"owner to share them with {', '.join(sorted(who))}.")
     for status, why in (("OWED_STORAGE", "too big for your Google storage"),
                         ("ASK_OWNER", "only the owner can share them"), ("FAILED", "the owner's organisation refused the share")):
-        for owner, (n, b, who) in sorted(by.get(status, {}).items()):
+        # The biggest owners by name, the rest as a count: a WhatsApp message is not the full report.
+        owners = sorted(by.get(status, {}).items(), key=lambda kv: (-kv[1][1], -kv[1][0], kv[0]))
+        for owner, (n, b, who) in owners[:SHOWN]:
             fix = (f"ask {owner} to share them with {', '.join(sorted(who))}, or add storage (e.g. Business Standard) "
                    "and reply COPY" if status == "OWED_STORAGE" else f"ask {owner} to share them with {', '.join(sorted(who))}")
             out.append(f"• {owner}: {n} item(s) ({_gb(b)}) not available yet: {why}. To fix: {fix}.")
+        if len(owners) > SHOWN:
+            rest = owners[SHOWN:]
+            out.append(f"• {len(rest)} more owner(s), {sum(r[1][0] for r in rest)} item(s), {_gb(sum(r[1][1] for r in rest))}: "
+                       f"{why}. Same fix; each owner and item is in the full report.")
     return out
 
 
@@ -76,7 +83,8 @@ def build(conn, db, domains: tuple[str, str], now: datetime | None = None, appro
     a, c = st["accounts"], st["counts"]
     lines = [f"*Migration update: {domains[0]} → {domains[1]}*", now.astimezone(NPT).strftime("%-d %b, %-I:%M %p NPT"),
              "", st["headline"]["text"],
-             f"Moved so far: {c['files']:,} files, {c['folders']:,} folders, {c['emails']:,} emails. "
+             f"Moved so far: {c['files']:,} files, {c['folders']:,} folders"
+             + (f", {c['emails']:,} emails" if c["emails"] else " (email is counted once each mailbox is checked)") + ". "
              f"Accounts finished: {a['moved']} of {a['total']}.", ""]
     for s in st["stages"]:
         mark = {"done": "✅", "running": "⏳"}.get(s["state"], "•")
@@ -98,9 +106,11 @@ def build(conn, db, domains: tuple[str, str], now: datetime | None = None, appro
     text = "\n".join(lines)
     if len(text) > MAX_CHARS:
         text = text[:MAX_CHARS - 60].rsplit("\n", 1)[0] + "\n… (shortened: the full report has every item)"
-    owed = sum(1 for line in todo if "not available yet" in line or line.startswith("• Files not copied"))
-    summary = (f"{st['headline']['text']} {c['files']:,} files and {c['emails']:,} emails moved; "
-               f"{a['moved']} of {a['total']} accounts finished; {owed} thing(s) need your action. Reply STATUS for details.")
+    owed = conn.execute("SELECT COUNT(*) FROM audit_log WHERE item_type='outsider_access' AND status IN "
+                        "('OWED_STORAGE','ASK_OWNER','FAILED')").fetchone()[0] + sum(
+        len(rep.get(k) or []) for k in ("not_copied", "gmail", "forms", "no_service"))
+    summary = (f"{st['headline']['text']} {c['files']:,} files" + (f" and {c['emails']:,} emails" if c["emails"] else "") + " moved; "
+               f"{a['moved']} of {a['total']} accounts finished; {owed} item(s) need your action. Reply STATUS for details.")
     return text, summary
 
 
