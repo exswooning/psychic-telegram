@@ -87,3 +87,32 @@ def test_role_follows_the_source_users_own():
     assert outsider_access.role_of({"capabilities": {"canEdit": True}}) == "writer"
     assert outsider_access.role_of({"capabilities": {"canComment": True}}) == "commenter"
     assert outsider_access.role_of({}) == "reader"
+
+
+def _item(i, share):
+    return {"id": i, "capabilities": {"canShare": share}}
+
+
+def test_plan_grants_what_can_be_shared_and_copies_the_rest_smallest_first_while_it_fits():
+    tops = [_item("g", True), _item("big", False), _item("small", False), _item("mid", False)]
+    sizes = {"g": 10**12, "big": 300, "small": 10, "mid": 50}
+    grant, copy, owed = outsider_access.plan(tops, sizes, grants_allowed=True, free_bytes=100)
+    assert [f["id"] for f in grant] == ["g"]                       # a grant costs no storage, whatever its size
+    assert [f["id"] for f in copy] == ["small", "mid"]
+    assert [f["id"] for f in owed] == ["big"]
+
+
+def test_plan_without_grants_copies_everything_that_fits():
+    grant, copy, owed = outsider_access.plan([_item("a", True)], {"a": 5}, grants_allowed=False, free_bytes=10)
+    assert not grant and [f["id"] for f in copy] == ["a"] and not owed
+
+
+def test_plan_leaves_what_is_already_done():
+    grant, copy, owed = outsider_access.plan([_item("a", True), _item("b", False)], {}, True, 0, done={"a", "b"})
+    assert not (grant or copy or owed)
+
+
+def test_subtree_bytes_sums_a_folders_contents():
+    items = {"top": {"id": "top"}, "x": {"id": "x", "parents": ["top"], "size": "7"},
+             "sub": {"id": "sub", "parents": ["top"]}, "y": {"id": "y", "parents": ["sub"], "size": "3"}}
+    assert outsider_access.subtree_bytes(items, ["top"]) == {"top": 10}

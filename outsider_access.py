@@ -26,29 +26,77 @@ def role_of(item: dict) -> str:
     return "writer" if caps.get("canEdit") else "commenter" if caps.get("canComment") else "reader"
 
 
-def outsider_items(drive, source_domain: str, target_domain: str, org_drives=frozenset()) -> list[dict]:
-    """Top-level items visible to the user that nobody in the source org (or the target) owns. A shared-drive item
-    has no owner: it is an outsider's unless the drive is one of the org's own (`org_drives`, the source scan's)."""
+def list_items(drive) -> dict:
+    """Every item visible to the user that the user does not own, by id."""
     items, token = {}, None
     while True:
         resp = drive.files().list(
             q="not 'me' in owners and trashed = false", pageSize=1000, pageToken=token, spaces="drive",
             supportsAllDrives=True, includeItemsFromAllDrives=True,
-            fields="nextPageToken,files(id,name,mimeType,parents,driveId,webViewLink,owners(emailAddress),"
+            fields="nextPageToken,files(id,name,mimeType,parents,driveId,webViewLink,size,owners(emailAddress),"
                    "capabilities(canShare,canEdit,canComment))").execute()
         for f in resp.get("files", []):
             items[f["id"]] = f
         token = resp.get("nextPageToken")
         if not token:
             break
+    return items
+
+
+def tops(items: dict, source_domain: str, target_domain: str, org_drives=frozenset()) -> list[dict]:
+    """Top-level items nobody in the source org (or the target) owns. A shared-drive item has no owner: it is an
+    outsider's unless the drive is one of the org's own (`org_drives`, the source scan's)."""
     ours = {source_domain.lower(), target_domain.lower()}
 
     def outside(f):
-        owners = [(o.get("emailAddress") or "").lower() for o in f.get("owners") or []]
         if f.get("driveId"):
             return f["driveId"] not in org_drives
+        owners = [(o.get("emailAddress") or "").lower() for o in f.get("owners") or []]
         return bool(owners) and not any(o.rsplit("@", 1)[-1] in ours for o in owners)
     return [f for f in items.values() if outside(f) and not any(p in items for p in f.get("parents") or [])]
+
+
+def outsider_items(drive, source_domain: str, target_domain: str, org_drives=frozenset()) -> list[dict]:
+    return tops(list_items(drive), source_domain, target_domain, org_drives)
+
+
+def subtree_bytes(items: dict, top_ids) -> dict:
+    """Bytes under each top-level item (itself and everything visible below it)."""
+    children = {}
+    for f in items.values():
+        for p in f.get("parents") or []:
+            children.setdefault(p, []).append(f["id"])
+    out = {}
+    for t in top_ids:
+        total, stack, seen = 0, [t], set()
+        while stack:
+            i = stack.pop()
+            if i in seen:
+                continue
+            seen.add(i)
+            total += int((items.get(i) or {}).get("size") or 0)
+            stack.extend(children.get(i, ()))
+        out[t] = total
+    return out
+
+
+def plan(top_items: list[dict], sizes: dict, grants_allowed: bool, free_bytes: float, done=frozenset()):
+    """(grant, copy, owed) for a user's top-level outsider items (operator, 11 Dec 2026): what the user may re-share
+    is granted to the new account; what they may not is copied, smallest first, while it fits in `free_bytes`; the
+    rest is owed (more storage, or the owner shares it). Items already GRANTED/COPIED (`done`) are left."""
+    grant, fallback = [], []
+    for f in top_items:
+        if f["id"] in done:
+            continue
+        ((grant if grants_allowed and (f.get("capabilities") or {}).get("canShare") else fallback)).append(f)
+    copy, owed = [], []
+    for f in sorted(fallback, key=lambda f: sizes.get(f["id"], 0)):
+        if sizes.get(f["id"], 0) <= free_bytes:
+            copy.append(f)
+            free_bytes -= sizes.get(f["id"], 0)
+        else:
+            owed.append(f)
+    return grant, copy, owed
 
 
 def grant_user(auth, db, settings, source_user: str, target_user: str, apply: bool) -> collections.Counter:

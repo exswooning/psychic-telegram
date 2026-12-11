@@ -668,6 +668,12 @@ class Settings:
     # no-op (zero external-domain owners) and it costs an extra listing.
     migrate_external_shares: bool = field(
         default_factory=lambda: _env_bool("MIGRATE_EXTERNAL_SHARES", True))
+    # How (operator, 11 Dec 2026): "access" -- the user's own files go first; what an outsider shared with them is
+    # granted to the new account where the user may re-share it, copied (smallest first, while the target's storage
+    # keeps a 10% margin) where they may not, and owed beyond that. "copy" -- every item copied, as before
+    # (designzgenius.com: 313 GB into a 64 GB pool). A government source never grants: it copies.
+    external_shares_mode: str = field(
+        default_factory=lambda: (os.getenv("EXTERNAL_SHARES_MODE", "access") or "access").strip().lower())
 
     # Most target tenants start with nothing but the admin account. Without
     # this, migrate discovers that the hard way: every user fails with

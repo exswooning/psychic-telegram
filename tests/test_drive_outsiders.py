@@ -123,3 +123,29 @@ def test_a_large_file_is_streamed_never_staged_on_disk(migrator, auth, db, setti
     assert tid and auth.target_drive(TGT_USER).content[tid] == b"0123456789"
     assert staged == []                                   # nothing went through scratch
     assert "streamed" in db.get_audit(SRC_USER, fid, "file")["error_message"]
+
+
+def _shared_in(src, name, owner, can_share, size=None):
+    fid = src.add_binary(name)
+    f = src.store[fid]
+    f["owners"] = [{"emailAddress": owner}]
+    f["parents"] = ["someone-elses-folder"]
+    f["capabilities"] = {**(f.get("capabilities") or {}), "canShare": can_share, "canEdit": can_share}
+    if size is not None:
+        f["size"] = str(size)
+    return fid
+
+
+def test_access_mode_grants_what_it_can_and_copies_the_rest(migrator, auth, db, settings, monkeypatch):
+    """Operator, 11 Dec 2026: outsiders' shares reach the new account by a grant; what cannot be granted is copied."""
+    import auth as auth_mod
+    monkeypatch.setattr(auth_mod, "_GRANT_DOMAINS", set())
+    settings.migrate_external_shares, settings.external_shares_mode = True, "access"
+    src = auth.source_drive(SRC_USER)
+    granted = _shared_in(src, "editable.pdf", "client@gmail.com", can_share=True)
+    viewed = _shared_in(src, "view-only.pdf", "client@gmail.com", can_share=False)
+    migrator.run()
+    rows = dict(db.conn.execute("SELECT item_id, status FROM audit_log WHERE item_type='outsider_access'").fetchall())
+    assert rows == {granted: "GRANTED", viewed: "COPIED"}, rows
+    assert not db.get_target_id(SRC_USER, granted, "file")       # not copied: the new account has access instead
+    assert db.get_target_id(SRC_USER, viewed, "file")            # copied: the only way it reaches the target

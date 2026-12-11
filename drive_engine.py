@@ -940,7 +940,10 @@ class DriveMigrator:
                 self._walk(src_root, tgt_root, depth=1)
                 if (self.settings.migrate_external_shares
                         and not self.shared_drive and not self.delta):
-                    self._walk_shared_with_me(tgt_root)
+                    if self.settings.external_shares_mode == "access":
+                        self._external_access(tgt_root)
+                    else:
+                        self._walk_shared_with_me(tgt_root)
                 self._drain_file_pool()
                 # After the drain: a file still in flight has no ledger row yet and would be swept twice.
                 if not self.shared_drive and not self.delta and not self.budget.limited:
@@ -1262,6 +1265,78 @@ class DriveMigrator:
             token = next_page_token(resp, token, seen, "Drive shared-with-me inventory")
             if not token:
                 return
+
+    def _external_access(self, tgt_root: str) -> None:
+        """EXTERNAL_SHARES_MODE=access (operator, 11 Dec 2026): what outsiders shared with this user reaches the new
+        account without filling its storage. Runs after the user's own walk, so their own files are queued first.
+        outsider_access.plan decides: grant (the source user adds the new account, same role, no email -- the one
+        write auth allows after allow_grants_to), copy what cannot be granted while it fits, owe the rest. Each top-
+        level item is one `outsider_access` ledger line: GRANTED / COPIED / OWED_STORAGE (or FAILED)."""
+        import domain_guard
+        import outsider_access
+        fields = SHARED_FIELDS.replace("canComment)", "canComment,canShare)")
+        items, token, seen = {}, None, set()
+        while not shutdown_requested():
+            resp = self._retry(lambda t=token: self.src.files().list(
+                q="not 'me' in owners and trashed = false", pageSize=LIST_PAGE_SIZE, pageToken=t,
+                fields=f"nextPageToken, files({fields},owners,driveId)", spaces="drive",
+                supportsAllDrives=True, includeItemsFromAllDrives=True,
+            ).execute(), label="drive.files.list.sharedWithMe", write=False, tenant="source")
+            items.update({f["id"]: f for f in resp.get("files", [])})
+            token = next_page_token(resp, token, seen, "Drive shared-with-me inventory")
+            if not token:
+                break
+        try:
+            org_drives = {r[0] for r in self.db.conn.execute("SELECT drive_id FROM discovery_shared_drives")}
+        except Exception:      # noqa: BLE001 - no scan yet: every shared drive reads as another org's
+            org_drives = set()
+        top = outsider_access.tops(items, self.settings.source_domain or "", self.settings.target_domain or "",
+                                   org_drives)
+        sizes = outsider_access.subtree_bytes(items, [f["id"] for f in top])
+        done = {r[0] for r in self.db.conn.execute(
+            "SELECT item_id FROM audit_log WHERE source_user=? AND item_type='outsider_access' "
+            "AND status IN ('GRANTED','COPIED')", (self.source_user,))}
+        grants_allowed = not self.settings.dry_run and not domain_guard.is_government(self.settings.source_domain or "")
+        try:
+            q = self._retry(lambda: self.tgt.about().get(fields="storageQuota").execute(), write=False)["storageQuota"]
+            free = float("inf") if not q.get("limit") else int(q["limit"]) * 0.9 - int(q.get("usage") or 0)
+        except Exception:      # noqa: BLE001 - unknown storage: copy nothing, owe it (never fill a pool blind)
+            free = 0
+        grant, copy, owed = outsider_access.plan(top, sizes, grants_allowed, free, done)
+        log.info("[%s] outsiders' shares: %d top-level item(s): grant %d, copy %d, owe %d (%.1f GB free)",
+                 self.source_user, len(top), len(grant), len(copy), len(owed),
+                 (free if free != float("inf") else 0) / 1e9)
+        if self.settings.dry_run:
+            return
+
+        def record(f, status, **extra):
+            owner = ", ".join(o.get("emailAddress") or "" for o in f.get("owners") or []) or f"shared drive {f.get('driveId')}"
+            self.db.log_audit(self.source_user, f["id"], "outsider_access", status, json.dumps(
+                {"owner": owner, "name": f.get("name"), "role": outsider_access.role_of(f),
+                 "folder": f.get("mimeType") == FOLDER_MIME, "link": f.get("webViewLink"),
+                 "bytes": sizes.get(f["id"], 0), "grantee": self.target_user, **extra}))
+        if grant:
+            from auth import allow_grants_to
+            allow_grants_to(self.settings.target_domain)
+        for f in grant:
+            if shutdown_requested():
+                return
+            try:
+                self._retry(lambda f=f: self.src.permissions().create(
+                    fileId=f["id"], sendNotificationEmail=False, supportsAllDrives=True, fields="id",
+                    body={"type": "user", "role": outsider_access.role_of(f), "emailAddress": self.target_user},
+                ).execute(), label="drive.permissions.create.outsider", tenant="source")
+                record(f, "GRANTED")
+            except Exception as exc:      # noqa: BLE001 - the owner's org may forbid it: named, never silent
+                record(f, "FAILED", error=str(exc)[:300])
+        for f in copy:
+            if shutdown_requested():
+                return
+            self._note_incoming_share(f)
+            self._sync_shared_item(f, tgt_root, depth=1)
+            record(f, "COPIED")
+        for f in owed:
+            record(f, "OWED_STORAGE")
 
     def _note_incoming_share(self, item: dict) -> None:
         """The user keeps a copy, but the LIVE file is the outsider's: Google never moves a share to
