@@ -75,3 +75,9 @@ def test_no_mapped_copy_left_means_no_delete(auth, db, settings, identity):
     tgt, kept, dup = _trashed(auth, db, map_kept=False)
     out = trash_duplicates.purge_trashed(auth, db, settings, SRC_USER, client=_client(auth))
     assert out["deleted"] == 0 and dup in tgt.messages and out["skipped"]
+
+
+def test_a_trashed_copy_now_in_spam_is_deleted_too(auth, db, settings, identity):
+    tgt, kept, dup = _trashed(auth, db, dup_labels=("SPAM", "CATEGORY_PERSONAL"))
+    out = trash_duplicates.purge_trashed(auth, db, settings, SRC_USER, client=_client(auth))
+    assert out["deleted"] == 1 and dup not in tgt.messages and kept in tgt.messages

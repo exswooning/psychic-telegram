@@ -123,7 +123,8 @@ def plan_trashed(gm, db, svc, source_user: str, kind: str, note: str):
         if "404" in str(exc) or "not found" in str(exc).lower():
             return "skip", "already gone", t2
         raise
-    if "TRASH" not in (got.get("labelIds") or []):
+    if not {"TRASH", "SPAM"} & set(got.get("labelIds") or []):
+        # In Spam is as hidden as in the Trash: 520 trashed copies of spam mail read SPAM, not TRASH, by 11 Dec (a. -> b.).
         return "skip", "taken out of the Trash since", t2
     if kind == "dms_draft_duplicate":
         k = _KEPT_DRAFT.search(note)
