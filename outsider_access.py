@@ -106,6 +106,39 @@ def plan(top_items: list[dict], sizes: dict, grants_allowed: bool, free_bytes: f
     return grant, link, copy, owed
 
 
+def top_of(items: dict, fid: str) -> str:
+    """The top-level visible ancestor of an item (itself when no parent is visible)."""
+    seen = set()
+    while fid not in seen:
+        seen.add(fid)
+        parent = next((p for p in (items.get(fid) or {}).get("parents") or [] if p in items), None)
+        if parent is None:
+            return fid
+        fid = parent
+    return fid
+
+
+def redundant_copies(items: dict, top_ids, reachable, mapped: dict, protected=frozenset()) -> dict:
+    """{top id: [target ids]} -- Bitport's copies of outsiders' items the new account can now open itself (its top is
+    `reachable`: GRANTED, LINK_ACCESS, or opened by the target account), so the copies only take storage
+    (designzgenius.com, 11 Dec 2026: ~7 GB of a 64 GB pool the mail still needed). Under a top, a copy a rewritten link points at
+    (`protected`) stays, and so its folders do; the rest go. `mapped`: source id -> target id."""
+    tops = set(top_ids)
+    under = {}
+    for sid in mapped:
+        if sid in items:
+            t = top_of(items, sid)
+            if t in tops:
+                under.setdefault(t, []).append(sid)
+    out = {}
+    for t, sids in under.items():
+        if t in reachable:
+            # A copy a rewritten link points at stays; the rest of the top's copies go one by one.
+            keep = [s for s in sids if s in protected]
+            out[t] = [mapped[s] for s in sids if s not in keep]
+    return {t: v for t, v in out.items() if v}
+
+
 def grant_user(auth, db, settings, source_user: str, target_user: str, apply: bool) -> collections.Counter:
     tally = collections.Counter()
     done = {r[0] for r in db.conn.execute("SELECT item_id FROM audit_log WHERE source_user=? AND item_type="

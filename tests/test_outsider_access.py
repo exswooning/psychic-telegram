@@ -124,3 +124,13 @@ def test_plan_links_what_the_new_account_can_already_open_instead_of_copying_it(
     grant, link, copy, owed = outsider_access.plan(tops, {"pictures": 223 * 10**9, "small": 1}, True, 10,
                                                    opens={"pictures"})
     assert [f["id"] for f in link] == ["pictures"] and [f["id"] for f in copy] == ["small"] and not owed
+
+
+def test_redundant_copies_are_only_those_the_new_account_reaches_and_no_link_points_at():
+    items = {"pics": {"id": "pics"}, "p1": {"id": "p1", "parents": ["pics"]},
+             "view": {"id": "view"}, "v1": {"id": "v1", "parents": ["view"]},
+             "linked": {"id": "linked"}, "l1": {"id": "l1", "parents": ["linked"]}}
+    mapped = {"pics": "T-pics", "p1": "T-p1", "v1": "T-v1", "linked": "T-l", "l1": "T-l1", "ownfile": "T-own"}
+    out = outsider_access.redundant_copies(items, ["pics", "view", "linked"], reachable={"pics", "linked"},
+                                           mapped=mapped, protected={"l1"})
+    assert out == {"pics": ["T-pics", "T-p1"], "linked": ["T-l"]}   # view: not reachable; l1's copy is linked from mail
