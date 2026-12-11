@@ -1439,15 +1439,18 @@ class DriveMigrator:
         owned = {f["id"] for f in mine}
         for f in mine:
             parent = (f.get("parents") or [None])[0]
-            # Only a folder whose parent is NOT one of this user's own: a colleague's folder. One
-            # inside the user's own tree was walked (or pruned at the depth limit, and stays so).
-            if (shutdown_requested() or not parent or parent in owned
-                    or parent == getattr(self, "_src_root", None)
+            # Only a folder whose parent is NOT one of this user's own: a colleague's folder, or none at all -- an
+            # orphan (designzgenius.com, 11 Dec 2026: two such folders were never copied and their files landed
+            # loose at the root). One inside the user's own tree was walked (or pruned at the depth limit, and
+            # stays so).
+            if (shutdown_requested() or parent in owned
+                    or (parent and parent == getattr(self, "_src_root", None))
                     or self.db.get_target_id(self.source_user, f["id"], "folder")):
                 continue
             tgt = self._sync_folder(f, tgt_root)
             if tgt is not None:
-                self._place_later(f["id"], parent)
+                if parent:
+                    self._place_later(f["id"], parent)
                 self._walk(f["id"], tgt, 1)
 
     def _sweep_owned_unreached(self, tgt_root: str) -> None:

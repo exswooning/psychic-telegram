@@ -20,3 +20,18 @@ def test_a_reached_file_is_never_swept_twice(migrator, auth):
     migrator.run()
     assert len(auth.target_drive(TGT_USER).by_name("ordinary.pdf")) == 1
     assert not migrator.stats.get("unreached_swept")
+
+
+def test_an_orphan_folder_is_copied_with_its_files_inside(migrator, auth, db):
+    """designzgenius.com, 11 Dec 2026: two orphan folders ('sticker', 'NCI id card') were never copied and their
+    files landed loose at the root; the coverage check failed the user's Drive."""
+    src = auth.source_drive(SRC_USER)
+    folder = src.add_folder("sticker")
+    src.store[folder]["parents"] = []          # an orphan: no walk from My Drive reaches it
+    fid = src.add_binary("jo-001.jpg", parent=folder)
+    migrator.run()
+    tgt = auth.target_drive(TGT_USER)
+    tf = db.get_target_id(SRC_USER, folder, "folder")
+    assert tf and tgt.store[tf]["parents"] == [tgt.root_id]
+    copy = tgt.by_name("jo-001.jpg")
+    assert len(copy) == 1 and copy[0]["parents"] == [tf]
