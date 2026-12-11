@@ -1295,16 +1295,28 @@ class DriveMigrator:
         sizes = outsider_access.subtree_bytes(items, [f["id"] for f in top])
         done = {r[0] for r in self.db.conn.execute(
             "SELECT item_id FROM audit_log WHERE source_user=? AND item_type='outsider_access' "
-            "AND status IN ('GRANTED','COPIED')", (self.source_user,))}
+            "AND status IN ('GRANTED','COPIED','LINK_ACCESS')", (self.source_user,))}
         grants_allowed = not self.settings.dry_run and not domain_guard.is_government(self.settings.source_domain or "")
         try:
             q = self._retry(lambda: self.tgt.about().get(fields="storageQuota").execute(), write=False)["storageQuota"]
             free = float("inf") if not q.get("limit") else int(q["limit"]) * 0.9 - int(q.get("usage") or 0)
         except Exception:      # noqa: BLE001 - unknown storage: copy nothing, owe it (never fill a pool blind)
             free = 0
-        grant, copy, owed = outsider_access.plan(top, sizes, grants_allowed, free, done)
-        log.info("[%s] outsiders' shares: %d top-level item(s): grant %d, copy %d, owe %d (%.1f GB free)",
-                 self.source_user, len(top), len(grant), len(copy), len(owed),
+        # What the user may not re-share, the new account may still open: shared by link ("anyone with the link").
+        # designzgenius.com, 11 Dec 2026: sonamgears@gmail.com's 223 GB folder, view-only for creative@, opened so.
+        opens = set()
+        for f in top:
+            if f["id"] in done or (grants_allowed and (f.get("capabilities") or {}).get("canShare")):
+                continue
+            try:
+                self._retry(lambda f=f: self.tgt.files().get(fileId=f["id"], fields="id",
+                                                             supportsAllDrives=True).execute(), write=False)
+                opens.add(f["id"])
+            except Exception:      # noqa: BLE001 - not open to the new account: a copy or owed
+                pass
+        grant, link, copy, owed = outsider_access.plan(top, sizes, grants_allowed, free, done, opens)
+        log.info("[%s] outsiders' shares: %d top-level item(s): grant %d, link %d, copy %d, owe %d (%.1f GB free)",
+                 self.source_user, len(top), len(grant), len(link), len(copy), len(owed),
                  (free if free != float("inf") else 0) / 1e9)
         if self.settings.dry_run:
             return
@@ -1328,6 +1340,17 @@ class DriveMigrator:
                 ).execute(), label="drive.permissions.create.outsider", tenant="source")
                 record(f, "GRANTED")
             except Exception as exc:      # noqa: BLE001 - the owner's org may forbid it: named, never silent
+                record(f, "FAILED", error=str(exc)[:300])
+        for f in link:
+            if shutdown_requested():
+                return
+            try:
+                # A shortcut in the new account's My Drive: a file opened by link is in no list of the account's.
+                sc = self._retry(lambda f=f: self.tgt.files().create(body={
+                    "name": f.get("name") or f["id"], "mimeType": SHORTCUT_MIME, "parents": [tgt_root],
+                    "shortcutDetails": {"targetId": f["id"]}}, fields="id", supportsAllDrives=True).execute())
+                record(f, "LINK_ACCESS", shortcut=sc.get("id"))
+            except Exception as exc:      # noqa: BLE001 - named, never silent
                 record(f, "FAILED", error=str(exc)[:300])
         for f in copy:
             if shutdown_requested():

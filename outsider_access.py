@@ -80,15 +80,22 @@ def subtree_bytes(items: dict, top_ids) -> dict:
     return out
 
 
-def plan(top_items: list[dict], sizes: dict, grants_allowed: bool, free_bytes: float, done=frozenset()):
-    """(grant, copy, owed) for a user's top-level outsider items (operator, 11 Dec 2026): what the user may re-share
-    is granted to the new account; what they may not is copied, smallest first, while it fits in `free_bytes`; the
-    rest is owed (more storage, or the owner shares it). Items already GRANTED/COPIED (`done`) are left."""
-    grant, fallback = [], []
+def plan(top_items: list[dict], sizes: dict, grants_allowed: bool, free_bytes: float, done=frozenset(),
+         opens=frozenset()):
+    """(grant, link, copy, owed) for a user's top-level outsider items (operator, 11 Dec 2026): what the user may
+    re-share is granted to the new account; what the new account can already open (shared by link: `opens`) gets a
+    shortcut in its My Drive; the rest is copied, smallest first, while it fits in `free_bytes`; beyond that it is
+    owed (more storage, or the owner shares it). Items already done (`done`) are left."""
+    grant, link, fallback = [], [], []
     for f in top_items:
         if f["id"] in done:
             continue
-        ((grant if grants_allowed and (f.get("capabilities") or {}).get("canShare") else fallback)).append(f)
+        if grants_allowed and (f.get("capabilities") or {}).get("canShare"):
+            grant.append(f)
+        elif f["id"] in opens:
+            link.append(f)
+        else:
+            fallback.append(f)
     copy, owed = [], []
     for f in sorted(fallback, key=lambda f: sizes.get(f["id"], 0)):
         if sizes.get(f["id"], 0) <= free_bytes:
@@ -96,7 +103,7 @@ def plan(top_items: list[dict], sizes: dict, grants_allowed: bool, free_bytes: f
             free_bytes -= sizes.get(f["id"], 0)
         else:
             owed.append(f)
-    return grant, copy, owed
+    return grant, link, copy, owed
 
 
 def grant_user(auth, db, settings, source_user: str, target_user: str, apply: bool) -> collections.Counter:

@@ -149,3 +149,20 @@ def test_access_mode_grants_what_it_can_and_copies_the_rest(migrator, auth, db, 
     assert rows == {granted: "GRANTED", viewed: "COPIED"}, rows
     assert not db.get_target_id(SRC_USER, granted, "file")       # not copied: the new account has access instead
     assert db.get_target_id(SRC_USER, viewed, "file")            # copied: the only way it reaches the target
+
+
+def test_access_mode_links_what_the_new_account_can_already_open(migrator, auth, db, settings, monkeypatch):
+    """designzgenius.com, 11 Dec 2026: a 223 GB folder the user may only view, shared by link, so the new account
+    opens it: a shortcut in its My Drive, never a copy."""
+    import auth as auth_mod
+    monkeypatch.setattr(auth_mod, "_GRANT_DOMAINS", set())
+    settings.migrate_external_shares, settings.external_shares_mode = True, "access"
+    src, tgt = auth.source_drive(SRC_USER), auth.target_drive(TGT_USER)
+    linked = _shared_in(src, "PICTURES.zip", "sonamgears@gmail.com", can_share=False)
+    tgt.store[linked] = dict(src.store[linked])                     # opens for the new account by link
+    migrator.run()
+    rows = dict(db.conn.execute("SELECT item_id, status FROM audit_log WHERE item_type='outsider_access'").fetchall())
+    assert rows == {linked: "LINK_ACCESS"}, rows
+    assert not db.get_target_id(SRC_USER, linked, "file")
+    shortcuts = [f for f in tgt.store.values() if (f.get("shortcutDetails") or {}).get("targetId") == linked]
+    assert len(shortcuts) == 1 and shortcuts[0]["parents"] == [tgt.root_id]
