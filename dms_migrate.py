@@ -1115,9 +1115,22 @@ def record_deliveries(st, db, users) -> int:
     found as delivered (split_mail.reconcile_dms). Returns how many could not be confirmed."""
     from auth import AuthManager
     from split_mail import reconcile_dms
-    checked = reconcile_dms(AuthManager(st), db, st, progress=log, users=users)
-    log("DMS delivery reconciliation: " + json.dumps(checked, default=str))
-    return checked["blocked"]
+    # Mailboxes in parallel (DMS_RECONCILE_USERS, default 4): Gmail's quota is per user, so each group keeps its own
+    # 40 reads a second. One at a time ran ~4 emails a second for 300 users -- ~14 h on a. -> b. (11 Dec 2026).
+    users = list(users or [])
+    groups = max(1, min(len(users) or 1, int(os.getenv("DMS_RECONCILE_USERS", "4") or 1)))
+    if groups == 1:
+        checked = reconcile_dms(AuthManager(st), db, st, progress=log, users=users or None)
+        log("DMS delivery reconciliation: " + json.dumps(checked, default=str))
+        return checked["blocked"]
+    from concurrent.futures import ThreadPoolExecutor
+    auth = AuthManager(st)
+    shards = [users[i::groups] for i in range(groups)]      # interleaved: the groups move through the list together
+    with ThreadPoolExecutor(max_workers=groups, thread_name_prefix="dms-reconcile-users") as pool:
+        results = list(pool.map(lambda part: reconcile_dms(auth, db, st, progress=log, users=part), shards))
+    for checked in results:
+        log("DMS delivery reconciliation: " + json.dumps(checked, default=str))
+    return sum(c["blocked"] for c in results)
 
 
 def delivery_blocked(users: list[str] | None) -> int:
