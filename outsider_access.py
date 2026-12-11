@@ -1,0 +1,116 @@
+"""Give each migrated user's NEW account access to what people outside the org shared with them (operator, 11 Dec 2026).
+
+A run copies such files into the target (MIGRATE_EXTERNAL_SHARES) -- on designzgenius.com that was 313 GB for a 64 GB
+pool, 44,000 files from one Gmail account. Instead, the source user, who already holds the share, adds their new
+account to it with the same role (reader, commenter or writer) and no email: the file stays its owner's, and mail
+links to it keep working for the new account. Only top-level items are granted -- a folder's grant covers what is in
+it. An item the source user may not re-share (a viewer, or an owner who stopped editors sharing) is recorded
+ASK_OWNER for the client report; Bitport never contacts the owner.
+
+The one write it makes on the source is that grant, allowed by auth.allow_grants_to(target domain) and checked request
+by request (auth.check_source_request). Refused for a government source. Dry run unless --apply. Ledger: item_type
+`outsider_access`, status GRANTED / ASK_OWNER / FAILED.
+
+  MIGRATION_DB=data/accounts/N/migration.db python outsider_access.py --account-id N [--user U ...] [--apply]
+"""
+import argparse
+import collections
+import json
+import sys
+
+FOLDER = "application/vnd.google-apps.folder"
+
+
+def role_of(item: dict) -> str:
+    caps = item.get("capabilities") or {}
+    return "writer" if caps.get("canEdit") else "commenter" if caps.get("canComment") else "reader"
+
+
+def outsider_items(drive, source_domain: str, target_domain: str, org_drives=frozenset()) -> list[dict]:
+    """Top-level items visible to the user that nobody in the source org (or the target) owns. A shared-drive item
+    has no owner: it is an outsider's unless the drive is one of the org's own (`org_drives`, the source scan's)."""
+    items, token = {}, None
+    while True:
+        resp = drive.files().list(
+            q="not 'me' in owners and trashed = false", pageSize=1000, pageToken=token, spaces="drive",
+            supportsAllDrives=True, includeItemsFromAllDrives=True,
+            fields="nextPageToken,files(id,name,mimeType,parents,driveId,webViewLink,owners(emailAddress),"
+                   "capabilities(canShare,canEdit,canComment))").execute()
+        for f in resp.get("files", []):
+            items[f["id"]] = f
+        token = resp.get("nextPageToken")
+        if not token:
+            break
+    ours = {source_domain.lower(), target_domain.lower()}
+
+    def outside(f):
+        owners = [(o.get("emailAddress") or "").lower() for o in f.get("owners") or []]
+        if f.get("driveId"):
+            return f["driveId"] not in org_drives
+        return bool(owners) and not any(o.rsplit("@", 1)[-1] in ours for o in owners)
+    return [f for f in items.values() if outside(f) and not any(p in items for p in f.get("parents") or [])]
+
+
+def grant_user(auth, db, settings, source_user: str, target_user: str, apply: bool) -> collections.Counter:
+    tally = collections.Counter()
+    done = {r[0] for r in db.conn.execute("SELECT item_id FROM audit_log WHERE source_user=? AND item_type="
+                                          "'outsider_access' AND status='GRANTED'", (source_user,))}
+    drive = auth.source_drive(source_user)
+    org_drives = {r[0] for r in db.conn.execute("SELECT drive_id FROM discovery_shared_drives")}
+    for f in outsider_items(drive, settings.source_domain, settings.target_domain, org_drives):
+        if f["id"] in done:
+            tally["already granted"] += 1
+            continue
+        role = role_of(f)
+        owner = ", ".join(o.get("emailAddress") or "" for o in f.get("owners") or []) or f"shared drive {f.get('driveId')}"
+        what = {"owner": owner, "name": f.get("name"), "role": role, "folder": f.get("mimeType") == FOLDER,
+                "link": f.get("webViewLink"), "grantee": target_user}
+        if not (f.get("capabilities") or {}).get("canShare"):
+            tally["ask owner"] += 1
+            if apply:
+                db.log_audit(source_user, f["id"], "outsider_access", "ASK_OWNER", json.dumps(what))
+            continue
+        tally[f"grant {role}"] += 1
+        if not apply:
+            continue
+        try:
+            drive.permissions().create(fileId=f["id"], sendNotificationEmail=False, supportsAllDrives=True,
+                                       fields="id", body={"type": "user", "role": role,
+                                                          "emailAddress": target_user}).execute()
+            db.log_audit(source_user, f["id"], "outsider_access", "GRANTED", json.dumps(what))
+            tally["granted"] += 1
+        except Exception as exc:      # noqa: BLE001 - named per item; the owner's org may forbid outside shares
+            db.log_audit(source_user, f["id"], "outsider_access", "FAILED", json.dumps({**what, "error": str(exc)[:300]}))
+            tally["failed"] += 1
+    return tally
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--account-id", type=int, required=True)
+    ap.add_argument("--user", action="append", help="source user (default: every user in the map)")
+    ap.add_argument("--apply", action="store_true")
+    args = ap.parse_args(argv)
+    import auth as auth_mod
+    import domain_guard
+    from config import Settings
+    from db import MigrationDB
+    st = Settings(account_id=args.account_id)
+    if domain_guard.is_government(st.source_domain):
+        print(f"REFUSED: {st.source_domain} is a government source; nothing is written to it")
+        return 2
+    db = MigrationDB(st.db_path)
+    auth_mod.allow_grants_to(st.target_domain)
+    auth = auth_mod.AuthManager(st)
+    wanted = {u.lower() for u in args.user} if args.user else None
+    for r in db.all_identities():
+        if r["entity_type"] != "user" or (wanted and r["source_email"].lower() not in wanted):
+            continue
+        tally = grant_user(auth, db, st, r["source_email"], r["target_email"], args.apply)
+        print(r["source_email"], "->", r["target_email"], json.dumps(dict(tally)), "" if args.apply else "(dry run)",
+              flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -106,6 +106,8 @@ _READ_POSTS = (re.compile(r"/v4/spreadsheets/[^/]+:getByDataFilter$"),
 _COPY_PATH = re.compile(r"/drive/v3/files/[^/]+/copy$")
 _FILE_PATH = re.compile(r"/drive/v3/files/[^/]+$")
 _COPY_TARGETS: set = set()      # staging drives on the TARGET a source file may be copied into (allow_copy_into)
+_GRANT_DOMAINS: set = set()     # target domains a source user may add as a reader/commenter/writer (allow_grants_to)
+_PERM_PATH = re.compile(r"/drive/v3/files/[^/]+/permissions$")
 _MOVE_TARGETS: set = set()      # the same, for a move run's single files.update
 
 
@@ -141,6 +143,19 @@ def check_source_request(method: str, uri: str, body=None) -> None:
             return
         raise SourceWriteRefused(f"source Drive copy into {parents} refused: a migration copies only into its own "
                                  "staging drive on the target")
+    if m == "POST" and _PERM_PATH.search(path) and _GRANT_DOMAINS:
+        # outsider_access.py only: the source user gives their NEW account access to a file someone outside the org
+        # shared with them (operator, 11 Dec 2026). One user, at most writer, on an allowed target domain, no email.
+        grant, query = _json_body(body) or {}, urllib.parse.parse_qs(parts.query)
+        email = str(grant.get("emailAddress") or "").lower()
+        if (set(grant) == {"type", "role", "emailAddress"} and grant["type"] == "user"
+                and grant["role"] in ("reader", "commenter", "writer")
+                and email.rsplit("@", 1)[-1] in _GRANT_DOMAINS
+                and query.get("sendNotificationEmail") == ["false"]
+                and set(query) <= {"sendNotificationEmail", "supportsAllDrives", "fields", "alt"}):
+            return
+        raise SourceWriteRefused("source Drive permission refused: only a no-email reader/commenter/writer grant to "
+                                 f"an account on {sorted(_GRANT_DOMAINS)}")
     if m == "PATCH" and _FILE_PATH.search(path) and _MOVE_TARGETS:
         query = urllib.parse.parse_qs(parts.query)
         added = query.get("addParents", [""])[0]
@@ -346,6 +361,9 @@ class _ReadOnlyCollection:
                 return fn(*a, **kw)
             return move
 
+        if self._name == "permissions" and method == "create" and _GRANT_DOMAINS:
+            return fn          # checked request by request at the transport (check_source_request)
+
         def refused(*a, **k):
             raise SourceWriteRefused(f"source Drive {self._name}.{method} refused: a "
                                      "migration only reads the source")
@@ -361,6 +379,16 @@ def allow_copy_into(svc, staging: str | None, moves: bool = False):
             _MOVE_TARGETS.add(staging)
         return ReadOnlyDrive(svc._svc, staging, moves, svc._keys_db)
     return svc
+
+
+def allow_grants_to(domain: str) -> None:
+    """Let source users add an account on `domain` (the target) to files shared with them -- outsider_access.py only.
+    Never the source domain itself, never a government source's users (they cannot be the target)."""
+    import domain_guard
+    d = (domain or "").strip().lower()
+    if not d or domain_guard.is_government(d):
+        raise SourceWriteRefused(f"no grants to {domain!r}")
+    _GRANT_DOMAINS.add(d)
 
 
 class AuthManager:
