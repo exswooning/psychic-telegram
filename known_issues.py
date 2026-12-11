@@ -125,6 +125,13 @@ ISSUES = [
      "be removed without changing the source.",
      "Remove target-only protected-range editors after comparing source and target structure; unsupported structure "
      "differences remain listed for a person.", True),
+    ("calendar.cancelled_on_source", "calendar", lambda t: "status: 'cancelled' -> 'confirmed'" in t
+                                                      or 'status: \'cancelled\' -> \'confirmed\'' in t,
+     "An event cancelled on the source is still on the target",
+     "The event was cancelled (deleted) on the source after its copy was made. A Delta never deletes on the target "
+     "-- only the Mirror proposes a deletion, held for a person -- and it lists source events without deleted ones "
+     "(a. -> b., P5.7 rounds a1/a2: 69 events read 'unclassified').",
+     "Named, not repaired, by the product's rule: delete it on the target by hand, or let a Mirror propose it.", False),
     ("drive.script_project", "drive", lambda t: "script project differs:" in t.lower(),
      "An Apps Script project's source files differ",
      "The project's file names, types or code differ between the source and target.",
@@ -340,7 +347,7 @@ def classify(service: str, item) -> str:
 
 # Bump when classification rules change. Unknown is a result, not an instruction
 # to rescan every historical finding for every newly checked message.
-CLASSIFIER_VERSION = 3
+CLASSIFIER_VERSION = 4
 CLASSIFY_BATCH = 5000
 
 

@@ -89,3 +89,11 @@ def test_a_finding_with_both_a_missing_grant_and_a_moved_time_is_the_grant():
     assert K.classify("drive", t) == "drive.grant_missing"
     t2 = '{"diffs": ["MD5 differs: a -> b", "modified time not preserved: a -> b"]}'
     assert K.classify("drive", t2) == "drive.content_changed"
+
+
+def test_an_event_cancelled_on_the_source_is_named_not_unclassified():
+    """P5.7 a1/a2 on a. -> b.: 69 events cancelled on the source read 'unclassified' (Delta never deletes on b.)."""
+    import known_issues
+    finding = {"diffs": ["status: 'cancelled' -> 'confirmed'"], "item": "Weekly sync #14"}
+    assert known_issues.classify("calendar", finding) == "calendar.cancelled_on_source"
+    assert known_issues.classify("calendar", {"diffs": ["summary: 'a' -> 'b'"]}) == "unclassified"
