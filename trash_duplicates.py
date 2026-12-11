@@ -14,11 +14,15 @@ import re
 import os
 
 
+# Spam is as hidden as the Trash: on a. -> b. the DMS imported 1,247 spam emails twice into the target's Spam (12 Dec).
+HIDDEN = {"TRASH", "SPAM"}
+
+
 def plan_user(gm, db, wipe_svc, source_user, dup, same):
     """('delete'|'skip', why, target_id, source_id) for one `duplicates` entry of the user's Gmail check."""
     t2, mid = dup["target"], dup["messageId"]
-    if "TRASH" not in (dup.get("labels") or []):
-        return "skip", "the listed copy is not in the Trash", t2, None
+    if not HIDDEN & set(dup.get("labels") or []):
+        return "skip", "the listed copy is not in the Trash or Spam", t2, None
     gm.limiter.acquire()
     hits = gm._retry(lambda: wipe_svc.users().messages().list(
         userId="me", q=f"rfc822msgid:{mid}", includeSpamTrash=True, maxResults=5).execute()).get("messages", [])
@@ -34,16 +38,16 @@ def plan_user(gm, db, wipe_svc, source_user, dup, same):
     gm.limiter.acquire()
     src_labels = gm._retry(lambda: gm.src.users().messages().get(
         userId="me", id=sid, format="minimal").execute()).get("labelIds") or []
-    if "TRASH" not in src_labels:
-        return "skip", "the source email is not in the Trash", t2, sid
+    if not HIDDEN & set(src_labels):
+        return "skip", "the source email is not in the Trash or Spam", t2, sid
     raws, labels = {}, {}
     for who, svc, mid_ in (("src", gm.src, sid), ("t1", wipe_svc, t1), ("t2", wipe_svc, t2)):
         gm.limiter.acquire()
         got = gm._retry(lambda svc=svc, mid_=mid_: svc.users().messages().get(
             userId="me", id=mid_, format="raw").execute())
         raws[who], labels[who] = got.get("raw", ""), got.get("labelIds") or []
-    if "TRASH" not in labels["t1"] or "TRASH" not in labels["t2"]:
-        return "skip", "a target copy is not in the Trash", t2, sid
+    if not (HIDDEN & set(labels["t1"]) and HIDDEN & set(labels["t2"])):
+        return "skip", "a target copy is not in the Trash or Spam", t2, sid
     dec = lambda r: base64.urlsafe_b64decode(r + "=" * (-len(r) % 4))  # noqa: E731
     # The copy to delete must be the source email itself (the DMS's unrewritten import): what it holds stays on
     # the source. The kept copy is the ledger's: proven by its receipt, or equal to the source when nothing was rewritten.
@@ -123,7 +127,7 @@ def plan_trashed(gm, db, svc, source_user: str, kind: str, note: str):
         if "404" in str(exc) or "not found" in str(exc).lower():
             return "skip", "already gone", t2
         raise
-    if not {"TRASH", "SPAM"} & set(got.get("labelIds") or []):
+    if not HIDDEN & set(got.get("labelIds") or []):
         # In Spam is as hidden as in the Trash: 520 trashed copies of spam mail read SPAM, not TRASH, by 11 Dec (a. -> b.).
         return "skip", "taken out of the Trash since", t2
     if kind == "dms_draft_duplicate":

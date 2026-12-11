@@ -7,13 +7,13 @@ RAW = b"Message-ID: <dup-1@seed.test>\r\nSubject: old note\r\n\r\nbody\r\n"
 OTHER = b"Message-ID: <dup-1@seed.test>\r\nSubject: old note\r\n\r\nsomeone edited this\r\n"
 
 
-def _setup(auth, db, second=RAW, src_labels=("TRASH",), kept_labels=("TRASH",)):
+def _setup(auth, db, second=RAW, src_labels=("TRASH",), kept_labels=("TRASH",), dup_labels=("TRASH",)):
     sid = auth.source_gmail(SRC_USER).add_message(RAW, list(src_labels))
     tgt = auth.target_gmail(TGT_USER)
     kept = tgt.add_message(RAW, list(kept_labels))
-    dup = tgt.add_message(second, ["TRASH"])
+    dup = tgt.add_message(second, list(dup_labels))
     db.record_mapping(SRC_USER, sid, kept, "message")
-    finding = {"target": dup, "messageId": "<dup-1@seed.test>", "labels": ["TRASH"]}
+    finding = {"target": dup, "messageId": "<dup-1@seed.test>", "labels": list(dup_labels)}
     return tgt, kept, dup, finding
 
 
@@ -28,6 +28,20 @@ def test_the_second_trash_copy_is_deleted_and_recorded(auth, db, settings, ident
     assert dup not in tgt.messages and kept in tgt.messages
     assert db.conn.execute("SELECT COUNT(*) FROM audit_log WHERE item_type='dms_duplicate' "
                            "AND status='DELETED'").fetchone()[0] == 1
+
+
+def test_a_spam_pair_is_purged_like_a_trash_pair(auth, db, settings, identity):
+    # a. -> b., 12 Dec: the DMS imported 1,247 spam emails twice into the target's Spam.
+    tgt, kept, dup, finding = _setup(auth, db, src_labels=("SPAM",), kept_labels=("SPAM",), dup_labels=("SPAM",))
+    out = trash_duplicates.purge(auth, db, settings, SRC_USER, [finding], client=_client(auth))
+    assert out["deleted"] == 1, out
+    assert dup not in tgt.messages and kept in tgt.messages
+
+
+def test_a_spam_copy_of_a_live_source_email_is_left(auth, db, settings, identity):
+    tgt, kept, dup, finding = _setup(auth, db, src_labels=("INBOX",), kept_labels=("SPAM",), dup_labels=("SPAM",))
+    out = trash_duplicates.purge(auth, db, settings, SRC_USER, [finding], client=_client(auth))
+    assert out["deleted"] == 0 and dup in tgt.messages
 
 
 def test_a_copy_that_differs_or_a_live_source_is_left(auth, db, settings, identity):
