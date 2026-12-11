@@ -30,6 +30,23 @@ def protected_ids(conn, user: str) -> set:
     return out
 
 
+def call(req, tries: int = 5):
+    """Execute with retries on timeouts and 5xx; None when the item is already gone (404) -- a rerun after an
+    interruption finds copies it deleted but had not yet forgotten."""
+    import time
+    for n in range(tries):
+        try:
+            return req.execute()
+        except Exception as exc:      # noqa: BLE001
+            text = str(exc)
+            if "404" in text or "File not found" in text:
+                return None
+            if n == tries - 1 or not any(k in text for k in ("timed out", "Timeout", " 500", " 502", " 503", "rateLimit",
+                                                             "userRateLimit", "backendError", "Connection")):
+                raise
+            time.sleep(2 ** n)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--account-id", type=int, required=True)
@@ -65,8 +82,8 @@ def main(argv=None) -> int:
         reach = {t for t in tops if status.get(t) in ("GRANTED", "LINK_ACCESS")}
         for t in {oa.top_of(items, s) for s in mapped} - reach:
             try:
-                tgt.files().get(fileId=t, fields="id", supportsAllDrives=True).execute()
-                reach.add(t)
+                if call(tgt.files().get(fileId=t, fields="id", supportsAllDrives=True)) is not None:
+                    reach.add(t)
             except Exception:      # noqa: BLE001 - not open to the new account: its copy stays
                 pass
         plan = oa.redundant_copies(items, tops, reach, mapped, protected_ids(db.conn, su))
@@ -90,10 +107,13 @@ def main(argv=None) -> int:
                        else [mapped[s] for s in under_top if s not in linked
                              and items.get(s, {}).get("mimeType") != "application/vnd.google-apps.folder"])
             for tid in targets:
-                f = tgt.files().get(fileId=tid, fields="id,ownedByMe", supportsAllDrives=True).execute()
+                f = call(tgt.files().get(fileId=tid, fields="id,ownedByMe", supportsAllDrives=True))
+                if f is None:
+                    gone += 1          # already deleted by an interrupted run
+                    continue
                 if not f.get("ownedByMe"):
                     continue
-                tgt.files().delete(fileId=tid, supportsAllDrives=True).execute()
+                call(tgt.files().delete(fileId=tid, supportsAllDrives=True))
                 gone += 1
             under = [s for s in under_top if mapped[s] in targets or (targets == [mapped.get(top)] and top in mapped)]
             with db.write() as conn:

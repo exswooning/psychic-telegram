@@ -28,13 +28,21 @@ def role_of(item: dict) -> str:
 
 def list_items(drive) -> dict:
     """Every item visible to the user that the user does not own, by id."""
+    import time
     items, token = {}, None
     while True:
-        resp = drive.files().list(
-            q="not 'me' in owners and trashed = false", pageSize=1000, pageToken=token, spaces="drive",
-            supportsAllDrives=True, includeItemsFromAllDrives=True,
-            fields="nextPageToken,files(id,name,mimeType,parents,driveId,webViewLink,size,owners(emailAddress),"
-                   "capabilities(canShare,canEdit,canComment))").execute()
+        for n in range(5):      # 53,000 items is ~60 pages: one read timing out must not lose the listing
+            try:
+                resp = drive.files().list(
+                    q="not 'me' in owners and trashed = false", pageSize=1000, pageToken=token, spaces="drive",
+                    supportsAllDrives=True, includeItemsFromAllDrives=True,
+                    fields="nextPageToken,files(id,name,mimeType,parents,driveId,webViewLink,size,owners(emailAddress),"
+                           "capabilities(canShare,canEdit,canComment))").execute()
+                break
+            except (TimeoutError, OSError):
+                if n == 4:
+                    raise
+                time.sleep(2 ** n)
         for f in resp.get("files", []):
             items[f["id"]] = f
         token = resp.get("nextPageToken")
