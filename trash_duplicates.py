@@ -10,6 +10,7 @@ needs the full mail scope on the target key (refused: reported, never a fallback
 turns it off. Each deletion is one `dms_duplicate DELETED` ledger line.
 """
 import base64
+import re
 import os
 
 
@@ -97,4 +98,95 @@ def purge(auth, db, settings, source_user: str, dups: list[dict], apply: bool = 
                 out["deleted"] += 1
         except Exception as exc:      # noqa: BLE001 - one email failing never stops the rest
             out["errors"].append(f"{dup.get('target')}: {str(exc)[:160]}")
+    return out
+
+
+_TRASHED = re.compile(r"trashed (\S+?),")
+_KEPT_DRAFT = re.compile(r"kept the engine's draft (\S+?);")
+
+
+def plan_trashed(gm, db, svc, source_user: str, kind: str, note: str):
+    """('delete'|'skip', why, target_id) for one copy the reconcile already trashed (keep-one). Its equality was
+    proven when it was trashed, and Gmail never changes a message's content after it is written, so what is left
+    to prove is that nobody took it back (still in the Trash), the ledger does not map it, and the kept copy is there."""
+    m = _TRASHED.search(note or "")
+    if not m:
+        return "skip", "the ledger line names no trashed copy", None
+    t2 = m.group(1)
+    if db.conn.execute("SELECT 1 FROM id_mapping WHERE target_id=?", (t2,)).fetchone():
+        return "skip", "the trashed copy is mapped", t2
+    gm.limiter.acquire()
+    try:
+        got = gm._retry(lambda: svc.users().messages().get(
+            userId="me", id=t2, format="metadata", metadataHeaders=["Message-ID"]).execute())
+    except Exception as exc:      # noqa: BLE001
+        if "404" in str(exc) or "not found" in str(exc).lower():
+            return "skip", "already gone", t2
+        raise
+    if "TRASH" not in (got.get("labelIds") or []):
+        return "skip", "taken out of the Trash since", t2
+    if kind == "dms_draft_duplicate":
+        k = _KEPT_DRAFT.search(note)
+        if not k or not db.conn.execute("SELECT 1 FROM id_mapping WHERE source_user=? AND type='draft' AND target_id=?",
+                                        (source_user, k.group(1))).fetchone():
+            return "skip", "the kept draft is not mapped", t2
+        gm.limiter.acquire()
+        gm._retry(lambda: svc.users().drafts().get(userId="me", id=k.group(1), format="minimal").execute())
+        return "delete", "", t2
+    mid = next((h["value"] for h in (got.get("payload") or {}).get("headers", []) if h["name"].lower() == "message-id"), "")
+    if not mid:
+        return "skip", "the trashed copy has no Message-ID", t2
+    gm.limiter.acquire()
+    hits = gm._retry(lambda: svc.users().messages().list(
+        userId="me", q=f"rfc822msgid:{mid.strip('<>')}", includeSpamTrash=True, maxResults=10).execute()).get("messages", [])
+    kept = [h["id"] for h in hits if h["id"] != t2 and db.conn.execute(
+        "SELECT 1 FROM id_mapping WHERE source_user=? AND type='message' AND target_id=?", (source_user, h["id"])).fetchone()]
+    if not kept:
+        return "skip", "no mapped copy of it is left on the target", t2
+    return "delete", "", t2
+
+
+def purge_trashed(auth, db, settings, source_user: str, apply: bool = True, client=None) -> dict:
+    """Permanently delete the copies the reconcile trashed for one user (`dms_duplicate` / `dms_draft_duplicate`
+    TRASHED; operator, 11 Dec 2026: DMS duplicates are deleted, not left 30 days in the Trash). Never raises."""
+    out = {"listed": 0, "deleted": 0, "skipped": {}, "errors": []}
+    if os.getenv("DMS_PURGE_TRASH_DUPLICATES", "1") == "0":
+        return out
+    rows = db.conn.execute("SELECT item_id, item_type, error_message FROM audit_log WHERE source_user=? AND status='TRASHED' "
+                           "AND item_type IN ('dms_duplicate','dms_draft_duplicate')", (source_user,)).fetchall()
+    out["listed"] = len(rows)
+    if not rows:
+        return out
+    import domain_guard
+    from gmail_engine import GmailMigrator
+    try:
+        domain_guard.require_not_source(settings.target_domain, settings.source_domain)
+        row = db.conn.execute("SELECT target_email FROM identity_map WHERE source_email=?", (source_user,)).fetchone()
+        if not row:
+            out["errors"].append("user is not in this account's map")
+            return out
+        if client is None:
+            import wipe_dms_mail
+            client = wipe_dms_mail._client
+        gm = GmailMigrator(auth, db, settings, source_user, row[0])
+        svc = client(settings, row[0])
+    except Exception as exc:      # noqa: BLE001 - an ungranted scope is an answer, not a crash
+        out["errors"].append(str(exc)[:200])
+        return out
+    for item_id, kind, note in rows:
+        try:
+            verdict, why, t2 = plan_trashed(gm, db, svc, source_user, kind, note)
+            if verdict == "skip":
+                out["skipped"][why] = out["skipped"].get(why, 0) + 1
+                if why == "already gone":
+                    db.log_audit(source_user, item_id, kind, "GONE", f"{t2} is no longer on the target (was: {note})"[:500])
+                continue
+            if apply and not settings.dry_run:
+                gm.limiter.acquire()
+                gm._retry(lambda t=t2: svc.users().messages().delete(userId="me", id=t).execute())
+                db.log_audit(source_user, item_id, kind, "DELETED",
+                             f"permanently deleted {t2}, the DMS's duplicate the reconcile had trashed (operator, 11 Dec 2026)")
+            out["deleted"] += 1
+        except Exception as exc:      # noqa: BLE001 - one email failing never stops the rest
+            out["errors"].append(f"{item_id}: {str(exc)[:160]}")
     return out

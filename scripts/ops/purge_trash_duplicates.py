@@ -25,6 +25,8 @@ def main(argv=None) -> int:
     ap.add_argument("--account-id", type=int, required=True)
     ap.add_argument("--user", action="append")
     ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--trashed", action="store_true",
+                    help="the copies the reconcile trashed (keep-one), from the ledger, instead of the check's findings")
     args = ap.parse_args(argv)
     import domain_guard
     import wipe_dms_mail
@@ -44,6 +46,26 @@ def main(argv=None) -> int:
     ledger = {r["source_email"].lower(): r["target_email"] for r in db.all_identities() if r["entity_type"] == "user"}
     wanted = {u.lower() for u in args.user} if args.user else None
     tally = collections.Counter()
+    if args.trashed:
+        from trash_duplicates import purge_trashed
+        users = sorted(u for (u,) in db.conn.execute(
+            "SELECT DISTINCT source_user FROM audit_log WHERE status='TRASHED' "
+            "AND item_type IN ('dms_duplicate','dms_draft_duplicate')"))
+        for u in users:
+            if u.lower() not in ledger or (wanted and u.lower() not in wanted):
+                continue
+            if domain_guard.protected_subject(ledger[u.lower()]) or domain_guard.protected_subject(u):
+                print(f"REFUSED: {u} is protected")
+                return 2
+            out = purge_trashed(auth, db, st, u, apply=args.apply)
+            tally["listed"] += out["listed"]
+            tally["deleted" if args.apply else "would delete"] += out["deleted"]
+            tally["errors"] += len(out["errors"])
+            for why, n in out["skipped"].items():
+                tally["skip: " + why] += n
+            print(u, json.dumps(out)[:300], flush=True)
+        print("done", json.dumps(dict(tally)), "(dry run)" if not args.apply else "")
+        return 0
     for source_user, payload in db.conn.execute(
             "SELECT source_user, payload FROM user_verification WHERE service='gmail'").fetchall():
         if source_user.lower() not in ledger or (wanted and source_user.lower() not in wanted):

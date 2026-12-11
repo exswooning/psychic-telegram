@@ -41,3 +41,37 @@ def test_switched_off_it_does_nothing(auth, db, settings, identity, monkeypatch)
     tgt, kept, dup, finding = _setup(auth, db)
     assert trash_duplicates.purge(auth, db, settings, SRC_USER, [finding], client=_client(auth))["deleted"] == 0
     assert dup in tgt.messages
+
+
+def _trashed(auth, db, kept_labels=("INBOX",), dup_labels=("TRASH",), map_kept=True):
+    """A copy the reconcile trashed (keep-one): its ledger line names it."""
+    sid = auth.source_gmail(SRC_USER).add_message(RAW, ["INBOX"])
+    tgt = auth.target_gmail(TGT_USER)
+    kept = tgt.add_message(RAW, list(kept_labels))
+    dup = tgt.add_message(RAW, list(dup_labels))
+    if map_kept:
+        db.record_mapping(SRC_USER, sid, kept, "message")
+    db.log_audit(SRC_USER, sid, "dms_duplicate", "TRASHED",
+                 f"kept the other copy; trashed {dup}, the DMS's second copy of the source email (recoverable 30 days)")
+    return tgt, kept, dup
+
+
+def test_a_copy_the_reconcile_trashed_is_deleted_and_recorded(auth, db, settings, identity):
+    tgt, kept, dup = _trashed(auth, db)
+    out = trash_duplicates.purge_trashed(auth, db, settings, SRC_USER, client=_client(auth))
+    assert out["deleted"] == 1, out
+    assert dup not in tgt.messages and kept in tgt.messages
+    assert db.conn.execute("SELECT status FROM audit_log WHERE item_type='dms_duplicate'").fetchone()[0] == "DELETED"
+    assert trash_duplicates.purge_trashed(auth, db, settings, SRC_USER, client=_client(auth))["listed"] == 0
+
+
+def test_a_restored_copy_or_one_with_no_mapped_twin_is_left(auth, db, settings, identity):
+    tgt, kept, dup = _trashed(auth, db, dup_labels=("INBOX",))
+    out = trash_duplicates.purge_trashed(auth, db, settings, SRC_USER, client=_client(auth))
+    assert out["deleted"] == 0 and dup in tgt.messages and "taken out of the Trash since" in out["skipped"]
+
+
+def test_no_mapped_copy_left_means_no_delete(auth, db, settings, identity):
+    tgt, kept, dup = _trashed(auth, db, map_kept=False)
+    out = trash_duplicates.purge_trashed(auth, db, settings, SRC_USER, client=_client(auth))
+    assert out["deleted"] == 0 and dup in tgt.messages and out["skipped"]
