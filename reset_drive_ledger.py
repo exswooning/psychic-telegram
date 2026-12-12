@@ -58,7 +58,7 @@ DRIVE_TYPES = ("folder", "file", "shortcut", "acl", "comment", "comment_reply", 
                # per-file decisions and evidence about the copies a reset removes: which
                # route/method copied it, a Google-flagged file, a source-tripwire change
                "source_change", "flagged_file", "method", "transfer_route", "fallback", "carried",
-               "placement", "incoming_share")
+               "placement", "incoming_share", "outsider_access")
 
 # The ledger row types each service owns. Everything the engine writes to
 # id_mapping/audit_log has to appear here, or a reset leaves rows behind

@@ -1755,10 +1755,7 @@ class GmailMigrator:
                 if moved:
                     self.stats["signature_links_rewritten"] = self.stats.get("signature_links_rewritten", 0) + moved
 
-            body = {"signature": rewritten} if signature else {}
-            if name and name != (tgt_entry.get("displayName") or ""):
-                body["displayName"] = name
-            if not body:
+            if not signature and (not name or name == (tgt_entry.get("displayName") or "")):
                 continue
             if self.settings.dry_run:
                 log.info("[DRY RUN] would set signature on %s", target_email)
@@ -1773,6 +1770,9 @@ class GmailMigrator:
             if len(rewritten) > SIGNATURE_MAX_CHARS:
                 rewritten, dropped = _DATA_IMG.subn("", rewritten)
             item = f"sendas:{src_email}"
+            body = {"signature": rewritten} if signature else {}
+            if name and name != (tgt_entry.get("displayName") or ""):
+                body["displayName"] = name
             try:
                 result = self._retry(lambda: self.tgt.users().settings().sendAs().patch(
                     userId="me", sendAsEmail=target_email, body=body,

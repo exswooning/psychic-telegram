@@ -30,7 +30,7 @@ SERVICES = ("drive", "gmail", "calendar", "contacts", "tasks", "directory")
 SERVICE_OF = {**dict.fromkeys(("file", "folder", "acl", "comment", "shortcut", "fallback", "transfer_route",
                                "link_rewrite", "shared_drive", "shared_drive_member", "form_link", "drive",
                                "acl_pass", "links_pass", "carried", "flagged_file", "source_change",
-                               "source_link_reference", "staging_cleanup", "placement", "incoming_share"), "drive"),
+                               "source_link_reference", "staging_cleanup", "placement", "incoming_share", "outsider_access", "outsider_copy"), "drive"),
               # A type missing here reads as a change to EVERY service: the DMS check's own duplicate trash made
               # five users' older directory checks STALE (a. -> b., 18 Nov 2026). tests/test_parity_gate.py
               # fails on a type the code writes that is in neither this map nor EVERY_SERVICE.

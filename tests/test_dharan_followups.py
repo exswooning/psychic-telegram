@@ -84,7 +84,7 @@ def test_a_repair_reports_each_step_in_order(monkeypatch, auth, db, settings):
     repair.run_all(db, auth, settings, apply=False, progress=lambda i, n, name: seen.append((i, n, name)))
     n = len(repair.REPAIR_STEPS)
     assert seen == [(1, n, "file times"), (2, n, "owed shares"), (3, n, "leftover staging drives"),
-                    (4, n, "form links"), (5, n, "failure survey")]  # nothing failed: stops
+                    (4, n, "form links"), (5, n, "proven link-mail holds"), (6, n, "failure survey")]  # nothing failed: stops
 
 
 def test_a_running_repair_is_listed_with_its_step_and_no_pid(monkeypatch):

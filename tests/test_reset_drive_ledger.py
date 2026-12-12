@@ -166,6 +166,7 @@ class TestServiceTypeTable:
         # values, not item types. Kept explicit so a genuinely new type is
         # never quietly absorbed by a broad filter.
         return found - {"id", "name", "type", "status", "error_message",
+                        "owner",      # a JSON key in the outsider_access detail
                         "summary", "description", "location", "start", "end",
                         # calendar passes item.get("updated") as the source
                         # stamp for modified_time. A value, like the rest of
