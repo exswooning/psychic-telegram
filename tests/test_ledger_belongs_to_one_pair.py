@@ -82,3 +82,15 @@ def test_an_accounts_ledger_without_its_account_is_refused_not_archived(tmp_path
         main._claim_ledger(settings)
     assert "run with --account-id" in capsys.readouterr().out
     assert _users(str(p)) == 3 and not [f for f in os.listdir(p.parent) if ".pair-" in f]
+
+
+def test_a_ledger_another_process_holds_is_never_archived(tmp_path, monkeypatch):
+    """Account 11, 12 Dec 2026: archived under the API and a verify, whose writes to the deleted WAL corrupted it."""
+    import pytest
+    p = str(tmp_path / "m.db")
+    _with_users(p, "a.com", "b.com")
+    ledger.claim_for_pair(p, "a.com", "b.com")
+    monkeypatch.setattr(ledger, "_held_by_others", lambda path: [4242])
+    with pytest.raises(RuntimeError, match="4242"):
+        ledger.claim_for_pair(p, "c.com", "d.com")
+    assert _users(p) == 3 and not [f for f in os.listdir(tmp_path) if ".pair-" in f]

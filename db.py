@@ -520,6 +520,26 @@ def _ledger_pair_of(conn) -> tuple[str, str | None] | None:
     return (row[0], None) if row else None
 
 
+def _held_by_others(path: str) -> list[int]:
+    """Other processes holding the ledger (or its WAL) open, read from /proc; [] where there is no /proc."""
+    real, me, held = os.path.realpath(path), os.getpid(), []
+    for pid in (d for d in os.listdir("/proc") if d.isdigit()) if os.path.isdir("/proc") else ():
+        if int(pid) == me:
+            continue
+        try:
+            fds = os.listdir(f"/proc/{pid}/fd")
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                if os.readlink(f"/proc/{pid}/fd/{fd}").split(" (deleted)")[0] in (real, real + "-wal"):
+                    held.append(int(pid))
+                    break
+            except OSError:
+                continue
+    return held
+
+
 def claim_for_pair(path: str, source_domain: str, target_domain: str) -> str | None:
     """Make the ledger at `path` belong to this pair. One built for another pair is
     archived -- checkpointed, renamed beside it, never deleted -- and a fresh one started,
@@ -536,6 +556,12 @@ def claim_for_pair(path: str, source_domain: str, target_domain: str) -> str | N
         try:
             had = _ledger_pair_of(conn)
             if had and (had[0] != src or (had[1] is not None and had[1] != tgt)):
+                # Renaming a ledger another process holds open splits its WAL in two and corrupts it
+                # (account 11, 12 Dec 2026: the API and a verify kept writing the deleted WAL).
+                holders = _held_by_others(path)
+                if holders:
+                    raise RuntimeError(f"ledger built for {had[0]} -> {had[1]} is held open by pid(s) "
+                                       f"{', '.join(map(str, holders))}; stop them before it is archived")
                 conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
                 conn.close()
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
