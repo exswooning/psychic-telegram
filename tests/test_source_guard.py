@@ -173,3 +173,208 @@ def test_first_changed_at_is_the_start_of_the_current_unbroken_run_of_changed(db
             c.execute("INSERT INTO source_guard_checks(checked_at, since, verdict, report) VALUES (?,?,?,?)",
                       (at, "s", v, "{}"))
     assert G.latest(db)["firstChangedAt"] == "t3"
+
+
+def test_a_search_by_this_tool_is_a_read_not_a_change():
+    """files.list with a query is logged as "search": four name lookups on a. stopped P3.7 run 8 (22 Nov 2026)."""
+    def ev(ip, name, **p):
+        return ({"ipAddress": ip, "id": {"time": "t"}, "actor": {"email": "u@src"}}, {"name": name}, p)
+    log = {"token": [ev("9.9.9.9", "authorize", client_id="42")],
+           "drive": [ev("9.9.9.9", "search"), ev("9.9.9.9", "edit", doc_title="a real change")],
+           "admin": [], "calendar": []}
+    out = G.audit(None, "since", "42", events=lambda app: log[app])
+    assert [r["event"] for r in out["byBitport"]] == ["edit"]
+
+
+def test_a_seed_on_the_source_is_never_stopped_by_the_guard(monkeypatch, tmp_path):
+    """22 Nov 2026: the guard armed for the dharan rehearsal stopped a reseed of the sandbox a. 90 s in."""
+    import json
+    import api_server
+    import source_guard
+    ledger = tmp_path / "m.db"
+    ledger.write_text("")
+    key = tmp_path / "k.json"
+    key.write_text(json.dumps({"client_id": "42"}))
+    monkeypatch.setattr(api_server, "_account_db_path", lambda aid: str(ledger))
+    monkeypatch.setattr(api_server, "_account_jobs", lambda aid: [{"pid": 77, "job_name": "seed"}])
+
+    class St:
+        source_domain, source_sa_key = "a.example", str(key)
+    monkeypatch.setattr("config.Settings", lambda account_id=None: St())
+
+    class D:
+        def __init__(self, path): pass
+        def close(self): pass
+    monkeypatch.setattr("db.MigrationDB", D)
+    monkeypatch.setattr(source_guard, "snapshot_taken", lambda d: "2026-10-19")
+    stops = []
+    monkeypatch.setattr(api_server, "_stop_account_jobs", lambda aid, why: stops.append(why) or 1)
+    monkeypatch.setattr(source_guard, "audit", lambda st, since, cid: {
+        "byBitport": [{"event": "create", "item": "Policies tracker 001", "app": "drive"}], "byGoogle": []})
+    assert api_server._source_guard_fast(5) == [] and stops == []
+    assert api_server._source_guard_one(5) is None and stops == []
+
+
+def test_the_fast_watch_never_reads_from_before_the_baseline(monkeypatch, tmp_path):
+    """Incident #263 (22 Nov 2026): the read position a seed left was replayed when the next job started --
+    24 of the seed's own writes, all before the re-taken baseline, stopped a reset of b."""
+    import json
+    import api_server
+    import source_guard
+    ledger = tmp_path / "m.db"
+    ledger.write_text("")
+    key = tmp_path / "k.json"
+    key.write_text(json.dumps({"client_id": "42"}))
+    monkeypatch.setattr(api_server, "_account_db_path", lambda aid: str(ledger))
+    monkeypatch.setattr(api_server, "_account_jobs", lambda aid: [{"pid": 77, "job_name": "reset target"}])
+
+    class St:
+        source_domain, source_sa_key = "a.example", str(key)
+    monkeypatch.setattr("config.Settings", lambda account_id=None: St())
+
+    class D:
+        def __init__(self, path): pass
+        def close(self): pass
+    monkeypatch.setattr("db.MigrationDB", D)
+    monkeypatch.setattr(source_guard, "snapshot_taken", lambda d: "2026-11-22T19:41:50Z")
+    monkeypatch.setitem(api_server._GUARD_AUDIT_SINCE, 5, "2026-11-22T19:16:00.000Z")
+    seen = []
+    monkeypatch.setattr(source_guard, "audit", lambda st, since, cid: seen.append(since) or {"byBitport": [], "byGoogle": []})
+    api_server._source_guard_fast(5)
+    assert seen == ["2026-11-22T19:41:53.000Z"]      # the baseline plus Google's logging skew
+
+
+def test_a_write_logged_just_after_the_baseline_second_is_in_the_baseline():
+    """Incident #266 (23 Nov 2026): a write at 21:45:15.87 was logged 21:45:16.062, the baseline kept 21:45:16."""
+    import source_guard
+    assert source_guard.audit_floor("2026-11-22T21:45:16Z") > "2026-11-22T21:45:16.062Z"
+    assert source_guard.audit_floor("2026-11-22T21:45:16.000Z") == "2026-11-22T21:45:19.000Z"
+
+
+def test_a_seed_moves_the_guard_on_and_the_first_look_after_it_is_a_new_baseline(db, settings):
+    """l3novo account 5, #380 (28 Nov 2026): the guard stood down through a seed by skipping its checks, so its audit
+    cursor stayed before the seed; the first check after read all 177,727 of the seed's writes as Bitport's."""
+    G.ensure_tables(db)
+    with db.write() as c:
+        c.execute("INSERT INTO source_guard_checks(checked_at, since, verdict, report) VALUES (?,?,?,?)",
+                  ("2026-11-28T10:00:00Z", "2026-11-28T09:00:00Z", "CLEAN", "{}"))
+    assert not G.writer_was_last(db)
+    G.note_writer(db, "seed running")
+    G.note_writer(db, "seed running")                       # one row while it runs, its time moved on
+    rows = db.conn.execute("SELECT verdict, checked_at FROM source_guard_checks ORDER BY id").fetchall()
+    assert [r[0] for r in rows] == ["CLEAN", "WRITER"] and rows[1][1] > "2026-11-28T10:00:00Z"
+    assert G.writer_was_last(db)
+
+
+def test_the_loop_notes_a_running_seed_then_rebaselines_instead_of_comparing(monkeypatch, tmp_path):
+    import json
+    import api_server
+    import lifecycle
+    import source_guard
+    ledger = tmp_path / "m.db"
+    ledger.write_text("")
+    key = tmp_path / "k.json"
+    key.write_text(json.dumps({"client_id": "42"}))
+    monkeypatch.setattr(api_server, "_account_db_path", lambda aid: str(ledger))
+
+    class St:
+        source_domain, source_sa_key = "a.example", str(key)
+    monkeypatch.setattr("config.Settings", lambda account_id=None: St())
+
+    class D:
+        def __init__(self, path): pass
+        def close(self): pass
+    monkeypatch.setattr("db.MigrationDB", D)
+    monkeypatch.setattr("auth.AuthManager", lambda st: None)
+    monkeypatch.setattr(lifecycle, "state", lambda aid: {})
+    monkeypatch.setattr(source_guard, "snapshot_taken", lambda d: "2026-11-28")
+    did = []
+    monkeypatch.setattr(source_guard, "note_writer", lambda d, why: did.append("note"))
+    monkeypatch.setattr(source_guard, "snapshot", lambda *a, **k: did.append("baseline"))
+    monkeypatch.setattr(source_guard, "check", lambda *a, **k: did.append("check") or {"verdict": "CLEAN"})
+    running = [True]
+    monkeypatch.setattr(api_server, "_source_writer_running", lambda aid: running[0])
+    assert api_server._source_guard_one(5) is None and did == ["note"]            # the seed writes: stand down, say so
+    running[0] = False
+    monkeypatch.setattr(source_guard, "writer_was_last", lambda d: True)
+    assert api_server._source_guard_one(5)["verdict"] == "REBASELINED" and did[-1] == "baseline"
+    monkeypatch.setattr(source_guard, "writer_was_last", lambda d: False)
+    api_server._source_guard_one(5)
+    assert did[-1] == "check"                                                       # then compared as usual
+
+
+def test_a_writers_mark_gives_its_window_while_running_after_and_when_it_died(tmp_path, monkeypatch):
+    """VM #39 (29 Nov 2026): a 16-second seed fell between two looks of the guard; its mark names its window."""
+    import json
+    import os
+    monkeypatch.setattr(G, "WRITERS_DIR", str(tmp_path))
+    assert G.writer_window("a.example") is None
+    (tmp_path / "a.example.json").write_text(json.dumps({"started": "2026-11-29T02:08:08.000Z",
+                                                         "ended": "2026-11-29T02:08:24.000Z"}))
+    assert G.writer_window("A.example") == ("2026-11-29T02:08:08.000Z", "2026-11-29T02:08:24.000Z")
+    (tmp_path / "a.example.json").write_text(json.dumps({"started": "s", "pid": os.getpid()}))
+    assert G.writer_window("a.example")[1] > "2026"                      # alive: ends now
+    (tmp_path / "a.example.json").write_text(json.dumps({"started": "s", "pid": 2 ** 22 + 7}))
+    assert G.writer_window("a.example")[1].startswith("20")              # died unmarked: the mark's own time
+
+
+def test_the_full_check_rebaselines_after_a_writer_it_never_saw_running(monkeypatch, tmp_path):
+    import json
+    import api_server
+    import lifecycle
+    import source_guard
+    ledger = tmp_path / "m.db"
+    ledger.write_text("")
+    key = tmp_path / "k.json"
+    key.write_text(json.dumps({"client_id": "42"}))
+    monkeypatch.setattr(api_server, "_account_db_path", lambda aid: str(ledger))
+
+    class St:
+        source_domain, source_sa_key = "a.example", str(key)
+    monkeypatch.setattr("config.Settings", lambda account_id=None: St())
+
+    class D:
+        def __init__(self, path): pass
+        def close(self): pass
+    monkeypatch.setattr("db.MigrationDB", D)
+    monkeypatch.setattr("auth.AuthManager", lambda st: None)
+    monkeypatch.setattr(lifecycle, "state", lambda aid: {})
+    monkeypatch.setattr(api_server, "_source_writer_running", lambda aid: False)
+    monkeypatch.setattr(source_guard, "snapshot_taken", lambda d: "2026-11-28")
+    monkeypatch.setattr(source_guard, "last_checked", lambda d: "2026-11-29T02:05:00.000Z")
+    monkeypatch.setattr(source_guard, "writer_window", lambda dom: ("2026-11-29T02:08:08.000Z", "2026-11-29T02:08:24.000Z"))
+    noted = []
+    monkeypatch.setattr(source_guard, "note_writer", lambda d, why: noted.append(why))
+    monkeypatch.setattr(source_guard, "writer_was_last", lambda d: bool(noted))
+    monkeypatch.setattr(source_guard, "snapshot", lambda *a, **k: noted.append("baseline"))
+    monkeypatch.setattr(source_guard, "check", lambda *a, **k: {"verdict": "CHANGED"})
+    assert api_server._source_guard_one(5)["verdict"] == "REBASELINED" and noted[-1] == "baseline"
+
+
+def test_the_fast_watch_reads_from_after_a_writers_window(monkeypatch, tmp_path):
+    import json
+    import api_server
+    import source_guard
+    ledger = tmp_path / "m.db"
+    ledger.write_text("")
+    key = tmp_path / "k.json"
+    key.write_text(json.dumps({"client_id": "42"}))
+    monkeypatch.setattr(api_server, "_account_db_path", lambda aid: str(ledger))
+    monkeypatch.setattr(api_server, "_account_jobs", lambda aid: [{"pid": 7, "job_name": "migrate"}])
+    monkeypatch.setattr(api_server, "_source_writer_running", lambda aid: False)
+
+    class St:
+        source_domain, source_sa_key = "a.example", str(key)
+    monkeypatch.setattr("config.Settings", lambda account_id=None: St())
+
+    class D:
+        def __init__(self, path): pass
+        def close(self): pass
+    monkeypatch.setattr("db.MigrationDB", D)
+    monkeypatch.setattr(source_guard, "snapshot_taken", lambda d: "2026-11-28T00:00:00Z")
+    monkeypatch.setattr(source_guard, "writer_window", lambda dom: ("2026-11-29T02:08:08.000Z", "2099-01-01T00:00:00.000Z"))
+    read = []
+    monkeypatch.setattr(source_guard, "audit", lambda st, since, cid: read.append(since) or {"byBitport": [], "byGoogle": []})
+    api_server._GUARD_AUDIT_SINCE.pop(5, None)
+    api_server._source_guard_fast(5)
+    assert read == ["2099-01-01T00:00:00.000Z"]

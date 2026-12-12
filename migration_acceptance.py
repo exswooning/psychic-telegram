@@ -11,6 +11,19 @@ import uuid
 
 from db import utc_now
 
+# What no API can copy (a Site, a My Map, a Jamboard): recorded once with its name and listed for a person
+# (api_server.UNCOPYABLE, Migration detail). Not a mapping gap: counting it failed c09 on a. -> b. five times over one
+# My Map (7 Dec 2026). Owed statuses (OVER_DAILY_CAP, OWED_*) stay gaps -- those still move.
+HAND_WORK = ("SKIPPED_UNEXPORTABLE",)
+
+
+def _hand_work(db, source: str, sid: str, kind: str) -> bool:
+    try:
+        row = db.get_audit(source, sid, kind)
+    except Exception:      # noqa: BLE001 - unknown is a gap, never an excuse
+        return False
+    return bool(row) and row["status"] in HAND_WORK
+
 
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
@@ -75,6 +88,11 @@ def inventory(auth, db, settings, source, target, services):
                             not getattr(settings, "migrate_external_shares", False)
                             or not owners
                             or settings.source_domain.lower() in owners
+                            # A server-side copy stays readable by its source caller, so our own TARGET copies
+                            # show up in the source user's Drive. The walk never takes them back
+                            # (drive_engine._walk_shared_with_me); counting them here left them "owed a copy"
+                            # for ever -- 14 for environment@, 243 for it.department@ (account 3, 8 Nov 2026).
+                            or (settings.target_domain or "").lower() in owners
                         ):
                             continue
                     mime = item.get("mimeType", "")
@@ -368,6 +386,7 @@ class Acceptance:
             {"service": service, "kind": kind, "id": sid}
             for service, kind, sid in sorted(set(self.before) | set(after))
             if kind in mapping_kinds and not self.db.get_target_id(self.source, sid, kind)
+            and not _hand_work(self.db, self.source, sid, kind)
         ]
         # Persist independent manifest findings through the same durable queue
         # and saved service results as content findings. They cannot be hidden

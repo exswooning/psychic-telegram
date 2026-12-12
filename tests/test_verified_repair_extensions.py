@@ -12,7 +12,7 @@ def test_unread_only_difference_is_eligible_but_content_damage_is_not(monkeypatc
         def __init__(self,labels):self.labels=labels
         def users(self):return self
         def messages(self):return self
-        def get(self,**kw):return SimpleNamespace(execute=lambda:{'labelIds':self.labels})
+        def get(self,**kw):return SimpleNamespace(execute=lambda:{'labelIds':self.labels,'raw':'TWVzc2FnZS1JRDogPG9uZUBleGFtcGxlPlxyXG5cclxuYm9keQ=='})
         def batchModify(self,**kw):
             def apply():
                 changed.append(kw['body']);self.labels=list((set(self.labels)|set(kw['body']['addLabelIds']))-set(kw['body']['removeLabelIds']))
@@ -21,6 +21,7 @@ def test_unread_only_difference_is_eligible_but_content_damage_is_not(monkeypatc
                        _retry=lambda fn,**kw:fn(),_map_label_ids=lambda labels:labels,
                        limiter=SimpleNamespace(acquire=lambda:None))
     monkeypatch.setattr(gmail_engine,'GmailMigrator',lambda *a:gm)
+    monkeypatch.setattr(repair,'_claim_label_attempt',lambda *a:True)
     import finding_repairs
     monkeypatch.setattr(finding_repairs,'record',lambda *a,**kw:None)
     db=SimpleNamespace(get_target_id=lambda *a:'tid',resolve_identity=lambda u:'u@target',get_label_map=lambda u:{})
@@ -97,6 +98,7 @@ def test_capability_upgrade_revisits_new_native_content_inspection(monkeypatch):
 
 
 def test_inspection_failure_is_error_instead_of_unsupported_noop(db,settings,monkeypatch):
+    R.enable(db, operator=True)
     import verify_sample as V
     r=V.Verifier._blank();r.update(checked=1)
     r['differences']=[{'source':'sid','target':'tid','diffs':['unread state differs']}]
@@ -105,3 +107,147 @@ def test_inspection_failure_is_error_instead_of_unsupported_noop(db,settings,mon
     R.finished_user(None,db,settings,'u@source',{'gmail':r},None,lambda f:f,lambda m:None)
     row=db.conn.execute('SELECT state,summary FROM verification_repairs').fetchone()
     assert row['state']=='ERROR' and 'API unavailable' in row['summary']
+
+
+def test_label_repair_holds_if_message_body_changed_since_verification(auth, db, settings, identity, monkeypatch):
+    import base64
+    from tests.conftest import SRC_USER, TGT_USER
+    original = b'Message-ID: <one@example>\r\n\r\nsource body'
+    changed = b'Message-ID: <one@example>\r\n\r\ntarget edit'
+    sid = auth.source_gmail(SRC_USER).add_message(original, ['UNREAD'])
+    tid = auth.target_gmail(TGT_USER).add_message(changed, [])
+    db.record_mapping(SRC_USER, sid, tid, 'message')
+    report = {'users': {SRC_USER: {'gmail': {'differences': [{'source': sid, 'target': tid,
+                'diffs': ['unread state differs']}]}}}}
+    result = repair.repair_verified_gmail_labels(auth, db, settings, report, apply=True)
+    assert result['changed'] == 0 and 'content differs' in str(result['errors'])
+    assert auth.target_gmail(TGT_USER).call_count('messages.batchModify') == 0
+
+
+def test_label_repair_accepts_a_link_to_any_genuine_copy_of_a_shared_file(auth, db, settings, identity):
+    """One source file shared with many users has a copy per user; the engine wrote the link to the copy it had, and
+    the repair must not predict another one (a. -> b., 19 Nov 2026: every such label repair was held)."""
+    from tests.conftest import SRC_USER, TGT_USER
+    SRC_FILE = "1AbCdEfGhIjKlMnOpQrStUvWxYz012345"
+    COPY_A, COPY_B = "1ZyXwVuTsRqPoNmLkJiHgFeDcBa987654", "1QwErTyUiOpAsDfGhJkLzXcVbNm123456"
+    db.record_mapping(SRC_USER, SRC_FILE, COPY_A, 'file')
+    db.record_mapping("other@" + SRC_USER.split("@")[1], SRC_FILE, COPY_B, 'file')
+    settings.rewrite_drive_links = True
+    link = lambda i: f"Message-ID: <l@example>\r\n\r\nsee https://drive.google.com/file/d/{i}/view\r\n".encode()
+    sid = auth.source_gmail(SRC_USER).add_message(link(SRC_FILE), ['UNREAD'])
+    tid = auth.target_gmail(TGT_USER).add_message(link(COPY_B), [])       # names the OTHER user's copy
+    db.record_mapping(SRC_USER, sid, tid, 'message')
+    report = {'users': {SRC_USER: {'gmail': {'differences': [{'source': sid, 'target': tid, 'diffs': ['unread state differs']}]}}}}
+    result = repair.repair_verified_gmail_labels(auth, db, settings, report, apply=True)
+    assert 'content differs' not in str(result['errors']), result
+
+
+def test_label_repair_converges_when_gmail_puts_primary_back(monkeypatch):
+    """Gmail re-adds CATEGORY_PERSONAL to DMS mail the moment it is removed; the verifier reads Primary as no
+    category, so the repair must neither remove it nor fail its own read-back over it (a. -> b., 8 Dec 2026)."""
+    import gmail_engine
+    changed = []
+
+    class Mail:
+        def __init__(self, labels, sticky=()):
+            self.labels, self.sticky = labels, set(sticky)
+        def users(self): return self
+        def messages(self): return self
+        def get(self, **kw):
+            return SimpleNamespace(execute=lambda: {'labelIds': list(self.labels),
+                                                    'raw': 'TWVzc2FnZS1JRDogPG9uZUBleGFtcGxlPlxyXG5cclxuYm9keQ=='})
+        def batchModify(self, **kw):
+            def apply():
+                changed.append(kw['body'])
+                self.labels = list((set(self.labels) | set(kw['body']['addLabelIds']))
+                                   - set(kw['body']['removeLabelIds']) | self.sticky)
+            return SimpleNamespace(execute=apply)
+    gm = SimpleNamespace(src=Mail(['INBOX']), tgt=Mail(['INBOX', 'IMPORTANT', 'CATEGORY_PERSONAL'],
+                                                       sticky=['CATEGORY_PERSONAL']),
+                         sync_labels=lambda: None, _retry=lambda fn, **kw: fn(),
+                         _map_label_ids=lambda labels: labels, limiter=SimpleNamespace(acquire=lambda: None))
+    monkeypatch.setattr(gmail_engine, 'GmailMigrator', lambda *a: gm)
+    monkeypatch.setattr(repair, '_claim_label_attempt', lambda *a: True)
+    import finding_repairs
+    monkeypatch.setattr(finding_repairs, 'record', lambda *a, **kw: None)
+    db = SimpleNamespace(get_target_id=lambda *a: 'tid', resolve_identity=lambda u: 'u@target',
+                         get_label_map=lambda u: {})
+    item = {'source': 'sid', 'target': 'tid', 'diffs': ["labels added on the target: ['IMPORTANT']"]}
+    result = repair.repair_verified_gmail_labels(None, db, SimpleNamespace(dry_run=False),
+                                                 {'users': {'u@source': {'gmail': {'differences': [item]}}}}, apply=True)
+    assert result['errors'] == [] and result['changed'] == 1
+    assert changed == [{'ids': ['tid'], 'addLabelIds': [], 'removeLabelIds': ['IMPORTANT']}]
+
+
+def test_label_repair_reads_no_whole_message_when_the_pair_has_a_content_proof(monkeypatch, tmp_path):
+    """Gmail cannot change a message after it is written: a pair the reconcile proved needs only its labels read.
+    Reading both whole messages again cost ~50 s each on mail with attachments (a. -> b., 9 Dec 2026)."""
+    import gmail_engine, json
+    from db import MigrationDB
+    reads = []
+
+    class Mail:
+        def __init__(self, labels): self.labels = labels
+        def users(self): return self
+        def messages(self): return self
+        def get(self, **kw):
+            reads.append(kw["format"])
+            return SimpleNamespace(execute=lambda: {"labelIds": list(self.labels), "raw": "TWVzc2FnZQ=="})
+        def batchModify(self, **kw):
+            def apply():
+                self.labels = list((set(self.labels) | set(kw["body"]["addLabelIds"])) - set(kw["body"]["removeLabelIds"]))
+            return SimpleNamespace(execute=apply)
+    gm = SimpleNamespace(src=Mail(["INBOX"]), tgt=Mail(["INBOX", "IMPORTANT"]), sync_labels=lambda: None,
+                         _retry=lambda fn, **kw: fn(), _map_label_ids=lambda labels: labels,
+                         limiter=SimpleNamespace(acquire=lambda: None))
+    monkeypatch.setattr(gmail_engine, "GmailMigrator", lambda *a: gm)
+    db = MigrationDB(str(tmp_path / "l.db"))
+    db.adopt_message_mapping("u@source", "sid", "tid")
+    monkeypatch.setattr(db, "resolve_identity", lambda u: "u@target")
+    with db.write() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS migration_item_receipts (source_user TEXT, service TEXT, source_id TEXT, "
+                  "target_id TEXT, verified_at TEXT, status TEXT, evidence TEXT)")
+        c.execute("INSERT INTO migration_item_receipts VALUES ('u@source','gmail','sid','tid','2026-12-09T05:00:00Z',"
+                  "'NEEDS_RECHECK',?)", (json.dumps({"contentProven": True, "labelDifferences": ["x"]}),))
+    item = {"source": "sid", "target": "tid", "diffs": ["labels added on the target: ['IMPORTANT']"]}
+    result = repair.repair_verified_gmail_labels(None, db, SimpleNamespace(dry_run=False),
+                                                 {"users": {"u@source": {"gmail": {"differences": [item]}}}}, apply=True)
+    assert result["errors"] == [] and result["changed"] == 1, result
+    assert "raw" not in reads, reads
+    assert gm.tgt.labels == ["INBOX"]
+
+
+def test_label_repair_reads_the_label_list_once_per_user_not_per_message(monkeypatch):
+    """sync_labels lists both mailboxes' labels: per message it was most of the repair's cost (a. -> b., 9 Dec 2026)."""
+    import gmail_engine
+    syncs = []
+
+    class Mail:
+        def __init__(self, labels): self.labels = labels
+        def users(self): return self
+        def messages(self): return self
+        def get(self, **kw):
+            return SimpleNamespace(execute=lambda: {'labelIds': list(self.labels),
+                                                    'raw': 'TWVzc2FnZS1JRDogPG9uZUBleGFtcGxlPlxyXG5cclxuYm9keQ=='})
+        def batchModify(self, **kw):
+            def apply():
+                self.labels = list((set(self.labels) | set(kw['body']['addLabelIds'])) - set(kw['body']['removeLabelIds']))
+            return SimpleNamespace(execute=apply)
+    boxes = {}
+
+    def migrator(*a):
+        tgt = Mail(['INBOX', 'IMPORTANT'])
+        return SimpleNamespace(src=Mail(['INBOX']), tgt=tgt, sync_labels=lambda: syncs.append(1),
+                               _retry=lambda fn, **kw: fn(), _map_label_ids=lambda labels: labels,
+                               limiter=SimpleNamespace(acquire=lambda: None))
+    monkeypatch.setattr(gmail_engine, 'GmailMigrator', migrator)
+    monkeypatch.setattr(repair, '_claim_label_attempt', lambda *a: True)
+    import finding_repairs
+    monkeypatch.setattr(finding_repairs, 'record', lambda *a, **kw: None)
+    db = SimpleNamespace(get_target_id=lambda u, s, t: 't' + s, resolve_identity=lambda u: 'u@target',
+                         get_label_map=lambda u: {})
+    items = [{'source': f's{i}', 'target': f'ts{i}', 'diffs': ["labels added on the target: ['IMPORTANT']"]}
+             for i in range(5)]
+    repair.repair_verified_gmail_labels(None, db, SimpleNamespace(dry_run=False),
+                                        {'users': {'u@source': {'gmail': {'differences': items}}}}, apply=True)
+    assert len(syncs) == 1

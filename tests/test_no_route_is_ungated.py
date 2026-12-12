@@ -39,6 +39,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AUTH_MARKERS = (
     "require_reader", "require_login", "require_admin", "require_superadmin",
     "require_active_subscription", "node_auth", "operator",
+    # error_resolution_api.runner_auth: a scoped bearer credential (E.authenticate), 401 without it.
+    "runner_auth",
 )
 
 # Routes that MUST stay reachable without one, with the reason. A route may
@@ -47,6 +49,7 @@ FASTAPI_PUBLIC = {
     "/api/v2/auth/signup",   # creating the account that will hold the session
     "/api/v2/auth/logout",   # clearing a cookie must work with a stale one
     "/api/v2/auth/login",    # the endpoint that issues the session
+    "/api/v2/whatsapp/webhook",   # Meta: verify token / HMAC signature (test_endpoints_require_auth)
 }
 
 
@@ -87,9 +90,10 @@ class TestTheFastApiServer:
             f"FASTAPI_PUBLIC: {stray}")
 
     def test_the_public_list_has_not_quietly_grown(self):
-        """Every entry costs a deliberate decision. Three is signup, logout
-        and login -- nothing else needs to work signed-out."""
-        assert len(FASTAPI_PUBLIC) == 3
+        """Every entry costs a deliberate decision. Signup, logout and login, and (11 Dec 2026) Meta's WhatsApp
+        webhook, whose caller proves itself by an HMAC signature instead of a session
+        (test_endpoints_require_auth::test_the_whatsapp_webhook_actually_checks_its_caller)."""
+        assert len(FASTAPI_PUBLIC) == 4
 
 
 class TestTheStdlibServer:

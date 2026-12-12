@@ -21,6 +21,7 @@ fixup pass that runs after the rest of the tree has been mirrored.
 from __future__ import annotations
 
 import concurrent.futures as futures
+import contextvars
 import json
 import logging
 import os
@@ -31,13 +32,16 @@ import uuid
 
 from datetime import datetime, timedelta, timezone
 
+import failpoints
 import metrics
 
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload, MediaUpload  # noqa: F401
 
-from config import (EXPORT_MIME_MAP, FOLDER_MIME, MOVE_PENDING, OVER_DAILY_CAP, OWED_GRANT,
+DOC_RTF_FOR = "application/vnd.google-apps.document"
+from config import (EXPORT_MIME_MAP, FOLDER_MIME, MOVE_PENDING, OVER_DAILY_CAP, OWED_GRANT, PLACE_PENDING,
                     SHORTCUT_MIME, STAGING_MODES, Settings)
 from sample_budget import Budget
+from pagination import next_page_token
 from resilience import (AdaptiveRateLimiter, DailyQuotaGuard, PermanentAPIError,
                         QuotaExhausted, RateLimiter, retry_on_google_error,
                         shutdown_requested)
@@ -86,6 +90,9 @@ ITEM_FIELDS = ("id,name,mimeType,parents,modifiedTime,createdTime,size,md5Checks
                "shared,capabilities(canDownload),shortcutDetails,description,starred,"
                "folderColorRgb,properties,copyRequiresWriterPermission,writersCanShare,"
                "contentRestrictions")
+# What an outsider's share into a user needs for the client's report: the user's role and a link.
+SHARED_FIELDS = (ITEM_FIELDS.replace("capabilities(canDownload)", "capabilities(canDownload,canEdit,canComment)")
+                 + ",webViewLink")
 
 # Writable metadata carried only when it differs from Drive's own default, so a
 # plain item's writes are exactly what they were before.
@@ -110,6 +117,25 @@ def carried_metadata(item: dict) -> dict:
 CARRIED_KEYS = tuple(_CARRIED_DEFAULTS) + ("properties", "folderColorRgb", "createdTime", "appProperties")
 
 
+# The item a Drive worker thread is on, so a dropped setting is recorded against it (each thread has
+# its own context). Set by DriveMigrator at the start of every file and folder.
+_CURRENT_ITEM: contextvars.ContextVar = contextvars.ContextVar("bitport_current_item", default=None)
+
+
+def _record_dropped(keys: list, exc) -> None:
+    """A setting the target refused is recorded, not only logged: ss@'s move dropped writersCanShare
+    and appProperties silently on 9 Nov 2026, found only by reading the log."""
+    cur = _CURRENT_ITEM.get()
+    if not cur:
+        return
+    migrator, item = cur
+    try:
+        migrator.db.log_audit(migrator.source_user, item["id"], "carried", "CARRIED_DROPPED",
+                              f"{','.join(keys)}: {str(exc)[:200]}")
+    except Exception:      # noqa: BLE001 - the record must never cost the file
+        log.debug("could not record dropped settings", exc_info=True)
+
+
 def with_carried_fallback(send, body: dict):
     """send(body); if Drive refuses it while the body carries metadata beyond what
     was always sent, once more without that metadata. Carrying a star or a
@@ -118,10 +144,12 @@ def with_carried_fallback(send, body: dict):
         return send(body)
     except PermanentAPIError as exc:
         extra = [k for k in CARRIED_KEYS if k in body]
-        if not extra or not re.search(r"(?:HTTP|HttpError)\s+400\b",str(exc)):
+        if not extra or not (re.search(r"(?:HTTP|HttpError)\s+400\b", str(exc))
+                             or "teamDrivesSharingRestrictionNotAllowed" in str(exc)):
             raise
         log.warning("Drive refused a write carrying %s (%s); retrying without them",
                     ",".join(extra), exc)
+        _record_dropped(extra, exc)
         return send({k: v for k, v in body.items() if k not in extra})
 
 
@@ -221,7 +249,8 @@ def _project_limiter(qps: float, tenant: str = "target", db=None):
             # never START above the configured safety guess, only below it.
             if db is not None:
                 try:
-                    learned = db.load_rate_ceiling(tenant)
+                    learned = db.load_rate_ceiling(
+                        tenant, float(os.getenv("RATE_CEILING_TTL_HOURS", "24")))
                     if learned is not None:
                         starting_ceiling = min(guess, learned)
                 except Exception as exc:      # noqa: BLE001 - advisory only
@@ -234,7 +263,7 @@ def _project_limiter(qps: float, tenant: str = "target", db=None):
 
             def _on_change(kind: str, before: float, after: float,
                           t: str = tenant, d=db, n: int = share) -> None:
-                _log_rate_change(kind, before, after, t)
+                _log_rate_change(kind, before, after, t, _PROJECT_LIMITERS[t].last_reason)
                 if kind == "backoff" and d is not None:
                     try:
                         d.save_rate_ceiling(t, _PROJECT_LIMITERS[t].ceiling * n)
@@ -386,12 +415,12 @@ def limiter_events() -> dict:
 
 
 def _log_rate_change(kind: str, before: float, after: float,
-                     tenant: str = "target") -> None:
+                     tenant: str = "target", reason: str | None = None) -> None:
     """Say it out loud. A limiter that silently retunes itself is a limiter
     nobody can debug when a run is mysteriously slow."""
     if kind == "backoff":
-        log.warning("drive %s project rate: %.1f -> %.1f/s (quota pushback)",
-                    tenant, before, after)
+        log.warning("drive %s project rate: %.1f -> %.1f/s (quota pushback: %s)",
+                    tenant, before, after, reason or "unknown")
     else:
         log.info("drive %s project rate: %.1f -> %.1f/s (probing up)",
                  tenant, before, after)
@@ -513,6 +542,7 @@ PROJECT_QUOTA_REASONS = frozenset({"rateLimitExceeded", "quotaExceeded"})
 
 # The audit prefix for a copy that landed in staging but did not move out.
 STRANDED_IN_STAGING = "copied to staging but move to My Drive failed"
+SCRIPT_MIME = "application/vnd.google-apps.script"
 
 
 def _is_project_quota_rejection(exc: Exception) -> bool:
@@ -530,6 +560,9 @@ def _is_quota_rejection(exc: Exception) -> bool:
     """
     text = str(exc).lower()
     return any(m in text for m in _QUOTA_MARKERS)
+
+
+MTIME_RECHECK_ROUNDS = 3      # late modifiedTime checks after a round that still found a re-stamp
 
 
 class DriveMigrator:
@@ -557,6 +590,10 @@ class DriveMigrator:
         self.source_user = source_user
         self.target_user = target_user
         self.quota = quota
+        # The late modifiedTime check's list, here as well as in run(): a migrator used outside a run (the repairs'
+        # comment re-syncs) had none, so _restore_modified_time recorded nothing and _verify_modified_times raised
+        # AttributeError (VM re-runs, 29 Nov 2026).
+        self._mtime_checks: list = []
         # NOT captured here -- see the `src`/`tgt` properties below.
         self._src_override = None
         self._tgt_override = None
@@ -610,6 +647,7 @@ class DriveMigrator:
         # Copies an earlier run put in place but never recorded, indexed at the
         # first unmapped file (see _take_placed).
         self._placed: dict[tuple, list[dict]] | None = None
+        self._placed_error: Exception | None = None
         self._placed_lock = threading.Lock()
         # Set up properly by _open_file_pool() at the start of run(). Defined
         # here too so a caller that drives _sync_files() directly -- several
@@ -825,14 +863,14 @@ class DriveMigrator:
     def _source_files(self) -> dict[str, dict] | None:
         """Every file this user owns on the source, by id -- or None if it could not be read."""
         try:
-            d, out, token = self.auth.source_drive(self.source_user), {}, None
+            d, out, token, seen = self.auth.source_drive(self.source_user), {}, None, set()
             while True:
                 r = self._retry(lambda t=token: d.files().list(
                     q="'me' in owners", pageSize=1000, pageToken=t,
                     fields="nextPageToken,files(id,name,mimeType,createdTime)").execute(),
                     write=False, tenant="source")
                 out.update({f["id"]: f for f in r.get("files", [])})
-                token = r.get("nextPageToken")
+                token = next_page_token(r, token, seen, "Drive source tripwire inventory")
                 if not token:
                     return out
         except Exception as exc:      # noqa: BLE001 - a check that cannot run says so
@@ -902,8 +940,16 @@ class DriveMigrator:
                 self._walk(src_root, tgt_root, depth=1)
                 if (self.settings.migrate_external_shares
                         and not self.shared_drive and not self.delta):
-                    self._walk_shared_with_me(tgt_root)
+                    if self.settings.external_shares_mode == "access":
+                        self._external_access(tgt_root)
+                    else:
+                        self._walk_shared_with_me(tgt_root)
                 self._drain_file_pool()
+                # After the drain: a file still in flight has no ledger row yet and would be swept twice.
+                if not self.shared_drive and not self.delta and not self.budget.limited:
+                    self._src_root = src_root
+                    self._sweep_owned_unreached(tgt_root)
+                    self._drain_file_pool()
             finally:
                 self._close_file_pool()
             self._fixup_shortcuts()
@@ -1156,18 +1202,18 @@ class DriveMigrator:
         # drive is now told by the item's own driveId.
         extra_fields = ",owners,driveId" if with_owners else ""
         fields = f"nextPageToken, files({ITEM_FIELDS}{extra_fields})"
-        token = None
+        token, seen = None, set()
         while True:
             resp = self._retry(lambda t=token, fl=fields: self.src.files().list(
                 q=q, pageSize=LIST_PAGE_SIZE, pageToken=t, fields=fl,
                 spaces="drive", supportsAllDrives=True, **extra,
             ).execute(), label="drive.files.list", write=False,
                                tenant="source")
+            token = next_page_token(resp, token, seen, "Drive child inventory")
             for f in resp.get("files", []):
                 if with_owners and f.get("driveId") and f.get("driveId") != self.shared_drive:
                     f["_inSharedDrive"] = True
                 yield f
-            token = resp.get("nextPageToken")
             if not token:
                 return
 
@@ -1188,11 +1234,11 @@ class DriveMigrator:
         # Public/link-accessible files can be visible to the user without
         # sharedWithMe=true. The coverage inventory includes these too.
         q = "not 'me' in owners and trashed = false"
-        token = None
+        token, seen = None, set()
         while True:
             resp = self._retry(lambda t=token: self.src.files().list(
                 q=q, pageSize=LIST_PAGE_SIZE, pageToken=t,
-                fields=f"nextPageToken, files({ITEM_FIELDS},owners,driveId)",
+                fields=f"nextPageToken, files({SHARED_FIELDS},owners,driveId)",
                 spaces="drive", supportsAllDrives=True,
             ).execute(), label="drive.files.list.sharedWithMe", write=False,
                                tenant="source")
@@ -1202,14 +1248,146 @@ class DriveMigrator:
                 # A server-side copy remains readable by its source caller.
                 # Never feed our target copies back into this broader walk.
                 target_domain = (self.settings.target_domain or "").lower()
-                if f.get("driveId") or any(
-                        (o.get("emailAddress") or "").lower().endswith("@" + target_domain)
-                        for o in f.get("owners") or []):
+                if any((o.get("emailAddress") or "").lower().endswith("@" + target_domain)
+                       for o in f.get("owners") or []):
                     continue
+                if f.get("driveId"):
+                    # Another organisation's shared drive: theirs, never copied -- but recorded, as the
+                    # children of a shared folder already were (81 of yipl.com.np's 129 lost shares).
+                    if not self.settings.dry_run:
+                        self.db.log_audit(self.source_user, f["id"], "file", "SKIPPED_OTHER_ORG_SHARED_DRIVE",
+                                          f"{f.get('name')}\nin another organisation's shared drive (drive "
+                                          f"{f.get('driveId')}), shared with this user -- it stays there; share it "
+                                          "with the new account to keep access")
+                    continue
+                self._note_incoming_share(f)
                 self._sync_shared_item(f, tgt_root, depth=1)
-            token = resp.get("nextPageToken")
+            token = next_page_token(resp, token, seen, "Drive shared-with-me inventory")
             if not token:
                 return
+
+    def _external_access(self, tgt_root: str) -> None:
+        """EXTERNAL_SHARES_MODE=access (operator, 11 Dec 2026): what outsiders shared with this user reaches the new
+        account without filling its storage. Runs after the user's own walk, so their own files are queued first.
+        outsider_access.plan decides: grant (the source user adds the new account, same role, no email -- the one
+        write auth allows after allow_grants_to), copy what cannot be granted while it fits, owe the rest. Each top-
+        level item is one `outsider_access` ledger line: GRANTED / COPIED / OWED_STORAGE (or FAILED)."""
+        import domain_guard
+        import outsider_access
+        fields = SHARED_FIELDS.replace("canComment)", "canComment,canShare)")
+        items, token, seen = {}, None, set()
+        while not shutdown_requested():
+            resp = self._retry(lambda t=token: self.src.files().list(
+                q="not 'me' in owners and trashed = false", pageSize=LIST_PAGE_SIZE, pageToken=t,
+                fields=f"nextPageToken, files({fields},owners,driveId)", spaces="drive",
+                supportsAllDrives=True, includeItemsFromAllDrives=True,
+            ).execute(), label="drive.files.list.sharedWithMe", write=False, tenant="source")
+            items.update({f["id"]: f for f in resp.get("files", [])})
+            token = next_page_token(resp, token, seen, "Drive shared-with-me inventory")
+            if not token:
+                break
+        try:
+            org_drives = {r[0] for r in self.db.conn.execute("SELECT drive_id FROM discovery_shared_drives")}
+        except Exception:      # noqa: BLE001 - no scan yet: every shared drive reads as another org's
+            org_drives = set()
+        top = outsider_access.tops(items, self.settings.source_domain or "", self.settings.target_domain or "",
+                                   org_drives)
+        sizes = outsider_access.subtree_bytes(items, [f["id"] for f in top])
+        done = {r[0] for r in self.db.conn.execute(
+            "SELECT item_id FROM audit_log WHERE source_user=? AND item_type='outsider_access' "
+            "AND status IN ('GRANTED','COPIED','LINK_ACCESS')", (self.source_user,))}
+        grants_allowed = not self.settings.dry_run and not domain_guard.is_government(self.settings.source_domain or "")
+        try:
+            q = self._retry(lambda: self.tgt.about().get(fields="storageQuota").execute(), write=False)["storageQuota"]
+            free = float("inf") if not q.get("limit") else int(q["limit"]) * 0.9 - int(q.get("usage") or 0)
+        except Exception:      # noqa: BLE001 - unknown storage: copy nothing, owe it (never fill a pool blind)
+            free = 0
+        # What the user may not re-share, the new account may still open: shared by link ("anyone with the link").
+        # designzgenius.com, 11 Dec 2026: sonamgears@gmail.com's 223 GB folder, view-only for creative@, opened so.
+        opens = set()
+        for f in top:
+            if f["id"] in done or (grants_allowed and (f.get("capabilities") or {}).get("canShare")):
+                continue
+            try:
+                self._retry(lambda f=f: self.tgt.files().get(fileId=f["id"], fields="id",
+                                                             supportsAllDrives=True).execute(), write=False)
+                opens.add(f["id"])
+            except Exception:      # noqa: BLE001 - not open to the new account: a copy or owed
+                pass
+        grant, link, copy, owed = outsider_access.plan(top, sizes, grants_allowed, free, done, opens)
+        log.info("[%s] outsiders' shares: %d top-level item(s): grant %d, link %d, copy %d, owe %d (%.1f GB free)",
+                 self.source_user, len(top), len(grant), len(link), len(copy), len(owed),
+                 (free if free != float("inf") else 0) / 1e9)
+        if self.settings.dry_run:
+            return
+
+        def record(f, status, **extra):
+            owner = ", ".join(o.get("emailAddress") or "" for o in f.get("owners") or []) or f"shared drive {f.get('driveId')}"
+            self.db.log_audit(self.source_user, f["id"], "outsider_access", status, json.dumps(
+                {"owner": owner, "name": f.get("name"), "role": outsider_access.role_of(f),
+                 "folder": f.get("mimeType") == FOLDER_MIME, "link": f.get("webViewLink"),
+                 "bytes": sizes.get(f["id"], 0), "grantee": self.target_user, **extra}))
+        if grant:
+            from auth import allow_grants_to
+            allow_grants_to(self.settings.target_domain)
+        for f in grant:
+            if shutdown_requested():
+                return
+            try:
+                self._retry(lambda f=f: self.src.permissions().create(
+                    fileId=f["id"], sendNotificationEmail=False, supportsAllDrives=True, fields="id",
+                    body={"type": "user", "role": outsider_access.role_of(f), "emailAddress": self.target_user},
+                ).execute(), label="drive.permissions.create.outsider", tenant="source")
+                record(f, "GRANTED")
+            except Exception as exc:      # noqa: BLE001 - the owner's org may forbid it: named, never silent
+                record(f, "FAILED", error=str(exc)[:300])
+        # Shortcuts go in one folder, not loose in My Drive (designzgenius: 312 at info@d.'s root, 12 Dec 2026).
+        links_folder = self._links_folder(tgt_root) if link else None
+        for f in link:
+            if shutdown_requested():
+                return
+            try:
+                # A shortcut in the new account's My Drive: a file opened by link is in no list of the account's.
+                sc = self._retry(lambda f=f: self.tgt.files().create(body={
+                    "name": f.get("name") or f["id"], "mimeType": SHORTCUT_MIME, "parents": [links_folder],
+                    "shortcutDetails": {"targetId": f["id"]}}, fields="id", supportsAllDrives=True).execute())
+                record(f, "LINK_ACCESS", shortcut=sc.get("id"))
+            except Exception as exc:      # noqa: BLE001 - named, never silent
+                record(f, "FAILED", error=str(exc)[:300])
+        for f in copy:
+            if shutdown_requested():
+                return
+            self._note_incoming_share(f)
+            self._sync_shared_item(f, tgt_root, depth=1)
+            record(f, "COPIED")
+        for f in owed:
+            record(f, "OWED_STORAGE")
+
+    LINKS_FOLDER = "Shared with you by others"
+
+    def _links_folder(self, tgt_root: str) -> str:
+        """The one folder for outsiders' shortcuts, found again by name so a re-run makes no second one."""
+        q = (f"name = '{self.LINKS_FOLDER}' and '{tgt_root}' in parents and mimeType = '{FOLDER_MIME}' "
+             "and trashed = false")
+        hit = self._retry(lambda: self.tgt.files().list(q=q, fields="files(id)", pageSize=1).execute(),
+                          write=False).get("files", [])
+        if hit:
+            return hit[0]["id"]
+        return self._retry(lambda: self.tgt.files().create(body={
+            "name": self.LINKS_FOLDER, "mimeType": FOLDER_MIME, "parents": [tgt_root]}, fields="id").execute())["id"]
+
+    def _note_incoming_share(self, item: dict) -> None:
+        """The user keeps a copy, but the LIVE file is the outsider's: Google never moves a share to
+        a new account, and Bitport may not re-share someone else's file. Recorded with what the
+        client's report needs to ask the owner (client_report.py) -- Bitport never mails anyone."""
+        if self.settings.dry_run:
+            return
+        caps = item.get("capabilities") or {}
+        role = "writer" if caps.get("canEdit") else "commenter" if caps.get("canComment") else "reader"
+        owner = ", ".join(o.get("emailAddress") or "" for o in item.get("owners") or [])
+        what = json.dumps({"owner": owner, "name": item.get("name"), "role": role,
+                           "folder": item.get("mimeType") == FOLDER_MIME, "link": item.get("webViewLink")})
+        self.db.log_audit(self.source_user, item["id"], "incoming_share", "SKIPPED_RESHARE_BY_OWNER", what)
 
     def _owned_by_source_org(self, item: dict) -> bool:
         """True if any owner of the file belongs to the source org.
@@ -1233,6 +1411,10 @@ class DriveMigrator:
 
     def _sync_shared_item(self, item: dict, tgt_parent: str, depth: int) -> None:
         """Mirror one external-owned shared item into the target root."""
+        if shutdown_requested():
+            # A Stop used to wait for every outsider item: 550 more were copied over 27 minutes after one
+            # (designzgenius.com, 11 Dec 2026, 53,000 items shared in), and only a kill ended it.
+            return
         if depth > self.settings.max_recursion_depth:
             log.warning("[%s] max_recursion_depth %d exceeded under shared item "
                         "%s — pruning", self.source_user,
@@ -1266,6 +1448,81 @@ class DriveMigrator:
         """The only writer to `stats`. See _stats_lock in __init__."""
         with self._stats_lock:
             self.stats[key] = self.stats.get(key, 0) + n
+        import progress
+        progress.tick(self.source_user, "drive", n)      # the heartbeat oversight's stall check reads
+
+    def _place_later(self, source_id: str, source_parent: str) -> None:
+        """Copied to the root for now: its source folder is a colleague's, which this run cannot
+        write into yet. repair.place_unreached puts it back there once that folder is copied
+        (a similar tool left such files as bare shortcuts the folder's owner could not open --
+        hr@yipl.com.np, Dec 2026)."""
+        if not self.settings.dry_run:
+            where = json.dumps({"parent": source_parent})
+            self.db.log_audit(self.source_user, source_id, "placement", PLACE_PENDING, where)
+
+    def _sweep_owned_unreached_folders(self, tgt_root: str) -> None:
+        """Folders this user owns that sit in a colleague's folder: no walk from the user's root
+        reaches them, so before this their files were swept to the root one by one and the tree
+        was lost. Each top-most one is copied to the root, walked, and placed later."""
+        q = "'me' in owners and trashed = false and mimeType = '%s'" % FOLDER_MIME
+        mine, token, seen = [], None, set()
+        while not shutdown_requested():
+            r = self._retry(lambda t=token: self.src.files().list(
+                q=q, pageSize=1000, pageToken=t, fields=f"nextPageToken,files({ITEM_FIELDS})").execute(),
+                write=False, tenant="source")
+            mine += [f for f in r.get("files", []) if f.get("mimeType") == FOLDER_MIME]
+            token = next_page_token(r, token, seen, "Drive unreached-folder inventory")
+            if not token:
+                break
+        owned = {f["id"] for f in mine}
+        for f in mine:
+            parent = (f.get("parents") or [None])[0]
+            # Only a folder whose parent is NOT one of this user's own: a colleague's folder, or none at all -- an
+            # orphan (designzgenius.com, 11 Dec 2026: two such folders were never copied and their files landed
+            # loose at the root). One inside the user's own tree was walked (or pruned at the depth limit, and
+            # stays so).
+            if (shutdown_requested() or parent in owned
+                    or (parent and parent == getattr(self, "_src_root", None))
+                    or self.db.get_target_id(self.source_user, f["id"], "folder")):
+                continue
+            tgt = self._sync_folder(f, tgt_root)
+            if tgt is not None:
+                if parent:
+                    self._place_later(f["id"], parent)
+                self._walk(f["id"], tgt, 1)
+
+    def _sweep_owned_unreached(self, tgt_root: str) -> None:
+        """Files the user owns that no walk reached: an orphan with no parent (Forms leaves its responses Sheet so),
+        or one inside a folder someone outside the org owns. dharan.gov.np, 23 Nov 2026: both were never attempted
+        and read UNMAPPED_SOURCE at the end. Each goes into the copy of its folder this user holds, else the root."""
+        self._sweep_owned_unreached_folders(tgt_root)
+        self._drain_file_pool()      # the orphan folders' files are in flight: unmapped yet, they would be swept twice
+        files, token, seen = [], None, set()
+        q = ("'me' in owners and trashed = false and mimeType != '%s' and mimeType != '%s'"
+             % (FOLDER_MIME, SHORTCUT_MIME))
+        while not shutdown_requested():
+            r = self._retry(lambda t=token: self.src.files().list(
+                q=q, pageSize=1000, pageToken=t, fields=f"nextPageToken,files({ITEM_FIELDS})").execute(),
+                write=False, tenant="source")
+            # Never attempted only: a file the walk copied, failed or decided to skip has a ledger row already.
+            files += [f for f in r.get("files", []) if f.get("mimeType") not in (FOLDER_MIME, SHORTCUT_MIME)
+                      and not self.db.get_target_id(self.source_user, f["id"], "file")
+                      and not self.db.conn.execute("SELECT 1 FROM audit_log WHERE source_user=? AND item_id=? LIMIT 1",
+                                                   (self.source_user, f["id"])).fetchone()]
+            token = next_page_token(r, token, seen, "Drive unreached-file inventory")
+            if not token:
+                break
+        by_parent: dict[str, list] = {}
+        for f in files:
+            parent = (f.get("parents") or [None])[0]
+            tgt = (parent and self.db.get_target_id(self.source_user, parent, "folder")) or tgt_root
+            if parent and tgt == tgt_root and parent != getattr(self, "_src_root", None):
+                self._place_later(f["id"], parent)
+            by_parent.setdefault(tgt, []).append(f)
+        for tgt, items in by_parent.items():
+            log.info("[%s] %d owned file(s) no walk reached, copied into %s", self.source_user, len(items), tgt)
+            self.stats["unreached_swept"] = self.stats.get("unreached_swept", 0) + len(items)
+            self._sync_files(items, tgt)
 
     def _walk(self, src_parent: str, tgt_parent: str, depth: int) -> None:
         if depth > self.settings.max_recursion_depth:
@@ -1440,16 +1697,31 @@ class DriveMigrator:
     # -- folders ---------------------------------------------------------------
     def _sync_folder(self, item: dict, tgt_parent: str) -> str | None:
         item = {**item, "_bitport_source_user": self.source_user}
+        _CURRENT_ITEM.set((self, item))
         existing = self.db.get_target_id(self.source_user, item["id"], "folder")
         if existing:
             if self.db.acl_pending(self.source_user, item["id"]) and not self.settings.dry_run:
                 self._finish_item(item, existing, comments=False, resume=True)
+            if self.delta:
+                self._delta_rename_move(item, existing, tgt_parent, "folder")
+                self._delta_shares(item, existing)
             return existing
 
         if self.settings.dry_run:
             log.info("[DRY RUN] would create folder %s", item["name"])
             self._bump("folders")
             return f"dryrun:{item['id']}"
+
+        placed = self._take_placed(item, tgt_parent)
+        if placed is not None:
+            # The folder an earlier run made here, its mapping since lost: adopted, so the files
+            # under it find their own copies instead of a new, empty folder beside it.
+            self.db.record_mapping(self.source_user, item["id"], placed["id"], "folder",
+                                   parent_target_id=tgt_parent, source_name=item["name"])
+            self.db.log_audit(self.source_user, item["id"], "folder", "SUCCESS",
+                              modified_time=item.get("modifiedTime"))
+            self._bump("folders")
+            return placed["id"]
 
         body = {"name": item["name"], "mimeType": FOLDER_MIME, "parents": [tgt_parent]}
         if item.get("modifiedTime"):
@@ -1461,6 +1733,8 @@ class DriveMigrator:
             result = with_carried_fallback(lambda b: self._retry(lambda: self.tgt.files().create(
                 body=b, fields="id", supportsAllDrives=True,
             ).execute()), body)
+            result = failpoints.hit("drive.folder.created", result,
+                                    user=self.source_user)
         except (PermanentAPIError, RuntimeError) as exc:
             self.db.log_audit(self.source_user, item["id"], "folder", "FAILED", str(exc))
             self._bump("failed")
@@ -1484,7 +1758,8 @@ class DriveMigrator:
             if (self.settings.rewrite_drive_links and item.get("mimeType") in _NATIVE_KIND
                     and not self.settings.dry_run
                     and (self.settings.redo_unrewritten_links
-                         or self.db.links_pending(self.source_user, item["id"]))):
+                         or self.db.links_pending(self.source_user, item["id"])
+                         or self._links_failed(item["id"]))):
                 # A redo also repoints natives copied before the in-place rewrite
                 # existed; one already clean produces no request at all. Without a redo,
                 # a copy a stopped run left due its rewrite gets it now.
@@ -1492,14 +1767,23 @@ class DriveMigrator:
             if self.db.acl_pending(self.source_user, item["id"]) and not self.settings.dry_run:
                 self._finish_item(item, existing, resume=True)
             if self.delta:
+                self._delta_rename_move(item, existing, tgt_parent, "file")
+                self._delta_shares(item, existing)
                 self._maybe_delta_update(item, existing, is_native)
             else:
                 self._bump("skipped")
             return
 
         if not item.get("capabilities", {}).get("canDownload", True):
-            self.db.log_audit(self.source_user, item["id"], "file",
-                              "SKIPPED_NO_DOWNLOAD", "capabilities.canDownload=false")
+            # Google reads canDownload=false on a Site, a My Maps or a Jamboard to its own owner: no bytes exist.
+            # That is "no API can copy it" (named, listed for a person), not a download ban (c09, a. -> b.).
+            from inventory import UNEXPORTABLE
+            if item.get("mimeType") in UNEXPORTABLE - {"application/vnd.google-apps.form"}:
+                self.db.log_audit(self.source_user, item["id"], "file", "SKIPPED_UNEXPORTABLE",
+                                  _named(item, f"no API can copy a {item['mimeType']}"))
+            else:
+                self.db.log_audit(self.source_user, item["id"], "file",
+                                  "SKIPPED_NO_DOWNLOAD", "capabilities.canDownload=false")
             self._bump("skipped")
             return
 
@@ -1521,6 +1805,8 @@ class DriveMigrator:
         # after, so with the folder, the name and the type it names Bitport's own copy.
         return (parent, f.get("name"), f.get("mimeType"), (f.get("createdTime") or "")[:19])
 
+    target_preexisting = 0           # files/folders the target held before this user's first migrated item
+
     def _take_placed(self, item: dict, tgt_parent: str) -> dict | None:
         """A copy an earlier run put in its folder and was stopped before recording:
         _landed writes the mapping first, so a kill between the copy landing and that
@@ -1533,8 +1819,17 @@ class DriveMigrator:
             return None
         key = self._placed_key(item, tgt_parent)
         with self._placed_lock:
+            if self._placed_error is not None:
+                raise RuntimeError(f"Drive target inventory remains unavailable: {self._placed_error}") \
+                    from self._placed_error
             if self._placed is None:
-                self._placed = self._index_placed()
+                try:
+                    self._placed = self._index_placed()
+                except Exception as exc:
+                    # One failed mailbox-wide inventory must not trigger one
+                    # full target listing per file worker.
+                    self._placed_error = exc
+                    raise
             candidates = self._placed.get(key) or []
             for i, f in enumerate(candidates):
                 if item.get("md5Checksum") and f.get("md5Checksum") != item["md5Checksum"]:
@@ -1545,30 +1840,33 @@ class DriveMigrator:
         return None
 
     def _index_placed(self) -> dict[tuple, list[dict]]:
-        """The target's files no mapping names, by _placed_key. One listing per user."""
-        mapped = set(self.db.mapped_ids(self.source_user, ("file",)).values())
+        """The target's files AND folders no mapping names, by _placed_key. One listing per user.
+        Folders too: a user whose mappings were lost (an A/B arm cleared it.department@'s, account 3)
+        would otherwise get every folder re-created and every file copied again beside its first copy."""
+        mapped = set(self.db.mapped_ids(self.source_user, ("file", "folder")).values())
         where = (dict(corpora="drive", driveId=self.target_drive_id, includeItemsFromAllDrives=True,
                       supportsAllDrives=True, q="trashed = false") if self.shared_drive
                  else dict(spaces="drive", q="'me' in owners and trashed = false"))
         out: dict[tuple, list[dict]] = {}
-        token = None
-        try:
-            while True:
-                resp = self._retry(lambda t=token: self.tgt.files().list(
-                    pageSize=1000, pageToken=t, **where,
-                    fields="nextPageToken,files(id,name,mimeType,createdTime,modifiedTime,"
-                           "md5Checksum,parents)").execute(), write=False)
-                for f in resp.get("files", []):
-                    if f["id"] not in mapped and f.get("mimeType") != FOLDER_MIME:
-                        for p in f.get("parents") or []:
-                            out.setdefault(self._placed_key(f, p), []).append(f)
-                token = resp.get("nextPageToken")
-                if not token:
-                    return out
-        except (PermanentAPIError, RuntimeError) as exc:
-            log.warning("[%s] could not list the target's files; a copy an earlier run left "
-                        "unrecorded will be copied again: %s", self.source_user, exc)
-            return out
+        token, seen = None, set()
+        while True:
+            resp = self._retry(lambda t=token: self.tgt.files().list(
+                pageSize=1000, pageToken=t, **where,
+                fields="nextPageToken,files(id,name,mimeType,createdTime,modifiedTime,"
+                       "md5Checksum,parents)").execute(), write=False)
+            token = next_page_token(resp, token, seen, "Drive target inventory")
+            for f in resp.get("files", []):
+                if f["id"] not in mapped:
+                    for p in f.get("parents") or []:
+                        out.setdefault(self._placed_key(f, p), []).append(f)
+            if not token:
+                self.target_preexisting = sum(len(v) for v in out.values())
+                if self.target_preexisting and not mapped:
+                    log.warning("[%s] the target already holds %d file(s)/folder(s) before any was migrated "
+                                "(none is in the ledger): a copy matching a source file's folder, name, type and "
+                                "created time is adopted, the rest stays beside the migrated files",
+                                self.source_user, self.target_preexisting)
+                return out
 
     # -- strategy cascade ------------------------------------------------------
     # The Google types a server-side copy lands where it is asked to. Live, dharan.gov.np:
@@ -1588,7 +1886,7 @@ class DriveMigrator:
             return self._form_sheets_cache
         found: set | None = set()
         try:
-            d, token = self.src, None
+            d, token, seen = self.src, None, set()
             while True:
                 r = self._retry(lambda t=token: d.files().list(
                     q=f"mimeType='{FORM_MIME}' and trashed=false", pageSize=1000, pageToken=t,
@@ -1599,7 +1897,7 @@ class DriveMigrator:
                         formId=fid, fields="linkedSheetId").execute(), label="forms.get")
                     if got.get("linkedSheetId"):
                         found.add(got["linkedSheetId"])
-                token = r.get("nextPageToken")
+                token = next_page_token(r, token, seen, "Drive Form Sheet inventory")
                 if not token:
                     break
         except Exception as exc:      # noqa: BLE001 - unknown: no Sheet is known safe
@@ -1608,6 +1906,35 @@ class DriveMigrator:
             found = None
         self._form_sheets_cache = found
         return found
+
+    def _image_free(self, item: dict) -> bool:
+        """Whether a Doc holds no image (one read, its inline objects only). Rendered on a. -> b. (22 Nov 2026): the
+        .docx round trip re-lays every text Doc's lines (16 of 16 differ, 10k-125k px) while RTF renders them
+        pixel-identical; with an image .docx is the one that matches (RTF 1,202 px). Unknown keeps .docx."""
+        try:
+            doc = self._retry(lambda: self.auth.api("source", "docs", self.reader or self.source_user).documents().get(
+                documentId=item["id"], includeTabsContent=True,
+                fields="tabs(documentTab(inlineObjects,positionedObjects))").execute(), label="docs.images")
+        except Exception:      # noqa: BLE001 - .docx, the long-standing route
+            return False
+        return not any((t.get("documentTab") or {}).get("inlineObjects") or (t.get("documentTab") or {}).get("positionedObjects")
+                       for t in doc.get("tabs") or [])
+
+    def _discard_rebuild(self, item: dict, mime: str, started: str) -> None:
+        """A rebuild creates the file at the user's root, then fills it; when the fill fails the empty file stayed,
+        unmapped, one more each run (c01's "Oversized Doc": a Docs 503 on every run, six copies by run 7). Deleted:
+        only this name and type, at the root, created since the rebuild began, and mapped by nothing."""
+        name = item["name"].replace("\\", "\\\\").replace("'", "\\'")
+        try:
+            found = self._retry(lambda: self.tgt.files().list(
+                q=f"name = '{name}' and mimeType = '{mime}' and 'root' in parents and trashed = false "
+                  f"and createdTime >= '{started}'", fields="files(id)", pageSize=10).execute()).get("files", [])
+            for f in found:
+                if not self.db.conn.execute("SELECT 1 FROM id_mapping WHERE target_id=?", (f["id"],)).fetchone():
+                    self._retry(lambda fid=f["id"]: self.tgt.files().delete(fileId=fid).execute())
+                    log.info("[%s] removed the half-made rebuild of %s", self.source_user, item.get("name"))
+        except Exception as exc:      # noqa: BLE001 - the item's own failure is what matters; say this one too
+            log.warning("[%s] could not remove a half-made rebuild of %s: %s", self.source_user, item.get("name"), exc)
 
     def _strategies_for(self, item: dict, is_native: bool) -> list:
         strategies = self._file_strategies(is_native)
@@ -1621,6 +1948,11 @@ class DriveMigrator:
                 and mime not in self._COPIES_IN_PLACE):
             # A protected source is never written to: any other Google type goes another
             # way, or is listed for a person, rather than risk a copy beside the original.
+            strategies = [s for s in strategies if s[0] != "server_side"]
+        if mime == SCRIPT_MIME:
+            # Drive copies a script into the staging drive, then refuses to move it to another
+            # organisation's My Drive (403 insufficientFilePermissions; a. -> b., 18 Nov 2026), and the
+            # copy is left stranded with no fallback. A script goes by download and upload only.
             strategies = [s for s in strategies if s[0] != "server_side"]
         from transfer_policy import choose
         decision = choose(self.settings, item, [name for name, _ in strategies])
@@ -1709,8 +2041,13 @@ class DriveMigrator:
         # dharan.gov.np: 3 of 9 Forms in one repair burst were lost to an unretried call).
         extra = ({"run": lambda req: self._retry(req.execute, label="forms", tenant="target")}
                  if mime == native_api.FORM else {})
-        tgt_id, note = native_api.REBUILDERS[mime](
-            src_api, tgt_api, item["id"], item["name"], **extra)
+        started = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        try:
+            tgt_id, note = native_api.REBUILDERS[mime](
+                src_api, tgt_api, item["id"], item["name"], **extra)
+        except Exception:
+            self._discard_rebuild(item, mime, started)
+            raise
 
         # Created at the API's own default location -- the user's root -- so
         # MOVE it rather than adding a parent. addParents alone leaves the
@@ -1731,7 +2068,10 @@ class DriveMigrator:
         self._bump("files")
         self._bump("degraded_format")
         log.info("[%s] %s %s", self.source_user, item.get("name"), note)
-        self._finish_item(item, tgt_id, comments=False)
+        # A rebuild is always a brand-new file stamped with the rebuild's time; nothing in the create
+        # carries the source's. Restored whether or not a later write happens (esc.mrc@, 9 Nov 2026:
+        # two unshared Forms kept today's date).
+        self._finish_item(item, tgt_id, comments=False, force_mtime_restore=True)
 
     # Skips another strategy CAN legitimately overturn: both mean "this
     # path cannot carry this file", not "this file must not be carried".
@@ -1770,6 +2110,7 @@ class DriveMigrator:
         because a file that arrived is not a failure, and leaving it counted
         as one is how a failure list stops being read.
         """
+        _CURRENT_ITEM.set((self, item))
         attempts: list[str] = []
         # Count THIS file's failures locally, from its own audit rows.
         #
@@ -1785,6 +2126,7 @@ class DriveMigrator:
         # thread-safe.
         local_failures = 0
         last_error = ""
+        first_skip = ""
         strategies = self._strategies_for(item, is_native)
         if int(item.get("size") or 0) > self.settings.effective_upload_cap():
             # More than a whole day: only a server-side copy can carry it. Streamed, it
@@ -1817,6 +2159,8 @@ class DriveMigrator:
                 # never open either, which the strategy list already covers.
                 if not last_error:
                     last_error = row["error_message"] or ""
+            elif row is not None and row["status"] in self._RETRYABLE_SKIPS and not first_skip:
+                first_skip = f"{row['status']}: {row['error_message'] or ''}"
             if not self.db.get_target_id(self.source_user, item["id"], "file") \
                     and not self._worth_another_strategy(item):
                 # A deliberate skip, not a failure. canDownload=false is the
@@ -1832,13 +2176,18 @@ class DriveMigrator:
                     if local_failures:
                         self._bump("failed", -local_failures)
                     self._bump("recovered_by_fallback")
+                    # A route may be unsupported rather than broken (Forms have no export).
+                    # Keep that reason as well as real failures for the error observer.
+                    self.db.log_audit(self.source_user, item["id"], "fallback", "FALLBACK",
+                                      f"{attempts[0]} -> {name}: {(last_error or first_skip or 'reason unavailable')[:200]}")
+                    outcome = "failed" if local_failures else "could not carry it"
                     self.db.log_audit(
                         self.source_user, item["id"], "file", "SUCCESS",
                         f"copied by {name} after {', '.join(attempts[:-1])} "
-                        f"failed")
-                    log.info("[%s] %s recovered %s after %s failed",
+                        f"{outcome}")
+                    log.info("[%s] %s recovered %s after %s %s",
                              self.source_user, name, item.get("name"),
-                             ", ".join(attempts[:-1]))
+                             ", ".join(attempts[:-1]), outcome)
                 return
 
         # Every route declined it for a reason no retry changes -- a Form or an Apps
@@ -1882,23 +2231,19 @@ class DriveMigrator:
         orphan: account 3 has 128 of them in 64 staging drives. One listing
         per user, not per file -- the drive is normally empty.
         """
-        token = None
-        try:
-            while True:
-                resp = self._retry(lambda: self.tgt.files().list(
-                    corpora="drive", driveId=self._staging_drive_id,
-                    includeItemsFromAllDrives=True, supportsAllDrives=True,
-                    q="trashed = false", pageSize=1000, pageToken=token,
-                    fields="nextPageToken,files(id,name,mimeType,modifiedTime,md5Checksum)",
-                ).execute(), write=False)
-                for f in resp.get("files", []):
-                    self._staged.setdefault(self._staged_key(f), []).append(f)
-                token = resp.get("nextPageToken")
-                if not token:
-                    return
-        except (PermanentAPIError, RuntimeError) as exc:
-            log.warning("[%s] could not list the staging drive; stranded copies "
-                        "will not be adopted this run: %s", self.source_user, exc)
+        token, seen = None, set()
+        while True:
+            resp = self._retry(lambda t=token: self.tgt.files().list(
+                corpora="drive", driveId=self._staging_drive_id,
+                includeItemsFromAllDrives=True, supportsAllDrives=True,
+                q="trashed = false", pageSize=1000, pageToken=t,
+                fields="nextPageToken,files(id,name,mimeType,modifiedTime,md5Checksum)",
+            ).execute(), write=False)
+            token = next_page_token(resp, token, seen, "Drive staging inventory")
+            for f in resp.get("files", []):
+                self._staged.setdefault(self._staged_key(f), []).append(f)
+            if not token:
+                return
 
     def _take_staged(self, item: dict) -> dict | None:
         """A stranded staged copy of this item, claimed so no other worker
@@ -1927,6 +2272,14 @@ class DriveMigrator:
         teardown refuses to delete a non-empty staging drive.
         """
         size = int(item.get("size") or 0)
+        relay_above = int(os.getenv("RELAY_ABOVE_BYTES", "0") or 0)
+        if relay_above and size >= relay_above and item.get("md5Checksum"):
+            import drive_relay
+            if drive_relay.client():
+                # Google's daily limit counts the bytes the SOURCE copies, not uploads: a big file uploaded through the
+                # relay leaves the allowance for many small copies (cloud VM plan, route 3, 7 Dec 2026).
+                self._upload_streamed(item, tgt_parent, "", daily_cap=False)
+                return
         # Native files report no size; they still consume target storage, but
         # there is nothing to reserve against up front.
         try:
@@ -1942,8 +2295,11 @@ class DriveMigrator:
 
         body = {"name": item["name"], "parents": [self._staging_drive_id]}
         # This call is made as the SOURCE user: starred is per user, so it would star the
-        # copy for them. It is set as the target in the move (_out_of_staging).
-        body.update({k: v for k, v in carried_metadata(item).items() if k != "starred"})
+        # copy for them. It is set as the target in the move (_out_of_staging). So is
+        # writersCanShare: the copy lands in a SHARED drive, which refuses it (403
+        # teamDrivesSharingRestrictionNotAllowed -- finance@, 9 Nov 2026: the whole copy failed and
+        # the file went the slow way).
+        body.update({k: v for k, v in carried_metadata(item).items() if k not in ("starred", "writersCanShare")})
         # copy() does not carry modifiedTime across on its own.
         if item.get("modifiedTime"):
             body["modifiedTime"] = item["modifiedTime"]
@@ -1984,10 +2340,10 @@ class DriveMigrator:
             while True:
                 try:
                     copied = adopted or with_carried_fallback(lambda b: self._retry(
-                        lambda: src.files().copy(
+                        lambda: failpoints.hit("drive.copy.landed", src.files().copy(
                             fileId=item["id"], body=b, supportsAllDrives=True,
                             fields="id,md5Checksum",
-                        ).execute(), label="drive.files.copy", tenant="source"), body)
+                        ).execute(), user=self.source_user), label="drive.files.copy", tenant="source"), body)
                     break
                 except (PermanentAPIError, RuntimeError) as exc:
                     # Google's own daily cap reads exactly like a rate limit (403
@@ -2061,6 +2417,9 @@ class DriveMigrator:
                         self.source_user, item["name"],
                         copied["md5Checksum"], item["md5Checksum"])
 
+        staged = None
+        if os.getenv("DRIVE_FINISH_IN_STAGING", "0").lower() in ("1", "true", "yes") and not self.settings.dry_run:
+            staged = self._finish_in_staging(item, copy_id)
         try:
             moved = self._out_of_staging(item, copy_id, tgt_parent)
         except (PermanentAPIError, RuntimeError) as exc:
@@ -2084,7 +2443,7 @@ class DriveMigrator:
             self._bump("failed")
             return
 
-        self._landed(item, copy_id, tgt_parent, moved, bytes_moved=size)
+        self._landed(item, copy_id, tgt_parent, moved, bytes_moved=size, staged=staged)
 
     def _out_of_staging(self, item: dict, file_id: str, tgt_parent: str) -> dict:
         """The second hop, as the TARGET account: out of the staging drive into its
@@ -2093,15 +2452,32 @@ class DriveMigrator:
         body = {}
         if item.get("modifiedTime"):
             body["modifiedTime"] = item["modifiedTime"]
-        # Set here, as the target user, in the move it already makes: no extra call.
-        body.update(carried_metadata(item))
-        return with_carried_fallback(lambda b: self._retry(lambda: self.tgt.files().update(
+        # Set here, as the target user, in the move it already makes: no extra call --
+        # except writersCanShare, which Drive judges while the file is still in the shared
+        # staging drive and refuses (403 teamDrivesSharingRestrictionNotAllowed; the fallback
+        # then dropped it AND appProperties, 9 Nov 2026). It is set once the file is in My Drive.
+        carried = carried_metadata(item)
+        after = {k: carried.pop(k) for k in ("writersCanShare",) if k in carried}
+        body.update(carried)
+        moved = with_carried_fallback(lambda b: self._retry(lambda: self.tgt.files().update(
             fileId=file_id, addParents=tgt_parent, removeParents=self._staging_drive_id,
             body=b or None, supportsAllDrives=True, fields="id,modifiedTime",
         ).execute(), label="drive.files.move"), body)
+        if after:
+            if item.get("modifiedTime"):
+                after["modifiedTime"] = item["modifiedTime"]
+            try:
+                moved = self._retry(lambda: self.tgt.files().update(
+                    fileId=file_id, body=after, supportsAllDrives=True, fields="id,modifiedTime",
+                ).execute(), label="drive.files.update.carried")
+            except (PermanentAPIError, RuntimeError) as exc:      # the file is in place; a setting is not worth it
+                log.warning("[%s] %s: could not set %s after the move: %s", self.source_user,
+                            item.get("name"), ",".join(after), exc)
+        return moved
 
     def _landed(self, item: dict, target_id: str, tgt_parent: str, moved: dict | None,
-                bytes_moved: int = 0, note: str = "", comments: bool = True) -> None:
+                bytes_moved: int = 0, note: str = "", comments: bool = True,
+                staged: dict | None = None) -> None:
         """Record a file that reached its place on the target, then finish it."""
         self.db.record_mapping(self.source_user, item["id"], target_id, "file",
                                parent_target_id=tgt_parent, source_name=item["name"])
@@ -2118,7 +2494,7 @@ class DriveMigrator:
         # kept -- free, already asked for -- so a mismatch forces the restore.
         kept = (moved or {}).get("modifiedTime") or ""
         want = item.get("modifiedTime") or ""
-        self._finish_item(item, target_id, comments=comments,
+        self._finish_item(item, target_id, comments=comments, staged=staged,
                           force_mtime_restore=bool(want and kept and kept[:19] != want[:19]))
 
     # -- move: the file itself, not a copy ------------------------------------------------
@@ -2148,10 +2524,10 @@ class DriveMigrator:
         pending = json.dumps({"parent": tgt_parent, "item": item}, default=str)
         self.db.log_audit(self.source_user, fid, "file", MOVE_PENDING, pending)
         try:
-            self._retry(lambda: self._mover().files().update(
+            self._retry(lambda: failpoints.hit("drive.moved_out", self._mover().files().update(
                 fileId=fid, addParents=self._staging_drive_id,
                 removeParents=",".join(item.get("parents") or []),
-                supportsAllDrives=True, fields="id").execute(),
+                supportsAllDrives=True, fields="id").execute(), user=self.source_user),
                 label="drive.files.move_out", tenant="source")
         except (PermanentAPIError, RuntimeError) as exc:
             # A lost response can hide a move that happened: ask where it is first.
@@ -2246,8 +2622,15 @@ class DriveMigrator:
                                           fields="id,md5Checksum,modifiedTime")
             return self._retry(req.execute, label="drive.files.create")   # same request: resumes
 
-        log.info("[%s] %s: streaming it through this host, nothing on disk (%s GB)%s",
-                 self.source_user, item.get("name"), f"{size / 1024 ** 3:,.1f}",
+        import drive_relay
+        relay = drive_relay.client()
+        if relay:
+            # Another host with a fast line moves the bytes (drive_relay.py); this one keeps the ledger.
+            def upload(b):      # noqa: F811 - the relay replaces the local stream
+                return relay(item, b, self.source_user, self.target_user)
+
+        log.info("[%s] %s: streaming it through %s, nothing on disk (%s GB)%s",
+                 self.source_user, item.get("name"), "the relay" if relay else "this host", f"{size / 1024 ** 3:,.1f}",
                  " -- too big to copy in a day" if daily_cap else "")
         try:
             result = with_carried_fallback(upload, body)
@@ -2311,7 +2694,8 @@ class DriveMigrator:
     def _sync_binary(self, item: dict, tgt_parent: str) -> None:
         size = int(item.get("size") or 0)
         self.quota.reserve(size)   # QuotaExhausted propagates and halts the user
-        if size >= STREAM_ABOVE_BYTES:
+        import drive_relay
+        if size >= STREAM_ABOVE_BYTES or (size and drive_relay.client()):
             # A large file is never staged on disk: live, dharan -> s., four 2.4-3.4 GB files
             # downloading at once held 11 GB of a 38 GB disk, and an earlier full disk failed
             # every ledger write. Streamed by byte range straight into the upload instead.
@@ -2339,10 +2723,11 @@ class DriveMigrator:
         try:
             media = MediaFileUpload(path, mimetype=item.get("mimeType"),
                                     resumable=size > LARGE_UPLOAD_THRESHOLD)
-            result = with_carried_fallback(lambda b: self._retry(lambda: self.tgt.files().create(
-                body=b, media_body=media, fields="id,md5Checksum",
-                supportsAllDrives=True,
-            ).execute(), label="drive.files.create"), body)
+            result = with_carried_fallback(lambda b: self._retry(lambda: failpoints.hit(
+                "drive.copy.landed", self.tgt.files().create(
+                    body=b, media_body=media, fields="id,md5Checksum",
+                    supportsAllDrives=True,
+                ).execute(), user=self.source_user), label="drive.files.create"), body)
         except (PermanentAPIError, RuntimeError) as exc:
             self.quota.refund(size)
             self.db.log_audit(self.source_user, item["id"], "file", "FAILED", str(exc))
@@ -2407,6 +2792,8 @@ class DriveMigrator:
 
     def _sync_native(self, item: dict, tgt_parent: str) -> None:
         export_mime, _ext = EXPORT_MIME_MAP.get(item["mimeType"], (None, None))
+        if item.get("mimeType") == DOC_RTF_FOR and self._image_free(item):
+            export_mime = "application/rtf"
         if not export_mime:
             self.db.log_audit(self.source_user, item["id"], "file",
                               "SKIPPED_UNEXPORTABLE", _named(item, f"no export mapping for {item['mimeType']}"))
@@ -2466,11 +2853,13 @@ class DriveMigrator:
             body["createdTime"] = item["createdTime"]
         body.update(carried_metadata(item))
         try:
+            self._strip_exported_comments(path)
             media = MediaFileUpload(path, mimetype=export_mime,
                                     resumable=size > LARGE_UPLOAD_THRESHOLD)
-            result = with_carried_fallback(lambda b: self._retry(lambda: self.tgt.files().create(
-                body=b, media_body=media, fields="id,modifiedTime", supportsAllDrives=True,
-            ).execute()), body)
+            result = with_carried_fallback(lambda b: self._retry(lambda: failpoints.hit(
+                "drive.copy.landed", self.tgt.files().create(
+                    body=b, media_body=media, fields="id,modifiedTime", supportsAllDrives=True,
+                ).execute(), user=self.source_user)), body)
         except (PermanentAPIError, RuntimeError) as exc:
             self.db.log_audit(self.source_user, item["id"], "file", "FAILED", str(exc))
             self._bump("failed")
@@ -2505,13 +2894,54 @@ class DriveMigrator:
             log.info("[%s] %s migrated as %s", self.source_user,
                      item.get("name"), fidelity_note)
         self._bump("files")
-        if had_ref and self.settings.rewrite_drive_links:
+        if self.settings.rewrite_drive_links and item["mimeType"] in _NATIVE_KIND:
+            # The import is a native copy: its links are checked and repointed in
+            # place after the walk, as for every server-side copy -- whatever the
+            # export showed. Google's RTF export splits a plain-text URL into one run
+            # per word (runs 8 and 9: "https", "docs", ...), so neither has_drive_ref
+            # nor a byte rewrite sees it, and a second import would lose the
+            # realigned styles again.
+            self._pending_native.append((item, tgt_id))
+            self.db.mark_links_pending(self.source_user, item["id"])
+        elif had_ref and self.settings.rewrite_drive_links:
             # Queued, not rewritten here. This file may reference a document
             # that has not migrated yet -- a Sheet's IMPORTRANGE pointing at
             # next week's folder is ordinary -- so the mapping it needs does
             # not exist until the whole tree is done.
             self._pending_link_rewrites.append((item, tgt_id, export_mime))
+        if _NATIVE_KIND.get(item["mimeType"]) in ("docs", "sheets"):
+            needs_restore = self._after_round_trip(item, tgt_id) or needs_restore
         self._finish_item(item, tgt_id, force_mtime_restore=needs_restore)
+
+    @staticmethod
+    def _strip_exported_comments(path: str) -> None:
+        """An Office export carries the file's comments and the import recreates them under their source-domain
+        authors, which the target can neither delete nor match; the comment pass posts the faithful copies
+        (office_strip)."""
+        import office_strip
+        with open(path, "rb") as fh:
+            data = fh.read()
+        clean = office_strip.strip_comments(data)
+        if clean is not data:
+            with open(path, "wb") as fh:
+                fh.write(clean)
+
+    def _after_round_trip(self, item: dict, tgt_id: str) -> bool:
+        """A native rebuilt from an Office export: put back the styles the round trip loses (native_styles). Runs
+        after every import of the file -- the link rewrite re-imports it. Never fails the file. Returns whether
+        it wrote."""
+        import native_styles
+        kind = _NATIVE_KIND[item["mimeType"]]
+        try:
+            def paced(fn, op="read"):
+                _native_project_limiter(kind, op).acquire()
+                return self._retry(fn, label=f"{kind}.realign")
+            return native_styles.realign(kind, self.auth.api("source", kind, self.source_user),
+                                         self.auth.api("target", kind, self.target_user), item["id"], tgt_id,
+                                         paced) > 0
+        except Exception as exc:      # noqa: BLE001 - the file migrated; the style check will name what is left
+            log.warning("[%s] could not realign styles on %s: %s", self.source_user, item.get("name"), exc)
+            return False
 
     def _rewrite_pending_links(self) -> None:
         """Point migrated documents at their migrated neighbours.
@@ -2548,7 +2978,12 @@ class DriveMigrator:
             try:
                 with open(path, "rb") as fh:
                     data = fh.read()
-                out, hits = link_rewrite.rewrite_zip(
+                out, hits = (link_rewrite.rewrite_text(data.decode("latin-1"), self.db.target_for_source_id)
+                             if export_mime in ("application/rtf", "text/html") else (None, None))
+                if out is not None:
+                    out = out.encode("latin-1")
+                else:
+                    out, hits = link_rewrite.rewrite_zip(
                     data, self.db.target_for_source_id)
                 if not hits:
                     # Every id in it pointed outside this migration. Leaving
@@ -2556,6 +2991,8 @@ class DriveMigrator:
                     # not move, and inventing a target for it would break a
                     # link that currently works.
                     continue
+                import office_strip
+                out = office_strip.strip_comments(out)
                 with open(path, "wb") as fh:
                     fh.write(out)
                 media = MediaFileUpload(path, mimetype=export_mime,
@@ -2563,6 +3000,8 @@ class DriveMigrator:
                 self._retry(lambda: self.tgt.files().update(
                     fileId=tgt_id, media_body=media, fields="id",
                     supportsAllDrives=True).execute())
+                if _NATIVE_KIND.get(item.get("mimeType")) in ("docs", "sheets"):
+                    self._after_round_trip(item, tgt_id)     # a re-import loses the restored styles again
                 self.db.log_audit(self.source_user, item["id"], "link_rewrite",
                                   "SUCCESS", f"{hits} Drive link(s) repointed")
                 self._restore_modified_time(tgt_id, item, hits, late_bump=True)     # re-uploading content moved it
@@ -2606,9 +3045,9 @@ class DriveMigrator:
             kind = _NATIVE_KIND[item["mimeType"]]
             try:
                 with _native_slots():
-                    n = self._retry(lambda k=kind, t=tgt_id: link_rewrite.rewrite_native(
+                    n = self._retry(lambda k=kind, t=tgt_id: failpoints.hit("drive.native_links", link_rewrite.rewrite_native(
                         k, self.auth.api("target", k, self.target_user), t,
-                        self.db.target_for_source_id, pace=lambda op, k=k: pace(k, op)),
+                        self.db.target_for_source_id, pace=lambda op, k=k: pace(k, op)), user=self.source_user),
                         label=f"{kind}.links")
             except Exception as exc:      # noqa: BLE001 - the file migrated; record, never raise
                 self.db.log_audit(self.source_user, item["id"], "link_rewrite",
@@ -2630,6 +3069,12 @@ class DriveMigrator:
         if fixed:
             log.info("[%s] repointed links inside native copies: %d update(s)",
                      self.source_user, fixed)
+
+    def _links_failed(self, item_id: str) -> bool:
+        # A failed rewrite is owed, not final: a 429 left three Sheets on a. -> b. still
+        # linking to the source, and nothing ever went back to them.
+        prior = self.db.get_audit(self.source_user, item_id, "link_rewrite")
+        return prior is not None and str(prior["status"]).startswith("FAILED")
 
     def _after_native_check(self, item: dict, tgt_id: str, n: int) -> None:
         """Record one native's link check: what was repointed, or a clean result over
@@ -2656,6 +3101,58 @@ class DriveMigrator:
             pass
 
     # -- delta pass ----------------------------------------------------------
+    def _delta_rename_move(self, item: dict, target_id: str, tgt_parent: str, kind: str) -> None:
+        """A renamed or moved item is renamed or moved on the target, in place (same id, grants and comments).
+
+        The listing already names every item and its folder, and the ledger kept both at copy time
+        (`source_name`, `parent_target_id`), so finding the change costs no request; only a changed item
+        writes. Before this a Delta carried content alone: a rename or a move made between the bulk copy and
+        the cutover stayed on the source (a. -> b., 8 Dec 2026: 29 of 29 renames and moves missed).
+        A mapping with no recorded name or folder (an old ledger) is left alone."""
+        if self.settings.dry_run or str(tgt_parent).startswith("dryrun:"):
+            return
+        row = self.db.conn.execute(
+            "SELECT parent_target_id, source_name FROM id_mapping WHERE source_user=? AND source_id=? AND type=?",
+            (self.source_user, item["id"], kind)).fetchone()
+        if not row:
+            return
+        old_parent, old_name = row[0], row[1]
+        rename = bool(old_name) and bool(item.get("name")) and item["name"] != old_name
+        move = bool(old_parent) and bool(tgt_parent) and old_parent != tgt_parent
+        if not (rename or move):
+            return
+        try:
+            extra = {}
+            if move:
+                now = self._retry(lambda: self.tgt.files().get(
+                    fileId=target_id, fields="parents", supportsAllDrives=True).execute())
+                gone = ",".join(p for p in (now or {}).get("parents", []) if p != tgt_parent)
+                extra = {"addParents": tgt_parent, **({"removeParents": gone} if gone else {})}
+            self._retry(lambda: self.tgt.files().update(
+                fileId=target_id, body={"name": item["name"]} if rename else {},
+                fields="id", supportsAllDrives=True, **extra).execute(), label="drive.files.move")
+        except (PermanentAPIError, RuntimeError) as exc:
+            self.db.log_audit(self.source_user, item["id"], kind, "FAILED", f"delta {'rename' if rename else 'move'}: {exc}")
+            self._bump("failed")
+            return
+        self.db.record_mapping(self.source_user, item["id"], target_id, kind,
+                               parent_target_id=tgt_parent, source_name=item["name"])
+        if kind == "file":
+            self._restore_modified_time(target_id, item, 1)      # a rename or a move stamps the target's time with now
+        self._bump("renamed" if rename else "moved")
+
+    def _delta_shares(self, item: dict, target_id: str) -> None:
+        """A share added on the source since the copy reaches the target: only items the listing calls shared are read
+        (an unshared one costs no request), and grants already there are skipped. Nothing is ever taken away by a Delta."""
+        if self.settings.dry_run or not item.get("shared"):
+            return
+        try:
+            self.reapply_acls(item["id"], target_id, shared=True, skip_present=True)
+        except QuotaExhausted:
+            raise
+        except Exception as exc:      # noqa: BLE001 - a share that cannot be carried is logged; the content still goes
+            log.warning("[%s] delta share on %s: %s", self.source_user, item.get("name"), exc)
+
     def _maybe_delta_update(self, item: dict, target_id: str, is_native: bool) -> None:
         if item.get("mimeType") == FOLDER_MIME:
             self._bump("skipped")
@@ -2671,7 +3168,41 @@ class DriveMigrator:
             log.info("[DRY RUN] would update changed file %s", item["name"])
             self._bump("files")
             return
+        if self._content_unchanged(item, target_id, is_native, last_synced):
+            # A share, a rename or a move moves the source's modifiedTime too. Re-sending the bytes for it added a
+            # revision, and for a Doc a .docx round trip that changed how it renders (a. -> b., 8 Dec 2026: judy's
+            # shared PDF, Docs only renamed by the tests). Only the time is carried.
+            self._restore_modified_time(target_id, item, 1)
+            self.db.log_audit(self.source_user, item["id"], "file", "SUCCESS",
+                              modified_time=item.get("modifiedTime"))
+            self._bump("skipped")
+            return
         self._replace_content(item, target_id, is_native)
+
+    def _content_unchanged(self, item: dict, target_id: str, is_native: bool, last_synced: str | None) -> bool:
+        """True only on evidence: equal MD5 with the target copy, or (a native file) no source revision newer than
+        the last sync. Anything unreadable is a change, as before."""
+        try:
+            if not is_native:
+                md5 = item.get("md5Checksum")
+                got = self._retry(lambda: self.tgt.files().get(
+                    fileId=target_id, fields="md5Checksum", supportsAllDrives=True).execute())
+                return bool(md5) and (got or {}).get("md5Checksum") == md5
+            if not last_synced:
+                return False
+            revs, page = [], None
+            while True:
+                resp = self._retry(lambda p=page: self.src.revisions().list(
+                    fileId=item["id"], pageSize=1000, pageToken=p,
+                    fields="nextPageToken,revisions(modifiedTime)").execute(), write=False, tenant="source")
+                revs += resp.get("revisions") or []
+                page = resp.get("nextPageToken")
+                if not page:
+                    break
+            latest = max((r.get("modifiedTime") or "" for r in revs), default="")
+            return bool(latest) and latest <= last_synced
+        except Exception:      # noqa: BLE001 - unknown is a change: sending the content is the safe side
+            return False
 
     def _replace_content(self, item: dict, target_id: str, is_native: bool) -> bool:
         """New content for the SAME target file: the delta's update, and the mirror's.
@@ -2712,9 +3243,9 @@ class DriveMigrator:
         try:
             media = MediaFileUpload(path, mimetype=mimetype_for_upload,
                                     resumable=size > LARGE_UPLOAD_THRESHOLD)
-            self._retry(lambda: self.tgt.files().update(
+            done = self._retry(lambda: self.tgt.files().update(
                 fileId=target_id, body=body, media_body=media,
-                fields="id,md5Checksum", supportsAllDrives=True,
+                fields="id,md5Checksum,modifiedTime", supportsAllDrives=True,
             ).execute())
         except (PermanentAPIError, RuntimeError) as exc:
             if not is_native:
@@ -2724,6 +3255,12 @@ class DriveMigrator:
             return False
         finally:
             self._cleanup(path)
+        # A re-import of exported bytes into a native file ignores the modifiedTime asked for in the same call,
+        # as a native create does (_sync_native): dharan's delta left two edited Sheets at their update time
+        # (25 Nov 2026). The reply says what Drive kept, so a restore runs only when it disagrees.
+        kept, want = (done or {}).get("modifiedTime"), item.get("modifiedTime")
+        if want and kept and kept[:19] != want[:19]:
+            self._restore_modified_time(target_id, item, 1)
 
         self.db.log_audit(self.source_user, item["id"], "file", "SUCCESS",
                           modified_time=item.get("modifiedTime"), bytes_moved=size)
@@ -2754,12 +3291,14 @@ class DriveMigrator:
             # This user's own copy first; else whoever's copy exists. A shortcut usually
             # points at a colleague's file -- live, dharan: ward7 and info@ each had one
             # left SKIPPED_UNRESOLVED_TARGET although planning@'s copy was on the target.
-            mapped = (
-                self.db.get_target_id(self.source_user, target_id, "file")
-                or self.db.get_target_id(self.source_user, target_id, "folder")
-                or self.db.target_for_source_id(target_id, ("file", "folder"))
-            )
-            if not mapped:
+            # Every copy is a candidate, in that order: a colleague's copy this user cannot see
+            # answers 404 (account 3, ward1@, 2026-11-02, which FAILED the user on one shortcut),
+            # and another copy may well be reachable.
+            candidates = list(dict.fromkeys(c for c in (
+                self.db.get_target_id(self.source_user, target_id, "file"),
+                self.db.get_target_id(self.source_user, target_id, "folder"),
+                *self.db.targets_for_source_id(target_id, ("file", "folder"))) if c))
+            if not candidates:
                 self.db.log_audit(self.source_user, item["id"], "shortcut",
                                   "SKIPPED_UNRESOLVED_TARGET",
                                   "shortcut target has not migrated")
@@ -2771,25 +3310,43 @@ class DriveMigrator:
                 self._bump("files")
                 continue
 
-            body = {"name": item["name"], "mimeType": SHORTCUT_MIME,
-                   "parents": [tgt_parent], "shortcutDetails": {"targetId": mapped}}
             # Its own times too: live, seeduser200's shortcut was the one Drive item
             # whose created/modified time was the copy's. Dropped if Drive refuses them.
             times = {k: item[k] for k in ("createdTime", "modifiedTime") if item.get(k)}
-            try:
+            result, last_exc, unreachable = None, None, 0
+            for mapped in candidates:
+                body = {"name": item["name"], "mimeType": SHORTCUT_MIME,
+                        "parents": [tgt_parent], "shortcutDetails": {"targetId": mapped}}
                 try:
-                    result = self._retry(lambda: self.tgt.files().create(
-                        body={**body, **times}, fields="id", supportsAllDrives=True,
-                    ).execute())
-                except (PermanentAPIError, RuntimeError):
-                    if not times:
-                        raise
-                    result = self._retry(lambda: self.tgt.files().create(
-                        body=body, fields="id", supportsAllDrives=True,
-                    ).execute())
-            except (PermanentAPIError, RuntimeError) as exc:
-                self.db.log_audit(self.source_user, item["id"], "shortcut", "FAILED", str(exc))
-                self._bump("failed")
+                    try:
+                        result = self._retry(lambda: self.tgt.files().create(
+                            body={**body, **times}, fields="id", supportsAllDrives=True,
+                        ).execute())
+                    except (PermanentAPIError, RuntimeError):
+                        if not times:
+                            raise
+                        result = self._retry(lambda: self.tgt.files().create(
+                            body=body, fields="id", supportsAllDrives=True,
+                        ).execute())
+                    break
+                except (PermanentAPIError, RuntimeError) as exc:
+                    last_exc = exc
+                    if "404" in str(exc) or "not found" in str(exc).lower():
+                        unreachable += 1
+                        continue        # this copy is not visible to this user; try the next
+                    break               # any other refusal is a real failure
+            if result is None:
+                if last_exc is not None and unreachable == len(candidates):
+                    # Every copy is out of this user's reach for now (not shared with them yet).
+                    # A reasoned skip, re-walked by repair once another copy lands, not a failure.
+                    self.db.log_audit(self.source_user, item["id"], "shortcut",
+                                      "SKIPPED_UNRESOLVED_TARGET",
+                                      f"no copy of the shortcut's target is reachable by this user "
+                                      f"({len(candidates)} tried): {str(last_exc)[:160]}")
+                    self._bump("skipped")
+                else:
+                    self.db.log_audit(self.source_user, item["id"], "shortcut", "FAILED", str(last_exc))
+                    self._bump("failed")
                 continue
 
             self.db.record_mapping(self.source_user, item["id"], result["id"], "shortcut",
@@ -2818,14 +3375,46 @@ class DriveMigrator:
             self._bump("comments",written)
             return written
         except Exception as exc:
+            if "404" in str(exc) and self._has_no_comments_api(source_id):
+                # Apps Script projects and Forms have no Drive comments: the API answers 404 for
+                # them. A failure that can never succeed recurred on every run (since 3 Nov 2026,
+                # oversight's watch_recurring, incident #41) -- it is a fact about the type.
+                self.db.log_audit(self.source_user, source_id, "comment", "SKIPPED_NO_COMMENTS_API",
+                                  "this file type has no Drive comments")
+                return 0
+            from migration_comments import UNREADABLE_BY_GOOGLE, not_its_type
+            if "500" in str(exc) and not_its_type(self.src, source_id):
+                self.db.log_audit(self.source_user, source_id, "comment", UNREADABLE_BY_GOOGLE,
+                                  "Google cannot read this file's comments: its bytes are not the type it claims")
+                return 0
             self.db.log_audit(self.source_user,source_id,"comment","FAILED",str(exc))
             log.warning("[%s] comment thread remains unresolved on %s: %s",self.source_user,source_id,exc)
-            return 0
+            # A transport failure can hide a write that landed (a reply lost after the comment was created): count
+            # it, so the modifiedTime restore and the late re-stamp check still run. F-lost, 28 Nov 2026: a PDF kept
+            # the run's time. A refusal raised before any write (a precondition) is not one.
+            from googleapiclient.errors import HttpError
+            landed = isinstance(exc, (OSError, TimeoutError)) or (
+                isinstance(exc, HttpError) and getattr(exc.resp, "status", 0) >= 500)
+            return 1 if landed else 0
+
+    NO_COMMENTS_API = ("application/vnd.google-apps.script", "application/vnd.google-apps.form",
+                       "application/vnd.google-apps.site", "application/vnd.google-apps.map",
+                       "application/vnd.google-apps.jam", "application/vnd.google-apps.folder",
+                       "application/vnd.google-apps.shortcut")
+
+    def _has_no_comments_api(self, source_id: str) -> bool:
+        try:
+            mime = self._retry(lambda: self.src.files().get(
+                fileId=source_id, fields="mimeType", supportsAllDrives=True).execute(),
+                write=False, tenant="source").get("mimeType")
+        except Exception:      # noqa: BLE001 - unknown: keep it a failure
+            return False
+        return mime in self.NO_COMMENTS_API
 
     # -- ACL translation -----------------------------------------------------------
     def _sync_acls(self, source_id: str, target_id: str,
                    shared: bool | None = None, resume: bool = False,
-                   only: set[str] | None = None) -> int:
+                   only: set[str] | None = None, skip_present: bool = False) -> int:
         """
         Returns the number of grants actually applied -- the caller needs that
         to know whether modifiedTime has to be re-asserted.
@@ -2903,6 +3492,17 @@ class DriveMigrator:
         grants = self._translate_grants(source_id, perms, resume=resume)
         if only is not None:          # repair: just the grants it was asked to put back
             grants = [g for g in grants if g[1] in only]
+        if not moved and skip_present:
+            # A Delta reads the file's sharing again: grants the target already holds are not made twice.
+            try:
+                held = self._retry(lambda: self.tgt.permissions().list(
+                    fileId=target_id, supportsAllDrives=True,
+                    fields="permissions(id,type,role,emailAddress,domain)").execute(),
+                    label="drive.permissions.list", write=False).get("permissions", [])
+            except (PermanentAPIError, RuntimeError):
+                held = []
+            have = {_grant_key(p) for p in held}
+            return self._create_permissions_batched(target_id, [g for g in grants if _grant_key(g[0]) not in have])
         if not moved:
             return self._create_permissions_batched(target_id, grants)
         # What it already carries came with it -- an outsider, a link share -- and only
@@ -3156,7 +3756,7 @@ class DriveMigrator:
             batch.add(req, request_id=str(idx), callback=_cb)
 
         try:
-            self._retry(lambda: batch.execute(),
+            self._retry(lambda: failpoints.hit("drive.acl.granted", batch.execute(), user=self.source_user),
                         label="drive.permissions.create.batch", cost=len(chunk))
         except (PermanentAPIError, RuntimeError) as exc:
             # A whole-batch failure: every grant in the chunk failed. Record
@@ -3221,7 +3821,10 @@ class DriveMigrator:
                 # 202 on the target. A number that alarming and that wrong
                 # is worse than no number, because it sends people to repair
                 # something that already worked.
-                self.db.log_audit(self.source_user, audit_key, "acl", "SUCCESS")
+                # The role rides in the detail: the Sharing view reports it, and nothing
+                # else in the ledger says what access a grantee was given.
+                self.db.log_audit(self.source_user, audit_key, "acl", "SUCCESS",
+                                  f"role={chunk[idx][0].get('role')}")
                 applied += 1
         return applied
 
@@ -3239,12 +3842,12 @@ class DriveMigrator:
         limits = (0, None) if self.budget.limited else (None,)
         for i, limit in enumerate(limits):
             try:
-                self._retry(lambda b=body: self.tgt.permissions().create(
+                self._retry(lambda b=body: failpoints.hit("drive.acl.granted", self.tgt.permissions().create(
                     fileId=target_id, body=b, sendNotificationEmail=False,
                     supportsAllDrives=True, fields="id",
-                ).execute(), label="drive.permissions.create", max_retries=limit)
+                ).execute(), user=self.source_user), label="drive.permissions.create", max_retries=limit)
                 # Same upsert-clears-the-failure reasoning as the batch path.
-                self.db.log_audit(self.source_user, audit_key, "acl", "SUCCESS")
+                self.db.log_audit(self.source_user, audit_key, "acl", "SUCCESS", f"role={body.get('role')}")
                 return 1
             except (PermanentAPIError, RuntimeError) as exc:
                 grantee = body.get("emailAddress") or (audit_key or "").partition(":")[2]
@@ -3275,7 +3878,8 @@ class DriveMigrator:
         return 0
 
     def _finish_item(self, item: dict, target_id: str, *, comments: bool = True,
-                     resume: bool = False, force_mtime_restore: bool = False) -> None:
+                     resume: bool = False, force_mtime_restore: bool = False,
+                     staged: dict | None = None) -> None:
         """Everything done to an item after it lands -- its sharing, its comments -- and
         then the modifiedTime those writes moved.
 
@@ -3301,13 +3905,48 @@ class DriveMigrator:
         if item.get("mimeType") == FORM_MIME and self.settings.migrate_form_links:
             self._note_form_link(item)
         shareable = item.get("shared") is not False      # an explicit False has nothing to share
+        if staged is not None:
+            # Comments and sharing were written while the copy sat in the staging drive, and the move that
+            # followed carried the modifiedTime (finish_in_staging): only a failure, a forced restore or a
+            # commented native's late re-stamp still needs a write here.
+            # Comments still count: a commented Doc is re-stamped by Docs minutes after the move, and the late check
+            # that puts it back is registered by the restore below (measured on b., 20 Nov 2026).
+            touched, failed, sharing_ran, commented = (staged["commented"], staged["failed"], staged["sharing_ran"],
+                                                       staged["commented"])
+        else:
+            touched, failed, sharing_ran, commented = self._write_comments_and_grants(item, target_id, comments, resume)
+        writes_applied = touched or (1 if failed else 0) or (1 if force_mtime_restore else 0)
+        # A Form's time is re-stamped by the Forms service a little after its rebuild, overwriting a
+        # restore that stuck when made (9 Nov 2026: rebuilt Forms read their last edit time while the
+        # restore had reported success) -- checked again after it settles, like a commented file.
+        late = bool(commented) or item.get("mimeType") == "application/vnd.google-apps.form"
+        self._restore_modified_time(target_id, item, writes_applied, late_bump=late)
+        self._apply_lock(target_id, item)
+        if shareable and sharing_ran:
+            self.db.clear_acl_pending(self.source_user, item["id"])
+
+    def _finish_in_staging(self, item: dict, copy_id: str, comments: bool = True) -> dict:
+        """Comments, then sharing, written to the copy while it is still in the staging drive, so the move that
+        follows carries the modifiedTime in the same call and no separate restore is needed (fableplan2 Phase 6,
+        "one target write per Drive file"). Measured on b. (20 Nov 2026): grants to a colleague and to an outside
+        account, and a comment, made in the staging drive survive the move into My Drive, and the time the move
+        sets holds -- except a commented Doc, which Docs re-stamps ~4 minutes later (the late check still runs).
+        DRIVE_FINISH_IN_STAGING=1 switches it on; off until the A/B on twins says it is right."""
+        touched, failed, sharing_ran, commented = self._write_comments_and_grants(item, copy_id, comments, False)
+        return {"touched": touched, "failed": failed, "sharing_ran": sharing_ran, "commented": commented}
+
+    def _write_comments_and_grants(self, item: dict, target_id: str, comments: bool, resume: bool):
+        """(writes made, any step failed, sharing ran, comments written). Comments first: see _finish_item."""
+        shareable = item.get("shared") is not False
         if shareable:
             self.db.mark_acl_pending(self.source_user, item["id"])
         touched, failed, sharing_ran, commented = 0, False, False, 0
         # Comments BEFORE sharing: Drive emails the people who can see a file about a new
         # comment on it, and once shared that includes a client's outside collaborators.
         # Written first, the only one who can see it is the target owner.
-        if comments and self.settings.migrate_comments:
+        # A Form has no Drive comment threads: the comments API answers it 404 "File not found",
+        # which was recorded as a FAILED comment on every Form copied (live, 2026-10-31).
+        if comments and self.settings.migrate_comments and item.get("mimeType") != FORM_MIME:
             try:
                 commented = self._sync_comments(item["id"], target_id)
                 touched += commented
@@ -3327,13 +3966,7 @@ class DriveMigrator:
             log.warning("[%s] sharing of %s failed after it was copied (%s: %s); it stays "
                         "marked unfinished and the next run retries it",
                         self.source_user, item.get("name"), type(exc).__name__, exc)
-        # Always put the time back after ANY step that may have written -- including one
-        # that raised half way through.
-        writes_applied = touched or (1 if failed else 0) or (1 if force_mtime_restore else 0)
-        self._restore_modified_time(target_id, item, writes_applied, late_bump=bool(commented))
-        self._apply_lock(target_id, item)
-        if shareable and sharing_ran:
-            self.db.clear_acl_pending(self.source_user, item["id"])
+        return touched, failed, sharing_ran, commented
 
     def _note_form_link(self, item: dict) -> None:
         """Which Sheet this Form writes its responses to. The copy is linked to nothing,
@@ -3398,27 +4031,38 @@ class DriveMigrator:
             time.sleep(min(wait, 5))
         if shutdown_requested():
             return
-        fixed = 0
-        for target_id, mtime, _ts in checks:
-            if shutdown_requested():
+        # Drive can re-stamp a commented file more than once and later than three minutes: F-lost on the VM (28 Nov
+        # 2026) saw a PDF re-stamped 8 min after its comment, after the check had put four others back. So a round
+        # that found anything moved is followed by another, a settle period later, until a round finds nothing
+        # (at most MTIME_RECHECK_ROUNDS) -- only a user whose files are still being re-stamped waits longer.
+        rounds = int(getattr(self.settings, "mtime_recheck_rounds", MTIME_RECHECK_ROUNDS))
+        for round_no in range(1, rounds + 1):
+            fixed = 0
+            for target_id, mtime, _ts in checks:
+                if shutdown_requested():
+                    break
+                try:
+                    got = self._retry(lambda t=target_id: self.tgt.files().get(
+                        fileId=t, fields="modifiedTime", supportsAllDrives=True).execute(),
+                        label="drive.files.get.mtime", write=False).get("modifiedTime")
+                    if got and got[:19] != mtime[:19]:
+                        self._retry(lambda t=target_id, m=mtime: self.tgt.files().update(
+                            fileId=t, body={"modifiedTime": m}, supportsAllDrives=True,
+                            fields="id").execute(), label="drive.files.update.mtime")
+                        fixed += 1
+                except QuotaExhausted:
+                    raise
+                except Exception as exc:      # noqa: BLE001 - a missed correction, not a failed migration
+                    log.warning("[%s] could not check modifiedTime on %s: %s", self.source_user, target_id, exc)
+            log.info("[%s] checked modifiedTime on %d commented file(s), round %d: %d had been moved and were put back",
+                     self.source_user, len(checks), round_no, fixed)
+            if fixed:
+                self._bump("mtime_repaired", fixed)
+            if not fixed or round_no == rounds or shutdown_requested():
                 break
-            try:
-                got = self._retry(lambda t=target_id: self.tgt.files().get(
-                    fileId=t, fields="modifiedTime", supportsAllDrives=True).execute(),
-                    label="drive.files.get.mtime", write=False).get("modifiedTime")
-                if got and got[:19] != mtime[:19]:
-                    self._retry(lambda t=target_id, m=mtime: self.tgt.files().update(
-                        fileId=t, body={"modifiedTime": m}, supportsAllDrives=True,
-                        fields="id").execute(), label="drive.files.update.mtime")
-                    fixed += 1
-            except QuotaExhausted:
-                raise
-            except Exception as exc:      # noqa: BLE001 - a missed correction, not a failed migration
-                log.warning("[%s] could not check modifiedTime on %s: %s", self.source_user, target_id, exc)
-        log.info("[%s] checked modifiedTime on %d commented file(s): %d had been moved and were put back",
-                 self.source_user, len(checks), fixed)
-        if fixed:
-            self._bump("mtime_repaired", fixed)
+            again_at = time.time() + settle
+            while not shutdown_requested() and time.time() < again_at:
+                time.sleep(min(again_at - time.time(), 5))
 
     def reapply_acls(self, source_id: str, target_id: str, **kw) -> int:
         """_sync_acls for an item copied earlier -- owed grants, ACL repair, a failure

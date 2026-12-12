@@ -1,3 +1,4 @@
+import BenchmarkPill from './BenchmarkPill'
 import { appLink, workspaceUI } from '@/workspace'
 import React, { useEffect, useRef, useState } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
@@ -30,6 +31,7 @@ import {
   CompareArrows as OneToOneIcon,
   Calculate as TallyIcon,
   History as HistoryIconNav,
+  Insights as StatusIconNav,
   Assessment as ReportIcon,
   ListAlt as ActivityIcon,
   Menu as MenuIcon,
@@ -106,6 +108,7 @@ const NAV_ITEMS = [
   // first is a step between them and the answer. The endpoint resolves
   // the account -- a client's own, an operator's running one.
   { path: '/metrics', label: 'Metrics', icon: <MetricsIconNav /> , group: 'Check' },
+  { path: '/benchmarks', label: 'Benchmarks', icon: <MetricsIconNav /> , group: 'Check' },
   { path: '/jobs', label: 'Jobs', icon: <JobsIconNav /> , group: 'Migrate' },
   { path: '/mission-control', label: 'Mission Control', icon: <MissionIcon /> , group: 'Migrate' },
   { path: '/pipeline', label: 'Pipeline', icon: <PipelineIcon /> , group: 'Migrate' },
@@ -117,6 +120,8 @@ const NAV_ITEMS = [
   { path: '/verification', label: 'Verification', icon: <VerifyIcon /> , group: 'Check' },
   // Each user compared against both tenants as they finish; not the same page as the
   // domain/reconciliation checks above, which need a run and a person to press them.
+  // Where the migration stands, in plain words: progress, what needs a second pass, what is under way.
+  { path: '/status', label: 'Status', icon: <StatusIconNav /> , group: 'Check' },
   { path: '/one-to-one', label: 'One-to-one', icon: <OneToOneIcon /> , group: 'Check' },
   // An exhaustive per-user count on both tenants, not a sample -- distinct from
   // one-to-one just above, which opens and compares a bounded slice of items.
@@ -444,7 +449,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
         }}
       >
         <Toolbar sx={{ gap: 1.5, flexWrap: 'wrap', py: 0.5 }}>
-          <IconButton edge="start" color="inherit" onClick={handleDrawerToggle}>
+          <IconButton edge="start" color="inherit" onClick={handleDrawerToggle} aria-label="Open navigation">
             <MenuIcon />
           </IconButton>
           <Typography variant="h6" noWrap component="div" sx={{ fontWeight: 700, mr: 1 }}>
@@ -510,6 +515,8 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
               )}
             </Box>
           )}
+
+          <BenchmarkPill />
 
           <Box sx={{ flexGrow: 1 }} />
           <ViewingAccountSelect />
@@ -600,7 +607,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
             return (
               <>
                 <Badge badgeContent={items.length} color="error" invisible={items.length === 0}>
-                  <IconButton color="inherit" onClick={(e) => setNotifAnchor(e.currentTarget)}>
+                  <IconButton color="inherit" onClick={(e) => setNotifAnchor(e.currentTarget)} aria-label="Notifications">
                     <NotificationsIcon />
                   </IconButton>
                 </Badge>

@@ -368,3 +368,53 @@ class TestLinkFlipIsWired:
 
         src = inspect.getsource(drive_engine.DriveMigrator._sync_server_side)
         assert "could not record the ACL" in src
+
+
+class _TimedDrive(FakeDrive):
+    """A FakeDrive that also takes files().update, the modifiedTime put-back."""
+
+    def __init__(self, perms, fail_update=False):
+        super().__init__(perms)
+        self.updated: list[tuple] = []
+        self.fail_update = fail_update
+
+    def files(self):
+        outer = self
+
+        class _Files:
+            def update(self, **kw):
+                if outer.fail_update:
+                    raise RuntimeError("files.update failed")
+                outer.updated.append((kw["fileId"], kw["body"].get("modifiedTime")))
+                outer._mode = "update"
+                return outer
+        return _Files()
+
+
+class TestModifiedTime:
+    """A sharing change moves a file's modifiedTime (a., 9 Dec 2026): the flip must put the owner's back."""
+
+    def test_restore_puts_the_original_modified_time_back(self, db):
+        link_transfer.flip_to_public(FakeDrive(PRIVATE), db, "a@c.com",
+                                     {"id": "F1", "name": "Plan", "modifiedTime": "2025-07-04T03:38:19.000Z"})
+        drive = _TimedDrive(PRIVATE)
+        ok, _ = link_transfer.restore_one(drive, db, link_transfer.outstanding(db)[0])
+        assert ok and drive.updated == [("F1", "2025-07-04T03:38:19.000Z")]
+
+    def test_a_failed_put_back_is_named_but_the_sharing_counts_as_restored(self, db):
+        link_transfer.flip_to_public(FakeDrive(PRIVATE), db, "a@c.com",
+                                     {"id": "F1", "name": "Plan", "modifiedTime": "2025-07-04T03:38:19.000Z"})
+        ok, note = link_transfer.restore_one(_TimedDrive(PRIVATE, fail_update=True), db,
+                                             link_transfer.outstanding(db)[0])
+        assert ok and "modified time not put back" in note
+        assert link_transfer.outstanding(db) == []
+
+    def test_an_old_backup_table_gains_the_column(self, tmp_path):
+        d = MigrationDB(str(tmp_path / "old.db"))
+        d.init_schema()
+        with d.write() as con:
+            con.execute("CREATE TABLE acl_backup (source_user TEXT NOT NULL, file_id TEXT NOT NULL, file_name TEXT, "
+                        "permissions TEXT NOT NULL, public_perm TEXT, state TEXT NOT NULL, saved_at TEXT NOT NULL, "
+                        "restored_at TEXT, PRIMARY KEY (source_user, file_id))")
+        link_transfer.ensure_schema(d)
+        assert "modified_time" in {r[1] for r in d.conn.execute("PRAGMA table_info(acl_backup)")}

@@ -1,0 +1,192 @@
+"""Each user signs in once, so a source with no admin can still be migrated (SOURCE_AUTH=user).
+
+For a tenant bought from a vendor who keeps the admin, or for personal accounts: each user opens one link, signs
+in to Google as themselves and presses Allow. Bitport keeps that user's own token (oauth_store.save_user, mode
+0600 beside the account's keys) and reads only that user's data with it; the target is written as before.
+
+The app is the source organisation's own OAuth client: an Internal app in a Cloud project of that org (any
+non-admin user who may create a project can make one; no Google verification, no 100-user cap), saved as
+`user_oauth_client` (keys/<id>/user-oauth-client.json). The sign-in asks for USER_SIGNIN_SCOPES only.
+
+    python user_signin.py serve [--port 8765]     # the page users open; tokens land as they sign in
+    python user_signin.py links                   # a link per user of the identity map, to send out
+    python user_signin.py status                  # who has signed in, and whether each token still works
+"""
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import secrets
+import sys
+import threading
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+CALLBACK = "/oauth/user-callback"
+
+
+def _client(settings) -> dict:
+    with open(settings.user_oauth_client, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _redirect(cfg: dict) -> str:
+    uris = [u for u in (cfg.get("web") or cfg.get("installed") or {}).get("redirect_uris", []) if u.endswith(CALLBACK)]
+    if not uris:
+        raise SystemExit(f"the OAuth client has no redirect URI ending in {CALLBACK}")
+    return uris[0]
+
+
+def _section(cfg: dict) -> dict:
+    return cfg.get("web") or cfg.get("installed") or {}
+
+
+def start(settings, cfg: dict, redirect: str, login_hint: str = "") -> tuple[str, str, str]:
+    """(Google's consent URL, state, PKCE verifier). Offline + consent, so a refresh token always comes back."""
+    import base64
+    import hashlib
+    from config import USER_SIGNIN_SCOPES
+    state, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(64)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    q = {"client_id": _section(cfg)["client_id"], "redirect_uri": redirect, "response_type": "code",
+         "scope": " ".join(USER_SIGNIN_SCOPES), "access_type": "offline", "prompt": "consent", "state": state,
+         "code_challenge": challenge, "code_challenge_method": "S256", "hd": settings.source_domain or ""}
+    if login_hint:
+        q["login_hint"] = login_hint
+    return "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(q), state, verifier
+
+
+def finish(settings, cfg: dict, redirect: str, code: str, verifier: str, post=None) -> str:
+    """Exchange the code, check who signed in and what they allowed, keep the token. Returns the address."""
+    from config import USER_SIGNIN_SCOPES
+    import oauth_store
+    from google.oauth2.credentials import Credentials
+    from googleapiclient.discovery import build
+    sec = _section(cfg)
+    token_uri = sec.get("token_uri", "https://oauth2.googleapis.com/token")
+    body = {"code": code, "client_id": sec["client_id"], "client_secret": sec["client_secret"],
+            "redirect_uri": redirect, "grant_type": "authorization_code", "code_verifier": verifier}
+    if post is None:
+        import urllib.request
+        def post(url, data):
+            with urllib.request.urlopen(urllib.request.Request(url, urllib.parse.urlencode(data).encode()), timeout=30) as r:
+                return json.load(r)
+    tok = post(token_uri, body)
+    granted = set((tok.get("scope") or "").split())
+    missing = [s for s in USER_SIGNIN_SCOPES if s not in granted and s != "openid"]
+    if missing:
+        raise PermissionError("Some permissions were left unticked: " + ", ".join(s.rsplit("/", 1)[-1] for s in missing)
+                              + ". Open the link again and allow all of them.")
+    if not tok.get("refresh_token"):
+        raise PermissionError("Google sent no lasting permission. Open the link again.")
+    creds = Credentials(token=tok["access_token"], refresh_token=tok["refresh_token"], token_uri=token_uri,
+                        client_id=sec["client_id"], client_secret=sec["client_secret"], scopes=sorted(granted))
+    who = build("gmail", "v1", credentials=creds, cache_discovery=False).users().getProfile(
+        userId="me").execute()["emailAddress"].lower()
+    if who.rsplit("@", 1)[-1] != (settings.source_domain or "").lower():
+        raise PermissionError(f"{who} is not an account of {settings.source_domain}. Sign in with your "
+                              f"{settings.source_domain} account.")
+    oauth_store.save_user(settings.user_token_dir, who,
+                          oauth_store.credentials_to_dict(creds, account=who, domain=settings.source_domain))
+    return who
+
+
+def _page(title: str, body: str) -> bytes:
+    return (f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+            f"<title>{html.escape(title)}</title><body style='font:16px system-ui;max-width:34em;margin:4em auto'>"
+            f"<h2>{html.escape(title)}</h2><p>{body}</p>").encode()
+
+
+def make_handler(settings):
+    cfg = _client(settings)
+    redirect = _redirect(cfg)
+    pending: dict = {}           # state -> PKCE verifier; one process serves both halves
+    lock = threading.Lock()
+
+    class Handler(BaseHTTPRequestHandler):
+        def _send(self, code: int, body: bytes, location: str = "") -> None:
+            self.send_response(code)
+            if location:
+                self.send_header("Location", location)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):  # noqa: N802 - http.server's name
+            url = urllib.parse.urlparse(self.path)
+            q = dict(urllib.parse.parse_qsl(url.query))
+            if url.path in ("/", "/signin"):
+                auth_url, state, verifier = start(settings, cfg, redirect, q.get("u", ""))
+                with lock:
+                    pending[state] = verifier
+                return self._send(302, b"", auth_url)
+            if url.path == CALLBACK:
+                with lock:
+                    verifier = pending.pop(q.get("state", ""), None)
+                if q.get("error"):
+                    return self._send(200, _page("Not connected", "You did not allow access, so nothing was "
+                                                 "connected. Open your link again whenever you are ready."))
+                if not verifier or not q.get("code"):
+                    return self._send(400, _page("Link expired", "Open your link again."))
+                try:
+                    who = finish(settings, cfg, redirect, q["code"], verifier)
+                except Exception as exc:      # noqa: BLE001 - said to the person, plainly
+                    return self._send(400, _page("Not connected", html.escape(str(exc)[:300])))
+                print(f"signed in: {who}", flush=True)
+                return self._send(200, _page("Done, thank you", f"{html.escape(who)} is connected. "
+                                             "You can close this page; nothing else is needed from you."))
+            return self._send(404, _page("Not found", ""))
+
+        def log_message(self, *a):        # no request lines in the log: a callback URL carries the code
+            pass
+
+    return Handler
+
+
+def status(settings) -> list[dict]:
+    """Who has signed in, and whether each token still mints (a user can revoke it in their Google account)."""
+    import oauth_store
+    from google.auth.transport.requests import Request
+    out = []
+    for who in oauth_store.signed_in(settings.user_token_dir):
+        data = oauth_store.load_user(settings.user_token_dir, who) or {}
+        try:
+            oauth_store.credentials_from_dict(data).refresh(Request())
+            ok = "works"
+        except Exception as exc:      # noqa: BLE001 - named per user
+            ok = "refused: " + str(exc)[:100]
+        out.append({"user": who, "since": data.get("obtained"), "token": ok})
+    return out
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("command", choices=["serve", "links", "status"])
+    ap.add_argument("--account-id", type=int)
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--base", default="", help="the address users open (default: the client's redirect host)")
+    args = ap.parse_args(argv)
+    from config import Settings
+    settings = Settings(account_id=args.account_id) if args.account_id else Settings()
+    if settings.source_auth != "user":
+        print("SOURCE_AUTH is not 'user' for this account: the source is read by its admin, nobody needs to sign in")
+        return 2
+    if args.command == "serve":
+        ThreadingHTTPServer(("127.0.0.1" if not args.base else "0.0.0.0", args.port),
+                            make_handler(settings)).serve_forever()
+    elif args.command == "links":
+        base = args.base or _redirect(_client(settings)).rsplit(CALLBACK, 1)[0]
+        from db import MigrationDB
+        users = [r["source_email"] for r in MigrationDB(settings.db_path).all_identities()
+                 if r["entity_type"] == "user"]
+        for u in users:
+            print(f"{u}\t{base}/signin?u={urllib.parse.quote(u)}")
+    else:
+        print(json.dumps(status(settings), indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

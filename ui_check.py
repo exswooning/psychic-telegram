@@ -304,6 +304,20 @@ def check_settings(pg, host: str) -> dict:
     for route, wanted in by_route.items():
         pg.goto(f"{host}/app{route}", wait_until="domcontentloaded", timeout=30000)
         settle(pg)
+        # A setting can sit in a collapsed panel that mounts its body only when opened (Mission Control's "Run
+        # tools"): open every closed panel first, or a control a person can reach reads as missing. After the
+        # page has loaded: before it, there is no panel yet to open.
+        try:
+            pg.wait_for_load_state("networkidle", timeout=30000)
+        except Exception:                          # noqa: BLE001 - a page that keeps polling still renders
+            pass
+        # Accordion heads only: a dropdown carries the same aria attributes, and opening one left a menu whose
+        # backdrop swallowed every later click.
+        for head in pg.locator('.MuiAccordionSummary-root[aria-expanded="false"]').all():
+            try:
+                head.click(timeout=3000)
+            except Exception:                      # noqa: BLE001 - a panel that will not open is judged by the count
+                pass
         for _ in range(8):
             if all(pg.locator(f'[data-testid="{t}"]').count() for _, t in wanted):
                 break
@@ -317,9 +331,10 @@ def check_settings(pg, host: str) -> dict:
     return {"covered": found, "offered": len(webui._RUN_STATE), "failures": problems}
 
 
-def check_metrics(session, host: str) -> dict:
-    """Both servers, same question, and whether each says what it counts."""
-    m = session.get(f"{host}/api/v2/metrics", timeout=90).json()
+def check_metrics(session, host: str, account_id: int | None = None) -> dict:
+    """Both servers, same question, and whether each says what it counts. With an account, that account's metrics:
+    without one a superadmin's session is answered with whichever account is in context (often its own, empty)."""
+    m = session.get(f"{host}/api/v2/metrics" + (f"/{account_id}" if account_id else ""), timeout=90).json()
     rep = (session.get(f"{host}/api/spa/report", timeout=90).json() or {}).get("report", {})
     vol = {r["itemType"]: r["count"] for r in (m.get("volume") or [])
            if r.get("status") == "SUCCESS"}
@@ -521,13 +536,20 @@ def main(argv: list[str] | None = None) -> int:
     import requests
     from playwright.sync_api import sync_playwright
 
-    email_, password = credential()
-    print(f"signing in as {email_ or '(email from env)'} at {args.host}")
     session = requests.Session()
-    r = session.post(f"{args.host}/api/v2/auth/login",
-                     json={"email": email_, "password": password}, timeout=60)
-    if r.status_code != 200:
-        raise SystemExit(f"login failed: HTTP {r.status_code}")
+    if os.getenv("BITPORT_SESSION"):
+        # A session minted on the box (accounts_auth.create_session) instead of a stored password: the check needs
+        # a signed-in UI, not anyone's password on disk.
+        from urllib.parse import urlparse
+        session.cookies.set("bp_session", os.environ["BITPORT_SESSION"], domain=urlparse(args.host).hostname, path="/")
+        print(f"using a minted session at {args.host}")
+    else:
+        email_, password = credential()
+        print(f"signing in as {email_ or '(email from env)'} at {args.host}")
+        r = session.post(f"{args.host}/api/v2/auth/login",
+                         json={"email": email_, "password": password}, timeout=60)
+        if r.status_code != 200:
+            raise SystemExit(f"login failed: HTTP {r.status_code}")
 
     # Always, and never skippable with --only: a result is worthless if you
     # cannot say which code produced it. This reads the commit from the
@@ -551,7 +573,10 @@ def main(argv: list[str] | None = None) -> int:
     out: dict = {"version": {"commit": commit, "failures": version_fails}}
     if wanted & {"pages", "actions", "settings"}:
         with sync_playwright() as p:
-            b = p.chromium.launch()
+            try:
+                b = p.chromium.launch()
+            except Exception:                      # noqa: BLE001 - no bundled browser (l3novo): the installed Chrome
+                b = p.chromium.launch(channel="chrome", args=["--no-sandbox"])
             ctx = b.new_context(viewport={"width": 1500, "height": 1000})
             for c in session.cookies:
                 ctx.add_cookies([{"name": c.name, "value": c.value,
@@ -567,7 +592,7 @@ def main(argv: list[str] | None = None) -> int:
                 out["settings"] = check_settings(pg, args.host)
             ctx.close(); b.close()
     if "metrics" in wanted:
-        out["metrics"] = check_metrics(session, args.host)
+        out["metrics"] = check_metrics(session, args.host, args.account_id)
     if "links" in wanted:
         out["links"] = check_links(args.account_id)
     if "duplicates" in wanted:

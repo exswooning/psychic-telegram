@@ -1,0 +1,87 @@
+"""delta_mutate: the check reads each manifest change on the target; a deletion is NAMED, never a pass or a miss; it never
+writes to a government source."""
+import base64
+from types import SimpleNamespace
+
+import pytest
+
+import delta_mutate as M
+from db import MigrationDB
+
+
+class X:
+    def __init__(self, v): self.v = v
+    def execute(self): return self.v
+
+
+def _db(tmp_path):
+    db = MigrationDB(str(tmp_path / "l.db"))
+    db.conn.execute("INSERT INTO identity_map(source_email,target_email,entity_type) VALUES('u@a.test','u@b.test','user')")
+    db.conn.execute("INSERT INTO identity_map(source_email,target_email,entity_type) VALUES('v@a.test','v@b.test','user')")
+    db.conn.commit()
+    db.record_mapping("u@a.test", "S1", "T1", "file")
+    db.record_mapping("u@a.test", "SF", "TF", "folder")
+    db.record_mapping("u@a.test", "DOC1234567890abcdefghijk", "TDOC1234567890abcdefghij", "file")
+    return db
+
+
+def _drive(f):
+    files = SimpleNamespace(get=lambda **k: X(f), export=lambda **k: X(b"doc edited on the source x"))
+    return SimpleNamespace(files=lambda: files)
+
+
+def test_drive_changes_pass_fail_and_a_deletion_is_named(tmp_path):
+    db = _db(tmp_path)
+    good = {"id": "T1", "name": "new name", "parents": ["TF"], "md5Checksum": "m2", "permissions": [
+        {"emailAddress": "v@b.test", "role": "writer"}]}
+    auth = SimpleNamespace(target_drive=lambda u: _drive(good))
+    e = lambda **x: {"service": "drive", "user": "u@a.test", "sid": "S1", "kind": "k", "expect": x}      # noqa: E731
+    assert M.check_entry(e(name="new name", md5="m2", parent_sid="SF"), auth, db) == ("PASS", "")
+    assert M.check_entry(e(grantee="v@a.test", role="writer"), auth, db)[0] == "PASS"
+    assert M.check_entry(e(not_grantee="v@a.test"), auth, db)[0] == "FAIL"
+    assert M.check_entry(e(md5="old"), auth, db)[0] == "FAIL"
+    assert M.check_entry(e(deleted=True), auth, db)[0] == "NAMED"
+    assert M.check_entry({**e(name="x"), "sid": "NOPE"}, auth, db) == ("FAIL", "no copy on the target")
+    assert M.check_entry({**e(), "skipped": "nothing of that shape"}, auth, db)[0] == "SKIP"
+
+
+def test_new_mail_must_link_the_targets_copy_not_the_sources(tmp_path):
+    db = _db(tmp_path)
+
+    def gmail(raw):
+        msgs = SimpleNamespace(list=lambda **k: X({"messages": [{"id": "g1"}]}),
+                               get=lambda **k: X({"raw": base64.urlsafe_b64encode(raw.encode()).decode(), "labelIds": []}))
+        return SimpleNamespace(users=lambda: SimpleNamespace(messages=lambda: msgs))
+    e = {"service": "gmail", "user": "u@a.test", "kind": "link_mail", "message_id": "<m@x>", "expect": {"links_to_sid": "DOC1234567890abcdefghijk"}}
+    ok = SimpleNamespace(target_gmail=lambda u: gmail("Subject: x\r\n\r\nsee https://docs.google.com/document/d/TDOC1234567890abcdefghij/edit\r\n"))
+    stale = SimpleNamespace(target_gmail=lambda u: gmail("Subject: x\r\n\r\nsee https://docs.google.com/document/d/DOC1234567890abcdefghijk/edit\r\n"))
+    assert M.check_entry(e, ok, db)[0] == "PASS"
+    assert M.check_entry(e, stale, db) == ("FAIL", "the link still names the SOURCE's Doc")
+
+
+def test_a_government_source_is_refused_before_any_write():
+    import campaign_changes
+    with pytest.raises(campaign_changes.Refused):
+        M._guard_and_mark(SimpleNamespace(source_domain="dharan.gov.np"))
+
+
+def test_a_long_writer_marks_the_guard_after_every_change_and_when_it_stops(monkeypatch):
+    marks = []
+    monkeypatch.setattr(M, "_guard_and_mark", lambda s: marks.append(1))
+    monkeypatch.setattr(M, "_do", lambda *a, **k: {"service": "drive", "kind": "k", "user": "u", "at": "t"})
+    monkeypatch.setattr(M.time, "sleep", lambda s: None)
+    out = M.chaos(SimpleNamespace(source_domain="a.test"), None, ["u@a.test", "v@a.test"], "t", 0.0005, pause=0)
+    assert len(marks) == len(out) + 2      # at the start, after each change, and once when it stops
+
+
+def test_plain_new_mail_is_named_as_owed_to_the_dms_only_when_the_ledger_owes_it(tmp_path):
+    from config import DEFERRED_TO_DMS
+    db = _db(tmp_path)
+    nothing = SimpleNamespace(users=lambda: SimpleNamespace(messages=lambda: SimpleNamespace(list=lambda **k: X({}))))
+    auth = SimpleNamespace(target_gmail=lambda u: nothing)
+    e = {"service": "gmail", "user": "u@a.test", "kind": "new_mail", "message_id": "<m@x>", "expect": {}, "at": "2026-12-08T13:53:39Z"}
+    assert M.check_entry(e, auth, db)[0] == "FAIL"        # absent and not owed: lost
+    db.conn.execute("INSERT INTO audit_log(source_user, item_id, item_type, status, timestamp) VALUES (?,?,?,?,?)",
+                    ("u@a.test", "g1", "message", DEFERRED_TO_DMS, "2026-12-08T16:30:00Z"))
+    db.conn.commit()
+    assert M.check_entry(e, auth, db)[0] == "NAMED"       # absent but owed to the DMS

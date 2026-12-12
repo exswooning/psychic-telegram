@@ -1,3 +1,94 @@
+## Start here after a context reset
+
+- [docs/OPERATIONS.md](docs/OPERATIONS.md): the boxes and how to reach them, how to deploy to each (l3novo's files
+  are not HEAD: patch only the approved commit), dharan's Drive-only Mirror (held deletions: check each on dharan
+  first), the campaign's F-family status, Google limits measured here, the watcher script.
+- [docs/CODEMAP.md](docs/CODEMAP.md): every module, script, page and unit with what it does, generated from the code
+  (`python3 scripts/codemap.py`; `tests/test_codemap_is_current.py` fails when a module is missing).
+- [docs/CODE_GUIDE.md](docs/CODE_GUIDE.md): the why. State and history: the State section of
+  [docs/tasks/synthetic-10-plan.md](docs/tasks/synthetic-10-plan.md). Ops tools: `scripts/ops/`.
+
+- **Every run makes Bitport better** (operator, 11 Dec 2026, binding): log each issue during the run, classify it
+  (bug / Google limit / missing pre-flight / manual step / operator decision), fix + test + campaign scenario,
+  deploy, one line in docs/tasks/lessons.md. Before each run read lessons.md and known_issues and run the
+  pre-flight checks. Full text: [docs/tasks/lessons.md](docs/tasks/lessons.md).
+
+## Pending Claude implementation task
+
+- [ ] **Next after fableplan2 (21 Nov, operator: "finish fableplan2 before i move dharan.gov.np data"): migrate dharan.gov.np into new.mdharan.com** (23 Nov, operator: the target is new.mdharan.com, not a.; Bitport account 7; Bitport signs in to dharan once, for setup only). Finish the synthetic plan below first, as fast as possible. Mail by Google's DMS (dharan's admin approves Google's migration app); dharan access not sorted yet. Rehearse dharan's exact route on a. → b. (a. protected, Drive by download_upload, Forms rebuilt, split mail + DMS) with `/tmp/p35_dharan.sh N` on the box; then clear a.'s seed data and end the a. → b. campaign before the dharan run. Steps in [dharan-to-a.md](docs/tasks/dharan-to-a.md) apply again.
+
+- [ ] **Queued after fableplan2 (operator, 9 Dec): migrate mail and Drive without admin accounts** (a source bought from a vendor that keeps the admin, or personal accounts). Route chosen: **each user signs in themselves** (per-user OAuth, extending `AUTH_MODE=oauth`, which today moves only the consenting person's own data; `auth._oauth_credentials` refuses other users). Make it as easy as possible for the end user: one link each, one "Allow" click, no app passwords or setup. No Google app verification/CASA for now: build for a per-source-org "Internal" OAuth app (a non-admin user of that org creates the Cloud project, if the vendor allows project creation) and the unverified 100-user testing cap otherwise (tokens then expire after 7 days). IMAP/app passwords and Takeout import were not chosen. Not designed or built yet.
+
+- [ ] Top priority (16 Nov), called **fableplan2** by the operator: [Bitport to 10/10 on synthetic tenants: a. → b.](docs/tasks/synthetic-10-plan.md). The operator no longer has the old tenants' data; a.sarafgloabalexim.com (source) and b.sarafgloabalexim.com (target) are fresh sandboxes. Synthetic data for every benchmark, error and failure, then a seeder that simulates real data for 300 users, then every open code item. Executed by Sonnet, Opus where marked, never Fable. Work it in order; deploy only on an idle box. Never delete account 3's ledger on the box: it holds the only surviving shape statistics of real data. Both tenants are Business Starter (300 users at most, the admin included); the subscriptions end 16 Dec 2026 and tenant work stops 14 Dec. Operator, 16 Nov, for this campaign and for a. and b. only: it may wipe or reset b. and reset seeded data on a. without a typed confirmation each time, cut the box's outgoing network for a few minutes, and reboot the box once mid-run. Every other domain keeps the typed-confirmation rule below.
+
+- Withdrawn (16 Nov, dharan can no longer be read): [dharan.gov.np → a.sarafgloabalexim.com](docs/tasks/dharan-to-a.md). Its safeguards for a government source stay in the code.
+
+- Superseded by the synthetic plan (account 3's tenants s./t. lapsed 16 Nov): [Bitport to 10/10: plan and progress](docs/tasks/parity-10-plan.md). Its meaning of 10/10 and its open code items are carried into the synthetic plan; its history stays.
+
+- [ ] Queued, now Phase 6 of the synthetic plan and only if the link scan binds the mail pass: [Gmail search-first link rewriting → DMS](docs/tasks/claude-gmail-search-first-dms.md). Use server-side search to fetch only candidate email bodies by default; keep exhaustive scans/full 1:1 optional. Not implemented. Respect active-job deployment gates.
+
+## Live-run error rule (operator, 2 Nov 2026)
+
+On account-3 migration runs, and on the a. → b. account's runs, every error STOPS the run, is fixed (opus allowed), then the run restarts from the UI. See monitor/CHARTER.md and the memory note error-stop-fix-restart.
+
+## Job monitor (unattended error feed)
+
+`monitor/watch.py` reads the box's incident feed (`logs/incidents/feed.log`) and spends model tokens only on news: repeats and kinds `known_issues` fixes on its own cost nothing; the rest goes to a cheap model (`MONITOR_TRIAGE_MODEL`, haiku), and only an "escalate" reaches the strong one (`MONITOR_FIX_MODEL`, opus), which works in its own worktree on `monitor/incident-<id>` and never deploys. One lane per running job (`account:job`). Its memory is `monitor/state.json`; its standing orders are `monitor/CHARTER.md`; its results land in `monitor/INBOX.md` for the operator. A SessionStart hook prints `watch.py --brief`, so a context reset keeps the duty. Caps: `MONITOR_MAX_USD_DAY` ($5), `MONITOR_MAX_ESCALATIONS_DAY` (6), `MONITOR_MAX_ATTEMPTS` (2 per fingerprint). Check it first with `python3 monitor/watch.py --dry-run`; run it with `nohup python3 monitor/watch.py &`.
+
+## Newest handoff — 10–11 November 2026 (account 3, to overall parity)
+
+Read [docs/claude-handoff-2026-11-10.md](docs/claude-handoff-2026-11-10.md) first: the errors met (causes, fixes, status),
+the box's units, and the autopilot's efficacy. This section is the rules and state that must survive a context reset.
+
+**Operator's definitions and rules (binding):**
+- **Parity means overall parity across every service, for every user:** Drive (files, folders, grants, modified times, carried
+  settings, Forms with their responses and Sheets), mail (every message, including what the DMS delivered, labels, extras),
+  calendar, contacts, tasks. Chat is off by default and not part of parity. A user is not "done" until every service passes.
+- **Verify every user**, and when something extra was delivered, find out what it is. Dig into every not-at-parity user;
+  do not accept a count without its cause.
+- **Mail: split/hybrid by default.** The engine moves only mail carrying a Drive link (rewritten, before the DMS); the DMS moves
+  the rest. Never move bulk mail by the engine. Any run that moved mail another way must be reported.
+- **Drive: server-side copy.** Binary files must not fall back to download-and-upload; Apps Script projects are the only
+  expected download-and-upload files.
+- **DMS:** started from the command line for full scope (the web UI limits a fresh import to 5 users). Re-run as a delta until
+  failures are zero (`dms_delta_loop.py`). Verify each user as its mail lands (`dms_user_verify.py`).
+- **Repairs:** ON for verify-and-repair (the operator now wants repair per user, in parallel, after each user's verify). An
+  operator's pause holds against automatic follow-ons. Tally follow-ons never re-move mail automatically.
+- **Never notify external people** about changed links or moved files. An internal notice is an option, off by default.
+- **Approval and teardown** of a migration are an operator's click or word only, never a timer. Teardown of the sandbox: show a
+  dry run first, then clean staging shared drives, the Cloud project and the DWD grant, and verify the old key fails.
+- **Deletes and wipes** are sandbox-only and need the typed confirmation. Before deleting, look at the target.
+- **Token budget is limited:** react to the autopilot's REPORT.md and INBOX, do not poll, keep reports short.
+- **Passwords:** do not store or echo credentials in the repo, memory or logs. The box holds its own (`/etc/bitport/dwd.env`,
+  root-only). The operator shared the source admin password in chat on 10 Nov; recommend rotating it.
+
+**Box and tools:**
+- Box `l3novo@100.79.158.38`, clock UTC (operator is Nepal, +5:45). Root by the operator's SSH password (held by the operator);
+  read-only access via `monitor/box.sh`. Deploy = hash-checked copy to `/tmp/py11`, copy in, `py_compile`, restart only what loads
+  the file, and never while a run is live (a `bitport-api` restart can kill an API-started run).
+- Units: `bitport-parity` (`parity_loop.py`, checks each user as its pass finishes), `bitport-autopilot` (`autopilot.py`: playbook,
+  REPORT.md, INBOX.md), `bitport-dms-fresh` / `bitport-dms-delta-loop` / `bitport-dms-user-verify`, `bitport-post-dms`,
+  Ollama (snap, capped 7 GB / 2 cores; model `qwen2.5-coder:7b`, summaries only, never actions).
+- Checks: `fidelity_audit.py` (every file's grants, modified time, settings), `form_deep_check.py` (Forms, responses, Sheets;
+  `known_differences.json` lists operator-accepted differences), `mail_dead_links.py` (full mail read: link emails, search miss
+  rate, dead links), `dms_link_rewrite.py`, `sharing_report.py` + Sharing panel, `tally.py` (per-service counts).
+- Known limits: Gmail search misses ~79% of link emails (use the full read); the Forms API cannot copy an image it cannot fetch;
+  the box is on Wi-Fi (a wired port `enp1s0` has no link yet); the DMS console reports only totals, so per-user landing is inferred.
+
+**State at the end of 11 Nov (UTC):**
+- Account 3 (s.sarafgloabalexim.com -> t.sarafgloabalexim.com, 45 users) was wiped and remigrated in split mode. Drive is complete:
+  38,513 files and 2,388 folders. The DMS fresh import (45 users) is running; its delta loop waits for it to finish.
+- Verified so far: audit@ and buildingpermit@ identical (mail). Not at parity: admin@ (10 extra messages on the target), it.department@
+  (9 DNS-failed emails), ward10@ and ward11@ (one missing), suchanaadhikari@ (a CATEGORY_PERSONAL label), administration@ and info@
+  (still importing). Mailbox counts for many users read about 100%, but are not yet verified.
+- Parity table caveat: its "gmail count" check counts only what the engine wrote, so it reads 0 for mailboxes that have their mail.
+  Do not trust that line; use mailbox counts and verify results until the check is fixed.
+- Open: the suchanaadhikari Form image (accepted as a known difference); the wired cable; the source admin password rotation.
+
+## Latest operator handoff — 30 October 2026
+
+Read [docs/claude-handoff-2026-10-30.md](docs/claude-handoff-2026-10-30.md) before migration work. It supersedes older defaults below: full mail runs now prefer complete link scan + DMS, routine mail completion uses counts (not 1:1), and full verification remains optional. The operator explicitly resumed the sandbox run on 30 October 2026; see the current-state note in the handoff.
+
 # CLAUDE.md
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
@@ -198,6 +289,51 @@ ignored. Throughput is items written *during the run*, never the ledger total, a
 it divides by the user workers the run could keep busy (`busyWorkers`: the pool, or
 the users it wrote, whichever is smaller) -- never the whole pool.
 
+**The A/B benchmark (`ab_transfer.py`, Benchmarks page) ranks arms by errors, then speed.** Arms run
+side by side by default, each on its own copy of the ledger (`BITPORT_LEDGER`, `ledger_copy`) and
+scratch, then the arm(s) with the fewest errors are re-timed alone -- side-by-side times share one
+box and one Google quota, so they rank errors, not speed. `--sequential` is the old way;
+download_upload + engine is skipped (`--include-slow`); Chat is left out (`ALL_SERVICES`,
+`VERIFY_SERVICES`). `arm_errors` scores failed items + every counted difference, and an arm whose own
+1:1 check did not run (UNVERIFIED) or whose mail import was skipped is never ranked. The winner is
+the default for a new run that names no transfer/mail mode (`api_server.ab_default`). Each arm
+clears its user's `user_verification` first: `verify_sample --services all` was once dropped as an
+unknown name, so every arm read stray rows from other verify jobs.
+
+**What a 1:1 check downloads, and what it does not (measured 2026-10-31, esc.mrc: 84 -> 23 min,
+same verdicts).** Gmail: a message the engine compared byte for byte as it wrote it
+(`migration_item_receipts`, written when `MAIL_COMPLETION_CHECK=full` or for split link mail) is
+checked by labels, read state, date and Message-ID only -- Gmail cannot change a message's content
+after it is written (`Verifier._receipts`, `VERIFY_USE_RECEIPTS=0` reads every body). Drive: equal
+`md5Checksum` and size on both tenants are taken as identical without downloading either file
+(`VERIFY_TRUST_MD5=0` restores the download). A Form is compared by its body through the Forms API
+(`native_fidelity.compare_form`), never by Drive comments, which answer 404 for a Form. Repair's
+retained `.Repair backup -` copies are Bitport's own, not strays. Benchmark arms skip migrate's
+own acceptance check (their 1:1 check is the judge) and register as `ab-migrate`, so they are
+never judged or reported as a migration. `auth.source_drive(writable=True)` returns the real client
+past the protected-source guard (a98ead0 had returned the read-only wrapper, so no deliberate source
+writer worked). `move_probe.py` tries a one-byte move by each route; Move is offered only after a
+direct pass, and a protected source is never written to.
+
+**What no single run watches is watched by `oversight.py`** (the API's `_oversight_loop`, every
+`OVERSIGHT_SEC`=600, 0 = off; `python oversight.py` sweeps once). Nine checks, each a normal incident
+of kind `watch_*` that closes only when the same check runs again and no longer finds it: repairs that
+never converge (a trigger and its handler disagreeing), a file far past its budget or a user with no
+progress, a one-to-one verdict that moved with nothing run in between, failures `known_issues` cannot
+name, `SOURCE_CHANGED` rows, a box with no idle gap for hours (no deploy can land), a tenant that is
+no longer ready (readiness, at most hourly, recently active accounts only), an open Google Workspace
+incident, and one account's ledger or logs naming another account's domain. Deploy drift (box files
+against HEAD, the UI build against the last UI commit) needs git, so it is `monitor/watch.py --drift`
+on the operator's side, hourly in its loop, written to `monitor/INBOX.md` only when it changes.
+
+**A deploy can wait for the repair backlog, so the backlog yields to one** (`verification_repairs.deploy_pending`,
+the file `logs/deploy_pending`). A deploy script that has to wait for an idle box touches it each loop and
+removes it when done; while it is fresh (under six hours) the dispatcher starts no batch, and a backlog job
+(`VERIFY_YIELD_TO_DEPLOY=1`, set only by the dispatcher) takes no new user -- those it already has finish. A
+batch holds `VERIFY_BACKLOG_USERS` (12) users for `VERIFY_MAX_WORKERS` (4) workers, so a freed worker takes the
+next user. Before this, batches of four ran until the slowest finished and the next started within a minute: no
+60-second gap for hours (`watch_box_busy`). `sync_vps.sh` does not touch the flag yet.
+
 **Handling an incident.** Read the brief; reproduce from its evidence; fix on
 a **test sandbox tenant**, never a real one; add a test. **Do not deploy
 unattended**: `sync_vps.sh` restarts services and a webui-launched seed or a
@@ -218,10 +354,11 @@ audit, with a default reason when none is given. Notifications are opt-in via `I
 (the last opens an issue a Claude Code routine can be pointed at); none is set
 by default and a failed send never fails a run.
 
-**Who moves the mail is a per-run choice (`mail_mode`), and the dialog defaults to
-`engine`.** `engine`: this tool moves all mail, and a caller that names no mode gets it
-(`api_server._default_mail_mode`): split is offered as experimental until the DMS's
-overlap with mail already copied is proven per message. `dms`:
+**Who moves the mail is a per-run choice (`mail_mode`), and full mail runs default to
+`split` (30 October operator change; see latest handoff).** `engine` explicitly moves
+all mail; bounded samples and non-mail runs still use it. A full run with no mode
+uses a complete link scan followed by the DMS hybrid. Count completion is not proof
+of rewritten-content, label or overlap fidelity. `dms`:
 Google's Data Migration Service does, and the run migrates everything else.
 `split`: the engine inserts only mail that carries a Drive link and rewrites it;
 the rest is written `SKIPPED_NO_DRIVE_LINK` (`config.DEFERRED_TO_DMS`) and moved by
@@ -246,6 +383,14 @@ start over a failed, running or blocked user — their link mail would cross the
 unrewritten — and says why as a `dms_not_started` incident. Never for a sample, a
 dry run, or a chosen few users. Its identities come from the account's own ledger
 (`_export_identities_csv`), not the repo-root `identities.csv` the seeder leaves.
+
+**A split mail pass replaces a DMS copy that still carries the source links** (`gmail_engine._replace_dms_copy`, via
+`dms_link_rewrite.replace_copy`; 7 Dec 2026). When the DMS delivered link mail before the run (the order a. -> b. used),
+the live copy with the email's Message-ID IS the source email, links and all: the pass inserts the rewritten one into
+its conversation, reads it back, and only then deletes the DMS copy. Any other live copy (a user's edit, another
+message) is still refused (`gmail.reset_leftover`); a read-back that differs keeps both (`gmail.dms_copy_unrewritten`).
+Before this, the final run refused 9,234 such copies, 280 users read FAILED, and they were rewritten over SSH. The full
+verify after the DMS waits while any FAILED_SPLIT message is left (`_start_verify_after_dms`).
 
 **Repair also rides along on its own, on any real (non-dry) run** — `then` on
 `_run_admitted`/`_start_admitted` is a list of follow-on kinds now, not one, run in
@@ -464,6 +609,8 @@ CLI exits 0 whenever the check ran — a non-zero exit reads as a crash to
 `run_watch`. A sample migration (`SAMPLE_LIMIT`) keeps its own `--verify-after`
 report under `logs/quick/`. `reset_drive_ledger` clears a service's verification
 with the items it describes.
+
+`VERIFY_INCREMENTAL` (default on) keeps versioned source/target Gmail message inventories and a target Drive stray inventory in the account ledger. Gmail uses mailbox history IDs; Drive uses saved change page tokens. A missing/changed inventory or expired marker triggers a full read. Set `VERIFY_INCREMENTAL=0` to restore full inventory reads. Inventory read failures remain errors and keep the check `INCOMPLETE`.
 
 **Every user is also tallied -- after the run, not as they finish** (default): a run
 launched from the API ends with a `tally` follow-on (`api_server._start_tally_after_repair`)
@@ -687,9 +834,13 @@ A DMS job survives a webui restart; `_EXT_SCRIPTS` lists it so the Jobs page can
 Before building anything browser-driven here, look for the one-off script that already
 did it (`dms_*.py`, `*_probe.py`) -- the approval was rebuilt once from guesses.
 
-**Full scope, always** (`fidelity.py`): every optional pass -- external-owned shares,
-secondary calendars, groups, Gmail settings, calendar ACLs, rooms, comments, chat,
-contacts, tasks, SSO profiles, form links -- defaults ON in config.py. A run mints ONE token for every
+**Full scope, except Chat** (`fidelity.py`): every optional pass -- external-owned shares,
+secondary calendars, groups, Gmail settings, calendar ACLs, rooms, comments,
+contacts, tasks, SSO profiles, form links -- defaults ON in config.py. **Chat is OFF by default
+(operator, 2026-10-31):** `MIGRATE_CHAT` defaults false, `--services all` expands without it
+(`main.resolve_services`, `api_server._expand_all`, both via `config.chat_by_default`), and
+naming `chat` or setting `MIGRATE_CHAT=true` still turns it on. Its findings are Chat API limits
+(DM becomes a group chat, a bot cannot post or join -- `known_issues` chat.*). A run mints ONE token for every
 scope and one ungranted scope fails every call, so: the launch probes each pass's extra
 scopes and writes it on or off (`plan`, named in the launch detail); the run's own gate
 (`main._gate_on_delegation`) tries scope_guard's unattended re-grant first and otherwise
@@ -735,7 +886,7 @@ root-only JSON under `/etc/bitport/teardown/`), then the account's key files, th
 and gcloud. *Undo approval* stops the clock. It never acts while one of the account's jobs
 runs, and never tears down a project or client another account's key uses
 (`lifecycle.key_in_use`, which `_key_in_use` also answers) -- accounts share projects. A side
-with no kept login is left and reported (incident), retried daily. A tenant that forbids creating Cloud projects (dharan.gov.np) has it turned ON by setup (`project_creation.py`, the Admin console checkbox -- no API exists) and recorded (`logs/<id>/project-creation-<side>.json`); it stays on while the migration runs and approval turns it back off -- by itself with a kept login, otherwise the Final Report asks for the admin password once (never stored). Every sweep also revokes
+with no kept login is left and reported (incident), retried daily. A tenant that forbids creating Cloud projects (dharan.gov.np) has it turned ON by setup (`project_creation.py`, the Admin console checkbox -- no API exists; never a government tenant's since 16 Nov 2026: `run` refuses and setup names the checkbox for a person, and `scope_guard._console_login` offers no login for a government source, so no unattended re-grant or narrowing signs in there either) and recorded (`logs/<id>/project-creation-<side>.json`); it stays on while the migration runs and approval turns it back off -- by itself with a kept login, otherwise the Final Report asks for the admin password once (never stored). Every sweep also revokes
 per-setup gcloud configs older than 24 h (a setup that died left them: one sat signed in as
 an old tenant's admin from August to October).
 
@@ -795,6 +946,50 @@ chunk but the last with 308, and until 2026-10-10 any upload over one 100 MB chu
 admin, and a shared one was deleted by whichever finished first), and the engine is handed
 the member's *name* (`reader`), resolved per thread -- a client built on the caller's thread
 was driven by the whole file pool.
+
+**Batches exist only once Google's limit shows** (`cap_schedule.auto_plan`, `CAP_AUTO`, default on; 7 Dec 2026, operator): a plain migrate/delta run on an account with no plan is never batched up front. When a tick sees `CAP_STORM_FAILS` (40) `userRateLimitExceeded` refusals in 90 s of that run, from `CAP_STORM_USERS` (3) users -- or from every user it copied for in that window, when fewer -- it is the tenant's limit, not one user's: Bitport stops the run (audited `cap-schedule.stop`), cuts the users not yet DONE into batches sized to `CAP_DAILY_GB`, sleeps until `wake_time`, and runs them in turn. After the last batch it is a plain run again; a later run that meets the limit again re-plans. A plan a person makes (`POST /api/v2/cap-schedule plan`) still runs as before.
+
+**While Drive sleeps at the limit, mail with Drive links goes early only when it is whole** (7 Dec 2026): the sleep work (`sleep_services`: `contacts`, `tasks`, `link_rewrite`, all set on an auto-plan) now includes `dms_link_rewrite.py --complete-only --apply` for users whose mailbox count verdict says the DMS delivered. It rewrites an email only when EVERY Drive id it names already has a copy; otherwise it leaves it, because a rewritten email is recorded as done and a half-rewritten one would keep its other links on the source forever. The final plain pass takes the rest. Sleep work is stopped when the wake time comes while it still runs (`cap_schedule.tick`), so a slow rewrite (21 of 298 mailboxes in 34 min on a. -> b.) never holds a Drive batch. Why link mail cannot simply go first: a link can only be rewritten once its file exists on the target, and Drive copies folder by folder, so what can go early is exactly what has landed. Copying the files mail links to ahead of the rest (a targeted pass) is not built.
+
+**Drive under a daily copy limit runs as a schedule of batches, decided by `cap_schedule.py`** (a. -> b., Dec 2026: Google refused
+copies tenant-wide once ~1.1 TB had been copied in a rolling 24 h; probed, the limit is on copies made on the SOURCE tenant, not
+on uploads or on the target). `POST /api/v2/cap-schedule {action: plan}` cuts the users still not DONE into batches sized to
+`CAP_DAILY_GB` (700; the margin is deliberate) from the newest source scan, largest first; `pause`/`resume`/`clear` the rest;
+`GET` shows it. The API's `_cap_schedule_loop` (every `CAP_SCHEDULE_SEC`, 60; 0 = off) calls `tick()`, which only decides:
+start the next batch as a Drive-only `migrate_start` for those users; stop it (SIGINT, a kill after 90 s; audited as
+`cap-schedule.stop`, which `run_watch.STOP_ACTIONS` reads as a Stop, never a crash) when `CAP_STORM_FAILS` (40) copies are
+refused in 90 s; sleep until the first burst of copies in the last 24 h has aged out (`wake_time`; written to the ledger,
+so a restart resumes the sleep); try a run that ended with users left again after 5 minutes, five tries, then leave them for
+the final full run. A person's Stop pauses it; nothing restarts it but a person. It never starts beside another migrate/delta
+job of the account. The state is two tables in the account's own ledger (`cap_batches`, `cap_state`); an account with no plan
+costs the loop one read-only query. It also holds back while a deploy waits (`WAIT_FOR_GAP=<min> ./sync_vps.sh` touches
+`logs/deploy_pending` on the box while it waits for no job, and removes it when it ends -- the same flag the repair backlog yields
+to), and while it sleeps at the limit it runs `sleep_services` (contacts, tasks; Gmail settings ride along with `mail_mode=dms`, no
+DMS follows) once per sleep for DONE users who lack them -- never calendar, whose events link to files not copied yet.
+
+**Past the daily copy limit: a relay on another host, in phases** ([docs/tasks/cloud-vm-plan.md](docs/tasks/cloud-vm-plan.md), 7 Dec 2026). Uploads are not counted against the source's copy limit, so `drive_relay.py` on a cloud VM (GCP free e2-micro, a./b. keys only, Tailscale + a token, `systemd/bitport-relay.service`, never enabled on the box) streams a file source -> target and answers with its id; the box keeps the ledger. With `DRIVE_RELAY_URL` + `DRIVE_RELAY_TOKEN_FILE` set, `_upload_streamed` and every download-and-upload binary go through it, and `RELAY_ABOVE_BYTES` sends large files there before any copy so the allowance buys small ones; unset, nothing changes. Route 2 (a copy made by the target user of a briefly shared source file) is a probe only (`limit_probe.py --pull`, at a cap stop; never on a protected source). **A file no API can copy is hand work, not a mapping gap** (`migration_acceptance.HAND_WORK`, `SKIPPED_UNEXPORTABLE` only): one My Map failed c09@ five batch tries.
+
+**An incident closes on evidence, and a recurring one has one standing instance** (`run_watch._cleared`, `sweep_cleared`): a held
+user (`dms_user_held`) closes once the DMS has delivered their mailbox (newest count verdict, after the hold, is fine); a DMS that
+exited 2 closes when every mailbox its own count check blocked now counts fine (never if it exited 2 for a reason that check does not
+show); `pass_unexplained` closes like `failing` -- none of its failures is left in the ledger; and an older incident of one
+recurring condition (same kind and fingerprint, for the kinds in `_SUPERSEDABLE`) is superseded by the newest. 62 were open on
+a. -> b. before these; 7 after, each with its reason in the note.
+
+**A mailbox the DMS left short is explained, then named, then (a handful) repaired** (`mail_completion.compare_mail_counts`): the
+welcome mail, then the source's repeated Message-IDs (`SOURCE_DUPLICATES`); what is still missing is read against the target by
+Message-ID, listed in `missing`, and copied by the engine's missing-mail recovery (source read-only) when at most
+`MAIL_GAP_REPAIR_MAX` (25) -- `REPAIRED_MISSING` -- and only named beyond that: bulk mail is the DMS's, never the engine's.
+`explain_user_failure` names target accounts that hold a seat outside the migration when a user cannot be created for want of a seat
+(`tenant_capacity.seat_holders_outside_migration`). Ops commands: `scripts/ops/make_admin.py`, `speed_check.py`, `limit_probe.py`
+(re-baselines the source guard after writing to a sandbox source).
+
+**"Where are we" is one answer, `status_view.py`** (`GET /api/v2/status`, the **Status** page): plain words from the account's own
+ledger -- accounts moved / being moved / needing a second pass, files, folders and emails counted, stage cards (files, email,
+calendar/contacts/tasks, final checks, sign-off), a progress chart from real timestamps (an account is counted at the hour its last
+file landed, so a later contacts-only pass does not move it), recent activity, and the accounts list. It says what has MOVED, never
+how, and gives no dates for what has not happened. A superadmin alone also gets `internal` (running jobs, the daily-limit
+schedule, open incidents); a client is never sent it, and `tests/test_status_view.py` pins that.
 
 **`TRANSFER_MODE=move` moves the file itself, not a copy** (`DriveMigrator._sync_move`):
 hop 1 as its owner (a shared drive's Manager: `copiers_for(managers_only=True)`) out of the

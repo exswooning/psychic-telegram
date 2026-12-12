@@ -24,6 +24,9 @@ which keeps the record of what happened and why it stopped mattering.
 """
 from __future__ import annotations
 
+import os
+import json
+
 import copy
 import sys
 import logging
@@ -142,6 +145,54 @@ def survey(db) -> dict:
     }
 
 
+def resolve_gmail_source_gone(db, apply: bool = False, users: set[str] | None = None) -> dict:
+    """Replace a failed Gmail raw read with a durable SOURCE_GONE record.
+
+    A 404 from the source raw-read path means Gmail listed a message that was
+    deleted before the migration fetched it. There is no content to retry.
+    """
+    import known_issues
+
+    rows = db.conn.execute(
+        "SELECT source_user,item_id,item_type,error_message FROM audit_log "
+        "WHERE status='FAILED' AND item_type='message' ORDER BY source_user,item_id").fetchall()
+    gone = [r for r in rows if (users is None or r["source_user"] in users)
+            and known_issues.classify_failure(r["item_type"], r["error_message"] or "") == "gmail.source_gone"]
+    out = {"candidates": len(gone), "recorded": 0, "items": [
+        {"source_user": r["source_user"], "item_id": r["item_id"]} for r in gone[:20]]}
+    if not apply:
+        return out
+    for row in gone:
+        db.log_audit(row["source_user"], row["item_id"], "message", "SOURCE_GONE",
+                     "Source message returned HTTP 404 after listing; recorded as gone, not failed")
+        out["recorded"] += 1
+    return out
+
+
+def run_failure_review(db, sample_limit: int = 5) -> list[dict]:
+    """Group current nonautomatic run failures by kind and show the person's next step."""
+    import known_issues
+
+    rows = db.conn.execute(
+        "SELECT a.source_user,a.item_id,a.item_type,a.error_message FROM audit_log a "
+        "WHERE a.status='FAILED' AND (NOT EXISTS (SELECT 1 FROM identity_map) "
+        "OR EXISTS (SELECT 1 FROM identity_map m WHERE m.source_email=a.source_user)) "
+        "ORDER BY a.source_user,a.item_type,a.item_id").fetchall()
+    grouped = {}
+    for row in rows:
+        kind = known_issues.classify_failure(row["item_type"], row["error_message"] or "")
+        spec = known_issues.RUN_BY_ID.get(kind)
+        if not spec or spec[6]:
+            continue
+        group = grouped.setdefault(kind, {"id": kind, "title": spec[3], "cause": spec[4],
+            "nextStep": spec[5], "open": 0, "samples": []})
+        group["open"] += 1
+        if len(group["samples"]) < sample_limit:
+            group["samples"].append({"source_user": row["source_user"], "item_id": row["item_id"],
+                                     "item_type": row["item_type"]})
+    return sorted(grouped.values(), key=lambda item: (-item["open"], item["id"]))
+
+
 def retry_failed_contact_names(auth, db, settings, apply: bool = False,
                                users: set[str] | None = None) -> dict:
     """Retry only contacts rejected for multiple names on one People source.
@@ -203,6 +254,30 @@ def retry_failed_contact_names(auth, db, settings, apply: bool = False,
     return out
 
 
+def repairable_mail_item(i: dict) -> bool:
+    """A message the check found not copied that the engine can deliver now. ONE rule, used by the repair
+    itself and by verification_repairs.scoped_repair to decide whether to run it: they had drifted apart,
+    so info@'s 168 messages held by the since-fixed 404 link check (30 Oct) never triggered the repair that
+    was written for them (found 7 Nov 2026).
+
+    NOT "Unresolved Drive link mapping": that link's owner is not migrated yet, and delivering now would
+    leave it pointing at the source."""
+    err = i.get("error", "") or ""
+    # This conflict appears in both FAILED audit rows and the verification
+    # queue. Retrying it via missing-mail recovery cannot resolve the existing
+    # target content, and may try to create a second copy. Keep it for the
+    # explicit needs-person path in known_issues.RUN_KINDS.
+    import known_issues
+    if ("existing destination message-id has different content" in err.lower()
+            or known_issues.classify_failure(i.get("type", ""), err) == "gmail.reset_leftover"):
+        return False
+    return i.get("type") == "message" and (
+        i.get("status") == "UNMAPPED_SOURCE" or "Missing Message-ID" in err
+        or "Existing destination Message-ID" in err or "Split classification incomplete" in err
+        # Held by a link check since fixed: a 404 link (e1a935f) or a bounce with no text part (d047c9a).
+        or "Pre-delivery link scan: HTTP 404" in err or "Multipart body has no readable parts" in err)
+
+
 def repair_verified_missing_mail(auth, db, settings, report: dict, apply: bool = False) -> dict:
     """Copy freshly inventoried, unmapped source messages to their mapped target.
 
@@ -217,10 +292,7 @@ def repair_verified_missing_mail(auth, db, settings, report: dict, apply: bool =
     out = {"candidates": 0, "attempted": 0, "mapped": 0, "errors": []}
     for user, services in (report.get("users") or {}).items():
         ids = sorted({i["id"] for i in (services.get("gmail") or {}).get("notCopied", [])
-                      if (i.get("status") == "UNMAPPED_SOURCE" or "Missing Message-ID" in i.get("error", "")
-                          or "Existing destination Message-ID" in i.get("error", "")
-                          or "Split classification incomplete" in i.get("error", ""))
-                      and i.get("type") == "message" and i.get("id")})
+                      if repairable_mail_item(i) and i.get("id")})
         # Split deliberately owes these to DMS. Recovery must not silently
         # replace the chosen transport by copying the entire deferred mailbox.
         from config import DEFERRED_TO_DMS
@@ -271,10 +343,51 @@ def repair_verified_missing_mail(auth, db, settings, report: dict, apply: bool =
                         out["mapped"] += int(mapped)
             failed = gm.stats.get("failed", 0)
             if failed:
-                out["errors"].append(f"{user}: {failed} messages could not be copied; inspect item audit records")
+                out["errors"].append(f"{user}: {failed} emails could not be copied; inspect item audit records")
         except Exception as exc:
             out["errors"].append(f"{user}: {str(exc)[:300]}")
     return out
+
+
+def _content_proof(db, user, source_id, target_id):
+    """The receipt that proved this exact pair's content (engine write, DMS reconcile, full or light proof), as a short
+    key for the attempt fingerprint; None when there is none, and the repair then reads both messages in full."""
+    try:
+        row = db.conn.execute(
+            "SELECT verified_at, evidence FROM migration_item_receipts WHERE source_user=? AND source_id=? "
+            "AND target_id=? AND service='gmail'", (user, source_id, target_id)).fetchone()
+    except Exception:      # noqa: BLE001 - no receipts table (or no ledger): nothing proven, read in full
+        return None
+    if not row:
+        return None
+    try:
+        evidence = json.loads(row[1] or "{}")
+    except ValueError:
+        return None
+    if evidence.get("contentProven") is not True or (evidence.get("findings") or {}).get("errors"):
+        return None
+    return "receipt:" + str(row[0])
+
+
+def _claim_label_attempt(db, user, source_id, fingerprint):
+    """One write attempt for unchanged evidence, including across restarts."""
+    from db import utc_now
+    with db.write() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS finding_repair_actions (
+            source_user TEXT, service TEXT, item_id TEXT, state TEXT, detail TEXT,
+            checked_at TEXT, PRIMARY KEY(source_user,service,item_id))""")
+        prior = conn.execute("SELECT state,detail FROM finding_repair_actions WHERE source_user=? "
+                             "AND service='gmail-labels' AND item_id=?", (user, source_id)).fetchone()
+        if prior:
+            try:
+                previous = json.loads(prior[1])
+            except (TypeError, ValueError):
+                return False
+            if previous.get("fingerprint") == fingerprint:
+                return False
+        conn.execute("INSERT OR REPLACE INTO finding_repair_actions VALUES(?,?,?,?,?,?)",
+                     (user, "gmail-labels", source_id, "RUNNING", json.dumps({"fingerprint":fingerprint}), utc_now()))
+    return True
 
 
 def repair_verified_gmail_labels(auth, db, settings, report: dict,
@@ -291,7 +404,7 @@ def repair_verified_gmail_labels(auth, db, settings, report: dict,
 
     out = {"candidates": 0, "inspected": 0, "changed": 0,
            "labelsAdded": 0, "labelsRemoved": 0, "errors": []}
-    migrators = {}
+    migrators, synced = {}, set()
     immutable = {"SENT", "DRAFT", "CHAT"}
     for source_user, services in (report.get("users") or {}).items():
         gmail = services.get("gmail") or {}
@@ -311,6 +424,7 @@ def repair_verified_gmail_labels(auth, db, settings, report: dict,
                 continue
             if not apply:
                 continue
+            fingerprint = None
             try:
                 gm = migrators.get(source_user)
                 if gm is None:
@@ -318,18 +432,55 @@ def repair_verified_gmail_labels(auth, db, settings, report: dict,
                     if not target_user:
                         raise RuntimeError("no target account mapping")
                     gm = GmailMigrator(auth, db, settings, source_user, target_user)
-                    gm.sync_labels()
                     migrators[source_user] = gm
                 source = gm._retry(lambda: gm.src.users().messages().get(
                     userId="me", id=source_id, format="metadata").execute(),
                     label="repair.gmail.source-labels")
-                target = gm._retry(lambda: gm.tgt.users().messages().get(
-                    userId="me", id=target_id, format="metadata").execute(),
-                    label="repair.gmail.target-labels")
-                desired = set(gm._map_label_ids(source.get("labelIds") or []))
-                current = set(target.get("labelIds") or [])
+                # A stored label finding may outlive a target edit. Confirm content
+                # again immediately before changing its labels -- unless this exact pair already has a content proof:
+                # Gmail cannot change a message's content after it is written (the verifier's receipts rest on the
+                # same fact), so reading both whole messages again proves nothing new. It cost ~50 s a message on
+                # mail with attachments (a. -> b., 9 Dec 2026: 270 of ~37,000 IMPORTANT labels in an hour).
+                import base64
+                import verify_sample as V
+                from link_rewrite import rewrite_raw
+                decode = lambda value: base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+                proof = _content_proof(db, source_user, source_id, target_id)
+                if proof:
+                    source_raw = source
+                    target_raw = gm._retry(lambda: gm.tgt.users().messages().get(
+                        userId="me", id=target_id, format="minimal").execute(), label="repair.gmail.target-labels")
+                    expected = actual = None
+                else:
+                    source_raw = gm._retry(lambda: gm.src.users().messages().get(
+                        userId="me", id=source_id, format="raw").execute(), label="repair.gmail.source-content")
+                    target_raw = gm._retry(lambda: gm.tgt.users().messages().get(
+                        userId="me", id=target_id, format="raw").execute(), label="repair.gmail.target-content")
+                    expected = source_raw.get("raw")
+                    actual = target_raw.get("raw")
+                    if not isinstance(expected, str) or not isinstance(actual, str):
+                        raise RuntimeError("Fresh message content unavailable; label repair held")
+                    if getattr(settings, "rewrite_drive_links", False):
+                        # rewrite_raw takes the base64 text, not bytes (passed bytes it did nothing, so every message whose
+                        # links were rewritten was held), and the copy the target names counts when it is one of the file's
+                        # genuine copies (one source file shared with many users has a copy per user): the verifier's rule
+                        expected = rewrite_raw(expected, V.copy_lookup(db, decode(actual)))[0]
+                    expected = decode(expected)
+                    if V.compare_message(expected, decode(actual))[0] == "different":
+                        raise RuntimeError("Fresh message content differs; label repair held")
+                if db.get_target_id(source_user, source_id, "message") != target_id:
+                    raise RuntimeError("Verification mapping changed during inspection; label repair held")
+                if source_user not in synced:      # once per user: two label lists a message was most of its cost
+                    gm.sync_labels()
+                    synced.add(source_user)
+                desired = set(gm._map_label_ids(source_raw.get("labelIds") or []))
+                current = set(target_raw.get("labelIds") or [])
+                source = source_raw
                 user_labels = set(db.get_label_map(source_user).values())
-                manageable = (user_labels | (desired | current) & SYSTEM_LABELS) - immutable
+                # Primary (CATEGORY_PERSONAL) is the verifier's "no category" (_primary_is_no_category): Gmail puts it
+                # back the moment it is removed, so removing it and then checking for it never converged (a. -> b.,
+                # 8 Dec 2026: 3,749 repairs in 211 users read ERROR, still extra=['CATEGORY_PERSONAL']).
+                manageable = (user_labels | (desired | current) & SYSTEM_LABELS) - immutable - {"CATEGORY_PERSONAL"}
                 add = sorted((desired - current) & manageable)
                 remove = sorted((current - desired) & manageable)
                 out["inspected"] += 1
@@ -337,6 +488,17 @@ def repair_verified_gmail_labels(auth, db, settings, report: dict,
                     continue
                 if settings.dry_run:
                     continue
+                import hashlib
+                def content_key(raw):
+                    headers, body = V.normalise_message(raw)
+                    return hashlib.sha256(json.dumps(headers, sort_keys=True).encode() + b"\0" + body).hexdigest()
+                fingerprint = hashlib.sha256(json.dumps({"rule":2, "target":target_id,
+                    "desired":sorted(desired), "current":sorted(current),
+                    "expected":proof if proof else content_key(expected),
+                    "actual":proof if proof else content_key(decode(actual))}, sort_keys=True).encode()).hexdigest()
+                if not _claim_label_attempt(db, source_user, source_id, fingerprint):
+                    fingerprint = None
+                    raise RuntimeError("Unchanged label repair already attempted; investigation required before another write")
                 gm.limiter.acquire()
                 gm._retry(lambda ids=[target_id], a=add, r=remove:
                           gm.tgt.users().messages().batchModify(
@@ -349,16 +511,22 @@ def repair_verified_gmail_labels(auth, db, settings, report: dict,
                 fresh_source = gm._retry(lambda: gm.src.users().messages().get(
                     userId="me", id=source_id, format="metadata").execute(), label="repair.gmail.source-labels-readback")
                 if (set(after.get("labelIds") or []) & manageable) != (desired & manageable):
-                    raise RuntimeError("Target labels did not match after repair")
+                    raise RuntimeError("Target labels did not match after repair; still missing=" +
+                                       repr(sorted((desired - set(after.get("labelIds") or [])) & manageable)) +
+                                       "; still extra=" + repr(sorted((set(after.get("labelIds") or []) - desired) & manageable)))
                 if set(fresh_source.get("labelIds") or []) != set(source.get("labelIds") or []):
                     raise RuntimeError("Source labels changed during repair; a fresh check is required")
                 from finding_repairs import record
                 record(db, source_user, "gmail-labels", source_id, "VERIFIED", {"target": target_id,
-                    "scope": "labels only; body verified by preceding full comparison"})
+                    "scope": "labels only; content freshly compared before this attempt", "fingerprint": fingerprint})
                 out["changed"] += 1
                 out["labelsAdded"] += len(add)
                 out["labelsRemoved"] += len(remove)
             except Exception as exc:      # noqa: BLE001 - keep repairing other mapped messages
+                if fingerprint:
+                    from finding_repairs import record
+                    record(db, source_user, "gmail-labels", source_id, "ERROR", {
+                        "fingerprint": fingerprint, "target": target_id, "reason": str(exc)[:160]})
                 out["errors"].append(f"{source_user} {source_id}: {str(exc)[:160]}")
     return out
 
@@ -633,6 +801,7 @@ def unresolved_shortcut_users(db) -> list[str]:
 
 
 NOT_FOUND = "File not found"
+FORBIDDEN_BARE = "'reason': 'forbidden'"     # Google's unnamed 403, as resilience leaves it in the text
 
 
 def retry_unreadable_reads(auth, db, settings, apply: bool = False) -> dict:
@@ -644,12 +813,23 @@ def retry_unreadable_reads(auth, db, settings, apply: bool = False) -> dict:
     so its share list and comments would stay failed for good. Runs after the re-walk,
     whose listings have put the keys in the ledger."""
     rows = db.conn.execute(
-        "SELECT a.source_user, a.item_id, a.item_type FROM audit_log a WHERE a.status='FAILED' "
-        "AND a.item_type IN ('acl','comment') AND a.error_message LIKE ? "
+        "SELECT a.source_user, a.item_id, a.item_type, a.error_message FROM audit_log a WHERE a.status='FAILED' "
+        "AND a.item_type IN ('acl','comment') "
         "AND a.id=(SELECT MAX(id) FROM audit_log b WHERE b.source_user=a.source_user "
         "AND b.item_id=a.item_id AND b.item_type=a.item_type) "
-        "AND (a.item_type='comment' OR a.item_id LIKE '%:(list-failed)')",
-        (f"%{NOT_FOUND}%",)).fetchall()
+        "AND (a.item_type='comment' OR a.item_id LIKE '%:(list-failed)')").fetchall()
+    # A network drop too (P3.7 run 14: three c10 comments failed in a two-minute DNS drop and stayed failed), and a
+    # write whose reply was lost: a re-run of the pass skips the mapped file, so its comment stayed FAILED through
+    # pass_retry's two rounds (err:run.reply_lost, VM, 29 Nov 2026). _sync_comments reconciles the earlier attempt
+    # (comment_delivery_attempts) before it writes, so the comment that landed is adopted, never posted twice.
+    import known_issues
+    import resilience
+    # And Google's bare 403 "Forbidden" (reason 'forbidden', not a named permission refusal): t20's comment lists answered
+    # it 44 times on 2 Dec 2026 (a. -> b.) and read fine on 7 Dec, while the failures held t20's mail for days.
+    # _sync_comments reconciles before it writes, so a retry never posts a comment twice.
+    rows = [r[:3] for r in rows if NOT_FOUND in (r[3] or "") or FORBIDDEN_BARE in (r[3] or "")
+            or resilience.network_down(RuntimeError(r[3] or ""))
+            or known_issues.classify_failure(r[2], r[3] or "") == "run.reply_lost"]
     out = {"candidates": len(rows), "fixed": 0, "errors": []}
     if not apply or not rows:
         return out
@@ -672,13 +852,58 @@ def retry_unreadable_reads(auth, db, settings, apply: bool = False) -> dict:
                 n = m._sync_comments(sid, tid)
                 if n:
                     mtime = db.last_synced_modified_time(user, sid, "file")
-                    m._restore_modified_time(tid, {"id": sid, "modifiedTime": mtime}, n)
+                    m._restore_modified_time(tid, {"id": sid, "modifiedTime": mtime}, n, late_bump=True)
             latest = db.get_audit(user, item_id, kind)
             if latest is None or latest["status"] == "FAILED":
-                db.log_audit(user, item_id, kind, "SUCCESS", "re-read with the file's resource key")
+                db.log_audit(user, item_id, kind, "SUCCESS", "read again by repair")
             out["fixed"] += 1
         except Exception as exc:      # noqa: BLE001 - one item never stops the rest
             out["errors"].append(f"{user} {sid} {kind}: {str(exc)[:160]}")
+    for m in migrators.values():      # a comment re-stamps its file minutes later: the same late check the Drive pass runs
+        m._verify_modified_times()
+    return out
+
+
+def recheck_reset_leftovers(auth, db, settings, apply: bool = False) -> dict:
+    """Compare again every message held as "Existing destination Message-ID has different content" (a person's call,
+    so no retry touches it) and adopt the target copy when the comparison now reads it identical or equivalent.
+
+    dharan, 26-27 Nov 2026: 923 such messages on 14 users were Bitport's own October copies -- the source message
+    byte for byte plus the trace headers Gmail adds on insert (Delivered-To, Received, X-Received) -- that a stricter
+    comparison of the day refused. Read-only on both mailboxes: the only writes are the ledger's mapping and status.
+    A copy in Trash, more than one copy, or a real difference stays for a person."""
+    import base64
+    import email
+
+    from config import GMAIL_RECOVERY_DIFFERENT
+    from verify_sample import compare_message
+    rows = db.conn.execute("SELECT source_user, item_id FROM audit_log WHERE item_type='message' AND status='FAILED' "
+                           "AND error_message LIKE ?", (GMAIL_RECOVERY_DIFFERENT + "%",)).fetchall()
+    out = {"candidates": len(rows), "adopted": 0, "left": 0, "errors": []}
+    if not apply or not rows:
+        return out
+    decode = lambda r: base64.urlsafe_b64decode(r + "=" * (-len(r) % 4))      # noqa: E731
+    for user, sid in rows:
+        try:
+            target = db.resolve_identity(user)
+            raw = decode(auth.source_gmail(user).users().messages().get(userId="me", id=sid, format="raw").execute()["raw"])
+            mid = (email.message_from_bytes(raw).get("Message-ID") or "").strip().strip("<>")
+            tgt = auth.target_gmail(target)
+            hits = tgt.users().messages().list(userId="me", q=f"rfc822msgid:{mid}", includeSpamTrash=True,
+                                               maxResults=3).execute().get("messages", []) if mid and target else []
+            if len(hits) != 1:
+                out["left"] += 1
+                continue
+            got = tgt.users().messages().get(userId="me", id=hits[0]["id"], format="raw").execute()
+            verdict, _ = compare_message(raw, decode(got.get("raw", "")))
+            if "TRASH" in (got.get("labelIds") or []) or verdict not in ("identical", "equivalent"):
+                out["left"] += 1
+                continue
+            db.record_mapping(user, sid, hits[0]["id"], "message")
+            db.log_audit(user, sid, "message", "SUCCESS", f"compared again: the target copy is the same message ({verdict})")
+            out["adopted"] += 1
+        except Exception as exc:      # noqa: BLE001 - one message never stops the rest
+            out["errors"].append(f"{user} {sid}: {str(exc)[:160]}")
     return out
 
 
@@ -691,7 +916,7 @@ def unmapped_source_users(db) -> list[str]:
         return []
     return [r[0] for r in db.conn.execute(
         """SELECT DISTINCT q.source_user FROM verification_repair_queue q
-            WHERE q.service='drive' AND q.state!='RESOLVED' AND q.detail LIKE '%UNMAPPED_SOURCE%'
+            WHERE q.service='drive' AND q.state NOT IN ('RESOLVED','OUT_OF_SCOPE') AND q.detail LIKE '%UNMAPPED_SOURCE%'
               AND EXISTS (SELECT 1 FROM identity_map i WHERE i.source_email=q.source_user)""")]
 
 
@@ -712,11 +937,13 @@ def misread_shared_drive_users(db) -> list[str]:
 
 
 def pending_share_users(db) -> list[str]:
-    """Source users with a copied item whose sharing was started and never finished
-    (an `acl_pass` PENDING mark), still in the corpus."""
+    """Source users with a copied item whose sharing or link rewrite was started and
+    never finished (an `acl_pass`/`links_pass` PENDING mark, or a FAILED native
+    `link_rewrite`), still in the corpus. Only a Drive walk over the file finishes it."""
     return [r["source_user"] for r in db.conn.execute(
         """SELECT DISTINCT source_user FROM audit_log a
-            WHERE item_type='acl_pass' AND status='PENDING'
+            WHERE ((item_type IN ('acl_pass','links_pass') AND status='PENDING')
+                   OR (item_type='link_rewrite' AND status LIKE 'FAILED%'))
               AND EXISTS (SELECT 1 FROM identity_map m WHERE m.source_email = a.source_user)""")]
 
 
@@ -1021,6 +1248,12 @@ def fix_modified_times(auth, db, settings, apply: bool = False,
             copied_at = dict(db.conn.execute(
                 "SELECT source_id, created_at FROM id_mapping WHERE source_user=? "
                 "AND type IN ('file','folder')", (pair[0],)).fetchall())
+            # The source version last carried, when the ledger has it: a delta that brought an edit over
+            # leaves the mapping's first-copy time behind, and an edited Sheet whose re-import lost its time
+            # read as "edited after it was copied" forever (dharan, two Sheets, 25-29 Nov 2026).
+            carried = dict(db.conn.execute(
+                "SELECT item_id, modified_time FROM audit_log WHERE source_user=? AND item_type='file' "
+                "AND status='SUCCESS' AND modified_time IS NOT NULL", (pair[0],)).fetchall())
             for sid, tid in db.mapped_ids(pair[0], ("file", "folder")).items():
                 s, t = src_items.get(sid), tgt_items.get(tid)
                 if t and not s:
@@ -1039,7 +1272,7 @@ def fix_modified_times(auth, db, settings, apply: bool = False,
                 want = s.get("modifiedTime") or ""
                 if not want or want[:19] == (t.get("modifiedTime") or "")[:19]:
                     continue
-                if want[:19] > (copied_at.get(sid) or "9999")[:19]:
+                if want[:19] > (carried.get(sid) or copied_at.get(sid) or "9999")[:19]:
                     # Edited on the source AFTER it was copied: the copy's content is
                     # stale, and its time is the honest signal of that. Bringing the
                     # edit over is the delta's job (live, ward15: a Doc edited 10-22).
@@ -1157,6 +1390,27 @@ def restore_direct_grants(auth, db, settings, apply: bool = False,
     return out
 
 
+DRIVE_WRITERS = ("migrate", "ab-migrate", "delta", "mirror", "run-shard")
+
+
+def drive_writers_running(account_id) -> str:
+    """Another live job for this account that copies into staging drives, by name; "" when none.
+    This process and its parent (a shard's) do not count. Unknown = assume none: advisory."""
+    if account_id is None:
+        return ""
+    try:
+        import job_admission
+        me = {os.getpid(), os.getppid()}
+        for j in job_admission.list_active():
+            if (str(j.get("account_id")) == str(account_id) and j.get("pid") not in me
+                    and str(j.get("job_name") or "").split(":")[0] in DRIVE_WRITERS
+                    and job_admission.is_live(j)):
+                return f"{j['job_name']} (pid {j.get('pid')})"
+    except Exception:      # noqa: BLE001 - the table may not exist (CLI, tests)
+        return ""
+    return ""
+
+
 def clean_staging_drives(auth, db, settings, apply: bool = False) -> dict:
     """Leftover server-side staging drives on the TARGET: never shown on either tenant.
 
@@ -1173,6 +1427,14 @@ def clean_staging_drives(auth, db, settings, apply: bool = False) -> dict:
            "kept": [], "errors": []}
     if settings is None or not getattr(settings, "target_admin", None):
         return out                       # nothing configured to look at: nothing to do
+    busy = drive_writers_running(getattr(settings, "account_id", None))
+    if busy:
+        # "Only while the account is idle" was a promise nothing enforced: a test arm's end-of-run
+        # repair swept every user's staging drive while the account's full run was copying into
+        # them (9 Nov 2026: 35 drives lost their source member, 5 were deleted, every copy after
+        # that 404'd or fell back to download_upload).
+        out["skipped"] = f"another Drive-writing job is running for this account: {busy}"
+        return out
     prefix = f"{settings.staging_drive_prefix}-"
     src_domain = (settings.source_domain or "").lower()
     mine = {r["source_email"].split("@")[0].lower(): r for r in db.all_identities()
@@ -1212,6 +1474,10 @@ def clean_staging_drives(auth, db, settings, apply: bool = False) -> dict:
                         db.log_audit(source_user, drv["id"], "staging_cleanup", "MEMBER_REMOVED",
                                      f"{name}: {p['emailAddress']} no longer sees it")
                     out["members_removed"] += 1
+            import domain_guard
+            if domain_guard.protected_subject(target_user):      # nothing deletes a protected user's files
+                out["kept"].append(f"{name}: {target_user} is a protected user; nothing deleted")
+                continue
             member = auth.target_drive(target_user)
             items = member.files().list(corpora="drive", driveId=drv["id"], includeItemsFromAllDrives=True,
                                         supportsAllDrives=True, pageSize=1000,
@@ -1266,9 +1532,72 @@ def clean_staging_drives(auth, db, settings, apply: bool = False) -> dict:
     return out
 
 
-REPAIR_STEPS = ("file times", "owed shares", "leftover staging drives", "form links", "failure survey", "contact names",
-                "stale grantees and users", "shared drives", "Drive stragglers (re-walk)", "unreadable shares and comments",
+REPAIR_STEPS = ("file times", "owed shares", "leftover staging drives", "form links", "proven link-mail holds",
+                "failure survey", "contact names",
+                "stale grantees and users", "shared drives", "Drive stragglers (re-walk)", "items back in colleagues' folders", "unreadable shares and comments",
                 "folder grants and ACL reconcile", "stranded mail and events", "re-apply grants")
+
+
+def place_unreached(auth, db, settings, apply: bool = False, final: bool = False) -> dict:
+    """Put each item its owner's run copied to the root back in the colleague's folder it sat in
+    on the source (drive_engine._place_later). As the item's owner first -- a file moves into the
+    folder, as on the source; refused (no edit on that folder any more), the folder's owner puts
+    a SHORTCUT there instead, so the folder still shows it. A similar tool's client found such
+    folders holding bare shortcuts their owner could not open (hr@yipl.com.np, Dec 2026); here the
+    item exists first and its sharing is restored by its owner's run.
+
+    Waits while the colleague's folder is not on the target yet; `final` (end of the run) settles
+    what never will be -- the folder's owner is outside the migration -- as left at the root."""
+    from config import PLACE_PENDING, SHORTCUT_MIME
+    out = {"pending": 0, "moved": 0, "shortcut": 0, "at_root": 0, "errors": []}
+    rows = db.conn.execute("SELECT source_user, item_id, error_message FROM audit_log "
+                           "WHERE item_type='placement' AND status=?", (PLACE_PENDING,)).fetchall()
+    for r in rows:
+        owner, sid = r["source_user"], r["item_id"]
+        try:
+            parent = json.loads(r["error_message"] or "{}").get("parent")
+        except ValueError:
+            parent = None
+        mine = db.conn.execute("SELECT target_id FROM id_mapping WHERE source_user=? AND source_id=? "
+                               "AND type IN ('file','folder') LIMIT 1", (owner, sid)).fetchone()
+        theirs = parent and db.conn.execute(
+            "SELECT source_user, target_id FROM id_mapping WHERE source_id=? AND type='folder' "
+            "AND source_user<>? LIMIT 1", (parent, owner)).fetchone()
+        if not mine or not theirs:
+            if final and mine:
+                out["at_root"] += 1
+                if apply:
+                    db.log_audit(owner, sid, "placement", "SKIPPED_PARENT_NOT_MIGRATED",
+                                 "its source folder belongs to someone outside the migration; left in the owner's root")
+            else:
+                out["pending"] += 1
+            continue
+        if not apply:
+            out["pending"] += 1
+            continue
+        tid, folder = mine["target_id"], theirs["target_id"]
+        try:
+            drv = auth.target_drive(db.resolve_identity(owner) or owner)
+            cur = drv.files().get(fileId=tid, fields="parents,name", supportsAllDrives=True).execute()
+            try:
+                drv.files().update(fileId=tid, addParents=folder,
+                                   removeParents=",".join(cur.get("parents") or []),
+                                   supportsAllDrives=True, fields="id").execute()
+                db.log_audit(owner, sid, "placement", "SUCCESS", "moved into its colleague's folder, as on the source")
+                out["moved"] += 1
+            except Exception as exc:      # noqa: BLE001 - a refused move falls back to a shortcut
+                if "403" not in str(exc) and "insufficient" not in str(exc).lower():
+                    raise
+                other = auth.target_drive(db.resolve_identity(theirs["source_user"]) or theirs["source_user"])
+                other.files().create(body={"name": cur.get("name") or "shortcut", "mimeType": SHORTCUT_MIME,
+                                           "parents": [folder], "shortcutDetails": {"targetId": tid}},
+                                     supportsAllDrives=True, fields="id").execute()
+                db.log_audit(owner, sid, "placement", "SUCCESS",
+                             "owner may not write that folder any more: a shortcut there, the item in the owner's root")
+                out["shortcut"] += 1
+        except Exception as exc:      # noqa: BLE001 - one item never stops the rest
+            out["errors"].append(f"{owner} {sid}: {str(exc)[:160]}")
+    return out
 
 
 def relink_forms(db, settings, apply: bool) -> dict:
@@ -1297,6 +1626,42 @@ def relink_forms(db, settings, apply: bool) -> dict:
     return out
 
 
+def clear_proven_split_holds(db, apply: bool = False) -> dict:
+    """A link email held FAILED_SPLIT that the ledger itself proves is done: mapped, its receipt VERIFIED against
+    that same copy, and its links rewritten (link_rewrite SUCCESS) or its content proven. The hold is history, not
+    a debt: kept as a message_link row, and the message reads as delivered. Ledger only.
+
+    a. -> b., 9 Dec 2026: a link scan that timed out (8 Dec) wrote FAILED_SPLIT over 203 emails rewritten the day
+    before and verified; every count read them as owed and no pass cleared them (a mapped email is skipped), so
+    they were cleared by hand. The cause is fixed (gmail_engine._scan_failed); this clears any already written."""
+    out = {"held": 0, "cleared": 0, "left": 0}
+    rows = db.conn.execute("SELECT source_user, item_id, error_message FROM audit_log "
+                           "WHERE item_type='message' AND status='FAILED_SPLIT'").fetchall()
+    out["held"] = len(rows)
+    for user, mid, err in rows:
+        target = db.get_target_id(user, mid, "message")
+        receipt = db.conn.execute("SELECT status, target_id, evidence FROM migration_item_receipts "
+                                  "WHERE source_user=? AND source_id=? AND service='gmail'", (user, mid)).fetchone() \
+            if target else None
+        rewritten = db.conn.execute("SELECT status, error_message FROM audit_log WHERE source_user=? AND item_id=? "
+                                    "AND item_type='link_rewrite'", (user, mid)).fetchone()
+        try:
+            proven = bool(receipt) and json.loads(receipt[2] or "{}").get("contentProven") is True
+        except ValueError:
+            proven = False
+        if not (receipt and receipt[0] == "VERIFIED" and receipt[1] == target
+                and ((rewritten and rewritten[0] == "SUCCESS") or proven)):
+            out["left"] += 1
+            continue
+        out["cleared"] += 1
+        if apply:
+            status = "DELIVERED_BY_DMS" if rewritten and "after the DMS" in (rewritten[1] or "") else "SUCCESS"
+            db.log_audit(user, mid, "message_link", "LINK_SCAN_FAILED", err or "")
+            db.log_audit(user, mid, "message", status, "held FAILED_SPLIT, cleared: mapped, receipt VERIFIED"
+                         + ("; links rewritten" if rewritten and rewritten[0] == "SUCCESS" else "; content proven"))
+    return out
+
+
 def run_all(db, auth, settings, apply: bool = False,
             reconcile_limit: int | None = None,
             reapply_passes: int = 6, progress=None) -> dict:
@@ -1321,7 +1686,18 @@ def run_all(db, auth, settings, apply: bool = False,
     Never raises. A repair pass that can break the migration it follows is
     worse than no repair pass.
     """
-    out = {"survey": {}, "resolved": 0, "reconciled": 0, "errors": []}
+    out = {"survey": {}, "resolved": 0, "reconciled": 0, "errors": [],
+           "source_gone": {"candidates": 0, "recorded": 0}, "needs_person": []}
+    if apply:
+        # Every repair writes to the target -- duplicates deleted, files moved, sharing changed,
+        # staging drives swept. Run beside another job that writes Drive for this account, it
+        # works against that job's state: a test arm's end-of-run repair emptied the full run's
+        # staging drives mid-copy (9 Nov 2026). One guard here covers every caller.
+        busy = drive_writers_running(getattr(settings, "account_id", None))
+        if busy:
+            out["skipped"] = f"another Drive-writing job is running for this account: {busy}"
+            log.warning("repair skipped: %s", out["skipped"])
+            return out
 
     def step(name):      # (index, total, name) to whoever shows this run's progress
         if progress:
@@ -1354,12 +1730,27 @@ def run_all(db, auth, settings, apply: bool = False,
         out["errors"].extend(out["form_links"]["errors"])
     except Exception as exc:      # noqa: BLE001
         out["errors"].append(f"form links: {str(exc)[:160]}")
+    # Source 404s have no content left to retry. Record them as gone before
+    # the survey so they no longer inflate the open failure count.
+    try:
+        out["source_gone"] = resolve_gmail_source_gone(db, apply=apply)
+    except Exception as exc:      # noqa: BLE001
+        out["errors"].append(f"Gmail source-gone reconciliation: {str(exc)[:160]}")
+    step("proven link-mail holds")
+    try:
+        out["split_holds"] = clear_proven_split_holds(db, apply=apply)
+    except Exception as exc:      # noqa: BLE001
+        out["errors"].append(f"link-mail holds: {str(exc)[:160]}")
     step("failure survey")
     try:
         out["survey"] = survey(db)
     except Exception as exc:      # noqa: BLE001
         out["errors"].append(f"survey: {str(exc)[:160]}")
         return out
+    try:
+        out["needs_person"] = run_failure_review(db)
+    except Exception as exc:      # noqa: BLE001
+        out["errors"].append(f"manual failure review: {str(exc)[:160]}")
     if not out["survey"].get("total"):
         return out
 
@@ -1432,6 +1823,14 @@ def run_all(db, auth, settings, apply: bool = False,
         except Exception as exc:      # noqa: BLE001
             out["errors"].append(f"drive stragglers: {str(exc)[:160]}")
 
+    step("items back in colleagues' folders")
+    try:
+        pl = place_unreached(auth, db, settings, apply=apply, final=True)
+        out["placement"] = pl
+        out["errors"].extend(pl["errors"])
+    except Exception as exc:      # noqa: BLE001
+        out["errors"].append(f"placement: {str(exc)[:160]}")
+
     step("unreadable shares and comments")
     try:
         ur = retry_unreadable_reads(auth, db, settings, apply=apply)
@@ -1471,6 +1870,12 @@ def run_all(db, auth, settings, apply: bool = False,
         out["errors"].extend(rf["errors"])
     except Exception as exc:          # noqa: BLE001
         out["errors"].append(f"stranded retry: {str(exc)[:160]}")
+    try:
+        rl = recheck_reset_leftovers(auth, db, settings, apply=apply)
+        out["reset_leftovers"] = rl
+        out["errors"].extend(rl["errors"])
+    except Exception as exc:          # noqa: BLE001
+        out["errors"].append(f"reset leftovers: {str(exc)[:160]}")
 
     # Reconciling answers "is this grant actually missing?" and stops there.
     # Re-applying the ones that ARE missing is a separate pass, and leaving
@@ -1513,10 +1918,16 @@ def summarise(result: dict) -> str:
     forms = (f"{fl.get('linked', 0)}/{fl['pending']} form(s) relinked to their responses sheet"
              if fl.get("pending") else "")
     if not s.get("total"):
-        return "; ".join(p for p in ("no failed items recorded", times, owed, staging, forms) if p)
+        gone = result.get("source_gone") or {}
+        gone_text = (f"{gone.get('recorded', 0):,} Gmail source message(s) recorded gone"
+                     if gone.get("recorded") else "")
+        return "; ".join(p for p in ("no failed items recorded", gone_text, times, owed, staging, forms) if p)
     parts = [f"{s['total']:,} failed item(s)"]
     if times:
         parts.append(times)
+    gone = result.get("source_gone") or {}
+    if gone.get("recorded"):
+        parts.append(f"{gone['recorded']:,} Gmail source message(s) recorded gone")
     if staging:
         parts.append(staging)
     if forms:
@@ -1538,7 +1949,7 @@ def summarise(result: dict) -> str:
         parts.append(f"{contacts['remaining']:,} rejected contact(s) still need attention")
     labels = result.get("verified_gmail_labels") or {}
     if labels.get("changed"):
-        parts.append(f"Gmail label state aligned on {labels['changed']:,} verified message(s) "
+        parts.append(f"Gmail label state aligned on {labels['changed']:,} verified email(s) "
                      f"({labels.get('labelsAdded', 0):,} added, {labels.get('labelsRemoved', 0):,} removed)")
     for e in labels.get("errors", []):
         parts.append(f"Gmail label repair needs attention: {e}")
@@ -1550,6 +1961,8 @@ def summarise(result: dict) -> str:
     if result.get("reapplied"):
         parts.append(f"{result['reapplied']:,} grant(s) re-applied in "
                      f"{result.get('reapply_passes', 0)} pass(es)")
+    for finding in result.get("needs_person") or []:
+        parts.append(f"{finding['open']:,} {finding['title']} need a person: {finding['nextStep']}")
     if result.get("demoted"):
         parts.append(f"{result['demoted']:,} user(s) demoted from done "
                      f"(migrated nothing)")
