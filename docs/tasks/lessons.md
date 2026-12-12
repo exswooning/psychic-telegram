@@ -72,3 +72,4 @@ credentials; approval/teardown is the operator's click only; commit and push fin
 | 20 | 12 Dec | 11 designzgenius | 312 link shortcuts loose at info@d.'s My Drive root | bug | (this) | test_drive_outsiders | - | Y | pending | - |
 | 21 | 12 Dec | 11 designzgenius | The sender name ("Genius Designs") was not carried: only a send-as with a signature was copied | bug | (this) | test_gmail_calendar | - | Y | pending | - |
 | 22 | 12 Dec | suite | The orphan-folder sweep raced its own file pool: files in flight were swept again (order-dependent test failure; would duplicate files live) | bug | (this) | test_drive_unreached_sweep | - | Y | pending | - |
+| 23 | 12 Dec | 11 designzgenius (my hand run) | main.py run by hand with MIGRATION_DB set but no --account-id read the default pair and ARCHIVED account 11's ledger (put back within minutes, nothing lost) | bug | (this) | test_ledger_belongs_to_one_pair | - | Y (refused, exit 2) | pending | - |

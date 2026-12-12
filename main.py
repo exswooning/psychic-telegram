@@ -3576,8 +3576,13 @@ def _claim_ledger(settings) -> None:
     """A ledger serves one source -> target pair. Built for another, it is archived and a
     fresh one started before anything reads it (db.claim_for_pair) -- and that account's
     mirror is switched off, since it follows the old pair's users."""
+    import re
     import db as ledger
     try:
+        # An account's ledger read without its account sees the default pair and was archived (account 11,
+        # 12 Dec 2026: MIGRATION_DB set, --account-id left out; put back by hand).
+        if getattr(settings, "account_id", None) is None and re.search(r"[/\\]accounts[/\\]\d+[/\\]", str(settings.db_path)):
+            raise ValueError(f"{settings.db_path} is an account's ledger: run with --account-id")
         if getattr(settings, "account_id", None) is not None and not hasattr(settings, "_follow_ledger_pair"):
             import control_plane_db as cpdb
             import sqlite3
