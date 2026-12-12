@@ -238,6 +238,9 @@ def cal_edit(src, db, tag, peer):
         return None
     summary = f"delta edited event {tag}"
     try:
+        # A cancelled event is a deletion a Delta never carries: editing it judged 2 correct targets FAIL (a3, 12 Dec).
+        if src.cal.events().get(calendarId=ce[0], eventId=ce[1]).execute().get("status") == "cancelled":
+            return None
         src.cal.events().patch(calendarId=ce[0], eventId=ce[1], body={"summary": summary}, sendUpdates="none").execute()
     except Exception:      # noqa: BLE001 - not the organizer's copy, or gone: no change made
         return None
@@ -461,11 +464,27 @@ def check_entry(e: dict, auth, db) -> tuple[str, str]:
     return "SKIP", f"no check for {svc}"
 
 
+def superseded(manifest: list[dict], i: int) -> str | None:
+    """Why entry i is not the final state of its item: a later change undid it (a share added, then removed for the
+    same person) or the item was deleted after it. Judging it alone failed 6 correct targets in round a3 (12 Dec 2026)."""
+    e = manifest[i]
+    for later in manifest[i + 1:]:
+        if not e.get("sid") or later.get("sid") != e["sid"]:
+            continue
+        if later.get("kind") in ("delete", "drive_delete"):
+            return f"deleted on the source after this change ({later.get('at')})"
+        if e.get("kind") == "share_add" and later.get("kind") == "share_remove" and \
+                (later.get("expect") or {}).get("not_grantee") == (e.get("expect") or {}).get("grantee"):
+            return f"the share was removed again on the source ({later.get('at')})"
+    return None
+
+
 def check(auth, db, manifest: list[dict]) -> dict:
     out = {"PASS": 0, "FAIL": 0, "NAMED": 0, "SKIP": 0, "items": []}
-    for e in manifest:
+    for i, e in enumerate(manifest):
         try:
-            verdict, why = check_entry(e, auth, db)
+            why = superseded(manifest, i)
+            verdict, why = ("SKIP", f"superseded: {why}") if why else check_entry(e, auth, db)
         except Exception as exc:      # noqa: BLE001 - a read that failed is a FAIL with its reason, never a pass
             verdict, why = "FAIL", f"could not read: {str(exc)[:200]}"
         out[verdict] += 1

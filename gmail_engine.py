@@ -1341,6 +1341,7 @@ class GmailMigrator:
         # costs a get_target_id before anything else happens.
         self.db.preload_mappings(self.source_user)
         self.sync_labels()
+        history_start = self._source_history_id()
         # A repair is a full-history operation. The mail that needs it is
         # precisely the OLD mail -- copied before rewriting was switched on --
         # so a delta window would scan the days where nothing is broken and
@@ -1408,9 +1409,92 @@ class GmailMigrator:
         if shutdown_requested():
             self.stats["interrupted"] = True
             return dict(self.stats)
+        if delta:
+            self._replay_label_changes()
+        self._save_history_marker(history_start)
         self._migrate_drafts()
         self._migrate_settings()
         return dict(self.stats)
+
+    # -- label changes on mail already migrated (a Delta) -------------------
+    # A Delta skips every email the ledger maps, so a label added on the source to an OLD email never reached the
+    # target (a. -> b. P5.7, 12 Dec 2026: 27 of 30 label_add changes missing, the same in round a2). Gmail's history
+    # feed names exactly those changes; each Gmail pass records where the source mailbox stood, and the next Delta
+    # replays labels added or removed since then onto the mapped copies. Trash is never carried: a Delta does not
+    # delete on the target (only the Mirror proposes deletions, held for a person).
+
+    def _source_history_id(self) -> str | None:
+        try:
+            return str(self._retry(lambda: self.src.users().getProfile(userId="me").execute()).get("historyId") or "") or None
+        except Exception:      # noqa: BLE001 - no marker this pass; the next Delta names the gap
+            return None
+
+    def _history_table(self, conn) -> None:
+        conn.execute("CREATE TABLE IF NOT EXISTS gmail_history_markers (source_user TEXT PRIMARY KEY, "
+                     "history_id TEXT, at TEXT)")
+
+    def _save_history_marker(self, history_id: str | None) -> None:
+        if not history_id or self.settings.dry_run:
+            return
+        from db import utc_now
+        with self.db.write() as conn:
+            self._history_table(conn)
+            conn.execute("INSERT OR REPLACE INTO gmail_history_markers VALUES (?,?,?)",
+                         (self.source_user, history_id, utc_now()))
+
+    def _history_marker(self) -> str | None:
+        """Where the last Gmail pass left the source mailbox; else where the last one-to-one check read it."""
+        for sql in ("SELECT history_id FROM gmail_history_markers WHERE source_user=?",
+                    "SELECT source_history FROM verification_mail_checkpoints WHERE source_user=?"):
+            try:
+                row = self.db.conn.execute(sql, (self.source_user,)).fetchone()
+            except Exception:      # noqa: BLE001 - the table is not there yet
+                continue
+            if row and str(row[0] or "").isdigit():
+                return str(row[0])
+        return None
+
+    def _replay_label_changes(self) -> None:
+        start = self._history_marker()
+        if not start:
+            log.warning("[%s] label changes on mail already migrated were not replayed: no history marker yet "
+                        "(this pass records one)", self.source_user)
+            self.stats["labels_unreplayed"] = "no marker"
+            return
+        records, token = [], None
+        try:
+            while not shutdown_requested():
+                resp = self._retry(lambda t=token: self.src.users().history().list(
+                    userId="me", startHistoryId=start, pageToken=t, maxResults=500,
+                    historyTypes=["labelAdded", "labelRemoved"]).execute())
+                records += resp.get("history", [])
+                token = resp.get("nextPageToken")
+                if not token:
+                    break
+        except Exception as exc:      # noqa: BLE001 - only an expired history (404) is expected here
+            if "404" not in str(exc) and "not found" not in str(exc).lower():
+                raise
+            log.warning("[%s] Gmail no longer keeps history from %s: label changes since then were not replayed",
+                        self.source_user, start)
+            self.stats["labels_unreplayed"] = "history expired"
+            return
+        done = 0
+        for r in records:
+            for kind, add in (("labelsAdded", True), ("labelsRemoved", False)):
+                for e in r.get(kind, []):
+                    tid = self.db.get_target_id(self.source_user, e["message"]["id"], "message")
+                    mapped = self._map_label_ids([l for l in e.get("labelIds") or [] if l != "TRASH"])
+                    if not tid or not mapped:
+                        continue
+                    body = {"addLabelIds": mapped} if add else {"removeLabelIds": mapped}
+                    try:
+                        self._retry(lambda t=tid, b=body: self.tgt.users().messages().modify(
+                            userId="me", id=t, body=b).execute())
+                        done += 1
+                    except (PermanentAPIError, RuntimeError) as exc:
+                        self.db.log_audit(self.source_user, e["message"]["id"], "message_labels", "FAILED", str(exc)[:300])
+        if done:
+            self.stats["labels_replayed"] = done
 
     def run_settings(self) -> dict:
         """Labels and settings only, no message and no draft: the Gmail part of a run whose

@@ -91,6 +91,24 @@ def test_user_labels_are_created_and_remapped(gmail_migrator, auth):
     assert lid not in stored["labelIds"]
 
 
+def test_a_delta_replays_label_changes_on_mail_already_migrated(gmail_migrator, auth):
+    """a. -> b. P5.7, 12 Dec 2026: a label added on the source to an old email never reached the target (27 of 30)."""
+    src, tgt = auth.source_gmail(SRC_USER), auth.target_gmail(TGT_USER)
+    mid = src.add_message(RAW_1, ["INBOX"])
+    gone = src.add_message(RAW_2, ["INBOX", "STARRED"])
+    gmail_migrator.run()                                  # the migration: records where the source mailbox stood
+    lid = src.add_user_label("Delta a3-0")
+    src.relabel(mid, add=("STARRED", lid))
+    src.relabel(gone, add=("TRASH",), remove=("STARRED",))
+    gmail_migrator.run(delta=True)
+    copy = tgt.messages[gmail_migrator.db.get_target_id(SRC_USER, mid, "message")]
+    tl = next(l["id"] for l in tgt.labels if l["name"] == "Delta a3-0")
+    assert "STARRED" in copy["labelIds"] and tl in copy["labelIds"]
+    other = tgt.messages[gmail_migrator.db.get_target_id(SRC_USER, gone, "message")]
+    assert "TRASH" not in other["labelIds"] and "STARRED" not in other["labelIds"]   # a Delta never deletes
+    assert gmail_migrator.stats["labels_replayed"] == 2     # star+label on one, unstar on the other; Trash skipped
+
+
 def test_nested_labels_created_parent_first(gmail_migrator, auth):
     src = auth.source_gmail(SRC_USER)
     src.add_user_label("A/B/C")

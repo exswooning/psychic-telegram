@@ -3142,16 +3142,61 @@ class DriveMigrator:
         self._bump("renamed" if rename else "moved")
 
     def _delta_shares(self, item: dict, target_id: str) -> None:
-        """A share added on the source since the copy reaches the target: only items the listing calls shared are read
-        (an unshared one costs no request), and grants already there are skipped. Nothing is ever taken away by a Delta."""
-        if self.settings.dry_run or not item.get("shared"):
+        """A share added on the source since the copy reaches the target, and one REMOVED there taken away on the
+        target too. Read only for an item shared on either side (one listing of the target's shared copies per user).
+        a. -> b. P5.7, 12 Dec 2026: 5 files whose last share was removed on a. kept it on b. -- the person cut off on
+        the source still opened the copy. Only a grant to a migrated colleague is removed; owners, inherited grants
+        and anyone else (someone the new account shared with itself) are left."""
+        if self.settings.dry_run:
+            return
+        if not item.get("shared") and target_id not in self._target_shared_ids():
             return
         try:
-            self.reapply_acls(item["id"], target_id, shared=True, skip_present=True)
+            if item.get("shared"):
+                self.reapply_acls(item["id"], target_id, shared=True, skip_present=True)
+            self._delta_drop_removed_shares(item, target_id)
         except QuotaExhausted:
             raise
         except Exception as exc:      # noqa: BLE001 - a share that cannot be carried is logged; the content still goes
             log.warning("[%s] delta share on %s: %s", self.source_user, item.get("name"), exc)
+
+    def _target_shared_ids(self) -> set:
+        if getattr(self, "_tgt_shared", None) is None:
+            ids, token, seen = set(), None, set()
+            while True:
+                r = self._retry(lambda t=token: self.tgt.files().list(
+                    q="'me' in owners and trashed = false", pageSize=1000, pageToken=t,
+                    fields="nextPageToken,files(id,shared)").execute(), write=False)
+                ids |= {f["id"] for f in r.get("files", []) if f.get("shared")}
+                token = next_page_token(r, token, seen, "Drive target shared copies")
+                if not token:
+                    break
+            self._tgt_shared = ids
+        return self._tgt_shared
+
+    def _delta_drop_removed_shares(self, item: dict, target_id: str) -> None:
+        fields = "permissions(id,type,role,emailAddress,domain,allowFileDiscovery,permissionDetails)"
+        src = self._retry(lambda: self.src.permissions().list(fileId=item["id"], fields=fields,
+                                                              supportsAllDrives=True).execute(),
+                          write=False, tenant="source").get("permissions", [])
+        wanted = {(b.get("emailAddress") or "").lower() for b, _k in self._translate_grants(item["id"], src)}
+        migrated = getattr(self, "_migrated_targets", None)
+        if migrated is None:
+            migrated = self._migrated_targets = {(r["target_email"] or "").lower() for r in self.db.all_identities()}
+        tgt = self._retry(lambda: self.tgt.permissions().list(fileId=target_id, fields=fields,
+                                                              supportsAllDrives=True).execute(),
+                          write=False).get("permissions", [])
+        for p in tgt:
+            who = (p.get("emailAddress") or "").lower()
+            details = p.get("permissionDetails") or []
+            if (p.get("role") == "owner" or p.get("type") not in ("user", "group") or not who or who in wanted
+                    or who not in migrated or (details and all(d.get("inherited") for d in details))):
+                continue
+            self._retry(lambda pid=p["id"]: self.tgt.permissions().delete(
+                fileId=target_id, permissionId=pid, supportsAllDrives=True).execute())
+            self.db.log_audit(self.source_user, f"{item['id']}:{who}", "acl", "REMOVED_ON_SOURCE",
+                              f"role={p.get('role')}: the source no longer shares it")
+            self._bump("shares_removed")
 
     def _maybe_delta_update(self, item: dict, target_id: str, is_native: bool) -> None:
         if item.get("mimeType") == FOLDER_MIME:

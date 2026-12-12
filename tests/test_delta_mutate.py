@@ -85,3 +85,27 @@ def test_plain_new_mail_is_named_as_owed_to_the_dms_only_when_the_ledger_owes_it
                     ("u@a.test", "g1", "message", DEFERRED_TO_DMS, "2026-12-08T16:30:00Z"))
     db.conn.commit()
     assert M.check_entry(e, auth, db)[0] == "NAMED"       # absent but owed to the DMS
+
+
+def test_a_change_undone_or_deleted_later_is_not_judged_alone():
+    """Round a3, 12 Dec 2026: a share added then removed again, or a share removed then the file deleted, read FAIL."""
+    m = [{"sid": "f1", "kind": "share_add", "expect": {"grantee": "x@a", "role": "writer"}, "at": "1"},
+         {"sid": "f1", "kind": "share_remove", "expect": {"not_grantee": "x@a"}, "at": "2"},
+         {"sid": "f2", "kind": "share_remove", "expect": {"not_grantee": "y@a"}, "at": "3"},
+         {"sid": "f2", "kind": "delete", "at": "4"},
+         {"sid": "f3", "kind": "share_add", "expect": {"grantee": "z@a", "role": "writer"}, "at": "5"}]
+    assert "removed again" in M.superseded(m, 0)
+    assert M.superseded(m, 1) is None
+    assert "deleted on the source" in M.superseded(m, 2)
+    assert M.superseded(m, 4) is None
+
+
+def test_a_cancelled_event_is_never_picked_to_edit():
+    """Round a3, 12 Dec 2026: the tool edited events an earlier round had cancelled; a Delta never lists those."""
+    from types import SimpleNamespace as NS
+    patched = []
+    ev = NS(get=lambda **k: NS(execute=lambda: {"status": "cancelled"}),
+            patch=lambda **k: patched.append(k) or NS(execute=lambda: {}))
+    src = NS(user="u@a", cal=NS(events=lambda: ev))
+    db = NS(conn=NS(execute=lambda *a: NS(fetchone=lambda: ("primary::e1",))))
+    assert M.cal_edit(src, db, "t", None) is None and patched == []

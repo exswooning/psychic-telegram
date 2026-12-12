@@ -2359,6 +2359,26 @@ def test_delta_carries_a_share_added_after_the_copy(migrator, auth, db, settings
     assert len(_target_perms(auth, "plan.pdf")) == 1, "a second Delta adds nothing"
 
 
+def test_delta_takes_away_a_share_removed_on_the_source(migrator, auth, db, settings, quota):
+    """a. -> b. P5.7, 12 Dec 2026: a file's last share removed on a. stayed on b. (5 of 5). Only a migrated colleague's
+    grant goes; one the new account gave someone itself stays."""
+    import drive_engine
+    from db import bulk_seed_identities
+
+    bulk_seed_identities(db, [("bob@tenanta.com", "bob@tenantb.com")])
+    src, tgt = auth.source_drive(SRC_USER), auth.target_drive(TGT_USER)
+    fid = src.add_binary("plan.pdf", data=b"same", mtime="2024-01-01T00:00:00Z")
+    grant = src.add_permission(fid, "user", "writer", email="bob@tenanta.com")
+    migrator.run()
+    assert [p["emailAddress"] for p in _target_perms(auth, "plan.pdf")] == ["bob@tenantb.com"]
+    tgt.add_permission(db.get_target_id(SRC_USER, fid, "file"), "user", "reader", email="carol@elsewhere.com")
+    src.perms[fid].remove(grant)                                  # the last share, removed on the source
+    delta = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    delta.run(delta=True)
+    assert [p["emailAddress"] for p in _target_perms(auth, "plan.pdf")] == ["carol@elsewhere.com"]
+    assert delta.stats.get("shares_removed") == 1
+
+
 def test_delta_does_not_resend_a_file_whose_only_change_moved_its_time(migrator, auth, db, settings, quota):
     """A share, rename or move moves the source's modifiedTime too; the bytes are the same (judy's PDF, 8 Dec 2026)."""
     import drive_engine
