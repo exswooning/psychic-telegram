@@ -2025,7 +2025,7 @@ def _reopen_lost_mappings(db, users) -> list:
     for user, n in lost:
         log.warning("[%s] %d copied Drive item(s) have lost their mapping; reopening the user so "
                     "this run adopts the copies and the links to them resolve", user, n)
-        db.reopen_identity(user)
+        db.reopen_identity(user, services={"drive"})
     return lost
 
 

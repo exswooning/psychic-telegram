@@ -118,6 +118,11 @@ def main(argv=None) -> int:
             under = [s for s in under_top if mapped[s] in targets or (targets == [mapped.get(top)] and top in mapped)]
             with db.write() as conn:
                 conn.executemany("DELETE FROM id_mapping WHERE source_user=? AND source_id=?", [(su, s) for s in under])
+            # One line per forgotten copy, so the lost-mapping check (db.lost_drive_mappings) does not read it as lost
+            # and reopen the user on every run (info@designzgenius.com, 12 Dec 2026).
+            for s in under:
+                kind = "folder" if items.get(s, {}).get("mimeType") == "application/vnd.google-apps.folder" else "file"
+                db.log_audit(su, s, kind, "REMOVED_REDUNDANT", f"Bitport's copy removed: the new account opens {top}")
             db.log_audit(su, top, "outsider_copy", "REMOVED_REDUNDANT", json.dumps(
                 {"copies": len(under), "deleted": gone, "bytes": sizes.get(top, 0), "why": status.get(top) or "opens"}))
     print(f"total {total / 1e9:.1f} GB", "removed" if args.apply else "(dry run)")

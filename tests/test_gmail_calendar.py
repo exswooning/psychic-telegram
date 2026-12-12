@@ -292,6 +292,15 @@ def test_signature_is_migrated(gmail_migrator, auth, settings):
     assert gmail_migrator.stats["signatures"] == 1
 
 
+def test_the_sender_name_is_carried_without_a_signature(gmail_migrator, auth, settings):
+    # designzgenius -> d. (12 Dec 2026): "Genius Designs" was set on the source, empty on the target.
+    settings.migrate_gmail_settings = True
+    auth.source_gmail(SRC_USER).send_as[0]["displayName"] = "Genius Designs"
+    gmail_migrator.run()
+    assert auth.target_gmail(TGT_USER).send_as[0]["displayName"] == "Genius Designs"
+    assert auth.target_gmail(TGT_USER).signature_for() == ""
+
+
 def test_signature_rewrites_mapped_addresses(gmail_migrator, auth, settings, db):
     """A signature carrying the user's own old address would otherwise tell
     everyone to write to a mailbox on the tenant being decommissioned."""

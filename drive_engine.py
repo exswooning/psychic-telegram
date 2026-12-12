@@ -1341,13 +1341,15 @@ class DriveMigrator:
                 record(f, "GRANTED")
             except Exception as exc:      # noqa: BLE001 - the owner's org may forbid it: named, never silent
                 record(f, "FAILED", error=str(exc)[:300])
+        # Shortcuts go in one folder, not loose in My Drive (designzgenius: 312 at info@d.'s root, 12 Dec 2026).
+        links_folder = self._links_folder(tgt_root) if link else None
         for f in link:
             if shutdown_requested():
                 return
             try:
                 # A shortcut in the new account's My Drive: a file opened by link is in no list of the account's.
                 sc = self._retry(lambda f=f: self.tgt.files().create(body={
-                    "name": f.get("name") or f["id"], "mimeType": SHORTCUT_MIME, "parents": [tgt_root],
+                    "name": f.get("name") or f["id"], "mimeType": SHORTCUT_MIME, "parents": [links_folder],
                     "shortcutDetails": {"targetId": f["id"]}}, fields="id", supportsAllDrives=True).execute())
                 record(f, "LINK_ACCESS", shortcut=sc.get("id"))
             except Exception as exc:      # noqa: BLE001 - named, never silent
@@ -1360,6 +1362,19 @@ class DriveMigrator:
             record(f, "COPIED")
         for f in owed:
             record(f, "OWED_STORAGE")
+
+    LINKS_FOLDER = "Shared with you by others"
+
+    def _links_folder(self, tgt_root: str) -> str:
+        """The one folder for outsiders' shortcuts, found again by name so a re-run makes no second one."""
+        q = (f"name = '{self.LINKS_FOLDER}' and '{tgt_root}' in parents and mimeType = '{FOLDER_MIME}' "
+             "and trashed = false")
+        hit = self._retry(lambda: self.tgt.files().list(q=q, fields="files(id)", pageSize=1).execute(),
+                          write=False).get("files", [])
+        if hit:
+            return hit[0]["id"]
+        return self._retry(lambda: self.tgt.files().create(body={
+            "name": self.LINKS_FOLDER, "mimeType": FOLDER_MIME, "parents": [tgt_root]}, fields="id").execute())["id"]
 
     def _note_incoming_share(self, item: dict) -> None:
         """The user keeps a copy, but the LIVE file is the outsider's: Google never moves a share to
@@ -1481,6 +1496,7 @@ class DriveMigrator:
         or one inside a folder someone outside the org owns. dharan.gov.np, 23 Nov 2026: both were never attempted
         and read UNMAPPED_SOURCE at the end. Each goes into the copy of its folder this user holds, else the root."""
         self._sweep_owned_unreached_folders(tgt_root)
+        self._drain_file_pool()      # the orphan folders' files are in flight: unmapped yet, they would be swept twice
         files, token, seen = [], None, set()
         q = ("'me' in owners and trashed = false and mimeType != '%s' and mimeType != '%s'"
              % (FOLDER_MIME, SHORTCUT_MIME))

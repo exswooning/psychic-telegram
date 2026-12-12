@@ -165,4 +165,8 @@ def test_access_mode_links_what_the_new_account_can_already_open(migrator, auth,
     assert rows == {linked: "LINK_ACCESS"}, rows
     assert not db.get_target_id(SRC_USER, linked, "file")
     shortcuts = [f for f in tgt.store.values() if (f.get("shortcutDetails") or {}).get("targetId") == linked]
-    assert len(shortcuts) == 1 and shortcuts[0]["parents"] == [tgt.root_id]
+    folders = [k for k, f in tgt.store.items() if f.get("name") == migrator.LINKS_FOLDER]
+    assert len(folders) == 1 and tgt.store[folders[0]]["parents"] == [tgt.root_id]
+    assert len(shortcuts) == 1 and shortcuts[0]["parents"] == folders     # in one folder, not loose in My Drive
+    migrator._links_folder(tgt.root_id)                                     # found again, never a second one
+    assert len([f for f in tgt.store.values() if f.get("name") == migrator.LINKS_FOLDER]) == 1

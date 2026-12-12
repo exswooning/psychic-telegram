@@ -1715,8 +1715,11 @@ class GmailMigrator:
         tgt_by_email = {(e.get("sendAsEmail") or "").lower(): e for e in tgt_entries}
 
         for entry in src_entries:
-            signature = entry.get("signature")
-            if not signature:
+            signature = entry.get("signature") or ""
+            # The sender name ("Genius Designs") rides along: Gmail shows the account's own name otherwise
+            # (designzgenius -> d., 12 Dec 2026: the name was set on the source, empty on the target).
+            name = entry.get("displayName") or ""
+            if not signature and not name:
                 continue
             src_email = entry.get("sendAsEmail") or ""
 
@@ -1752,6 +1755,11 @@ class GmailMigrator:
                 if moved:
                     self.stats["signature_links_rewritten"] = self.stats.get("signature_links_rewritten", 0) + moved
 
+            body = {"signature": rewritten} if signature else {}
+            if name and name != (tgt_entry.get("displayName") or ""):
+                body["displayName"] = name
+            if not body:
+                continue
             if self.settings.dry_run:
                 log.info("[DRY RUN] would set signature on %s", target_email)
                 self.stats["signatures"] = self.stats.get("signatures", 0) + 1
@@ -1767,8 +1775,7 @@ class GmailMigrator:
             item = f"sendas:{src_email}"
             try:
                 result = self._retry(lambda: self.tgt.users().settings().sendAs().patch(
-                    userId="me", sendAsEmail=target_email,
-                    body={"signature": rewritten},
+                    userId="me", sendAsEmail=target_email, body=body,
                 ).execute())
             except (PermanentAPIError, RuntimeError) as exc:
                 self.db.log_audit(self.source_user, item, "signature", "FAILED", str(exc))
@@ -1777,7 +1784,7 @@ class GmailMigrator:
                 continue
             # Read back from the reply (no extra call): Gmail sanitises a signature and can keep
             # nothing of it, which used to be recorded as a success.
-            if rewritten.strip() and not (result or {}).get("signature", "").strip():
+            if signature and rewritten.strip() and not (result or {}).get("signature", "").strip():
                 self.db.log_audit(self.source_user, item, "signature", "FAILED",
                                   "Gmail accepted the signature but kept none of it")
                 self.stats["signatures_failed"] = self.stats.get("signatures_failed", 0) + 1

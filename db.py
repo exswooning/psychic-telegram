@@ -1451,13 +1451,21 @@ class MigrationDB:
                 "DELETE FROM label_map WHERE source_user=? AND source_label_id=?",
                 (source_user, source_label_id))
 
-    def reopen_identity(self, source_email: str) -> None:
+    def reopen_identity(self, source_email: str, services=None) -> None:
         """Clear a user's finished-state so the next run picks them up again.
 
         `services_done` is cleared alongside `status` because _already_done()
         consults it per-service: a user reset to PENDING while still claiming
         every service was completed is the same skip in a narrower place.
+        `services` clears only those (a Drive reopen kept info@designzgenius.com's
+        record as "drive" alone, 12 Dec 2026).
         """
+        if services is not None:
+            keep = self.services_done(source_email) - set(services)
+            with self.write() as conn:
+                conn.execute("UPDATE identity_map SET status = 'PENDING', services_done = ?, status_at = ? "
+                             "WHERE source_email = ?", (",".join(sorted(keep)), utc_now(), source_email))
+            return
         with self.write() as conn:
             conn.execute(
                 """UPDATE identity_map

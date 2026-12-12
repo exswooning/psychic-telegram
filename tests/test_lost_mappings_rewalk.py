@@ -40,6 +40,22 @@ def test_a_done_user_with_lost_mappings_is_reopened(auth, db, settings, identity
     assert status == "PENDING"
 
 
+def test_a_drive_reopen_keeps_the_other_services_and_skips_removed_copies(auth, db, settings, identity, quota):
+    """info@designzgenius.com, 12 Dec 2026: copies removed on purpose read as lost, and the reopen wiped
+    every service from services_done, leaving "drive" alone."""
+    sd = auth.source_drive(SRC_USER)
+    fid = sd.add_binary("a.pdf", data=b"a")
+    _migrate(auth, db, settings, quota)
+    db.set_identity_status(SRC_USER, "DONE")
+    db.set_services_done(SRC_USER, {"drive", "gmail", "calendar"})
+    db.forget_mappings(SRC_USER)
+    assert main._reopen_lost_mappings(db, [SRC_USER]) == [(SRC_USER, 1)]
+    assert db.services_done(SRC_USER) == {"gmail", "calendar"}
+    db.set_identity_status(SRC_USER, "DONE")
+    db.log_audit(SRC_USER, fid, "file", "REMOVED_REDUNDANT", "the new account opens the original")
+    assert main._reopen_lost_mappings(db, [SRC_USER]) == []     # removed on purpose: not lost
+
+
 def test_the_repairs_run_only_in_a_pass_that_copies_drive(auth, db, settings, identity, monkeypatch):
     """A repair at the start of the mail pass forgot mappings after Drive had run (it.department@)."""
     ran = []
