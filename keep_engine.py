@@ -19,9 +19,26 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 
 log = logging.getLogger(__name__)
 FOLDER = "Keep attachments"
+
+
+_READS: dict = {}
+_READS_LOCK = threading.Lock()
+
+
+def _read_limiter(side: str):
+    """Keep allows 90 reads a minute per Cloud project, and each side is one project shared by every worker and shard.
+    Retries alone were not enough: a. -> b. Delta, 12 Dec 2026, 4 users failed after 9 retries on 429."""
+    from resilience import RateLimiter
+    with _READS_LOCK:
+        if side not in _READS:
+            per_min = float(os.getenv("KEEP_READS_PER_MIN", "80") or 80)
+            share = max(1, int(os.getenv("PROCESS_SHARE", "1") or 1))
+            _READS[side] = RateLimiter(per_min / 60 / share)
+        return _READS[side]
 
 
 def _text(note: dict) -> str:
@@ -77,7 +94,7 @@ class KeepMigrator:
         self.stats = {"notes": 0, "adopted": 0, "skipped": 0, "attachments": 0, "failed": 0}
         self._folder = None
 
-    def _notes(self, svc) -> list[dict]:
+    def _notes(self, svc, side: str = "source") -> list[dict]:
         out, token = [], None
         while True:
             # No server-side filter: Keep answered 400 "invalid filter" to 'trashed = false' (field test 28 Nov 2026);
@@ -85,6 +102,7 @@ class KeepMigrator:
             # Retried: Keep's read quota is per minute, and 48 workers spent it at once (a. -> b., 7 Dec 2026: 150
             # users failed on 429 'Read requests per minute'). Reads only: a retried create could make a duplicate.
             from resilience import retry_on_google_error
+            _read_limiter(side).acquire()
             r = retry_on_google_error(label="keep.notes.list")(svc.notes().list(pageSize=100, pageToken=token).execute)()
             out += [n for n in r.get("notes", []) if not n.get("trashed")]
             token = r.get("nextPageToken")
@@ -97,6 +115,7 @@ class KeepMigrator:
             mime = (att.get("mimeType") or ["application/octet-stream"])[0]
             try:
                 from resilience import retry_on_google_error
+                _read_limiter("source").acquire()
                 data = retry_on_google_error(label="keep.media.download")(
                     self.src.media().download(name=att["name"], mimeType=mime).execute)()
                 drive = self.auth.target_drive(self.target_user)
@@ -126,8 +145,8 @@ class KeepMigrator:
         return mapped, named
 
     def run(self) -> dict:
-        notes = self._notes(self.src)
-        targets = self._notes(self.tgt)
+        notes = self._notes(self.src, "source")
+        targets = self._notes(self.tgt, "target")
         mapped = {r[0] for r in self.db.conn.execute(
             "SELECT target_id FROM id_mapping WHERE source_user=? AND type='keep_note'", (self.source_user,))}
         strays = {}

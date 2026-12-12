@@ -2,7 +2,27 @@
 a rerun copies nothing and a lost reply's copy is adopted."""
 from types import SimpleNamespace
 
+import pytest
+
 import keep_engine as K
+
+
+@pytest.fixture(autouse=True)
+def _fast_reads(monkeypatch):
+    monkeypatch.setenv("KEEP_READS_PER_MIN", "600000")
+    K._READS.clear()
+    yield
+    K._READS.clear()
+
+
+def test_keep_reads_are_paced_to_the_projects_minute_quota(monkeypatch):
+    """a. -> b. Delta, 12 Dec 2026: 4 users failed on Keep's 90 reads a minute per project, after 9 retries."""
+    monkeypatch.setenv("KEEP_READS_PER_MIN", "80")
+    monkeypatch.setenv("PROCESS_SHARE", "4")
+    K._READS.clear()
+    lim = K._read_limiter("source")
+    assert abs(lim.rate - 80 / 60 / 4) < 1e-9          # one shard of four takes a quarter of the project's minute
+    assert K._read_limiter("source") is lim and K._read_limiter("target") is not lim   # one per side, shared
 
 
 class Exec:
