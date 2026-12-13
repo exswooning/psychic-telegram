@@ -645,6 +645,7 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 13 Dec 2026, 1:00 pm NPT (Claude): **P5.7 steps 1-4 done; parity gate 294/300.** Round a3 (548 changes), Delta + 30-user Delta (labels and share removals now carried), DMS catch-up (113 imported); manifest check 449 pass / 0 fail / 91 named / 30 superseded. Full unsampled check of all 300 (2 h 16 min, 0 INCOMPLETE): 264, then 265 after fixes (2374907: Docs judged by layout within 1 pt, 80/84 cleared; purge of 3+ spam copies, 20 deleted; source guard no longer reads a person's upload as Bitport's). Operator accepted the 100 events cancelled on a. (c94305b): 294/300. Left: p137 (9 Dec no-admin test left-overs), p250/t01/t11 (line spacing lost on Delta re-import, 4 Docs), p083/p197 (one inbox email imported twice), p082 (photo 503, automatic retry). Next: tally, guard re-baseline, F-scope/F-disk, P5.8. Score ~8.8.
 - 10 Dec 2026, 2:50 am NPT (Claude, overnight): **P5 steps 1-3 done, 4-5 riding the API's own DMS run, P5.6 partly done.**
   Trash purge 375/375 (0 errors; p121's triple left, named). Label run 239 aligned, NEEDS_RECHECK 281 -> 42 (content, step 3's).
   Link mail: of 246 FAILED_SPLIT, 203 were stale (rewritten 7 Dec + verified; an 8 Dec scan timeout had overwritten them --
