@@ -39,3 +39,12 @@ def test_photos_are_copied_once_and_a_user_without_one_is_left(db, settings):
     assert (out["copied"], out["none"]) == (1, 1) and tgt.updates == [("a@t.x", {"photoData": "AAA", "mimeType": "JPEG"})]
     again = user_profiles.sync_photos(auth, db, settings, pairs, apply=True, progress=lambda *_: None)
     assert again["same"] == 1 and len(tgt.updates) == 1                      # a re-run changes nothing
+
+
+def test_a_retry_with_nothing_to_copy_settles_an_earlier_failure(db, settings):
+    # a. -> b. p082, 13 Dec 2026: a 503 left FAILED; on retry the photo was gone from the source.
+    settings.source_domain, settings.target_domain = "s.x", "t.x"
+    db.log_audit("a@s.x", "photo:a@s.x", "profile_photo", "FAILED", "HttpError 503")
+    auth = types.SimpleNamespace(directory=lambda side, writable=False: Dir({}))
+    user_profiles.sync_photos(auth, db, settings, [("a@s.x", "a@t.x")], apply=True, progress=lambda *_: None)
+    assert db.conn.execute("SELECT status FROM audit_log WHERE item_id='photo:a@s.x'").fetchone()[0] == "SUCCESS"

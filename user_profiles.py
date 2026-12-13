@@ -501,6 +501,14 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
+def _settled(db, source, why, write):
+    """A retry with nothing to copy settles the user's photo: a FAILED row from an earlier 503 otherwise stayed a failure
+    with nothing left to fix (a. -> b. p082, 13 Dec 2026: the photo was gone from the source)."""
+    if write and db.conn.execute("SELECT 1 FROM audit_log WHERE source_user=? AND item_id=? AND item_type='profile_photo' "
+                                 "AND status='FAILED'", (source, f"photo:{source}")).fetchone():
+        db.log_audit(source, f"photo:{source}", "profile_photo", "SUCCESS", why)
+
+
 def sync_photos(auth, db, settings, pairs, *, apply=False, progress=print) -> dict:
     """Copy each user's profile photo (Directory API users.photos) source -> target.
 
@@ -520,6 +528,7 @@ def sync_photos(auth, db, settings, pairs, *, apply=False, progress=print) -> di
             except Exception as exc:      # noqa: BLE001
                 if "404" in str(exc):
                     out["none"] += 1
+                    _settled(db, source, "no photo on the source", apply and not settings.dry_run)
                     continue
                 raise
             try:
@@ -530,6 +539,7 @@ def sync_photos(auth, db, settings, pairs, *, apply=False, progress=print) -> di
                 have = {}
             if have.get("photoData") == photo.get("photoData"):
                 out["same"] += 1
+                _settled(db, source, f"already the same on {target}", apply and not settings.dry_run)
                 continue
             if apply and not settings.dry_run:
                 tgt.users().photos().update(userKey=target, body={
