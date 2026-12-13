@@ -2,9 +2,10 @@ import React from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
+const flags = vi.hoisted(() => ({ allUsersDone: false }))
 vi.mock('@/api/controlPlane', () => ({
   fetchRunPhases: vi.fn(async () => ({
-    accountId: 5,
+    accountId: 5, allUsersDone: flags.allUsersDone,
     record: {
       run: 'r1', startedAt: '2026-11-22T10:00:00Z', pid: 1, resumes: 1, resumedFrom: 'r0', state: 'STOPPED',
       resumeFrom: 'gmail',
@@ -28,5 +29,13 @@ describe('RunPhasesCard', () => {
     expect(screen.getByTestId('run-phase-dms').textContent).toBe('Google import: pending')
     expect(screen.getByTestId('run-phases-resume').textContent).toContain('picks up at Mail')
     expect(screen.getByTestId('run-phases-resume').textContent).toContain('Resumed 1 time.')
+  })
+
+  it('says a stopped record is history once every account has finished, and drops the resume line', async () => {
+    flags.allUsersDone = true
+    render(<RunPhasesCard accountId={5} />)
+    expect(await screen.findByTestId('run-phases-overtaken')).toHaveTextContent('Every account has finished since')
+    expect(screen.getByTestId('run-phases-resume').textContent).not.toContain('picks up')
+    flags.allUsersDone = false
   })
 })

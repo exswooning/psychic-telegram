@@ -150,3 +150,12 @@ def test_a_finding_the_repair_handed_to_a_person_is_a_persons_even_of_an_automat
     assert G.assess(c)["differences"][0]["how"] == "auto"
     c.execute("UPDATE verification_repair_queue SET state='NEEDS_ATTENTION'")
     assert G.assess(c)["differences"][0]["how"] == "person"
+
+
+def test_accepted_kinds_are_per_source_domain(monkeypatch):
+    monkeypatch.setattr(G, "_accepted_list", lambda: [
+        {"kind": "calendar.cancelled_on_source", "sourceDomain": "a.test", "why": "deleted on the source"},
+        {"kind": "form-image", "item": "X", "why": "one item only"}])
+    assert G.accepted_kinds("A.test") == {"calendar.cancelled_on_source": "deleted on the source"}
+    assert G.accepted_kinds("client.test") == {} and G.accepted_kinds("") == {}
+

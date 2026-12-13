@@ -207,6 +207,13 @@ def report(result: dict) -> str:
     return "\n".join(out)
 
 
+def accepted_kinds(source_domain: str) -> dict[str, str]:
+    """Whole kinds the operator accepted for this source domain -> why (the One-to-one page shows them as accepted)."""
+    d = (source_domain or "").lower()
+    return {a["kind"]: a.get("why") or "accepted by the operator" for a in _accepted_list()
+            if a.get("kind") and not a.get("item") and (a.get("sourceDomain") or "").lower() == d and d}
+
+
 def _accepted_list() -> list[dict]:
     try:
         return json.loads((HERE / "known_differences.json").read_text()).get("accepted", [])

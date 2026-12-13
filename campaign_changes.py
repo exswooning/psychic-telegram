@@ -208,6 +208,22 @@ def source_delete_message(ctx):
     return "moved one message on a. to the trash"
 
 
+def calendar_cancelled_on_source(ctx):
+    """Delete one copied event on a. with the seeder's key: Google keeps it as cancelled, and a Delta never cancels the
+    copy on b., so the check lists it (calendar.cancelled_on_source; a. -> b. P5.7 had 100 from delta_mutate's cal_delete)."""
+    _guard(ctx.src, ctx.settings.source_domain, "deletes events from")
+    ss, _ = _seed_services(ctx.settings, ctx.src)
+    _, _, calendar = ss.build_services(ctx.settings, ctx.src)
+    for sid, _tid in _mapped(ctx.db, ctx.src, "event"):
+        cal, _, eid = sid.rpartition("::")
+        try:
+            calendar.events().delete(calendarId=cal or "primary", eventId=eid, sendUpdates="none").execute()
+            return "deleted one copied event on a."
+        except Exception:      # noqa: BLE001 - gone already, or not this user's to delete: next
+            continue
+    raise NoItem("no mapped event the user can delete")
+
+
 # what the `directory` and `source` steps call
 DIRECTORY = {"suspend": lambda ctx: suspend(ctx, True), "unsuspend": lambda ctx: suspend(ctx, False)}
 SOURCE = {"delete_file": source_delete_file, "delete_message": source_delete_message}
@@ -220,4 +236,5 @@ CHANGES = {
     "contacts.unmapped_source": (contacts_unmapped_source, "contacts"),
     "contacts.missing_on_target": (contacts_missing_on_target, "contacts"),
     "tasks.list_missing": (tasks_list_missing, "tasks"), "drive.grant_extra": (grant_extra, "drive"),
+    "calendar.cancelled_on_source": (calendar_cancelled_on_source, "calendar"),
 }

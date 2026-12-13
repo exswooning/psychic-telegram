@@ -576,10 +576,24 @@ def carried_in(db, source_user: str, owned: dict) -> dict[str, int]:
     the user's Drive by design, so the target holds them beyond the user's own files.
     Live, dharan.gov.np pilot: 9 such copies (owned by personal Gmail accounts) read as
     "more on the target than the source". A moved file (same id both sides) is not one."""
+    # An item copied into a shared drive is mapped under the user who copied it (a. -> b., 13 Dec 2026: info@, organizer of
+    # 10 shared drives, "expected" 416 files for its 216): it lands in that shared drive, never in the user's own Drive.
+    drives = {r[0] for r in db.conn.execute("SELECT target_id FROM id_mapping WHERE type='shared_drive'")}
+    parent = dict(db.conn.execute("SELECT target_id, parent_target_id FROM id_mapping WHERE source_user=? "
+                                  "AND type IN ('file','folder')", (source_user,)).fetchall())
+
+    def in_shared_drive(tid) -> bool:
+        seen = set()
+        while tid and tid not in seen:
+            if tid in drives:
+                return True
+            seen.add(tid)
+            tid = parent.get(tid)
+        return False
     out = {}
     for svc, kind in (("drive_files", "file"), ("drive_folders", "folder")):
         out[svc] = sum(1 for sid, tid in db.mapped_ids(source_user, (kind,)).items()
-                       if sid not in owned and sid != tid)
+                       if sid not in owned and sid != tid and not in_shared_drive(parent.get(tid)))
     return out
 
 

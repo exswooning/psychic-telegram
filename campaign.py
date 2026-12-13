@@ -923,7 +923,7 @@ def judge(expect: dict, facts: dict) -> tuple:
 
 CHANGES_KNOWN = ("drive.mtime", "drive.missing_on_target", "drive.grant_missing", "drive.content_changed",
                  "gmail.labels_missing", "gmail.unmapped_source", "contacts.unmapped_source",
-                 "contacts.missing_on_target", "tasks.list_missing", "drive.grant_extra")      # = campaign_changes.CHANGES (a test keeps them equal)
+                 "contacts.missing_on_target", "tasks.list_missing", "drive.grant_extra", "calendar.cancelled_on_source")      # = campaign_changes.CHANGES (a test keeps them equal)
 FIXED_BY_DELTA = ("drive.content_changed",)
 READS_THE_RUN = ("check_only", "seeded", "must_not_happen")
 

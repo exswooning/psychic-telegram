@@ -31,8 +31,10 @@ const Row: React.FC<{ k: KnownIssueKind }> = ({ k }) => {
         <TableCell align="right" sx={{ fontVariantNumeric: 'tabular-nums' }}>{k.fixed}</TableCell>
         <TableCell>{when(k.lastFixed)}</TableCell>
         <TableCell>
-          <Chip size="small" color={k.auto ? 'success' : 'warning'} variant="outlined"
-                label={k.auto ? 'Fixed automatically' : 'Needs a person'} />
+          {k.accepted
+            ? <Chip size="small" color="info" variant="outlined" label="Accepted by you" title={k.accepted} />
+            : <Chip size="small" color={k.auto ? 'success' : 'warning'} variant="outlined"
+                    label={k.auto ? 'Fixed automatically' : 'Needs a person'} />}
         </TableCell>
       </TableRow>
       <TableRow>

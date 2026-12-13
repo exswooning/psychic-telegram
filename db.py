@@ -1952,6 +1952,12 @@ def expected_verification_services(conn):
     return out
 
 
+# What the one-to-one check can compare (verify_sample.ALL_SERVICES; a test keeps them equal). A migrated service outside it
+# -- Keep, Gmail settings -- has no comparison yet: it is named as unchecked, never a NOT_VERIFIED that turns a user whose
+# every comparable service is identical into "Not verified" (a. -> b., 13 Dec 2026: 267 of 300 read so beside a 296/300 gate).
+CHECKABLE_SERVICES = ("drive", "gmail", "calendar", "contacts", "tasks", "chat", "directory")
+
+
 def verification_rollup(users, verifications: list[dict], pending_items=None, expected_services=None, pending_diagnostics=None) -> dict:
     """Every user rolled up to one verdict: the worst across their checked services, or
     NOT_VERIFIED if nobody has checked any of them yet -- never a blank, which would read
@@ -1984,6 +1990,8 @@ def verification_rollup(users, verifications: list[dict], pending_items=None, ex
         keys = u.keys() if hasattr(u, "keys") else []
         expected = set(filter(None, (u["services_done"] or "").split(","))) if "services_done" in keys else set()
         expected.update((expected_services or {}).get(u["source_email"], ()))
+        unchecked = sorted(expected - set(CHECKABLE_SERVICES))
+        expected -= set(unchecked)
         present = {row["service"] for row in svcs}
         for missing in sorted(expected - present):
             svcs.append({"user": u["source_email"], "service": missing, "verdict": "NOT_VERIFIED",
@@ -1994,12 +2002,12 @@ def verification_rollup(users, verifications: list[dict], pending_items=None, ex
                   if svcs else "NOT_VERIFIED")
         totals[verdict] = totals.get(verdict, 0) + 1
         declared = {service for row in svcs for service in (row.get("provenance") or {}).get("services", [])}
-        full_coverage = bool(declared) and declared <= {row["service"] for row in svcs} and all(
+        full_coverage = not unchecked and bool(declared) and declared <= {row["service"] for row in svcs} and all(
             row.get("coverageComplete") is True and row.get("completion") == "COMPLETE"
             and row.get("provenance") and not row.get("itemChecksPending")
             and not (row.get("sampledOf") and row["sampledOf"] > row.get("checked", 0)) for row in svcs)
         out_users.append({"user": u["source_email"], "target": u["target_email"], "status": u["status"],
-                          "fullCoverageConfirmed": full_coverage,
+                          "fullCoverageConfirmed": full_coverage, "uncheckedServices": unchecked,
                           "verdict": verdict, "verifiedAt": max((x["verifiedAt"] for x in svcs if x.get("verifiedAt")), default=None),
                           "services": svcs})
     return {"users": out_users, "totals": totals}

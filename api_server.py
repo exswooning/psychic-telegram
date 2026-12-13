@@ -3144,8 +3144,14 @@ async def known_issues_view(account_id: int | None = None, op: Operator = Depend
         path = _ledger_path(aid)
         if not os.path.isfile(path):
             return {"accountId": aid, "kinds": known_issues.summary_empty(), "recent": []}
+        import parity_gate
         with cpdb.ro(path) as conn:
-            return {"accountId": aid, **known_issues.summary(conn)}
+            out = {"accountId": aid, **known_issues.summary(conn)}
+        accepted = parity_gate.accepted_kinds((accounts_auth.get_tenant_config(aid, "source") or {}).get("domain") or "")
+        for k in out.get("kinds") or []:
+            if k.get("id") in accepted:
+                k["accepted"] = accepted[k["id"]]       # the operator's word: counted as matching by the gate
+        return out
     return await _off_loop(read)
 
 
@@ -3803,7 +3809,11 @@ async def run_phases_view(account_id: int, op: Operator = Depends(operator)):
             return {"accountId": account_id, "record": None}
         try:
             with cpdb.ro(path) as conn:
-                return {"accountId": account_id, "record": run_phases.latest(conn)}
+                left = conn.execute("SELECT COUNT(*) FROM identity_map WHERE entity_type='user' AND status<>'DONE'").fetchone()[0]
+                users = conn.execute("SELECT COUNT(*) FROM identity_map WHERE entity_type='user'").fetchone()[0]
+                # A failed or stopped record is history once every account has finished in a later pass: the card says so
+                # instead of showing red "failed" chips over a finished migration (a. -> b., 13 Dec 2026).
+                return {"accountId": account_id, "record": run_phases.latest(conn), "allUsersDone": bool(users) and not left}
         except sqlite3.OperationalError:      # a ledger from before run_phases
             return {"accountId": account_id, "record": None}
     return await _off_loop(read)

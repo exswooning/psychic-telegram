@@ -11,6 +11,9 @@ vi.mock('@/api/controlPlane', () => ({
     { id: 7, email: 'c@x.com', source_domain: 's.com', target_domain: 't.com' }]),
 }))
 
+const mig = vi.hoisted(() => ({ choose: vi.fn() }))
+vi.mock('@/api/migration', () => ({ chooseMigration: mig.choose, chosenMigration: () => '' }))
+
 const Where = () => <div data-testid="where">{useLocation().search}</div>
 const view = () => render(<MemoryRouter initialEntries={['/setup']}><ViewingAccountSelect /><Where /></MemoryRouter>)
 
@@ -34,5 +37,13 @@ describe('Viewing account selector', () => {
     fireEvent.mouseDown(await screen.findByRole('combobox'))
     fireEvent.click(await screen.findByText('s.com → t.com'))
     await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('?account=7'))
+  })
+  it('also chooses that account\'s migration, so every page loads the account it names', async () => {
+    me.superadmin = true
+    mig.choose.mockClear()
+    view()
+    fireEvent.mouseDown(await screen.findByRole('combobox'))
+    fireEvent.click(await screen.findByText('s.com → t.com'))
+    await waitFor(() => expect(mig.choose).toHaveBeenCalledWith(7))
   })
 })

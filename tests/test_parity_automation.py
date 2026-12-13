@@ -107,3 +107,17 @@ def test_identical_label_attempt_is_not_repeated_across_connections(db):
         assert repair._claim_label_attempt(other, 'u', 's', 'changed-source-or-target-evidence')
     finally:
         other.close()
+
+
+def test_a_service_no_check_can_compare_is_named_not_a_not_verified_user():
+    # a. -> b., 13 Dec 2026: Keep and Gmail settings in services_done made 267 of 300 users read "Not verified".
+    user = {'source_email': 'u@s', 'target_email': 'u@t', 'status': 'DONE', 'services_done': 'drive,keep,gmail_settings'}
+    result = D.verification_rollup([user], [{'user': 'u@s', 'service': 'drive', 'verdict': 'IDENTICAL', 'verifiedAt': 't'}])
+    u = result['users'][0]
+    assert u['verdict'] == 'IDENTICAL' and u['uncheckedServices'] == ['gmail_settings', 'keep']
+    assert u['fullCoverageConfirmed'] is False
+
+
+def test_the_checkable_services_are_the_checks_own():
+    import verify_sample
+    assert set(D.CHECKABLE_SERVICES) == set(verify_sample.ALL_SERVICES)

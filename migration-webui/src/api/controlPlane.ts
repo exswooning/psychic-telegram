@@ -1958,6 +1958,8 @@ export interface OneToOneService {
 }
 export interface OneToOneUser {
   fullCoverageConfirmed?: boolean
+  /** Migrated services the one-to-one check cannot compare yet (Keep, Gmail settings): named, never a NOT_VERIFIED. */
+  uncheckedServices?: string[]
   user: string
   target: string | null
   status: string | null
@@ -1986,6 +1988,8 @@ export interface KnownIssueKind {
   openByCategory?: Record<string, number>
   fixed: number
   lastFixed: string | null
+  /** Set when the operator accepted this whole kind for the account's source: why, in their words. */
+  accepted?: string
 }
 export interface KnownIssueUser { user: string; open: number; fixed: number; lastFixed: string | null }
 export const fetchKnownIssueUsers = (issueId: string, accountId?: number) =>
@@ -2020,7 +2024,8 @@ export interface RunPhase {
 export interface RunPhases {
   accountId: number
   record: { run: string; startedAt: string; pid: number | null; resumes: number; resumedFrom: string | null
-            state: PhaseState; phases: RunPhase[]; resumeFrom: string | null } | null
+            state: PhaseState; phases: RunPhase[]; resumeFrom: string | null } | null  /** Every account in the ledger is DONE: a failed or stopped record is then history, not what is left. */
+  allUsersDone?: boolean
 }
 
 export const fetchRunPhases = (accountId: number) => cpFetch<RunPhases>(`/api/v2/runs/${accountId}/phases`)

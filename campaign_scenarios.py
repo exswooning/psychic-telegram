@@ -66,6 +66,7 @@ _ERRORS = {
         "drive.missing_on_target": "delete a copy on b.", "drive.grant_missing": "remove a grant on b.",
         "contacts.unmapped_source": "add a contact on a.", "contacts.missing_on_target": "delete a contact on b.",
         "tasks.list_missing": "delete a task list on b.",
+        "calendar.cancelled_on_source": "delete an event on a. after the run (delta_mutate cal_delete)",
         "drive.ab_test_residue": "after an A/B arm run"}, "changed on purpose after the run"),
     "on_target": ({"drive.parent_folder": "two folders of one name and creation time on b."}, "made on b. first"),
     "failpoint": ({"drive.duplicate": "drive.copy.landed lost",
