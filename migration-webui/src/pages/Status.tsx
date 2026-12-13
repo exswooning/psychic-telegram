@@ -5,9 +5,9 @@
  * records, and it gives no dates for what has not happened yet.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link as RouterLink, useSearchParams } from 'react-router-dom'
 import {
-  Accordion, AccordionDetails, AccordionSummary, Alert, Box, Chip, IconButton, Paper, Stack, Table, TableBody,
+  Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Chip, IconButton, Paper, Stack, Table, TableBody,
   TableCell, TableHead, TableRow, TextField, Typography,
 } from '@mui/material'
 import { ExpandMore as ExpandIcon, Refresh as RefreshIcon } from '@mui/icons-material'
@@ -20,7 +20,7 @@ const when = (iso: string | null | undefined) => {
 }
 const n = (v: number) => v.toLocaleString()
 
-const HEADLINE_COLOR = { approved: 'success', all_moved: 'success', attention: 'warning', on_track: 'info' } as const
+const HEADLINE_COLOR = { approved: 'success', all_moved: 'success', attention: 'warning', on_track: 'info', empty: 'default' } as const
 const STAGE_WORD = { done: 'Done', active: 'In progress', next: 'Up next' } as const
 
 const Ring: React.FC<{ done: number; total: number }> = ({ done, total }) => {
@@ -138,6 +138,17 @@ export const Status: React.FC = () => {
 
   if (!view) {
     return error ? <Alert severity="error">{error}</Alert> : <Typography color="text.secondary">Loading…</Typography>
+  }
+  if (view.headline.state === 'empty') {
+    return (
+      <Paper variant="outlined" sx={{ p: 3 }} data-testid="status-empty">
+        <Typography variant="h6" sx={{ fontWeight: 700 }}>No migration on this account yet</Typography>
+        <Typography color="text.secondary" sx={{ mb: 2 }}>
+          Pick a migration in &quot;Viewing account&quot; at the top, or open the list of migrations.
+        </Typography>
+        <Button component={RouterLink} to="/migrations" variant="contained">Open migrations</Button>
+      </Paper>
+    )
   }
   const files = view.stages.find((s) => s.key === 'files')
   const inner = view.internal

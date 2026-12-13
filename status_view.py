@@ -194,7 +194,9 @@ def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, st
         _stage("signoff", "Sign-off", 1 if approved_at else 0, 1, "You approve when you are happy"),
     ]
     failed = by_status.get("FAILED", 0) + by_status.get("BLOCKED", 0)
-    if approved_at:
+    if not total:
+        headline = {"state": "empty", "text": "No accounts in this migration yet."}
+    elif approved_at:
         headline = {"state": "approved", "text": "Approved: the migration is complete."}
     elif all(s["state"] == "done" for s in stages[:-2]) and check and check["verdict"] == "PARITY":
         headline = {"state": "all_moved", "text": "Everything is moved and matches exactly. Your sign-off is next."}

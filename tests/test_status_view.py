@@ -165,3 +165,12 @@ def test_the_check_stage_and_each_account_come_from_the_parity_gate(sdb):
     assert left[0]["title"] != "drive.native_structure"                       # the plain title, not the id
     by = {r["user"]: r for r in out["accountList"]}
     assert by["u1"]["check"] == "Matches" and by["u2"]["check"] == "Needs a look" and by["u2"]["checkNote"] == left[0]["title"]
+
+
+def test_an_empty_ledger_is_not_on_track(tmp_path):
+    d = MigrationDB(str(tmp_path / "empty.db"))
+    try:
+        assert S.build(d)["headline"]["state"] == "empty"
+    finally:
+        d.close()
+

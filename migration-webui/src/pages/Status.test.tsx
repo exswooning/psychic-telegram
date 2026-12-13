@@ -133,3 +133,10 @@ describe('the one-to-one check', () => {
   })
 })
 
+it('an account with no migration says so and points to the migrations, never "the move is under way"', async () => {
+  cp.view.mockResolvedValue(base({ headline: { state: 'empty', text: 'No accounts in this migration yet.' }, accountList: [] }))
+  show()
+  expect(await screen.findByTestId('status-empty')).toHaveTextContent('No migration on this account yet')
+  expect(screen.queryByText(/under way/)).toBeNull()
+})
+
