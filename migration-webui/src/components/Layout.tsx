@@ -98,6 +98,8 @@ const NAV_ITEMS = [
   { path: '/wizard', label: 'Setup Wizard', icon: <WizardIconNav /> , group: 'Set up' },
   // Every account has a tenant pair, so this is not gated -- a client
   // sees only its own, which the endpoint enforces rather than the nav.
+  // Where the migration stands, in plain words: the home page (13 Dec 2026: the one view that is right for the account viewed).
+  { path: '/status', label: 'Status', icon: <StatusIconNav /> , group: 'Migrate' },
   { path: '/migrations', label: 'Migrations', icon: <MigrationsIconNav /> , group: 'Migrate' },
   // The target kept as a live copy of the source, after the migration itself -- the
   // same pair, carried on. Next to Migrations because it is what a migration becomes.
@@ -121,7 +123,6 @@ const NAV_ITEMS = [
   // Each user compared against both tenants as they finish; not the same page as the
   // domain/reconciliation checks above, which need a run and a person to press them.
   // Where the migration stands, in plain words: progress, what needs a second pass, what is under way.
-  { path: '/status', label: 'Status', icon: <StatusIconNav /> , group: 'Check' },
   { path: '/one-to-one', label: 'One-to-one', icon: <OneToOneIcon /> , group: 'Check' },
   // An exhaustive per-user count on both tenants, not a sample -- distinct from
   // one-to-one just above, which opens and compares a bounded slice of items.

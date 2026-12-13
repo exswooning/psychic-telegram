@@ -97,3 +97,39 @@ describe('when the server cannot answer', () => {
     expect(await screen.findByText('this migration has no ledger yet')).toBeInTheDocument()
   })
 })
+
+describe('the one-to-one check', () => {
+  const check = {
+    verdict: 'NOT_PARITY' as const, asOf: '2026-12-13T09:42:30Z', users: 3, atParity: 2, accepted: 100, notChecked: [],
+    left: [{ kind: 'drive.native_structure', title: 'Doc/Slide structure differs from the source', items: 4,
+             accounts: ['p014'], who: 'Needs you' }],
+  }
+  const rows = [{ user: 'p217', status: 'Moved', note: '', check: 'Matches', checkNote: '' },
+                { user: 'p014', status: 'Moved', note: '', check: 'Needs a look', checkNote: 'Doc/Slide structure differs from the source' },
+                { user: 'c09', status: 'Moved', note: '', check: 'Matches', checkNote: '' }]
+
+  it('says how many accounts match, what you accepted and what is left, and lists those accounts first', async () => {
+    cp.view.mockResolvedValue(base({ check, accountList: rows }))
+    show()
+    const panel = await screen.findByTestId('check-panel')
+    expect(panel).toHaveTextContent('2 of 3 accounts match exactly')
+    expect(panel).toHaveTextContent('100 differences you accepted')
+    expect(within(panel).getByText('Needs you')).toBeInTheDocument()
+    const first = screen.getAllByTestId('account-row')[0]
+    expect(first).toHaveTextContent('p014')
+    expect(first).toHaveTextContent('Needs a look')
+    fireEvent.click(within(panel).getByText('Show these accounts'))
+    expect(screen.getAllByTestId('account-row')).toHaveLength(1)
+  })
+
+  it('shows 50 accounts until asked for all', async () => {
+    const many = Array.from({ length: 120 }, (_, i) => ({ user: `p${i}`, status: 'Moved', note: '', check: 'Matches', checkNote: '' }))
+    cp.view.mockResolvedValue(base({ check: { ...check, left: [] }, accountList: many }))
+    show()
+    await screen.findByTestId('check-panel')
+    expect(screen.getAllByTestId('account-row')).toHaveLength(50)
+    fireEvent.click(screen.getByText('Show all 120'))
+    expect(screen.getAllByTestId('account-row')).toHaveLength(120)
+  })
+})
+

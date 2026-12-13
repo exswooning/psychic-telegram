@@ -93,11 +93,47 @@ def _activity(runs, limit: int = 10) -> list[dict]:
     return out
 
 
+def _kind_title(kind: str) -> str:
+    """The plain title known_issues gives a kind of difference (the One-to-one page shows the same words)."""
+    try:
+        import known_issues
+        for spec in list(known_issues.ISSUES) + list(known_issues.RUN_KINDS):
+            if spec[0] == kind:
+                return spec[3]
+    except Exception:      # noqa: BLE001 - a title is a nicety; the kind's id still names it
+        pass
+    return "A difference not named yet" if kind == "unclassified" else kind
+
+
+def _check(gate: dict | None) -> dict | None:
+    """The newest parity gate, in plain words: how many accounts match exactly, what was accepted, and what is left,
+    grouped by kind with the accounts it touches and whether Bitport repairs it or a person decides."""
+    if not gate or not gate.get("users"):
+        return None
+    left: dict[str, dict] = {}
+    for d in gate.get("differences") or []:
+        k = left.setdefault(d.get("kind") or "unclassified", {"kind": d.get("kind") or "unclassified", "items": 0,
+                                                               "accounts": set(), "who": d.get("how") or "person"})
+        k["items"] += 1
+        k["accounts"].add((d.get("user") or "").split("@")[0])
+    unverified = {(u.get("user") or "").split("@")[0] for u in gate.get("unverified") or []}
+    return {"verdict": gate.get("verdict"), "asOf": gate.get("asOf"), "users": gate.get("users"),
+            "atParity": gate.get("usersAtParity"), "accepted": len(gate.get("accepted") or []),
+            "notChecked": sorted(unverified),
+            "left": [{"kind": k["kind"], "title": _kind_title(k["kind"]), "items": k["items"],
+                      "accounts": sorted(k["accounts"]), "who": "Bitport repairs it" if k["who"] == "auto" else "Needs you"}
+                     for k in sorted(left.values(), key=lambda k: -k["items"])]}
+
+
 def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, str] = ("", ""),
-          now: datetime | None = None) -> dict:
+          now: datetime | None = None, gate: dict | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     users = _q(db, "SELECT source_email, target_email, status, notes, services_done FROM identity_map "
                    "WHERE entity_type='user' ORDER BY source_email")
+    # A complete one-to-one check that found a service identical is stronger evidence than a count marker or a pass
+    # note: a. -> b. read "Email 295 of 300" from 5 stale count verdicts while all 5 mailboxes were identical (13 Dec 2026).
+    clean_svc = {(u, s) for u, s, v in _q(db, "SELECT source_user, service, verdict FROM user_verification")
+                 if v in CLEAN_VERDICTS}
     total = len(users)
     by_status: dict[str, int] = {}
     svc = {"drive": 0, "contacts": 0, "tasks": 0, "calendar": 0}
@@ -106,7 +142,7 @@ def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, st
         by_status[status] = by_status.get(status, 0) + 1
         have = {s for s in (sd or "").split(",") if s}
         for k in svc:
-            svc[k] += k in have
+            svc[k] += k in have or (email, k) in clean_svc
         note = plain_note(notes, status)
         rows.append({"user": email.split("@")[0], "status": STATUS_LABEL.get(status, status.title()), "note": note})
         if status in ("FAILED", "BLOCKED"):
@@ -126,7 +162,7 @@ def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, st
         except (ValueError, TypeError, AttributeError):
             continue
     latest.pop("", None)
-    mail_ok = sum(1 for u in latest.values() if u.get("verdict") in MAIL_OK)
+    mail_ok = sum(1 for e, *_ in users if (latest.get(e) or {}).get("verdict") in MAIL_OK or (e, "gmail") in clean_svc)
     messages = sum(int(u.get("targetMessages") or 0) for u in latest.values() if u.get("verdict") in MAIL_OK)
     ver: dict[str, list[str]] = {}
     for u, v in _q(db, "SELECT source_user, verdict FROM user_verification"):
@@ -134,18 +170,38 @@ def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, st
     clean = sum(1 for u, vs in ver.items() if all(v in CLEAN_VERDICTS for v in vs))
 
     extras_done = min(svc["contacts"], svc["tasks"], svc["calendar"])
+    check = _check(gate)
+    per_user = {e.split("@")[0]: v for e, v in ((gate or {}).get("perUser") or {}).items()}
+    notes_of: dict[str, list[str]] = {}
+    for k in (check or {}).get("left", []):
+        for a in k["accounts"]:
+            notes_of.setdefault(a, []).append(k["title"])
+    for r in rows:
+        v = per_user.get(r["user"])
+        r["check"] = ("Matches" if v == "PARITY" else "Needs a look" if v == "NOT_PARITY"
+                      else "Not checked yet" if per_user else "")
+        r["checkNote"] = "; ".join(notes_of.get(r["user"], []))
     stages = [
         _stage("prepare", "Preparation", sum(1 for u in users if u[1]), total, "Accounts created and linked"),
         _stage("files", "Files and folders", svc["drive"], total),
         _stage("mail", "Email", mail_ok, total, "" if latest else "Not counted yet"),
         _stage("extras", "Calendar, contacts and tasks", extras_done, total,
                f"Contacts {svc['contacts']} of {total}, tasks {svc['tasks']} of {total}, calendar {svc['calendar']} of {total}"),
-        _stage("checks", "Spot checks", clean, total, "Each account is checked as it finishes; the full comparison follows the final pass"),
+        (_stage("checks", "One-to-one check", check["atParity"], check["users"],
+                f"Every item compared on both sides. {check['accepted']} difference(s) you accepted; "
+                f"{sum(k['items'] for k in check['left'])} left") if check else
+         _stage("checks", "Spot checks", clean, total, "Each account is checked as it finishes; the full comparison follows the final pass")),
         _stage("signoff", "Sign-off", 1 if approved_at else 0, 1, "You approve when you are happy"),
     ]
     failed = by_status.get("FAILED", 0) + by_status.get("BLOCKED", 0)
     if approved_at:
         headline = {"state": "approved", "text": "Approved: the migration is complete."}
+    elif all(s["state"] == "done" for s in stages[:-2]) and check and check["verdict"] == "PARITY":
+        headline = {"state": "all_moved", "text": "Everything is moved and matches exactly. Your sign-off is next."}
+    elif all(s["state"] == "done" for s in stages[:-2]) and check:
+        n = check["users"] - check["atParity"]
+        headline = {"state": "all_moved", "text": f"Everything is moved. {check['atParity']} of {check['users']} accounts "
+                                                  f"match exactly; {n} need{'s' if n == 1 else ''} a look below."}
     elif all(s["state"] == "done" for s in stages[:-2]):
         headline = {"state": "all_moved", "text": "Everything is moved. The full comparison and your sign-off come next."}
     elif failed and not by_status.get("RUNNING"):
@@ -159,5 +215,5 @@ def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, st
                      + by_status.get("INTERRUPTED", 0), "secondPass": failed, "waiting": by_status.get("PENDING", 0)},
         "counts": {"files": items.get("file", 0), "folders": items.get("folder", 0), "emails": messages},
         "stages": stages, "attention": attention, "activity": _activity(runs),
-        "progress": _progress(db, done_users), "accountList": rows,
+        "progress": _progress(db, done_users), "accountList": rows, "check": check,
     }

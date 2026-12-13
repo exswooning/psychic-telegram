@@ -92,14 +92,14 @@ const App: React.FC = () => {
 
   return (
     <Routes>
-      <Route path="/login" element={account ? <Navigate to={workspaceUI ? "/overview" : "/mission-control"} replace /> : <Login />} />
-      <Route path="/signup" element={account ? <Navigate to={workspaceUI ? "/overview" : "/mission-control"} replace /> : <Signup />} />
+      <Route path="/login" element={account ? <Navigate to={workspaceUI ? "/overview" : "/status"} replace /> : <Login />} />
+      <Route path="/signup" element={account ? <Navigate to={workspaceUI ? "/overview" : "/status"} replace /> : <Signup />} />
       <Route path="/pricing" element={<Pricing />} />
       <Route path="/*" element={
         <Layout>
           <WorkspacePageBoundary key={location.pathname}><Suspense fallback={<LinearProgress />}>
             <Routes>
-              <Route path="/" element={<Navigate to={workspaceUI ? "/overview" : "/mission-control"} replace />} />
+              <Route path="/" element={<Navigate to={workspaceUI ? "/overview" : "/status"} replace />} />
               <Route path="/overview" element={<WorkspaceOverview />} />
               <Route path="/tools" element={<WorkspaceTools />} />
               <Route path="/mission-control" element={<MissionControl />} />
@@ -148,7 +148,7 @@ const App: React.FC = () => {
               <Route path="/gcp-teardown" element={<GcpTeardown />} />
               <Route path="/deadman" element={<Deadman />} />
               <Route path="/admin/accounts" element={<AdminAccounts />} />
-              <Route path="*" element={<Navigate to={workspaceUI ? "/overview" : "/mission-control"} replace />} />
+              <Route path="*" element={<Navigate to={workspaceUI ? "/overview" : "/status"} replace />} />
             </Routes>
           </Suspense></WorkspacePageBoundary>
         </Layout>

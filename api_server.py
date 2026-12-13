@@ -4140,11 +4140,16 @@ async def migration_status(account_id: int | None = None, op: Operator = Depends
 
         def domain(side: str) -> str:
             return (accounts_auth.get_tenant_config(aid, side) or {}).get("domain") or ""
+        import parity_gate
+        try:
+            gate = json.loads((parity_gate.HERE / "logs" / "reports" / str(aid) / "parity-gate-latest.json").read_text())
+        except (OSError, ValueError):
+            gate = None          # never gated: the page keeps its spot-check stage
         d = MigrationDB(path)
         try:
             out = status_view.build(d, runs=run_watch.list_runs(aid, limit=60),
                                     approved_at=lifecycle.state(aid).get("approved_at"),
-                                    domains=(domain("source"), domain("target")))
+                                    domains=(domain("source"), domain("target")), gate=gate)
             if op.is_superadmin:
                 out["internal"] = {
                     "jobs": [{"name": j.get("job_name"), "pid": j.get("pid"), "startedAt": j.get("started_at")}

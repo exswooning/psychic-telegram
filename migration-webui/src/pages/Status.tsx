@@ -11,7 +11,7 @@ import {
   TableCell, TableHead, TableRow, TextField, Typography,
 } from '@mui/material'
 import { ExpandMore as ExpandIcon, Refresh as RefreshIcon } from '@mui/icons-material'
-import { fetchMe, fetchStatus, migrationOf, StatusStage, StatusView } from '@/api/controlPlane'
+import { fetchMe, fetchStatus, migrationOf, StatusCheck, StatusStage, StatusView } from '@/api/controlPlane'
 
 const when = (iso: string | null | undefined) => {
   if (!iso) return '—'
@@ -49,6 +49,45 @@ const StageCard: React.FC<{ s: StatusStage }> = ({ s }) => (
   </Paper>
 )
 
+const CHECK_COLOR: Record<string, 'success' | 'warning' | 'default'> = { Matches: 'success', 'Needs a look': 'warning' }
+const CHECK_ORDER: Record<string, number> = { 'Needs a look': 0, 'Not checked yet': 1, Matches: 2 }
+const PAGE = 50
+
+/** The newest one-to-one comparison: how many accounts match exactly, what you accepted, and what is left, by kind. */
+const CheckPanel: React.FC<{ c: StatusCheck; onAccounts: () => void }> = ({ c, onAccounts }) => (
+  <Paper variant="outlined" sx={{ p: 2, mb: 2 }} data-testid="check-panel">
+    <Stack direction="row" alignItems="baseline" spacing={1} flexWrap="wrap" useFlexGap>
+      <Typography variant="subtitle1" sx={{ fontWeight: 600, flexGrow: 1 }}>
+        One-to-one check: {n(c.atParity)} of {n(c.users)} accounts match exactly
+      </Typography>
+      <Typography variant="caption" color="text.secondary">Compared {when(c.asOf)}</Typography>
+    </Stack>
+    <Typography variant="body2" color="text.secondary" sx={{ mb: c.left.length ? 1.5 : 0 }}>
+      Every file, email, event, contact and task was opened on both sides.
+      {c.accepted ? ` ${n(c.accepted)} difference${c.accepted === 1 ? '' : 's'} you accepted are counted as matching.` : ''}
+      {c.notChecked.length ? ` Not checked since their last change: ${c.notChecked.join(', ')}.` : ''}
+      {!c.left.length && !c.notChecked.length ? ' Nothing is left.' : ''}
+    </Typography>
+    {c.left.length > 0 && (
+      <Table size="small" aria-label="What is left">
+        <TableHead><TableRow><TableCell>What is left</TableCell><TableCell align="right">Items</TableCell>
+          <TableCell>Accounts</TableCell><TableCell>Who acts</TableCell></TableRow></TableHead>
+        <TableBody>
+          {c.left.map((k) => (
+            <TableRow key={k.kind}>
+              <TableCell>{k.title}</TableCell>
+              <TableCell align="right">{n(k.items)}</TableCell>
+              <TableCell>{k.accounts.slice(0, 8).join(', ')}{k.accounts.length > 8 ? ` and ${k.accounts.length - 8} more` : ''}</TableCell>
+              <TableCell><Chip size="small" label={k.who} color={k.who === 'Needs you' ? 'warning' : 'default'} /></TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    )}
+    {c.left.length > 0 && <Chip size="small" clickable label="Show these accounts" onClick={onAccounts} sx={{ mt: 1 }} />}
+  </Paper>
+)
+
 const Chart: React.FC<{ points: StatusView['progress']; total: number }> = ({ points, total }) => {
   if (points.length < 2) return <Typography variant="body2" color="text.secondary">Not enough history to draw yet.</Typography>
   const t0 = Date.parse(points[0].at), t1 = Date.parse(points[points.length - 1].at)
@@ -75,6 +114,7 @@ export const Status: React.FC = () => {
   const [error, setError] = useState('')
   const [q, setQ] = useState('')
   const [only, setOnly] = useState('All')
+  const [all, setAll] = useState(false)
 
   useEffect(() => {
     if (accountId) return
@@ -88,9 +128,12 @@ export const Status: React.FC = () => {
   }, [accountId])
   useEffect(() => { load(); const t = setInterval(load, 30_000); return () => clearInterval(t) }, [load])
 
-  const statuses = useMemo(() => ['All', ...Array.from(new Set((view?.accountList ?? []).map((a) => a.status)))], [view])
+  // One set of filters: by check result when the account has been compared, then by move status.
+  const statuses = useMemo(() => ['All', ...Array.from(new Set((view?.accountList ?? []).flatMap(
+    (a) => [a.check, a.status]).filter((x): x is string => !!x)))], [view])
   const rows = useMemo(() => (view?.accountList ?? []).filter(
-    (a) => (only === 'All' || a.status === only) && (!q.trim() || a.user.toLowerCase().includes(q.trim().toLowerCase()))),
+    (a) => (only === 'All' || a.status === only || a.check === only) && (!q.trim() || a.user.toLowerCase().includes(q.trim().toLowerCase())))
+    .sort((a, b) => (CHECK_ORDER[a.check ?? ''] ?? 3) - (CHECK_ORDER[b.check ?? ''] ?? 3)),
   [view, only, q])
 
   if (!view) {
@@ -139,6 +182,8 @@ export const Status: React.FC = () => {
         ))}
       </Box>
 
+      {view.check && <CheckPanel c={view.check} onAccounts={() => { setOnly('Needs a look'); setAll(true) }} />}
+
       {view.attention.length > 0 && (
         <Alert severity="warning" sx={{ mb: 2 }} data-testid="attention">
           {view.attention.length} account{view.attention.length === 1 ? '' : 's'} need a second pass:{' '}
@@ -177,18 +222,24 @@ export const Status: React.FC = () => {
         </Stack>
         <Box sx={{ overflowX: 'auto' }}>
           <Table size="small">
-            <TableHead><TableRow><TableCell>Account</TableCell><TableCell>Status</TableCell><TableCell>Note</TableCell></TableRow></TableHead>
+            <TableHead><TableRow><TableCell>Account</TableCell><TableCell>Status</TableCell>
+              {view.check && <TableCell>Check</TableCell>}<TableCell>Note</TableCell></TableRow></TableHead>
             <TableBody>
-              {rows.slice(0, 300).map((a) => (
+              {rows.slice(0, all ? rows.length : PAGE).map((a) => (
                 <TableRow key={a.user} data-testid="account-row">
                   <TableCell sx={{ fontWeight: 600 }}>{a.user}</TableCell><TableCell>{a.status}</TableCell>
-                  <TableCell sx={{ color: 'text.secondary' }}>{a.note || '—'}</TableCell>
+                  {view.check && <TableCell>{a.check
+                    ? <Chip size="small" label={a.check} color={CHECK_COLOR[a.check] ?? 'default'} variant="outlined" /> : '—'}</TableCell>}
+                  <TableCell sx={{ color: 'text.secondary' }}>{a.checkNote || a.note || '—'}</TableCell>
                 </TableRow>
               ))}
-              {rows.length === 0 && <TableRow><TableCell colSpan={3}>No accounts match.</TableCell></TableRow>}
+              {rows.length === 0 && <TableRow><TableCell colSpan={4}>No accounts match.</TableCell></TableRow>}
             </TableBody>
           </Table>
         </Box>
+        {!all && rows.length > PAGE && (
+          <Chip clickable label={`Show all ${n(rows.length)}`} onClick={() => setAll(true)} sx={{ mt: 1 }} />
+        )}
       </Paper>
 
       {inner && (

@@ -139,3 +139,29 @@ def test_each_accounts_newest_mail_check_wins_across_every_report(sdb):
     out = S.build(sdb)
     st = {s["key"]: s for s in out["stages"]}
     assert (st["mail"]["done"], st["mail"]["total"]) == (4, 5) and out["counts"]["emails"] == 8
+
+
+def test_a_complete_identical_check_counts_a_mailbox_with_a_stale_count_as_moved(sdb):
+    # a. -> b., 13 Dec 2026: "Email 295 of 300" from 5 stale count verdicts while all 5 mailboxes were identical.
+    sdb.conn.execute("CREATE TABLE IF NOT EXISTS mail_count_checks (checked_at TEXT NOT NULL, report TEXT NOT NULL)")
+    sdb.conn.execute("INSERT INTO mail_count_checks VALUES (?,?)", ("2026-12-04T00:00:00Z", json.dumps(
+        {"users": [{"source": "u1@a.test", "verdict": "TARGET_SHORT", "targetMessages": 9}]})))
+    sdb.conn.execute("INSERT INTO user_verification(source_user, service, verified_at, verdict, payload) VALUES (?,?,?,?,?)",
+                     ("u1@a.test", "gmail", "2026-12-05T00:00:00Z", "IDENTICAL", "{}"))
+    sdb.conn.commit()
+    assert {s["key"]: s for s in S.build(sdb)["stages"]}["mail"]["done"] == 1
+
+
+def test_the_check_stage_and_each_account_come_from_the_parity_gate(sdb):
+    gate = {"verdict": "NOT_PARITY", "users": 5, "usersAtParity": 4, "asOf": "2026-12-13T09:42:30Z",
+            "perUser": {u: ("NOT_PARITY" if u == "u2@a.test" else "PARITY") for u in USERS},
+            "accepted": [{"kind": "calendar.cancelled_on_source"}] * 3, "unverified": [],
+            "differences": [{"user": "u2@a.test", "kind": "drive.native_structure", "how": "person"}] * 2}
+    out = S.build(sdb, gate=gate)
+    st = {s["key"]: s for s in out["stages"]}["checks"]
+    assert (st["title"], st["done"], st["total"]) == ("One-to-one check", 4, 5) and "3 difference(s) you accepted" in st["detail"]
+    left = out["check"]["left"]
+    assert left[0]["accounts"] == ["u2"] and left[0]["items"] == 2 and left[0]["who"] == "Needs you"
+    assert left[0]["title"] != "drive.native_structure"                       # the plain title, not the id
+    by = {r["user"]: r for r in out["accountList"]}
+    assert by["u1"]["check"] == "Matches" and by["u2"]["check"] == "Needs a look" and by["u2"]["checkNote"] == left[0]["title"]

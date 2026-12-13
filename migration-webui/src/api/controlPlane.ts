@@ -2327,8 +2327,19 @@ export interface StatusView {
   attention: { user: string; note: string }[]
   activity: { at: string | null; text: string }[]
   progress: { at: string; done: number }[]
-  accountList: { user: string; status: string; note: string }[]
+  accountList: { user: string; status: string; note: string; check?: string; checkNote?: string }[]
+  /** The newest parity gate, in plain words; null until the account has been gated. */
+  check?: StatusCheck | null
   internal?: StatusInternal
+}
+export interface StatusCheck {
+  verdict: 'PARITY' | 'NOT_PARITY' | 'UNVERIFIED'
+  asOf: string
+  users: number
+  atParity: number
+  accepted: number
+  notChecked: string[]
+  left: { kind: string; title: string; items: number; accounts: string[]; who: string }[]
 }
 export const fetchStatus = (accountId?: number) =>
   cpFetch<StatusView>(`/api/v2/status${accountId ? `?account_id=${accountId}` : ''}`)
