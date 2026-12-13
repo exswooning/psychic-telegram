@@ -3,8 +3,8 @@
 The Gmail check lists these as `duplicates`: the source email is in the Trash, the DMS imported it twice into the
 target's Trash, the ledger maps one copy. Gmail does not de-duplicate a re-import in Spam or Trash. Operator, 9 Dec
 2026: delete them permanently (375 on a. -> b., first by a hand-run script; now the repair after each Gmail check).
-Deletes ONLY the unmapped copy, and only when ALL hold: the source email is in the Trash, the target holds exactly two
-copies of that Message-ID, exactly one is mapped to that source email, both copies are in the Trash, the copy to
+Deletes ONLY the unmapped copy, and only when ALL hold: the source email is in the Trash, the target holds two or more
+copies of that Message-ID, exactly one is mapped to that source email, the listed and the kept copy are in the Trash, the copy to
 delete is the unrewritten source email and the kept copy is verified. Anything else is named and left. Target only;
 needs the full mail scope on the target key (refused: reported, never a fallback to Trash). DMS_PURGE_TRASH_DUPLICATES=0
 turns it off. Each deletion is one `dms_duplicate DELETED` ledger line.
@@ -27,14 +27,17 @@ def plan_user(gm, db, wipe_svc, source_user, dup, same):
     hits = gm._retry(lambda: wipe_svc.users().messages().list(
         userId="me", q=f"rfc822msgid:{mid}", includeSpamTrash=True, maxResults=5).execute()).get("messages", [])
     ids = {m["id"] for m in hits}
-    if t2 not in ids or len(ids) != 2:
-        return "skip", f"the target holds {len(ids)} copies, not two (or the listed one is gone)", t2, None
-    (t1,) = ids - {t2}
-    s1 = db.conn.execute("SELECT source_id FROM id_mapping WHERE source_user=? AND type='message' AND target_id=?",
-                         (source_user, t1)).fetchone()
-    if not s1 or db.conn.execute("SELECT 1 FROM id_mapping WHERE type='message' AND target_id=?", (t2,)).fetchone():
-        return "skip", "the mapped copy is not the other one (or the listed copy is mapped)", t2, None
-    sid = s1[0]
+    if t2 not in ids or len(ids) < 2:
+        return "skip", f"the target holds {len(ids)} copies (or the listed one is gone)", t2, None
+    # Each DMS run imports a Spam email again: 3 copies of one on b. after the P5.7 catch-up (13 Dec 2026). The one
+    # copy the ledger maps is kept; every other copy is its own finding, deleted on its own pass through here.
+    mapped = [(t, r[0]) for t in ids - {t2} for r in [db.conn.execute(
+        "SELECT source_id FROM id_mapping WHERE source_user=? AND type='message' AND target_id=?",
+        (source_user, t)).fetchone()] if r]
+    if len(mapped) != 1 or db.conn.execute("SELECT 1 FROM id_mapping WHERE type='message' AND target_id=?",
+                                           (t2,)).fetchone():
+        return "skip", "not exactly one other copy is mapped (or the listed copy is mapped)", t2, None
+    (t1, sid), = mapped
     gm.limiter.acquire()
     src_labels = gm._retry(lambda: gm.src.users().messages().get(
         userId="me", id=sid, format="minimal").execute()).get("labelIds") or []

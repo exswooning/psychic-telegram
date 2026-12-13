@@ -344,13 +344,42 @@ def _doc_pages_render_differently(auth, source_user, target_user, sid, tid):
     from itertools import zip_longest
     try:
         from PIL import ImageChops
-        a, b = (_render_pdf(d.files().export(fileId=i, mimeType="application/pdf").execute())
-                for d, i in ((auth.source_drive(source_user), sid), (auth.target_drive(target_user), tid)))
-        return [n for n, (ia, ib) in enumerate(zip_longest(a, b), 1)
-                if ia is None or ib is None or ia.size != ib.size
-                or ImageChops.difference(ia, ib).convert("L").point(lambda v: 255 if v > 16 else 0).getbbox()]
+        da, db = (d.files().export(fileId=i, mimeType="application/pdf").execute()
+                  for d, i in ((auth.source_drive(source_user), sid), (auth.target_drive(target_user), tid)))
+        pages = [n for n, (ia, ib) in enumerate(zip_longest(_render_pdf(da), _render_pdf(db)), 1)
+                 if ia is None or ib is None or ia.size != ib.size
+                 or ImageChops.difference(ia, ib).convert("L").point(lambda v: 255 if v > 16 else 0).getbbox()]
+        if pages:
+            la, lb = _layout_pdf(da), _layout_pdf(db)
+            pages = [n for n in pages if n > min(len(la), len(lb)) or not _same_layout(la[n - 1], lb[n - 1])]
+        return pages
     except Exception:      # noqa: BLE001 - not renderable here: the structure verdict stands
         return None
+
+
+LAYOUT_TOL_PT = 1.0     # a Delta's re-imported Doc set its lines 0.24 pt higher: a third of a pixel, read as a new page
+
+
+def _layout_pdf(data: bytes) -> list:
+    """Each page as what a person reads on it: every text span (text, font, size, colour, box), every image (its bytes'
+    digest, box) and every drawing (colours, box). Kept apart from the comparison for the same reason as _render_pdf."""
+    import pymupdf
+    out = []
+    for p in pymupdf.open(stream=data, filetype="pdf"):
+        spans = [(s["text"], s["font"], s["size"], s["color"], tuple(s["bbox"]))
+                 for b in p.get_text("dict")["blocks"] for ln in b.get("lines", []) for s in ln["spans"]]
+        images = [(i["digest"], tuple(i["bbox"])) for i in p.get_image_info(hashes=True)]
+        drawings = [(str(d.get("color")), str(d.get("fill")), tuple(d["rect"])) for d in p.get_drawings()]
+        out.append({"spans": spans, "images": images, "drawings": drawings})
+    return out
+
+
+def _same_layout(a: dict, b: dict, tol: float = LAYOUT_TOL_PT) -> bool:
+    """Everything on the page equal but its last element, a box, which may move by up to `tol` points."""
+    def near(x, y):
+        return all(abs(p - q) <= tol for p, q in zip(x, y))
+    return all(len(a[k]) == len(b[k]) and all(x[:-1] == y[:-1] and near(x[-1], y[-1]) for x, y in zip(a[k], b[k]))
+               for k in ("spans", "images", "drawings"))
 
 
 def _slides_render_differently(auth, source_user, target_user, sid, tid, source, target, fetch, pace=lambda: None):

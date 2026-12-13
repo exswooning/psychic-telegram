@@ -132,6 +132,20 @@ def test_google_acting_for_a_user_is_its_own_finding():
     assert [r["item"] for r in out["byGoogle"]] == ["Copy of Form"] and out["byBitport"] == []
 
 
+def test_a_persons_upload_without_an_address_is_not_googles():
+    """designzgenius, 13 Dec 2026: a person's new .psd was logged with no address on its upload, edit, acl and
+    folder rows, and stopped account 11 as Google acting for Bitport."""
+    def ev(ip, name, doc, title="Topik option 2.psd"):
+        return ({"ipAddress": ip, "id": {"time": "t"}, "actor": {"email": "u@src"}}, {"name": name},
+                {"doc_title": title, "doc_id": doc})
+    psd = [ev(None, n, "p1") for n in ("upload", "edit", "change_acl_editors", "add_to_folder")]
+    edited = [ev(None, "edit", "d1", "Brief"), ev("5.5.5.5", "edit", "d1", "Brief")]       # same file, a person's address
+    log = {"token": [ev("9.9.9.9", "authorize", "")],
+           "drive": psd + edited + [ev(None, "copy", "f1", "Copy of Form")], "admin": [], "calendar": []}
+    out = G.audit(None, "since", "42", events=lambda app: log[app])
+    assert [r["item"] for r in out["byGoogle"]] == ["Copy of Form"]
+
+
 def test_the_fast_watch_stops_the_run_on_a_change(monkeypatch, tmp_path):
     import json
     import api_server

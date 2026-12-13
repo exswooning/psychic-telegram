@@ -127,6 +127,18 @@ def _pdf(text):
 def _render_without_pymupdf(monkeypatch):
     from PIL import Image
     monkeypatch.setattr(nf, "_render_pdf", lambda data: [Image.new("RGB", (8, 8), "white" if data.endswith(b"2") else "black")])
+    monkeypatch.setattr(nf, "_layout_pdf", lambda data: [{"spans": [(data, "", 0, 0, (0, 0))], "images": [], "drawings": []}])
+
+
+def test_a_page_whose_lines_moved_a_fraction_of_a_point_is_the_same_page():
+    """a. -> b. P5.7, 13 Dec 2026: a Delta's re-imported Doc set its line 0.24 pt higher; the pixels differed, the page
+    a person reads did not."""
+    span = lambda y, text="doc edited on the source a2-0": (text, "ArialMT", 11.0, 0, (72.0, y, 220.5, y + 12.3))  # noqa: E731
+    page = lambda *spans: {"spans": list(spans), "images": [], "drawings": []}  # noqa: E731
+    assert nf._same_layout(page(span(72.60)), page(span(72.36)))
+    assert not nf._same_layout(page(span(72.60)), page(span(80.0)))                   # a line that really moved
+    assert not nf._same_layout(page(span(72.60)), page(span(72.60, "other text")))
+    assert not nf._same_layout(page(span(72.60)), page(span(72.60), span(90.0)))
 
 
 class _Docs:

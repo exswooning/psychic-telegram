@@ -207,8 +207,15 @@ def audit(settings, since: str, client_id: str, events=None) -> dict:
             if str(p.get("client_id")) == str(client_id) and x.get("ipAddress")}
     by_bitport, by_google, deletions = [], [], []
     others = _others_on(settings)
+    logged = {app: list(events(app)) for app in APPS}
+    # A file a person touched in this read is theirs: Google logs a person's upload with no address on its
+    # upload/edit/acl/folder rows (designzgenius, 13 Dec 2026: creative@'s new .psd, its edit row from their own
+    # address, stopped account 11 as "Google on its behalf"). Google's own writes are copies, never uploads.
+    people = {p.get("doc_id") for x, e, p in logged["drive"]
+              if p.get("doc_id") and (e.get("name") == "upload"
+                                      or (x.get("ipAddress") and x.get("ipAddress") not in ours))}
     for app in APPS:
-        for x, e, p in events(app):
+        for x, e, p in logged[app]:
             name, ip = e.get("name"), x.get("ipAddress")
             who = (x.get("actor") or {}).get("email")
             if others(who, p):
@@ -218,7 +225,7 @@ def audit(settings, since: str, client_id: str, events=None) -> dict:
                    "id": p.get("doc_id")}
             if ip in ours and name not in READS:
                 by_bitport.append(row)
-            elif app == "drive" and not ip and name not in READS:
+            elif app == "drive" and not ip and name not in READS and p.get("doc_id") not in people:
                 # No address and no app: Google itself acting for a user -- live
                 # (dharan, 10-19), the "Copy of" a Form a cross-organisation copy made.
                 by_google.append(row)

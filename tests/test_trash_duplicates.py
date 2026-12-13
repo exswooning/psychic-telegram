@@ -38,6 +38,16 @@ def test_a_spam_pair_is_purged_like_a_trash_pair(auth, db, settings, identity):
     assert dup not in tgt.messages and kept in tgt.messages
 
 
+def test_a_third_spam_copy_from_a_later_dms_run_is_purged_too(auth, db, settings, identity):
+    # a. -> b., 13 Dec: the P5.7 DMS catch-up imported the same spam a third time.
+    tgt, kept, dup, finding = _setup(auth, db, src_labels=("SPAM",), kept_labels=("SPAM",), dup_labels=("SPAM",))
+    third = tgt.add_message(RAW, ["SPAM"])
+    findings = [finding, {**finding, "target": third}]
+    out = trash_duplicates.purge(auth, db, settings, SRC_USER, findings, client=_client(auth))
+    assert out["deleted"] == 2, out
+    assert dup not in tgt.messages and third not in tgt.messages and kept in tgt.messages
+
+
 def test_a_spam_copy_of_a_live_source_email_is_left(auth, db, settings, identity):
     tgt, kept, dup, finding = _setup(auth, db, src_labels=("INBOX",), kept_labels=("SPAM",), dup_labels=("SPAM",))
     out = trash_duplicates.purge(auth, db, settings, SRC_USER, [finding], client=_client(auth))
