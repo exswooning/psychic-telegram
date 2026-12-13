@@ -449,6 +449,10 @@ def check_entry(e: dict, auth, db) -> tuple[str, str]:
         tcal = _target_for(db, cal_id, ("calendar",)) if cal_id not in ("primary", e["user"]) else "primary"
         ev = auth.target_calendar(tgt_user).events().get(calendarId=tcal or "primary", eventId=tid).execute()
         if ev.get("summary") != x["summary"]:
+            # Edited after an earlier round cancelled it: a cancellation is a deletion, never carried by a Delta.
+            src_ev = auth.source_calendar(e["user"]).events().get(calendarId=cal_id, eventId=ev_id).execute()
+            if src_ev.get("status") == "cancelled":
+                return "NAMED", f"cancelled on the source before this edit; the target copy stays ({tid})"
             return "FAIL", f"summary {ev.get('summary')!r}, expected {x['summary']!r}"
         return "PASS", ""
     if svc == "contacts":

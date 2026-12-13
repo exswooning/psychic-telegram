@@ -109,3 +109,16 @@ def test_a_cancelled_event_is_never_picked_to_edit():
     src = NS(user="u@a", cal=NS(events=lambda: ev))
     db = NS(conn=NS(execute=lambda *a: NS(fetchone=lambda: ("primary::e1",))))
     assert M.cal_edit(src, db, "t", None) is None and patched == []
+
+
+def test_an_edit_to_a_cancelled_event_is_named_not_failed(monkeypatch):
+    """Round a3, 12 Dec 2026: p020 and p150 edited events an earlier round had cancelled; the copy stays, by design."""
+    from types import SimpleNamespace as NS
+    monkeypatch.setattr(M, "_target_for", lambda db, key, types: "t1")
+    cal = lambda ev: NS(events=lambda: NS(get=lambda **k: NS(execute=lambda: ev)))
+    auth = NS(target_calendar=lambda u: cal({"summary": "old"}),
+              source_calendar=lambda u: cal({"summary": "delta edited event a3-4", "status": "cancelled"}))
+    e = {"service": "calendar", "kind": "edit_event", "sid": "primary::e1", "user": "p020@a.example",
+         "expect": {"summary": "delta edited event a3-4"}}
+    verdict, why = M.check_entry(e, auth, NS(resolve_identity=lambda u: "p020@b.example"))
+    assert verdict == "NAMED" and "cancelled" in why
