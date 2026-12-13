@@ -96,13 +96,29 @@ def _hidden_here(settings, user) -> bool:
     return bool(r) and r["owner_account_id"] != domain_guard.acting_account(settings)
 
 
+# Users are read GUARD_READERS at a time (rclone's "checkers"): one after another, a. -> b.'s 300 users took about 25
+# minutes per snapshot or check, so the "every 2 minutes while a job runs" look could never keep its pace (13 Dec 2026).
+GUARD_READERS = int(os.getenv("GUARD_READERS", "8"))
+
+
+def _read_all(auth, settings, users: list[str], read) -> dict:
+    """{user: state}, read in parallel; each worker builds its own clients (AuthManager keeps them per thread)."""
+    from concurrent.futures import ThreadPoolExecutor
+    if len(users) < 2 or GUARD_READERS < 2:
+        return {u: read(auth, settings, u) for u in users}
+    with ThreadPoolExecutor(max_workers=GUARD_READERS, thread_name_prefix="guard") as pool:
+        return dict(zip(users, pool.map(lambda u: read(auth, settings, u), users)))
+
+
 def snapshot(auth, settings, db, read=read_user) -> dict:
     """Counts of everything, before. Replaces any earlier snapshot."""
     ensure_tables(db)
     taken, n_files = _now(), 0
     rows = []
-    for u in _users(db):
-        st = read(auth, settings, u)
+    users = _users(db)
+    states = _read_all(auth, settings, users, read)
+    for u in users:
+        st = states[u]
         n_files += len(st["files"])
         rows.append((u, taken, json.dumps(st)))
     with db.write() as c:
@@ -309,10 +325,10 @@ def check(auth, settings, db, client_id: str, read=read_user, audit_fn=audit, ex
     floor = audit_floor(taken)
     since = max(last, floor, key=lambda t: audit_floor(t)) if last else floor
     changes, unread = [], []
-    for u, before in snap.items():
-        if _hidden_here(settings, u):
-            continue      # another account's protected user: never read, never compared
-        after = read(auth, settings, u)
+    looked = [u for u in snap if not _hidden_here(settings, u)]      # another account's protected users: never read
+    afters = _read_all(auth, settings, looked, read)
+    for u in looked:
+        before, after = snap[u], afters[u]
         if after["errors"]:
             unread.append({"user": u, "errors": after["errors"]})
         changes += [{"user": u, **c} for c in compare(before, after)]

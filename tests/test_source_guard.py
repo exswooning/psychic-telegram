@@ -392,3 +392,21 @@ def test_the_fast_watch_reads_from_after_a_writers_window(monkeypatch, tmp_path)
     api_server._GUARD_AUDIT_SINCE.pop(5, None)
     api_server._source_guard_fast(5)
     assert read == ["2099-01-01T00:00:00.000Z"]
+
+
+def test_users_are_read_in_parallel_and_every_one_is_kept(monkeypatch):
+    """rclone's checkers: 300 users one after another took ~25 min per look (a. -> b., 13 Dec 2026)."""
+    import threading
+    import time
+    monkeypatch.setattr(G, "GUARD_READERS", 4)
+    seen = set()
+
+    def read(auth, settings, u):
+        seen.add(threading.current_thread().name)
+        time.sleep(0.05)
+        return {"files": {u: [u, "t"]}, "counts": {}, "errors": {}}
+    users = [f"u{i}@a.test" for i in range(8)]
+    t0 = time.time()
+    got = G._read_all(None, None, users, read)
+    assert list(got) == users and all(got[u]["files"] == {u: [u, "t"]} for u in users)
+    assert len(seen) > 1 and time.time() - t0 < 0.05 * 8

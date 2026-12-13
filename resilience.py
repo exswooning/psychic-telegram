@@ -132,7 +132,9 @@ class QuotaExhausted(Exception):
 # ======================================================================
 # Retry / backoff
 # ======================================================================
-TRANSIENT_403_REASONS = {"rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded"}
+# sharingRateLimitExceeded too (GAM retries it; Bitport read it as permanent and failed the grant on its first refusal,
+# while counting it as pacing). Drive's own daily sharing ceiling exhausts the ladder and is owed to the repair as before.
+TRANSIENT_403_REASONS = {"rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded", "sharingRateLimitExceeded"}
 RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
 
 # A 400 is permanent by default, and that is right: a malformed request does

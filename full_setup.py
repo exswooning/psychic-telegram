@@ -103,6 +103,19 @@ class Phase:
 _NO_BROWSER_MARKER = "no browser available"
 
 
+
+def dwd_link(client_id: str, scopes: str, domain: str = "", admin_email: str = "") -> str:
+    """The Admin console's delegation page with the client and scopes filled in, opened on the tenant's own domain and
+    admin login (GAM's `check serviceaccount` link: without dn/authuser a browser signed in to several Google accounts
+    opened it on whichever came first)."""
+    import urllib.parse
+    q = {"overwriteClientId": "true", "clientIdToAdd": client_id, "clientScopeToAdd": scopes}
+    if domain:
+        q["dn"] = domain
+    if admin_email:
+        q["authuser"] = admin_email
+    return "https://admin.google.com/ac/owl/domainwidedelegation?" + urllib.parse.urlencode(q)
+
 def log(msg: str) -> None:
     """Diagnostic line, on stderr.
 
@@ -463,10 +476,7 @@ def run_full_setup(
         import urllib.parse
         import scope_guard
         _on_handoff({"kind": "dwd", "clientId": client_id, "scopes": scopes,
-                     "url": "https://admin.google.com/ac/owl/domainwidedelegation?"
-                            + urllib.parse.urlencode({"overwriteClientId": "true",
-                                                      "clientIdToAdd": client_id,
-                                                      "clientScopeToAdd": scopes})})
+                     "url": dwd_link(client_id, scopes, domain, admin_email)})
         try:
             deadline = time.time() + 30 * 60
             while time.time() < deadline:

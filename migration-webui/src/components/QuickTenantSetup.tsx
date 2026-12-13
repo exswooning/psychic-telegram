@@ -432,7 +432,19 @@ const QuickTenantSetup: React.FC<{
     + `  --target-domain ${side === 'target' ? (domain.trim() || '<target-domain>') : '<target-domain>'} \\\n`
     + `  --org-id ${orgId.trim() || '<org-id, optional>'} --json`
 
-  const dwdConsoleUrl = 'https://admin.google.com/ac/owl/domainwidedelegation'
+  // Filled in, as setup's hand-off link and GAM's are: the client, its scopes, and the tenant's own domain and admin login
+  // (a browser signed in to several Google accounts opened the bare page on whichever came first).
+  const dwdConsoleUrl = (() => {
+    const q = new URLSearchParams()
+    if (tenantCfg?.clientId) {
+      q.set('overwriteClientId', 'true'); q.set('clientIdToAdd', tenantCfg.clientId)
+      if (tenantCfg.scopes?.length) q.set('clientScopeToAdd', tenantCfg.scopes.join(','))
+    }
+    if (tenantCfg?.domain) q.set('dn', tenantCfg.domain)
+    if (tenantCfg?.adminEmail) q.set('authuser', tenantCfg.adminEmail)
+    const qs = q.toString()
+    return 'https://admin.google.com/ac/owl/domainwidedelegation' + (qs ? `?${qs}` : '')
+  })()
 
   // Standalone "do it now" actions, separate from the setup dialog above --
   // these run after Quick Setup has already succeeded, and hit the same
@@ -983,7 +995,7 @@ const QuickTenantSetup: React.FC<{
                 </Button>
                 <Button size="small" endIcon={<OpenIcon />}
                         href={dwdConsoleUrl} target="_blank" rel="noreferrer">
-                  Open admin.google.com
+                  {tenantCfg.clientId ? 'Authorize in admin.google.com' : 'Open admin.google.com'}
                 </Button>
               </Stack>
             )}

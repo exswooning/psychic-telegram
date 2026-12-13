@@ -162,6 +162,20 @@ def test_fatal_403_reasons_fail_immediately():
         assert calls["n"] == 1, f"{reason} must not be retried"
 
 
+def test_a_sharing_rate_refusal_is_retried_not_a_failed_grant():
+    """GAM retries sharingRateLimitExceeded; Bitport read it as permanent and failed the grant on its first refusal."""
+    calls = {"n": 0}
+
+    @retry_on_google_error(max_retries=5, base_delay=0.001)
+    def share():
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise http_error(403, "sharingRateLimitExceeded")
+        return "granted"
+
+    assert share() == "granted" and calls["n"] == 3
+
+
 def test_unknown_403_reason_is_treated_as_permanent():
     calls = {"n": 0}
 
