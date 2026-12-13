@@ -80,6 +80,18 @@ def test_the_operators_accepted_difference_passes():
     assert r["verdict"] == "PARITY" and r["accepted"][0]["why"] == "operator accepted"
 
 
+def test_an_accepted_kind_passes_on_its_own_domain_only():
+    # Operator, 13 Dec 2026: a. -> b.'s events cancelled on the source after the migration.
+    accepted = [{"kind": "calendar.cancelled_on_source", "sourceDomain": "s.test", "why": "deleted on the source"}]
+    finding = lambda u: (u, "calendar", "differences", "e1", "status: 'cancelled' -> 'confirmed'",  # noqa: E731
+                         "calendar.cancelled_on_source")
+    r = G.assess(_ledger(_all(U1, calendar="DIFFERENCES"), [finding(U1)]), accepted)
+    assert r["verdict"] == "PARITY" and r["accepted"][0]["why"] == "deleted on the source"
+    other = "c@client.test"
+    r = G.assess(_ledger(_all(other, calendar="DIFFERENCES"), [finding(other)]), accepted)
+    assert r["verdict"] == "NOT_PARITY"
+
+
 def test_a_repair_owed_fails_but_says_bitport_does_it():
     r = G.assess(_ledger(_all(U1, gmail="DIFFERENCES"),
                          [(U1, "gmail", "differences", "m1", "labels added on the target: ['INBOX']", "gmail.labels_added")]))

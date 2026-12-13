@@ -71,7 +71,13 @@ def _rows(conn, sql, args=()):
 
 def _accepted_by_operator(finding: dict, accepted: list[dict]) -> dict | None:
     for a in accepted:
-        if a.get("sourceUser") in (None, finding["user"]) and a.get("item") and a["item"] in finding["detail"]:
+        if a.get("sourceUser") not in (None, finding["user"]):
+            continue
+        if a.get("item") and a["item"] in finding["detail"]:
+            return a
+        # A whole kind, on one source domain only (operator, 13 Dec 2026: a. -> b.'s events cancelled on the source).
+        if not a.get("item") and a.get("kind") == finding["kind"] and a.get("sourceDomain") \
+                and finding["user"].rsplit("@", 1)[-1].lower() == a["sourceDomain"].lower():
             return a
     return None
 
