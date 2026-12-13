@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import concurrent.futures as futures
 import contextvars
+import errno
 import json
 import logging
 import os
@@ -2132,6 +2133,7 @@ class DriveMigrator:
             # More than a whole day: only a server-side copy can carry it. Streamed, it
             # would need its size in disk on this host first.
             strategies = [s for s in strategies if s[0] == "server_side"]
+        disk_full = False
         for name, fn in strategies:
             try:
                 if name in ("server_side", "move"):
@@ -2148,6 +2150,9 @@ class DriveMigrator:
                 # a Form rebuild that raised read as "no export mapping").
                 self.db.log_audit(self.source_user, item["id"], "file", "FAILED",
                                   f"{name}: {type(exc).__name__}: {str(exc)[:1500]}")
+                # This server's disk is full: no route is at fault, and the next ones only end in a lossy rebuild (a
+                # Doc without its images; F-disk, 13 Dec 2026). The file stays FAILED for the retry once space is back.
+                disk_full = isinstance(exc, OSError) and exc.errno == errno.ENOSPC
             attempts.append(name)
             row = self.db.get_audit(self.source_user, item["id"], "file")
             if row is not None and row["status"] == "FAILED":
@@ -2161,6 +2166,8 @@ class DriveMigrator:
                     last_error = row["error_message"] or ""
             elif row is not None and row["status"] in self._RETRYABLE_SKIPS and not first_skip:
                 first_skip = f"{row['status']}: {row['error_message'] or ''}"
+            if disk_full:
+                break
             if not self.db.get_target_id(self.source_user, item["id"], "file") \
                     and not self._worth_another_strategy(item):
                 # A deliberate skip, not a failure. canDownload=false is the

@@ -2414,3 +2414,28 @@ def test_delta_does_not_reimport_a_doc_with_no_newer_revision(migrator, auth, db
     again = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
     again.run(delta=True)
     assert again.stats["files"] == 1
+
+
+def test_a_full_disk_here_stops_the_fallbacks_and_leaves_the_file_for_the_retry(auth, db, settings, identity, quota, monkeypatch):
+    """F-disk, 13 Dec 2026: with this server's scratch full, each Doc fell through to the Docs API rebuild, which leaves
+    out inline images and drawings. A full disk is no route's fault: the file stays FAILED, nothing lossy is tried."""
+    import errno
+    import drive_engine
+
+    src = auth.source_drive(SRC_USER)
+    fid = src.add_binary("report.pdf")
+    m = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    tried = []
+
+    def full(item, parent):
+        tried.append("download_upload")
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def lossy(item, parent):
+        tried.append("native_api")
+        db.record_mapping(SRC_USER, item["id"], "rebuilt", "file")
+    monkeypatch.setattr(m, "_strategies_for", lambda item, is_native: [("download_upload", full), ("native_api", lossy)])
+    m._sync_with_fallback(dict(src.store[fid]), auth.target_drive(TGT_USER).root_id, False)
+    assert tried == ["download_upload"] and db.get_target_id(SRC_USER, fid, "file") is None
+    row = db.get_audit(SRC_USER, fid, "file")
+    assert row["status"] == "FAILED" and "No space left" in row["error_message"]
