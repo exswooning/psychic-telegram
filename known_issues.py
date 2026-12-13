@@ -486,6 +486,14 @@ def users_for(conn, issue: str) -> list[dict]:
 # from dharan.gov.np -> s. (2026-10-25), where all 194 failures read "not yet classified".
 # id, item types (None = any), matches(error text), title, cause, fix, auto
 RUN_KINDS = [
+    ("run.signin_withdrawn", None,
+     lambda t: "invalid_grant" in t and ("expired or revoked" in t.lower() or "token has been" in t.lower()),
+     "The person's own sign-in was withdrawn or expired",
+     "A migration without admin rights acts through each person's own sign-in. Google ends it when they remove "
+     "Bitport's access in their Google account, when they change their password (it ends mail access), or after 7 days "
+     "if the sign-in app is still in Testing (rclone's experience: publish it). Every call for that person then fails.",
+     "Send the person their sign-in link again; once they allow it, re-run them. Nothing was written with the old "
+     "sign-in after it ended.", False),
     ("run.dns", None,
      lambda t: "Unable to find the server" in t or "Name or service not known" in t
      or "Temporary failure in name resolution" in t,

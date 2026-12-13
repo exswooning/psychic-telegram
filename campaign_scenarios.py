@@ -87,6 +87,8 @@ _ERRORS = {
                                              "reads it (VM #62, 29 Nov 2026)",
                     "gmail.reset_leftover": "needs a reset, then a rerun (P3.5 runs 2 and 3 read it on the gate)",
                     "run.backend_500": "Google's own 500 on an upload; nothing on our side causes it",
+                    "run.signin_withdrawn": "needs a migration without admin rights (per-person sign-in) and a person who then "
+                                            "removes Bitport's access; a. -> b. runs on admin delegation",
                     "run.coverage_incomplete": "a pass whose coverage check runs before its findings are repaired",
                     "run.google_unavailable": "Google's own 5xx through every retry; nothing on our side causes it",
                     "run.shared_drive_5xx": "Google's own 500 on a shared drive lookup; nothing on our side causes it",
@@ -165,6 +167,7 @@ def _seeded_act(kid: str) -> tuple[dict, dict]:
     return _migrate(services=[service]), {"verify_after": service, "service": service}
 # What covers an unseedable or google-decided kind when it cannot be caused live.
 UNIT_TESTS = {
+    "run.signin_withdrawn": "tests/test_known_issues_run_kinds_dns.py",
     "run.resource_key": "tests/test_resource_keys.py",
     "run.api_disabled": "tests/test_known_issues_run_kinds_dns.py",    # named (Keep on the target project, 29 Nov 2026)
     "run.not_calendar_user": "tests/test_known_issues_run_kinds_dns.py",

@@ -82,3 +82,11 @@ def test_not_a_calendar_user_is_named():
     t = ('HTTP 403 (notACalendarUser): <HttpError 403 when requesting https://www.googleapis.com/calendar/v3/'
          'calendars?alt=json returned "The user must be signed up for Google Calendar.">')
     assert known_issues.classify_failure("calendar", t) == "run.not_calendar_user"
+
+
+def test_a_withdrawn_personal_sign_in_is_named():
+    """Adminless: a person removed Bitport's access or changed their password (rclone's 'token expired' case)."""
+    text = "RefreshError: ('invalid_grant: Token has been expired or revoked.', {'error': 'invalid_grant'})"
+    assert known_issues.classify_failure("message", text) == "run.signin_withdrawn"
+    # a missing target account is a different invalid_grant, and stays what it was
+    assert known_issues.classify_failure("file", "invalid_grant: Invalid email or User ID") != "run.signin_withdrawn"
