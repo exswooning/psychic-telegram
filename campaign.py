@@ -301,8 +301,12 @@ class LiveDriver(Driver):
         with open(st.source_sa_key, encoding="utf-8") as fh:
             client_id = json.load(fh)["client_id"]
         scopes = [s for s in verify_scopes.migrate_source_scopes(st) if s != drop_scope]
+        import webui
+        # The console logins live in /etc/bitport/dwd.env, which only webui._dms_env reads (with the box's Xvfb display,
+        # and only for this pair's domains). Without it the helper had no login and F-scope never ran (14 Dec 2026).
         proc = subprocess.run([sys.executable, "dwd_helper.py", "--tenant", tenant, "--client-id", client_id, "--scopes", ",".join(scopes),
-                               "--no-merge", "--account-id", str(self.account_id)], cwd=HERE, capture_output=True, text=True, timeout=1500)
+                               "--no-merge", "--account-id", str(self.account_id)], cwd=HERE, capture_output=True, text=True, timeout=1500,
+                              env=webui._dms_env(self.account_id))
         if proc.returncode == 2:      # the console never opened (nobody signed in): the fault was never made, so nothing is judged
             raise Unautomated("the Admin console could not be signed in to here, so the scope was never dropped")
         if proc.returncode:

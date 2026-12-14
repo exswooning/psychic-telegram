@@ -603,11 +603,16 @@ def test_a_delegation_change_nobody_could_sign_in_for_is_not_a_fail(monkeypatch,
     monkeypatch.setattr(config, "Settings", lambda **k: types.SimpleNamespace(source_domain="a.test", source_sa_key=str(key)))
     monkeypatch.setattr(campaign_changes, "_guard", lambda *a: None)
     monkeypatch.setattr(verify_scopes, "migrate_source_scopes", lambda st: ["s1", "s2"])
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=2, stdout="", stderr=""))
+    import webui
+    monkeypatch.setattr(webui, "_dms_env", lambda aid: {"DWD_EMAIL_SOURCE": "admin@a.test", "ACCOUNT": str(aid)})
+    seen = {}
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: seen.update(k) or types.SimpleNamespace(returncode=2, stdout="", stderr=""))
     d = campaign.LiveDriver.__new__(campaign.LiveDriver)
     d.account_id = 3
     with pytest.raises(campaign.Unautomated):
         d.dwd("source", "s2")
+    # 14 Dec 2026: the helper must get the account's console logins (dwd.env via _dms_env), or it never signs in
+    assert seen["env"] == {"DWD_EMAIL_SOURCE": "admin@a.test", "ACCOUNT": "3"}
 
 
 def test_every_drive_permissions_create_uses_parameters_drive_accepts():
