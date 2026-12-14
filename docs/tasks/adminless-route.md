@@ -3,6 +3,17 @@
 For a source tenant whose admin is kept by a vendor, or personal accounts. Built 9 Dec 2026 (265f62a), tested live on
 a. -> b. with p137@a (not an admin). Not deployed. Operator: work it only where it cannot touch account 5's run.
 
+## Through the UI (14 Dec 2026, ff49967; not deployed yet)
+
+- Migration detail > "Source has no admin?": upload the source org's OAuth client JSON (Web, Internal; redirect URI
+  ending in `/api/v2/signin/callback`). Its presence in the account's keys folder makes the account adminless
+  (config: SOURCE_AUTH=user per account).
+- The Sign-ins card then lists everyone who should and did sign in, copies a link per person or one for everyone,
+  and "Check they still work" names a withdrawn sign-in. Bitport never emails the links.
+- The link is `<origin>/api/v2/signin?account=N`, served by the API (public, like login). The origin is the client's
+  redirect URI host, or BITPORT_SIGNIN_ORIGIN. A real client needs that address reachable from the internet
+  (open: Tailscale Funnel limited to /api/v2/signin, or another public host).
+
 ## How it works
 
 - Each source user opens one link (`user_signin.py serve`), signs in, presses Allow. Bitport keeps that user's token
