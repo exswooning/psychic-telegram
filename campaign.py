@@ -977,6 +977,14 @@ def _run_steps(sc, driver, row, name, allow):
                 X.run([st], driver, ctx)
             except Exception as exc:      # noqa: BLE001
                 print(f"  undo after a failed step: {st.get('cmd', st)!r}: {exc}", flush=True)
+        # The twins were reset before the steps: one left half-empty on b. held the next Google import (F-scope never
+        # signed in, 14 Dec 2026, and t11's older link mail stopped the Final checks). Migrated back, best effort.
+        for twin in ctx.twins:
+            ctx.user = twin
+            try:
+                X.run([CF.start(), CF.IDLE], driver, ctx)
+            except Exception as exc:      # noqa: BLE001
+                print(f"  could not migrate {twin} back after the scenario stopped: {exc}", flush=True)
         raise
     X.snapshot(driver, ctx)         # what the runs graded themselves, for the bench:*:fail scenarios that name this one
     verdicts = [judge(sc.expect, driver.facts(t)) for t in ctx.twins]

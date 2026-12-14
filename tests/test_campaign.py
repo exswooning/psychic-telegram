@@ -855,3 +855,25 @@ def test_a_failed_scenario_still_undoes_its_drop_in_and_tmpfs():
     assert any(f"umount {CF.TMPFS}" in c for c in undo) and any(f"rm -f {CF.TMPFS}/ballast" in c for c in undo)
     assert [s["cmd"] for s in CF.undo_steps(S.by_id()["fail:F-memory"].inject["steps"])] == [s["cmd"] for s in CF.UNDROPIN]
     assert CF.undo_steps(S.by_id()["fail:F-lost"].inject["steps"]) == []
+
+
+def test_a_scenario_that_stops_migrates_its_reset_twin_back(monkeypatch):
+    """F-scope, 14 Dec 2026: the console sign-in failed after t11 was reset; t11 stayed half-empty on b. and its older
+    link mail held the next Google import (the Final checks stopped on it)."""
+    import types
+    import pytest
+    import campaign_failures as CF
+    ran = []
+
+    def run(steps, driver, ctx):
+        ran.append([s.get("do") for s in steps] + [ctx.user])
+        if steps and steps[0].get("do") == "dwd":
+            raise C.Unautomated("the Admin console could not be signed in to here")
+    monkeypatch.setattr(C.X, "validate", lambda steps, ctx: None)
+    monkeypatch.setattr(C.X, "run", run)
+    sc = types.SimpleNamespace(id="fail:F-scope", inject={"steps": [{"do": "dwd"}]}, expect={})
+    driver = types.SimpleNamespace(fixture_user=lambda n: f"{n}@x", take_twin=lambda: "t11@x", account_id=5)
+    with pytest.raises(C.Unautomated):
+        C._run_steps(sc, driver, {"started_at": "t"}, "n", set())
+    assert ran[0] == ["dwd", "t11@x"]
+    assert ran[-1] == [CF.start()["do"], CF.IDLE["do"], "t11@x"]
