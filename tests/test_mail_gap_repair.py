@@ -51,7 +51,8 @@ SETTINGS = SimpleNamespace(source_domain="a.test", target_domain="b.test", dry_r
 def _run(tmp_path, src, tgt, repair_max=0, monkeypatch=None, copier=None):
     calls = []
 
-    def fake_repair(auth, db, settings, report, apply=False):
+    def fake_repair(auth, db, settings, report, apply=False, lost_by_dms=False):
+        assert lost_by_dms                                          # named lost after the DMS: owed mail may be copied
         calls.append((report, settings.source_read_only))
         (copier or (lambda ids: None))([i["id"] for i in report["users"]["p@a.test"]["gmail"]["notCopied"]])
         return {"candidates": len(calls), "attempted": 1, "mapped": len(report["users"]["p@a.test"]["gmail"]["notCopied"]), "errors": []}

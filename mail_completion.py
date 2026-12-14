@@ -87,7 +87,7 @@ def _repair_missing(auth, db, settings, source: str, ids: list[str]) -> dict:
     st = copy.copy(settings)
     st.source_read_only = True
     report = {"users": {source: {"gmail": {"notCopied": [{"id": i, "type": "message", "status": "UNMAPPED_SOURCE"} for i in ids]}}}}
-    return repair.repair_verified_missing_mail(auth, db, st, report, apply=True)
+    return repair.repair_verified_missing_mail(auth, db, st, report, apply=True, lost_by_dms=True)
 
 
 def compare_mail_counts(auth, db, settings, progress=print, source_users=(), repair_max: int = 0):

@@ -278,7 +278,7 @@ def repairable_mail_item(i: dict) -> bool:
         or "Pre-delivery link scan: HTTP 404" in err or "Multipart body has no readable parts" in err)
 
 
-def repair_verified_missing_mail(auth, db, settings, report: dict, apply: bool = False) -> dict:
+def repair_verified_missing_mail(auth, db, settings, report: dict, apply: bool = False, lost_by_dms: bool = False) -> dict:
     """Copy freshly inventoried, unmapped source messages to their mapped target.
 
     Never run a mailbox-wide redo or change source permissions/settings. Drafts
@@ -295,9 +295,14 @@ def repair_verified_missing_mail(auth, db, settings, report: dict, apply: bool =
                       if repairable_mail_item(i) and i.get("id")})
         # Split deliberately owes these to DMS. Recovery must not silently
         # replace the chosen transport by copying the entire deferred mailbox.
+        # `lost_by_dms`: the DMS has finished and these few are named lost by Message-ID
+        # (mail_completion, at most MAIL_GAP_REPAIR_MAX) -- the DMS will not import them again
+        # (t11, a. -> b., 14 Dec 2026: deleted on the target by a reset after the import), so
+        # they are exactly what this recovery is for.
         from config import DEFERRED_TO_DMS
-        ids = [mid for mid in ids if not (
-            (row := db.get_audit(user, mid, "message")) and row["status"] == DEFERRED_TO_DMS)]
+        if not lost_by_dms:
+            ids = [mid for mid in ids if not (
+                (row := db.get_audit(user, mid, "message")) and row["status"] == DEFERRED_TO_DMS)]
         if not ids:
             continue
         out["candidates"] += len(ids)
@@ -945,6 +950,50 @@ def pending_share_users(db) -> list[str]:
             WHERE ((item_type IN ('acl_pass','links_pass') AND status='PENDING')
                    OR (item_type='link_rewrite' AND status LIKE 'FAILED%'))
               AND EXISTS (SELECT 1 FROM identity_map m WHERE m.source_email = a.source_user)""")]
+
+
+def relink_pending_mail(auth, db, settings, apply: bool = False) -> dict:
+    """Repoint mail written while a Drive file it links had no copy yet (`link_pending` rows, written by the
+    Gmail engine), now that at least one of those files has one: the engine's own redo -- the old target copy
+    trashed, the rewritten one inserted and checked. A link to a file that never maps (outside both tenants)
+    leaves its row alone. ponytail: `already_repaired` lets a message be redone once; a second late file
+    stays on the source link until a redo run (REDO_UNREWRITTEN_LINKS) for that user."""
+    import copy
+    from gmail_engine import GmailMigrator
+    out = {"pending": 0, "relinked": 0, "errors": []}
+    rows = db.conn.execute(
+        "SELECT source_user, item_id, error_message FROM audit_log WHERE item_type='link_pending' AND status='LINK_PENDING'"
+    ).fetchall()
+    due: dict = {}
+    for user, mid, ids in rows:
+        out["pending"] += 1
+        try:
+            if any(db.target_for_source_id(i) for i in json.loads(ids or "[]")):
+                due.setdefault(user, []).append(mid)
+        except ValueError:
+            continue
+    if not apply or settings.dry_run:
+        out["due"] = sum(map(len, due.values()))
+        return out
+    st = copy.copy(settings)
+    st.redo_unrewritten_links = True
+    st.rewrite_drive_links = True
+    st.mail_only_with_links = False
+    st.migrate_gmail_settings = False
+    for user, mids in due.items():
+        try:
+            target = db.resolve_identity(user)
+            if not target:
+                raise ValueError("no target account mapped")
+            gm = GmailMigrator(auth, db, st, user, target)
+            gm.sync_labels()
+            for mid in mids:
+                before = gm.stats["links_rewritten"]
+                gm._migrate_one_message({"id": mid})
+                out["relinked"] += gm.stats["links_rewritten"] > before
+        except Exception as exc:      # noqa: BLE001 - one user's failure does not stop the others
+            out["errors"].append(f"relink mail {user}: {str(exc)[:160]}")
+    return out
 
 
 def retry_drive_stragglers(auth, db, settings, apply: bool = False,
@@ -1822,6 +1871,14 @@ def run_all(db, auth, settings, apply: bool = False,
             out["errors"].extend(dr["errors"])
         except Exception as exc:      # noqa: BLE001
             out["errors"].append(f"drive stragglers: {str(exc)[:160]}")
+
+    step("mail links to files copied since")
+    try:
+        rl = relink_pending_mail(auth, db, settings, apply=apply)
+        out["relinked_mail"] = rl["relinked"]
+        out["errors"].extend(rl["errors"])
+    except Exception as exc:      # noqa: BLE001
+        out["errors"].append(f"relink mail: {str(exc)[:160]}")
 
     step("items back in colleagues' folders")
     try:

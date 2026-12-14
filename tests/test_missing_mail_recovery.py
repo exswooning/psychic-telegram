@@ -236,3 +236,21 @@ def test_link_mail_held_by_a_fixed_check_is_recovered_but_owner_waiting_mail_is_
     r = {"users": {SRC_USER: {"gmail": {"notCopied": held}}}}
     got = repair.repair_verified_missing_mail(auth, db, settings, r, apply=False)
     assert got["candidates"] == 2
+
+
+def test_mail_owed_to_the_dms_is_copied_only_once_named_lost_by_it(auth, db, settings, identity, monkeypatch):
+    """t11, a. -> b., 14 Dec 2026: 4 emails owed to the DMS were deleted on the target by a reset after the import, and
+    the DMS never imports one twice. The gap repair (lost_by_dms) copies them; any other recovery still leaves owed mail."""
+    import domain_guard
+    from config import DEFERRED_TO_DMS
+    monkeypatch.setattr(domain_guard, "source_domains", lambda: {settings.source_domain})
+    settings.source_read_only = True
+    sid = auth.source_gmail(SRC_USER).add_message(b"Message-ID: <owed@test>\r\nSubject: owed\r\n\r\nbody", ["INBOX"])
+    db.log_audit(SRC_USER, sid, "message", DEFERRED_TO_DMS, "no changed Drive link; awaiting verified DMS delivery")
+    import mail_completion
+    r = {"users": {SRC_USER: {"gmail": {"notCopied": [{"id": sid, "type": "message", "status": "UNMAPPED_SOURCE"}]}}}}
+    assert repair.repair_verified_missing_mail(auth, db, settings, r, apply=True)["mapped"] == 0
+    assert not db.get_target_id(SRC_USER, sid, "message")
+    got = mail_completion._repair_missing(auth, db, settings, SRC_USER, [sid])
+    assert got["mapped"] == 1 and not got["errors"], got
+    assert db.get_target_id(SRC_USER, sid, "message")
