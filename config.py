@@ -1068,6 +1068,10 @@ class Settings:
         # Set only in an arm's child processes, never in a shared one.
         if os.getenv("BITPORT_LEDGER"):
             self.db_path = os.environ["BITPORT_LEDGER"]
+        if (self.account_id is not None and self.source_auth == "admin" and self.target_sa_key
+                and os.path.isfile(os.path.join(os.path.dirname(self.target_sa_key), "user-oauth-client.json"))):
+            # The operator uploaded the source org's sign-in app for this account (Status > Sign-ins): no source admin.
+            self.source_auth = "user"
         if self.source_auth == "user":
             # A user's own grant reads only that user's own data: nothing that needs the source admin.
             for flag in USER_AUTH_OFF:

@@ -49,6 +49,14 @@ PUBLIC = {
         "compared in constant time); every POST must carry X-Hub-Signature-256, the HMAC of the raw body with the "
         "app secret, checked before anything is read; only a STATUS from a number in an account's recipients file "
         "is answered, with that account's update. See client_update.py and the test below"),
+    "/api/v2/signin": (
+        "the link an adminless source's person opens, with no Bitport account: it only redirects to Google's own "
+        "sign-in for that migration's app, and answers 'not active' for an account with a source admin"),
+    "/api/v2/signin/callback": (
+        "Google returns the person here: the state is random, single use and in-process; the token is kept only for "
+        "an address of the source domain that allowed every permission (user_signin.finish). "
+        "tests/test_adminless_api.py checks both"),
+    "/oauth/user-callback": "the same callback at the path the sign-in app's localhost redirect URI names",
 }
 
 
@@ -164,7 +172,9 @@ class TestEveryRouteEnforces:
         # than taken on the reason string's word.
         # Raised to 8 for /api/v2/whatsapp/webhook (11 Dec 2026), deliberately and once: Meta cannot hold a session,
         # so the signature carries the protection -- checked by test_the_whatsapp_webhook_actually_checks_its_caller.
-        assert len(PUBLIC) <= 8
+        # Raised to 11 for the adminless sign-in (14 Dec 2026), deliberately and once: a person with no Bitport account
+        # signs in to Google; the state and the domain check carry the protection (tests/test_adminless_api.py).
+        assert len(PUBLIC) <= 11
         for path, reason in PUBLIC.items():
             assert reason and len(reason) > 15, path
 

@@ -50,6 +50,8 @@ FASTAPI_PUBLIC = {
     "/api/v2/auth/logout",   # clearing a cookie must work with a stale one
     "/api/v2/auth/login",    # the endpoint that issues the session
     "/api/v2/whatsapp/webhook",   # Meta: verify token / HMAC signature (test_endpoints_require_auth)
+    "/api/v2/signin",             # adminless: redirects to Google only (test_adminless_api)
+    "/api/v2/signin/callback",    # adminless: single-use state, source domain only (test_adminless_api)
 }
 
 
@@ -93,7 +95,7 @@ class TestTheFastApiServer:
         """Every entry costs a deliberate decision. Signup, logout and login, and (11 Dec 2026) Meta's WhatsApp
         webhook, whose caller proves itself by an HMAC signature instead of a session
         (test_endpoints_require_auth::test_the_whatsapp_webhook_actually_checks_its_caller)."""
-        assert len(FASTAPI_PUBLIC) == 4
+        assert len(FASTAPI_PUBLIC) == 6
 
 
 class TestTheStdlibServer:

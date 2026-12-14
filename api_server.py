@@ -4129,6 +4129,133 @@ async def whatsapp_inbound(request: Request):
     return {"ok": True}
 
 
+# --- Adminless source: each user signs in once (user_signin.py) -------------------------------------------------
+# The two sign-in routes are the only public ones here: they carry no session, start Google's own sign-in, and keep a
+# token only for an address of the account's source domain that allowed every permission (user_signin.finish).
+import urllib.parse
+from config import Settings
+
+_SIGNIN_PENDING: dict[str, tuple[int, str]] = {}   # ponytail: in-process; a sign-in begun before an API restart is opened again
+
+
+def _signin_page(title: str, body: str, code: int = 200):
+    from fastapi.responses import HTMLResponse
+    import user_signin
+    return HTMLResponse(user_signin._page(title, body).decode(), status_code=code,
+                        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+@app.get("/api/v2/signin")
+async def user_signin_start(account: int, u: str = ""):
+    """The link each source user opens: straight on to Google's sign-in for this migration's sign-in app."""
+    from fastapi.responses import RedirectResponse
+    import user_signin
+
+    def work():
+        s = Settings(account_id=account)
+        if s.source_auth != "user":
+            return None
+        cfg = user_signin._client(s)
+        return user_signin.start(s, cfg, user_signin._redirect(cfg), u)
+    try:
+        got = await _off_loop(work)
+    except Exception:          # noqa: BLE001 - no account, no app: the same plain answer
+        got = None
+    if not got:
+        return _signin_page("Link not active", "This sign-in link is not active. Ask whoever sent it for a new one.", 404)
+    url, state, verifier = got
+    if len(_SIGNIN_PENDING) > 5000:
+        _SIGNIN_PENDING.clear()
+    _SIGNIN_PENDING[state] = (account, verifier)
+    return RedirectResponse(url, status_code=302)
+
+
+@app.get("/api/v2/signin/callback")
+@app.get("/oauth/user-callback")
+async def user_signin_callback(state: str = "", code: str = "", error: str = ""):
+    import html as _html
+    import user_signin
+    got = _SIGNIN_PENDING.pop(state, None)
+    if error:
+        return _signin_page("Not connected", "You did not allow access, so nothing was connected. "
+                            "Open your link again whenever you are ready.")
+    if not got or not code:
+        return _signin_page("Link expired", "Open your link again.", 400)
+    account, verifier = got
+
+    def work():
+        s = Settings(account_id=account)
+        cfg = user_signin._client(s)
+        return user_signin.finish(s, cfg, user_signin._redirect(cfg), code, verifier)
+    try:
+        who = await _off_loop(work)
+    except Exception as exc:          # noqa: BLE001 - said to the person, plainly
+        return _signin_page("Not connected", _html.escape(str(exc)[:300]), 400)
+    log.info("adminless sign-in: account %s, %s", account, who)
+    return _signin_page("Done, thank you", f"{_html.escape(who)} is connected. "
+                        "You can close this page; nothing else is needed from you.")
+
+
+def _signin_origin(s) -> str:
+    import user_signin
+    return os.getenv("BITPORT_SIGNIN_ORIGIN", "").rstrip("/") or user_signin._redirect(
+        user_signin._client(s)).split("/api/v2/", 1)[0].split("/oauth/", 1)[0]
+
+
+@app.get("/api/v2/signins")
+async def adminless_signins(account_id: int | None = None, check: bool = False, op: Operator = Depends(operator)):
+    """For the operator: whether this migration's source is adminless, the link to send, and who has signed in.
+    `check` also asks Google whether each kept sign-in still works (a person can withdraw it)."""
+    require_login(op)
+    aid = account_id if account_id is not None else op.account_id
+    _require_account_access(aid, op)
+
+    def work():
+        import user_signin
+        s = Settings(account_id=aid)
+        if s.source_auth != "user":
+            return {"adminless": False}
+        base = f"{_signin_origin(s)}/api/v2/signin?account={aid}"
+        rows = user_signin.people(s)
+        if check:
+            works = {r["user"]: r["token"] for r in user_signin.status(s)}
+            for r in rows:
+                r["token"] = works.get(r["user"])
+        for r in rows:
+            r["link"] = f"{base}&u={urllib.parse.quote(r['user'])}"
+        return {"adminless": True, "link": base, "domain": s.source_domain, "people": rows,
+                "signedIn": sum(r["signedIn"] for r in rows)}
+    return await _off_loop(work)
+
+
+@app.put("/api/v2/signins/client")
+async def adminless_client(body: dict, account_id: int | None = None, op: Operator = Depends(operator)):
+    """Make this migration adminless: keep the source organisation's own sign-in app (the OAuth client JSON from its
+    Google Cloud project), mode 0600 beside the account's keys. Refused while a job runs for the account."""
+    require_login(op)
+    aid = account_id if account_id is not None else op.account_id
+    _require_account_access(aid, op)
+    import user_signin
+    why = user_signin.check_client(body)
+    if why:
+        raise HTTPException(400, why)
+
+    def work():
+        import job_admission
+        if any(r.get("account_id") == aid for r in job_admission.list_active()):
+            raise HTTPException(409, "a job is running for this migration; upload the sign-in app when it is idle")
+        s = Settings(account_id=aid)
+        keys = os.path.dirname(s.target_sa_key or "")
+        if not keys or not os.path.isdir(keys):
+            raise HTTPException(409, "set up the target first: its keys folder does not exist yet")
+        path = os.path.join(keys, user_signin.CLIENT_FILE)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(body, fh)
+        return {"ok": True, "link": f"{_signin_origin(Settings(account_id=aid))}/api/v2/signin?account={aid}"}
+    return await _off_loop(work)
+
+
 @app.get("/api/v2/status")
 async def migration_status(account_id: int | None = None, op: Operator = Depends(operator)):
     """Where this migration stands, in plain words (status_view.py). Anyone who may see the migration gets the progress; a

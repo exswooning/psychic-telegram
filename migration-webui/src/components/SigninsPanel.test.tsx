@@ -1,0 +1,25 @@
+/** The sign-ins card: who has signed in, a link per person, a withdrawn sign-in named; an admin account sees only the way in. */
+import { render, screen } from '@testing-library/react'
+import { it, expect, vi, beforeEach } from 'vitest'
+import SigninsPanel from './SigninsPanel'
+
+const cp = vi.hoisted(() => ({ get: vi.fn() }))
+vi.mock('@/api/signins', () => ({ fetchSignins: cp.get, uploadSigninClient: vi.fn() }))
+beforeEach(() => cp.get.mockReset())
+
+it('lists who signed in and names a withdrawn sign-in', async () => {
+  cp.get.mockResolvedValue({ adminless: true, link: 'https://x/api/v2/signin?account=7', domain: 'src.example', signedIn: 1,
+    people: [{ user: 'ann@src.example', signedIn: true, since: null, link: 'l1', token: 'refused: invalid_grant' },
+             { user: 'bob@src.example', signedIn: false, since: null, link: 'l2' }] })
+  render(<SigninsPanel accountId={7} />)
+  expect(await screen.findByText('Sign-ins: 1 of 2 people have signed in')).toBeInTheDocument()
+  expect(screen.getByText('Withdrawn: send the link again')).toBeInTheDocument()
+  expect(screen.getByText('Not yet')).toBeInTheDocument()
+})
+
+it('an account with a source admin only offers the upload', async () => {
+  cp.get.mockResolvedValue({ adminless: false })
+  render(<SigninsPanel accountId={5} />)
+  expect(await screen.findByTestId('signins-setup')).toBeInTheDocument()
+  expect(screen.queryByTestId('signins')).toBeNull()
+})

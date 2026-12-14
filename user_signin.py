@@ -24,6 +24,9 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CALLBACK = "/oauth/user-callback"
+# Bitport's API serves the same sign-in (api_server: /api/v2/signin), so a public address that proxies only /api/v2/* works.
+API_CALLBACK = "/api/v2/signin/callback"
+CLIENT_FILE = "user-oauth-client.json"
 
 
 def _client(settings) -> dict:
@@ -32,10 +35,40 @@ def _client(settings) -> dict:
 
 
 def _redirect(cfg: dict) -> str:
-    uris = [u for u in (cfg.get("web") or cfg.get("installed") or {}).get("redirect_uris", []) if u.endswith(CALLBACK)]
+    uris = [u for u in (cfg.get("web") or cfg.get("installed") or {}).get("redirect_uris", [])
+            if u.endswith((API_CALLBACK, CALLBACK))]
     if not uris:
-        raise SystemExit(f"the OAuth client has no redirect URI ending in {CALLBACK}")
-    return uris[0]
+        raise SystemExit(f"the OAuth client has no redirect URI ending in {API_CALLBACK} or {CALLBACK}")
+    return sorted(uris, key=lambda u: not u.endswith(API_CALLBACK))[0]
+
+
+def check_client(cfg: dict) -> str:
+    """Why an uploaded OAuth client cannot serve the sign-in, or '' when it can."""
+    sec = _section(cfg)
+    if not sec.get("client_id") or not sec.get("client_secret"):
+        return "This is not an OAuth client file: it has no client_id and client_secret (download it from Google Cloud's Credentials page)."
+    try:
+        _redirect(cfg)
+    except SystemExit as exc:
+        return str(exc)
+    return ""
+
+
+def people(settings) -> list[dict]:
+    """Everyone who should sign in (the identity map) and everyone who has, with when."""
+    import oauth_store
+    from db import MigrationDB
+    done = set(oauth_store.signed_in(settings.user_token_dir))
+    try:
+        known = {r["source_email"].lower() for r in MigrationDB(settings.db_path).all_identities()
+                 if r["entity_type"] == "user"}
+    except Exception:          # noqa: BLE001 - no ledger yet: only who signed in
+        known = set()
+    out = []
+    for who in sorted(known | done):
+        data = oauth_store.load_user(settings.user_token_dir, who) if who in done else None
+        out.append({"user": who, "signedIn": bool(data), "since": (data or {}).get("obtained")})
+    return out
 
 
 def _section(cfg: dict) -> dict:

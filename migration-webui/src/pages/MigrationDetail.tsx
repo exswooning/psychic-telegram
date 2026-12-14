@@ -21,6 +21,7 @@ import {
 import MoveRouteProbe from '@/components/MoveRouteProbe'
 import type { MailLinkScan, MailMode, TransferMode } from '@/api/controlPlane'
 import SourceGuardPanel from '@/components/SourceGuardPanel'
+import SigninsPanel from '@/components/SigninsPanel'
 import UserProfilesPanel from '@/components/UserProfilesPanel'
 import ReasonCodeDialog from '@/components/ReasonCodeDialog'
 import ScheduledRuns from '@/components/ScheduledRuns'
@@ -279,6 +280,7 @@ export const MigrationDetail: React.FC = () => {
           {/* Who to migrate, on the page rather than inside a dialog: the choice is the
               first thing anyone migrating a few users needs, and ?run=full (the Migrate...
               button on the Migrations list) lands here, highlighted. */}
+          {id > 0 && <SigninsPanel accountId={id} />}
           <SourceGuardPanel accountId={Number(accountId) || undefined} sourceDomain={d.sourceDomain} />
           <UserProfilesPanel accountId={id} busy={d.writing ?? d.running} />
 
