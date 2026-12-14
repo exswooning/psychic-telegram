@@ -34,7 +34,7 @@ const Login: React.FC = () => {
       // (main.tsx) the way <Navigate>/navigate() are -- webui.py's own
       // top-level routing only serves the SPA under /app and /app/*, so
       // the bare path 404s at the server before React ever sees it.
-      window.location.href = appLink(workspaceUI ? '/overview' : '/mission-control')
+      window.location.href = appLink(workspaceUI ? '/overview' : '/status')
     } catch (err: unknown) {
       setError((err instanceof Error ? err.message : String(err)) || 'sign in failed')
     } finally {

@@ -33,6 +33,7 @@ Rules learned the hard way, which the code below keeps:
 """
 from __future__ import annotations
 
+import json
 import random
 import re
 import threading
@@ -345,7 +346,8 @@ def aggregate(rows: list[dict]) -> dict:
             # A MOVED file left the source for the target: the source no longer counts
             # it, the target does, and it is owed all the same.
             expected = (src - skipped + (r.get("moved") or {}).get(svc, 0)
-                        + (r.get("carried") or {}).get(svc, 0))
+                        + (r.get("carried") or {}).get(svc, 0)
+                        - min(src, (r.get("explained") or {}).get(svc, 0)))
             s["source"] += src
             s["target"] += tgt
             s["skipped"] += skipped
@@ -461,12 +463,14 @@ def run(settings, db, auth, *, users: list[str] | None = None, sample_users: int
         pairs = [p for p in pairs if p[0].lower() in want]
     skipped = skipped_by_user(db.conn)
     moved = moved_by_user(db.conn)
+    dups = source_duplicates(db)
     rows, lock, done = [], threading.Lock(), [0]
 
     def one(pair):
         src_user, tgt_user = pair
         row = {"user": src_user, "target_user": tgt_user, "skipped": skipped.get(src_user, {}),
                "moved": moved.get(src_user, {}),
+               "explained": {"mail": dups.get(src_user, 0)},
                "source": count_fn(auth, settings, "source", src_user, retry),
                "target": count_fn(auth, settings, "target", tgt_user, retry)}
         with lock:
@@ -542,6 +546,32 @@ import logging
 log = logging.getLogger("tally")
 
 
+def source_duplicates(db) -> dict[str, int]:
+    """{source user: messages repeating another's Message-ID} from the newest mailbox count check that found them
+    (mail_completion's SOURCE_DUPLICATES): Google's import keeps one of each, so the target holds that many fewer
+    and the mailbox is still whole. 7 users read 1-2 short here while identical one to one (a. -> b., 13 Dec 2026)."""
+    import re
+    latest: dict[str, int] = {}
+    seen: set = set()
+    try:
+        for (report,) in db.conn.execute("SELECT report FROM mail_count_checks ORDER BY checked_at DESC"):
+            for u in json.loads(report).get("users") or []:
+                who = u.get("source") or ""
+                if not who or who in seen:
+                    continue
+                seen.add(who)
+                if u.get("verdict") == "SOURCE_DUPLICATES":
+                    d = u.get("duplicates")
+                    if d is None:               # reports from before the field: the note names it
+                        m = re.match(r"(\d+) source message", u.get("note") or "")
+                        d = int(m.group(1)) if m else 0
+                    if d:
+                        latest[who] = int(d)
+    except Exception:      # noqa: BLE001 - no table or an unreadable report: nothing explained
+        return {}
+    return latest
+
+
 def tally_user(auth, settings, db, source_user: str, target_user: str,
                retry=lambda f: f) -> dict:
     """Count one user's items on both tenants and roll them up to a single row's worth of
@@ -554,6 +584,7 @@ def tally_user(auth, settings, db, source_user: str, target_user: str,
     tgt_ids: dict = {}
     row = {"user": source_user, "target_user": target_user, "skipped": skipped,
            "moved": moved_by_user(db.conn, source_user).get(source_user, {}),
+           "explained": {"mail": source_duplicates(db).get(source_user, 0)},
            "source": count_side(auth, settings, "source", source_user, retry, keep=src_items,
                                 ids=src_ids),
            "target": count_side(auth, settings, "target", target_user, retry, keep=tgt_items,

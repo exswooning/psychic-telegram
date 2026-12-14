@@ -139,7 +139,7 @@ def compare_mail_counts(auth, db, settings, progress=print, source_users=(), rep
                     mids = [m for m in sids.values() if m]
                     d = len(mids) - len(set(mids))
                     if d and t - s == welcome - d:
-                        item.update(verdict="SOURCE_DUPLICATES",
+                        item.update(verdict="SOURCE_DUPLICATES", duplicates=d,
                                     note=f"{d} source message(s) repeat another's Message-ID; Google's import keeps one of each"
                                          + (f"; {welcome} extra = welcome mail" if welcome else ""))
                     else:

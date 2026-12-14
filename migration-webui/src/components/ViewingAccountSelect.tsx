@@ -4,7 +4,7 @@ import { MenuItem, TextField } from '@mui/material'
 import { Account, fetchAdminAccounts, fetchMe } from '@/api/controlPlane'
 import { labelFor } from '@/utils/accountLabel'
 import { VIEWED_KEY, storedViewedAccount } from '@/hooks/useViewedAccount'
-import { chooseMigration, chosenMigration } from '@/api/migration'
+import { chooseMigration, chosenMigration, reloadForMigration } from '@/api/migration'
 
 /** Superadmin only: pick whose pages to look at. Lives in ?account=, re-added on navigation. It also chooses that
  *  account's migration, which Mission Control, Overview, People and Activity load: on its own the picker left them on the
@@ -35,6 +35,7 @@ const ViewingAccountSelect: React.FC = () => {
     if (v) next.set('account', v); else next.delete('account')
     chooseMigration(v ? Number(v) : null)
     setParams(next)
+    reloadForMigration()
   }
   return (
     <TextField select size="small" label="Viewing account" value={inUrl ?? kept ?? ''}
