@@ -177,6 +177,7 @@ def test_a_failure_scenario_must_end_equal_to_the_control_with_nothing_twice():
         ("IDENTICAL", 0, None, "2026-11-24T13:01:00Z", "2026-11-24T18:44:59.999+05:45", 335, 25, "UNVERIFIED"),
         ("IDENTICAL", 0, None, "2026-11-24T13:01:00Z", "2026-11-24T13:02:00Z", 320, 25, "FAIL"),
         ("IDENTICAL", 0, None, "2026-11-24T13:01:00Z", "2026-11-24T13:02:00Z", 335, 50, "FAIL"),
+        ("IDENTICAL", 0, None, "2026-11-24T13:01:00Z", "2026-11-24T13:02:00Z", 335, 25, "PASS"),   # control holds extras
     ],
 )
 def test_recovery_requires_current_full_verification_and_uses_each_twins_expected_count(
@@ -207,6 +208,8 @@ def test_recovery_requires_current_full_verification_and_uses_each_twins_expecte
             services["mail"].update(expected=321, target=353 if user == control else mail_count)
             if user == twin:
                 services["contacts"]["target"] = contacts_count
+            elif contacts_count == 25 and verdict == "IDENTICAL" and not sampled and checked_at.endswith("13:01:00Z"):
+                services["calendar"]["target"] = 28      # F-disk, 13 Dec 2026: the control kept 3 accepted cancelled events
             conn.execute("INSERT INTO user_tally VALUES (?, ?, ?)",
                          (user, "2026-11-23T03:10:00Z" if user == control else tallied_at,
                           json.dumps({"services": services})))

@@ -2309,6 +2309,11 @@ def reset_calendar(cal, settings: Settings) -> int:
             # @seed.test iCalUID, so a real meeting in the calendar survives.
             if "seed.test" not in (ev.get("iCalUID") or ""):
                 continue
+            # A guest's copy belongs to its organizer's event: deleting it records the guest as DECLINED on the
+            # organizer's copy, and the next migration of the guest then lands their copy cancelled (F-disk, 13 Dec
+            # 2026: t10's reset declined it on p030@b.'s meeting). The organizer's own reset removes it.
+            if (ev.get("organizer") or {}).get("self") is False:
+                continue
             try:
                 retry(lambda eid=ev["id"]: cal.events().delete(
                     calendarId="primary", eventId=eid, sendUpdates="none"

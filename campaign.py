@@ -200,6 +200,10 @@ def recovery_facts(conn, user: str, control: str, since: str) -> dict:
         # Raw mail tallies include destination-only messages (even on the clean control).
         # The full Gmail check above decides which are duplicates or actionable extras.
         gaps["mail"] = max(0, gaps["mail"])
+        if address == control:
+            # The control is the yardstick: more on its target than owed (3 cancelled events it kept, deleted on a.
+            # after the run and accepted) left F-disk unjudged (13 Dec 2026). The twin's extras still count: duplicates.
+            gaps = {service: max(0, gap) for service, gap in gaps.items()}
         count_gaps[address] = gaps
 
     if control in count_gaps and not any(count_gaps[control].values()) and user in count_gaps:
