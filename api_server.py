@@ -6551,6 +6551,10 @@ def _retry_declined_dms() -> list:
     for inc in run_watch.list_incidents("open", limit=200) + run_watch.list_incidents("acknowledged", limit=200):
         if inc.get("kind") != "dms_not_started" or inc.get("account_id") is None:
             continue
+        if (inc.get("fingerprint") or "").startswith("dms_stuck:"):
+            # Not a declined DMS: one that ran and left emails Google will not import. Retrying it queued a whole
+            # import again (a. -> b., 14 Dec 2026, queue #65, ~3 h, behind the Final checks).
+            continue
         ok, detail = _start_dms(inc["account_id"], require_clean=True,
                                 why="started automatically: the split handoff now passes its gate")
         if ok:

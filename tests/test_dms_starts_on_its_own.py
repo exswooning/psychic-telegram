@@ -382,3 +382,11 @@ class TestADeclinedDmsIsAskedAgain:
         assert A._retry_declined_dms() == [] and not wired["jobs"]          # nobody finished yet: not started
         wired["progress"]["done"] = 3
         assert A._retry_declined_dms() == [3] and [j["name"] for j in wired["jobs"]] == ["dms"]
+
+    def test_a_dms_that_ran_and_left_a_remainder_is_not_retried(self, wired, monkeypatch):
+        """a. -> b., 14 Dec 2026: 'not reducing failures' (the same 2 emails Google refuses) queued a whole import again."""
+        import run_watch
+        monkeypatch.setattr(run_watch, "list_incidents", lambda status, limit=200: (
+            [{"kind": "dms_not_started", "account_id": 3, "fingerprint": "dms_stuck:3"}] if status == "open" else []))
+        wired["progress"]["done"] = 3
+        assert A._retry_declined_dms() == [] and not wired["jobs"]
