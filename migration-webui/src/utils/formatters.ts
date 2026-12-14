@@ -80,3 +80,18 @@ export function statusIcon(status: string): string {
   }
   return icons[status] || '○'
 }
+
+/** "Today, 8:12 pm", "Yesterday, 2:30 pm", "12 Dec, 9:33 pm": the reader's own time zone, no seconds. */
+export const spokenTime = (iso: string | null | undefined, now: Date = new Date()) => {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
+  const ago = Math.round((day(now) - day(d)) / 86_400_000)
+  if (ago === 0) return `Today, ${time}`
+  if (ago === 1) return `Yesterday, ${time}`
+  const date = d.toLocaleDateString(undefined, { day: 'numeric', month: 'short',
+    ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) })
+  return `${date}, ${time}`
+}

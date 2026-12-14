@@ -11,13 +11,10 @@ import {
   TableCell, TableHead, TableRow, TextField, Typography,
 } from '@mui/material'
 import { ExpandMore as ExpandIcon, Refresh as RefreshIcon } from '@mui/icons-material'
+import { spokenTime } from '@/utils/formatters'
 import { fetchMe, fetchStatus, migrationOf, StatusCheck, StatusStage, StatusView } from '@/api/controlPlane'
 
-const when = (iso: string | null | undefined) => {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
-}
+const when = (iso: string | null | undefined) => spokenTime(iso)
 const n = (v: number) => v.toLocaleString()
 
 const HEADLINE_COLOR = { approved: 'success', all_moved: 'success', attention: 'warning', on_track: 'info', empty: 'default' } as const

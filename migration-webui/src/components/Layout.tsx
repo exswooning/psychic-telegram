@@ -449,14 +449,18 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
           color: 'text.primary',
         }}
       >
-        <Toolbar sx={{ gap: 1.5, flexWrap: 'wrap', py: 0.5 }}>
+        {/* One row, always: wrapped onto two at 1440 px, the second row covered every page's title and the menu's
+            first heading (14 Dec 2026). What does not fit hides, widest first: host, then memory/disk. */}
+        <Toolbar sx={{ gap: 1.5, flexWrap: 'nowrap', py: 0.5, overflow: 'hidden', '& > *': { flexShrink: 0 } }}>
           <IconButton edge="start" color="inherit" onClick={handleDrawerToggle} aria-label="Open navigation">
             <MenuIcon />
           </IconButton>
           <Typography variant="h6" noWrap component="div" sx={{ fontWeight: 700, mr: 1 }}>
             Bitport
           </Typography>
-          <MigrationSwitcher />
+          {/* A superadmin chooses the migration with "Viewing account" (it switches both); two boxes naming the same
+              pair took half the bar. */}
+          {!account?.is_superadmin && <MigrationSwitcher />}
 
           {/* Live job indicator: same running/name/progress/eta/elapsed the
              inline UI's header dot shows, so both surfaces read the same
@@ -532,7 +536,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
             </>
           ) : ''}>
             <Box sx={{
-              display: { xs: 'none', lg: 'flex' }, alignItems: 'center', gap: 0.5,
+              display: { xs: 'none', xl: 'flex' }, alignItems: 'center', gap: 0.5,
               px: 1, py: 0.5, borderRadius: 1, border: '1px solid', borderColor: 'divider',
               bgcolor: 'background.default', cursor: 'default',
             }}>
@@ -543,7 +547,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
             </Box>
           </Tooltip>
 
-          <Box sx={{ display: { xs: 'none', md: 'flex' }, alignItems: 'center', gap: 2, mx: 1 }}>
+          <Box sx={{ display: { xs: 'none', lg: 'flex' }, alignItems: 'center', gap: 2, mx: 1 }}>
             <Box sx={{ width: 90 }}>
               <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
                 <Typography variant="caption" color="text.secondary">Memory</Typography>

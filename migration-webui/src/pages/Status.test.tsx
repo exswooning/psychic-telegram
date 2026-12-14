@@ -140,3 +140,13 @@ it('an account with no migration says so and points to the migrations, never "th
   expect(screen.queryByText(/under way/)).toBeNull()
 })
 
+describe('times read as a person says them', () => {
+  it('today, yesterday, then the date, in the reader\'s own zone', async () => {
+    const { spokenTime: when } = await import('@/utils/formatters')
+    const now = new Date(2026, 11, 14, 21, 0)
+    expect(when(new Date(2026, 11, 14, 20, 12).toISOString(), now)).toMatch(/^Today, /)
+    expect(when(new Date(2026, 11, 13, 14, 30).toISOString(), now)).toMatch(/^Yesterday, /)
+    expect(when(new Date(2026, 11, 2, 9, 0).toISOString(), now)).not.toMatch(/2026|Today|Yesterday/)
+    expect(when(null, now)).toBe('—')
+  })
+})
