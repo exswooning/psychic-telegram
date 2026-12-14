@@ -3262,7 +3262,7 @@ class DriveMigrator:
         Streams the bytes -- files.copy cannot overwrite an existing file, so an edit
         never takes the server-side path. A native file is exported and re-imported
         into the existing Doc/Sheet/Slide, which Drive converts; what that round trip
-        loses is the mirror's to report, not this method's. False when nothing was
+        loses and the API can write back is put back (native_styles, as a first copy does). False when nothing was
         written (no export format, or a read or write that failed and was recorded).
         """
         if is_native:
@@ -3307,11 +3307,15 @@ class DriveMigrator:
             return False
         finally:
             self._cleanup(path)
+        # The round trip drops each paragraph's spacingMode (and a Sheet's grid and time zone): a Delta's re-import of
+        # 4 edited Docs on a. -> b. left them 0.5 pt tighter per line, the only differences between 296 and 300 users at
+        # parity (13 Dec 2026). Put back as on a first copy; its write moves the modifiedTime, restored below.
+        restyled = is_native and item.get("mimeType") in _NATIVE_KIND and self._after_round_trip(item, target_id)
         # A re-import of exported bytes into a native file ignores the modifiedTime asked for in the same call,
         # as a native create does (_sync_native): dharan's delta left two edited Sheets at their update time
         # (25 Nov 2026). The reply says what Drive kept, so a restore runs only when it disagrees.
         kept, want = (done or {}).get("modifiedTime"), item.get("modifiedTime")
-        if want and kept and kept[:19] != want[:19]:
+        if want and kept and (restyled or kept[:19] != want[:19]):
             self._restore_modified_time(target_id, item, 1)
 
         self.db.log_audit(self.source_user, item["id"], "file", "SUCCESS",

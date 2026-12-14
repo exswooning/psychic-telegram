@@ -161,6 +161,29 @@ def test_an_edit_re_imported_into_a_native_file_keeps_the_sources_time(auth, db,
     assert tgt.store[tid]["modifiedTime"] == "2026-11-25T05:26:47Z"
 
 
+def test_a_re_imported_edit_gets_the_round_trip_styles_put_back_and_keeps_its_time(auth, db, settings, identity, quota,
+                                                                                   monkeypatch):
+    """a. -> b. P5.7 (13 Dec 2026): a Delta re-imported 4 edited Docs and never ran native_styles, so each paragraph lost
+    COLLAPSE_LISTS and the Docs read 0.5 pt tighter per line -- the last differences at the parity gate."""
+    import drive_engine
+    src, tgt = auth.source_drive(SRC_USER), auth.target_drive(TGT_USER)
+    sid = src.add_native("Notes", mtime="2026-12-12T10:00:00Z")
+    tid = tgt.add_native("Notes", mtime="2026-12-12T10:00:00Z")
+    m = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    called = []
+
+    def restyle(item, target_id):
+        called.append(target_id)
+        tgt.store[target_id]["modifiedTime"] = "2026-12-13T15:00:00Z"        # the style write moves the time
+        return True
+    monkeypatch.setattr(m, "_after_round_trip", restyle)
+    item = src.store[sid] | {"id": sid}
+    if item.get("mimeType") not in drive_engine._NATIVE_KIND:
+        item["mimeType"] = "application/vnd.google-apps.document"
+    assert m._replace_content(item, tid, is_native=True)
+    assert called == [tid] and tgt.store[tid]["modifiedTime"] == "2026-12-12T10:00:00Z"
+
+
 def test_an_edit_a_delta_already_carried_is_put_back_not_left_for_the_delta(auth, db, settings, identity):
     """The ledger's carried source version, not the first copy's time, says whether the copy is stale."""
     import repair
