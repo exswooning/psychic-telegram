@@ -85,7 +85,8 @@ export const QueuePanel: React.FC<{ compact?: boolean }> = ({ compact }) => {
   if (!q) return <LinearProgress />
 
   const free = Math.max(0, q.capacity - q.running.length)
-  const history = compact ? [] : q.recent.filter((r) => r.status !== 'running')
+  // The newest few: 25 rows of other accounts' fortnight-old deltas buried the queue itself (14 Dec 2026).
+  const history = compact ? [] : q.recent.filter((r) => r.status !== 'running').slice(0, 6)
 
   return (
     <Card variant="outlined">

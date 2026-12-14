@@ -111,6 +111,7 @@ describe('what happened to what I asked for', () => {
 describe('ago', () => {
   it('reads as elapsed time, not a timestamp to do arithmetic on', () => {
     expect(ago(new Date(Date.now() - 90_000).toISOString())).toBe('2m ago')
+    expect(ago(new Date(Date.now() - 390 * 3600_000).toISOString())).toBe('16 days ago')
   })
   it('handles the naive stamps sqlite writes without a Z', () => {
     const iso = new Date(Date.now() - 30_000).toISOString().replace('Z', '')

@@ -60,6 +60,17 @@ describe('Migrations', () => {
     linkDomains.mockResolvedValue({ ok: true, detail: 'source.rohit.com -> target.rohit.com' })
   })
 
+  it('leaves out an account with no pair, puts the running one first, and says "1 user"', async () => {
+    show([row({ accountId: 1, sourceDomain: '', targetDomain: '', running: false, jobs: [] }),
+          row({ accountId: 2, running: false, jobs: [], progress: { users: 2, done: 1, running: 0, failed: 0, pending: 1, items: 9, itemsFailed: 0 } }),
+          row({ accountId: 3 })])
+    await screen.findByTestId('migration-3')
+    expect(screen.queryByTestId('migration-1')).toBeNull()
+    const ids = screen.getAllByTestId(/^migration-\d$/).map((e) => e.getAttribute('data-testid'))
+    expect(ids).toEqual(['migration-3', 'migration-2'])
+    expect(screen.getByText('1 user done')).toBeInTheDocument()
+  })
+
   it('shows the tenant pair as source -> target', async () => {
     show([row()])
     await waitFor(() => expect(screen.getByTestId('migration-7')).toBeTruthy())

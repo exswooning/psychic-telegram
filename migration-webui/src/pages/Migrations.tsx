@@ -26,10 +26,10 @@ const Counts: React.FC<{ row: MigrationRow }> = ({ row }) => {
   return (
     <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', gap: 0.5 }}>
       <Chip size="small" variant="outlined" color="success"
-            label={`${p.done.toLocaleString()} users done`} />
+            label={`${p.done.toLocaleString()} ${p.done === 1 ? 'user' : 'users'} done`} />
       {p.running > 0 && (
         <Chip size="small" variant="outlined" color="primary"
-              label={`${p.running.toLocaleString()} users running`} />
+              label={`${p.running.toLocaleString()} ${p.running === 1 ? 'user' : 'users'} running`} />
       )}
       {p.pending > 0 && (
         <Chip size="small" variant="outlined"
@@ -74,6 +74,8 @@ export const Migrations: React.FC = () => {
   }, [refresh])
 
   const atCapacity = activeTotal >= maxConcurrent
+  const pairs = rows.filter((r) => r.sourceDomain || r.targetDomain)
+    .sort((a, b) => Number(b.running) - Number(a.running) || b.progress.users - a.progress.users)
 
   return (
     <Box sx={{ p: 3 }}>
@@ -109,7 +111,7 @@ export const Migrations: React.FC = () => {
         </Alert>
       )}
 
-      {rows.length === 0 && !loading && (
+      {pairs.length === 0 && !loading && (
         <Paper variant="outlined" sx={{ p: 3 }}>
           <Typography variant="body2" color="text.secondary"
                       data-testid="no-migrations">
@@ -121,7 +123,9 @@ export const Migrations: React.FC = () => {
       )}
 
       <Stack spacing={2}>
-        {rows.map((row) => {
+        {/* Running first, then the biggest; an account with no pair (an admin login, a half-made setup) is not a
+            migration and was a "— → —, 0 of 0 users" row (14 Dec 2026). */}
+        {pairs.map((row) => {
           const p = row.progress
           const pct = p.users ? Math.round(100 * p.done / p.users) : 0
           return (
@@ -151,9 +155,10 @@ export const Migrations: React.FC = () => {
                         onClick={(e) => { e.stopPropagation(); navigate(`/migrations/${row.accountId}?run=full`) }}>
                   Migrate…
                 </Button>
-                <Typography variant="caption" color="text.secondary">
-                  {row.accountName}
-                </Typography>
+                {/* The account's own name, only when it says something the pair does not. */}
+                {row.accountName && !row.accountName.replace(/\s+/g, ' ').includes(row.sourceDomain || '\u0000') && (
+                  <Typography variant="caption" color="text.secondary">{row.accountName}</Typography>
+                )}
                 <ExpandIcon fontSize="small" color="disabled"
                             sx={{ transform: 'rotate(-90deg)' }} />
               </Stack>
