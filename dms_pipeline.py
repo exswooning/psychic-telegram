@@ -131,15 +131,40 @@ def failed_count(metrics_path: str) -> tuple[int, str]:
         return -1, "?"
 
 
+def _remainder_path(metrics_path: str) -> str:
+    return os.path.join(os.path.dirname(metrics_path) or ".", "dms-remainder.json")
+
+
+def _remainder(metrics_path: str, n: int | None = None) -> int | None:
+    """The failed count the last run gave up on (Google will not import those). `n` records one."""
+    p = _remainder_path(metrics_path)
+    if n is not None:
+        with open(p, "w") as fh:
+            json.dump({"failed": n}, fh)
+        return n
+    try:
+        return int(json.load(open(p))["failed"])
+    except Exception:      # noqa: BLE001 - no record: retry as before
+        return None
+
+
 def delta_until_zero(run, metrics_path: str, attempts: int, account_id) -> int:
-    """`run()` runs one delta import and returns its exit code."""
+    """`run()` runs one delta import and returns its exit code.
+
+    A delta is a whole import again (~1 h on a. -> b.) plus the whole count check, so the same few emails Google
+    has refused on every run since are not retried: when the first count equals the remainder the last run left,
+    it stops at once (a. -> b., 14 Dec 2026: 2 failed emails cost ~2.5 h per catch-up)."""
     prev = None
     for attempt in range(1, attempts + 1):
         n, status = failed_count(metrics_path)
         print(f"dms: after attempt {attempt - 1}: status={status} failed={n}", flush=True)
         if n == 0 and status.lower().startswith("complete"):
             print("dms: DONE -- the DMS reports zero failed emails", flush=True)
+            _remainder(metrics_path, 0)
             return 0
+        if attempt == 1 and n > 0 and status.lower().startswith("complete") and _remainder(metrics_path) == n:
+            print(f"dms: the same {n} failed email(s) the last run left (Google will not import them); no delta", flush=True)
+            return REMAINDER
         if n < 0 or not status.lower().startswith("complete"):
             _incident(kind="dms_not_started", title="The DMS result could not be read",
                       summary=f"status={status} failed={n}; no further delta started for account {account_id}",
@@ -149,6 +174,7 @@ def delta_until_zero(run, metrics_path: str, attempts: int, account_id) -> int:
             _incident(kind="dms_not_started", title="The DMS delta is not reducing failures",
                       summary=f"{prev} -> {n} failed emails after {attempt - 1} delta(s) for account {account_id}",
                       account_id=account_id, job_name="dms", fingerprint=f"dms_stuck:{account_id}", severity="warn")
+            _remainder(metrics_path, n)
             return REMAINDER
         prev = n
         print(f"dms: delta attempt {attempt} for {n} failed email(s)", flush=True)
@@ -159,7 +185,10 @@ def delta_until_zero(run, metrics_path: str, attempts: int, account_id) -> int:
     _incident(kind="dms_not_started", title="The DMS still has failed emails",
               summary=f"{n} failed after {attempts} deltas for account {account_id}", account_id=account_id,
               job_name="dms", fingerprint=f"dms_stuck:{account_id}", severity="warn")
-    return REMAINDER if status.lower().startswith("complete") else 2
+    if status.lower().startswith("complete"):
+        _remainder(metrics_path, n)
+        return REMAINDER
+    return 2
 
 
 def main(argv=None) -> int:
