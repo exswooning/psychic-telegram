@@ -129,6 +129,34 @@ def native_checked_count(evidence, native_ids) -> int:
                 if e.get("service") == "drive" and e.get("nativeFeaturesChecked") and e.get("source") in ids})
 
 
+REACHABLE_SHARE = ("LINK_ACCESS", "GRANTED")
+
+
+def _reachable_through_shared_folder(v, files, ids: set) -> set:
+    """The ids that sit (at any depth) under an item whose outsider_access decision left it reachable as a whole."""
+    if not ids:
+        return set()
+    try:
+        whole = {r[0] for r in v.db.conn.execute(
+            "SELECT item_id FROM audit_log WHERE source_user=? AND item_type='outsider_access' AND status IN (%s)"
+            % ",".join("?" * len(REACHABLE_SHARE)), (v.src_user, *REACHABLE_SHARE))}
+    except Exception:      # noqa: BLE001 - no decisions table yet: nothing is reachable that way
+        return set()
+    if not whole:
+        return set()
+    parent = {f["id"]: (f.get("parents") or [None])[0] for f in files}
+    out = set()
+    for fid in ids:
+        cur, seen = fid, set()          # the shared folder itself, then each folder above
+        while cur and cur not in seen:
+            if cur in whole:
+                out.add(fid)
+                break
+            seen.add(cur)
+            cur = parent.get(cur)
+    return out
+
+
 def drive(v, result):
     src = v.auth.source_drive(v.src_user)
     external_items = []
@@ -182,6 +210,11 @@ def drive(v, result):
 
         decided = drive_decisions(v.db, v.src_user)
         reasoned = {f for f in set(in_scope) - known if accounted_for(*decided.get(f, (None, None)))}
+        # Inside a folder shared in from outside, which Bitport carried as one shortcut or one access grant: reachable
+        # through that folder, never copied one by one (designzgenius, 14 Dec 2026: 52,549 of creative@'s clients' photos
+        # read as unmapped). A folder that was COPIED is not this: its items have copies of their own and stay checked.
+        via_share = _reachable_through_shared_folder(v, files, set(in_scope) - known - reasoned)
+        reasoned |= via_share
         missing = set(in_scope) - known - reasoned
         old = {i.get("id") for i in result["notCopied"]}
         for fid in sorted(missing - old):
@@ -206,6 +239,7 @@ def drive(v, result):
             "excludedSharedOrTenantItems": excluded,
             "unmapped": len(missing),
             "notCopiedByDecision": len(reasoned),
+            "reachableThroughSharedFolder": len(via_share),
         }
         result["emptySource"] = not in_scope
 
