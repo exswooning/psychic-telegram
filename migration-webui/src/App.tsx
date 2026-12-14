@@ -33,6 +33,7 @@ const OneToOne = lazy(() => import('@/pages/OneToOne'))
 const Tally = lazy(() => import('@/pages/Tally'))
 const History = lazy(() => import('@/pages/History'))
 const Status = lazy(() => import('@/pages/Status'))
+const Simple = lazy(() => import('@/pages/Simple'))
 const FinalReport = lazy(() => import('@/pages/FinalReport'))
 const Settings = lazy(() => import('@/pages/Settings'))
 const ActivityFeed = lazy(() => import('@/pages/ActivityFeed'))
@@ -95,6 +96,7 @@ const App: React.FC = () => {
       <Route path="/login" element={account ? <Navigate to={workspaceUI ? "/overview" : "/status"} replace /> : <Login />} />
       <Route path="/signup" element={account ? <Navigate to={workspaceUI ? "/overview" : "/status"} replace /> : <Signup />} />
       <Route path="/pricing" element={<Pricing />} />
+      <Route path="/simple" element={<Suspense fallback={<LinearProgress />}><Simple /></Suspense>} />
       <Route path="/*" element={
         <Layout>
           <WorkspacePageBoundary key={location.pathname}><Suspense fallback={<LinearProgress />}>

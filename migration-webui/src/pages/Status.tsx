@@ -20,7 +20,7 @@ const n = (v: number) => v.toLocaleString()
 const HEADLINE_COLOR = { approved: 'success', all_moved: 'success', attention: 'warning', on_track: 'info', empty: 'default' } as const
 const STAGE_WORD = { done: 'Done', active: 'In progress', next: 'Up next' } as const
 
-const Ring: React.FC<{ done: number; total: number }> = ({ done, total }) => {
+export const Ring: React.FC<{ done: number; total: number }> = ({ done, total }) => {
   const pct = total ? Math.round((done / total) * 100) : 0
   const c = 2 * Math.PI * 54
   return (
@@ -153,6 +153,7 @@ export const Status: React.FC = () => {
     <Box>
       <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 0.5 }}>
         <Typography variant="h5" sx={{ fontWeight: 700, flexGrow: 1 }}>Status</Typography>
+        <Button component={RouterLink} to={`/simple?account=${accountId}`} size="small">Simple view</Button>
         <Typography variant="caption" color="text.secondary">Updated {when(view.generatedAt)}</Typography>
         <IconButton size="small" onClick={load} aria-label="refresh"><RefreshIcon fontSize="small" /></IconButton>
       </Stack>
