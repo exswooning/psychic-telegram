@@ -2434,8 +2434,14 @@ def test_a_full_disk_here_stops_the_fallbacks_and_leaves_the_file_for_the_retry(
     def lossy(item, parent):
         tried.append("native_api")
         db.record_mapping(SRC_USER, item["id"], "rebuilt", "file")
-    monkeypatch.setattr(m, "_strategies_for", lambda item, is_native: [("download_upload", full), ("native_api", lossy)])
+    def refused(item, parent):
+        tried.append("server_side")
+        raise RuntimeError("403 insufficientPermissions")
+    monkeypatch.setattr(m, "_strategies_for", lambda item, is_native: [("download_upload", full), ("server_side", refused),
+                                                                         ("native_api", lossy)])
+    monkeypatch.setattr(m, "_ensure_staging_drive", lambda: None)
     m._sync_with_fallback(dict(src.store[fid]), auth.target_drive(TGT_USER).root_id, False)
-    assert tried == ["download_upload"] and db.get_target_id(SRC_USER, fid, "file") is None
+    # Drive's own copy needs no disk here and is still tried; the lossy rebuild is not
+    assert tried == ["download_upload", "server_side"] and db.get_target_id(SRC_USER, fid, "file") is None
     row = db.get_audit(SRC_USER, fid, "file")
     assert row["status"] == "FAILED" and "No space left" in row["error_message"]

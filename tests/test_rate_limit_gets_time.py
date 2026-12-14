@@ -28,9 +28,10 @@ class TestTheBudget:
         is not, and spending that long per item would stall a run."""
         assert R.RATE_LIMIT_RETRY_BUDGET < R.SCOPE_RETRY_BUDGET
 
-    def test_it_covers_the_three_reasons_google_uses_for_slow_down(self):
+    def test_it_covers_the_reasons_google_uses_for_slow_down(self):
+        # sharingRateLimitExceeded since 13 Dec 2026 (GAM retries it; a grant failed on its first refusal)
         assert R.TRANSIENT_403_REASONS == {
-            "rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded"}
+            "rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded", "sharingRateLimitExceeded"}
 
 
 class TestItIsActuallyApplied:

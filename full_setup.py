@@ -473,7 +473,6 @@ def run_full_setup(
     def _grant_on_device(client_id: str, scopes: str, required: list[str]) -> bool:
         """Delegation, authorised on the operator's device from a pre-filled Admin
         console link; done when every required scope mints, as verification asks."""
-        import urllib.parse
         import scope_guard
         _on_handoff({"kind": "dwd", "clientId": client_id, "scopes": scopes,
                      "url": dwd_link(client_id, scopes, domain, admin_email)})
