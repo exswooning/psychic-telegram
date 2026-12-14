@@ -219,9 +219,12 @@ def _deploy_between(start: str, end: str, path: str | None = None) -> bool:
         with open(path, encoding="utf-8") as fh:
             for line in fh:
                 try:
-                    at = (json.loads(line).get("at") or "")[:19]
+                    at = (json.loads(line).get("at") or "")
                 except ValueError:
                     continue
+                if re.fullmatch(r"\d{8}T\d{6}Z", at):      # 20261214T040637Z: hand deploys wrote it compact (14 Dec 2026)
+                    at = f"{at[:4]}-{at[4:6]}-{at[6:8]}T{at[9:11]}:{at[11:13]}:{at[13:15]}"
+                at = at[:19]
                 if start[:19] <= at <= end[:19]:
                     return True
     except OSError:
@@ -244,6 +247,12 @@ def _activity_between(ctx: Context, aid, user, start: str, end: str, conn) -> bo
     if "finding_repair_actions" in t and conn.execute(
             "SELECT 1 FROM finding_repair_actions WHERE source_user=? AND checked_at BETWEEN ? AND ? LIMIT 1",
             (user, start, end)).fetchone():
+        return True
+    # Anything written for this user in between -- the repair dispatcher's mail copies, a purge's deletions -- is an
+    # intervention (a. -> b., 13-14 Dec 2026: #840, #841, #853 read a repair as "no recorded intervening run").
+    if "audit_log" in t and conn.execute(
+            "SELECT 1 FROM audit_log WHERE source_user=? AND timestamp BETWEEN ? AND ? AND status NOT LIKE 'FAILED%' "
+            "AND status NOT LIKE 'SKIPPED%' LIMIT 1", (user, start, end)).fetchone():
         return True
     # repair.fix_modified_times puts target times back and records each user it checked: the One-to-one run's own
     # repair between its two checks (l3novo account 5, t08/t11, 24 Nov 2026: DIFFERENCES -> mtime check one second

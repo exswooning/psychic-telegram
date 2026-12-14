@@ -432,3 +432,24 @@ def test_a_deploy_between_two_checks_explains_a_verdict_flip(tmp_path):
     assert oversight._deploy_between("2026-12-08T23:29:31Z", "2026-12-09T05:58:15Z", str(log))
     assert not oversight._deploy_between("2026-12-09T06:00:00Z", "2026-12-09T07:00:00Z", str(log))
     assert not oversight._deploy_between("2026-12-08T00:00:00Z", "2026-12-09T00:00:00Z", str(tmp_path / "none"))
+
+
+def test_a_write_for_the_user_in_between_explains_a_verdict_flip(db, tmp_path):
+    """a. -> b., 13-14 Dec 2026: the repair dispatcher copied t11's mail and a purge deleted p083's duplicate; both read
+    as 'no recorded intervening run' (#840, #841, #853)."""
+    state = {}
+    _verdict(db, "DIFFERENCES", "2026-11-07T08:00:00Z")
+    O.watch_verdict_flip(ctx(db, tmp_path, state=state))
+    db.log_audit(SRC_USER, "m1", "dms_duplicate", "DELETED", "the DMS's second copy")
+    with db.write() as c:
+        c.execute("UPDATE audit_log SET timestamp='2026-11-07T08:30:00Z'")
+    _verdict(db, "IDENTICAL", "2026-11-07T09:00:00Z")
+    assert O.watch_verdict_flip(ctx(db, tmp_path, state=state, run_events=lambda since: [])) == []
+
+
+def test_a_compact_deploy_time_counts(tmp_path):
+    import json
+    import oversight
+    log = tmp_path / "deploys.jsonl"
+    log.write_text(json.dumps({"at": "20261214T040637Z", "commit": "d995e3a"}) + "\n")
+    assert oversight._deploy_between("2026-12-14T04:00:00Z", "2026-12-14T05:00:00Z", str(log))
