@@ -15,7 +15,7 @@ import {
   Speed as MetricsIcon, HealthAndSafety as RepairIcon,
 } from '@mui/icons-material'
 import {
-  fetchMigrationDetail, startDelta, startMigration, runRepair,
+  fetchMigrationDetail, startDelta, startFinalChecks, startMigration, runRepair,
   MigrationDetail as Detail, RepairSurvey,
 } from '@/api/controlPlane'
 import MoveRouteProbe from '@/components/MoveRouteProbe'
@@ -77,6 +77,9 @@ export const MigrationDetail: React.FC = () => {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [askDelta, setAskDelta] = useState(false)
+  const [askFinal, setAskFinal] = useState(false)
+  const [finalBusy, setFinalBusy] = useState(false)
+  const [finalError, setFinalError] = useState<string | null>(null)
   const [deltaBusy, setDeltaBusy] = useState(false)
   /* A full pass over every user, for when the ledger has been reset and a
      delta would not do: delta asks the source what CHANGED in a window, so
@@ -204,6 +207,12 @@ export const MigrationDetail: React.FC = () => {
                 disabled={d?.running || deltaBusy}
                 onClick={() => setAskDelta(true)}>
           {d?.running ? 'migration running' : 'Run delta'}
+        </Button>
+        <Button size="small" variant="outlined"
+                data-testid="run-final-checks"
+                disabled={d?.running || finalBusy}
+                onClick={() => setAskFinal(true)}>
+          Final checks
         </Button>
         <Button size="small" variant="outlined"
                 data-testid="run-quick"
@@ -1254,6 +1263,35 @@ export const MigrationDetail: React.FC = () => {
             setQuickError((e instanceof Error ? e.message : String(e)))
           } finally {
             setQuickBusy(false)
+          }
+        }}
+      />
+      <ReasonCodeDialog
+        open={askFinal}
+        busy={finalBusy}
+        error={finalError}
+        title={`Run the final checks on ${d?.sourceDomain || 'this migration'}`}
+        description={
+          <>
+            One workflow, step by step: a delta, Google&apos;s import catch-up, held link mail cleared, a full
+            one-to-one check of every user with its repairs, the duplicate purge (sandbox targets only), the tally,
+            the parity gate, a re-check of whoever is not at parity, and the gate again. Each step shows under
+            Run phases; if it stops, pressing this again picks up at the step it reached.
+          </>
+        }
+        onCancel={() => { setAskFinal(false); setFinalError(null) }}
+        onConfirm={async (reason: string) => {
+          setFinalBusy(true); setFinalError(null)
+          try {
+            const r = await startFinalChecks(reason, Number(accountId))
+            if (!r.ok) throw new Error(r.detail || 'could not start')
+            setAskFinal(false)
+            setStarted(r.detail || 'final checks started')
+            refresh()
+          } catch (e: unknown) {
+            setFinalError(e instanceof Error ? e.message : String(e))
+          } finally {
+            setFinalBusy(false)
           }
         }}
       />

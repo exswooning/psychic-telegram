@@ -14,6 +14,9 @@ const COLOR: Record<PhaseState, 'default' | 'info' | 'success' | 'warning' | 'er
 const LABEL: Record<string, string> = {
   drive: 'Drive', after_drive: 'Shared drives + repair', gmail: 'Mail', repair: 'Repair', dms: 'Google import',
   tally: 'Tally',
+  // final_checks.py
+  delta: 'Delta', holds: 'Held link mail', verify: 'Full check', purge: 'Duplicate purge', gate: 'Parity gate',
+  recheck: 'Re-check', gate_again: 'Gate again',
 }
 
 export const RunPhasesCard: React.FC<{ accountId: number }> = ({ accountId }) => {

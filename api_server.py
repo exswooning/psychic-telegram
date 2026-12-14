@@ -4249,6 +4249,36 @@ async def cap_schedule_run(body: CapScheduleAction, op: Operator = Depends(opera
     return await _gated(op, f"cap_schedule.{body.action}", body, f"account:{aid}", _go)
 
 
+class StartFinalChecks(WriteAction):
+    account_id: int | None = None
+
+
+@app.post("/api/v2/final-checks")
+async def final_checks_start(body: StartFinalChecks, op: Operator = Depends(operator)):
+    """The checks after a migration as one resumable workflow (final_checks.py): Delta, Google's import catch-up, held
+    link mail cleared, full one-to-one check, duplicate purge, tally, gate, re-check, gate again. It is not a job itself:
+    each step's job takes this account's slot as the API would, and a second start while it runs is refused. Started
+    again after it stopped, it resumes at the first step not done."""
+    account_id = _resolve_account(body, op)
+
+    def go():
+        import final_checks
+        from config import Settings
+        db_path = Settings(account_id=account_id).db_path
+        pid = final_checks.running(db_path)
+        if pid:
+            return False, f"the final checks are already running (pid {pid})"
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        log = os.path.join(HERE, "logs", "jobs", str(account_id), "runs", f"final-checks.{stamp}.log")
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        with open(log, "a") as out:
+            p = subprocess.Popen([PY, "final_checks.py", "--account-id", str(account_id)], cwd=HERE,
+                                 env={**os.environ, "MIGRATION_DB": db_path}, stdout=out, stderr=subprocess.STDOUT,
+                                 stdin=subprocess.DEVNULL, start_new_session=True)
+        return True, f"final checks started pid {p.pid}; they resume where they stopped if started again"
+    return await _gated(op, "final-checks.start", body, str(account_id), go)
+
+
 @app.post("/api/v2/migrate/delta")
 async def migrate_delta(body: StartDelta, op: Operator = Depends(operator)):
     """Run the catch-up pass.

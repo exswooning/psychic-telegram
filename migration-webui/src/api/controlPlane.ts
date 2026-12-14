@@ -972,6 +972,13 @@ export interface MigrationDetail {
 /** The incremental catch-up pass -- re-asks the source what CHANGED in a
  *  recent window, rather than copying what is not yet in the ledger. Run
  *  repeatedly between a bulk copy and a cutover, and once more after. */
+/** The checks after a migration as one resumable workflow (final_checks.py); phases show on the Run phases card. */
+export const startFinalChecks = (reason: string, accountId?: number) =>
+  cpFetch<ActionResult>('/api/v2/final-checks', {
+    method: 'POST',
+    body: JSON.stringify({ reason, account_id: accountId ?? null }),
+  })
+
 export const startDelta = (
   reason: string, days = 2, accountId?: number, services = ['all'],
   // StartDelta has always carried `users`; this sent [] unconditionally, so
