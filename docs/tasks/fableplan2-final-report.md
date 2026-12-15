@@ -100,8 +100,8 @@ F-scope: _filled in when the run ends_.
 | 8 | Recoverable at scale | 1 | six failures caused, run still at PARITY |
 | 9 | Fast | 0.5 | sampler and analyzer built; the 300-user run predates the sampler, so every phase reads UNKNOWN |
 | 10 | Unattended | 0.4 | the final checks were started and resumed by hand |
-| 11 | No open code items | 0.5 | 4 Phase 6 items open (operator to build or drop) |
-| | **Total** | **5.4** | |
+| 11 | No open code items | 1 | all 4 Phase 6 items resolved: search-first and the nightly campaign dropped (operator, 16 Dec); the USER_WORKERS=2 pin removed (081710c); api_server/webui split by concern (55ea9ce) |
+| | **Total** | **5.9** | |
 
 ## Open, in order
 

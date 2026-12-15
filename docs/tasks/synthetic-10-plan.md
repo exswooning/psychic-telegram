@@ -571,8 +571,11 @@ measurement before and after.
   0 duplicates in 41 mailboxes). Candidates: a twice-seeded source (the seeder's fixed ids), or a stale DMS user map (fixed
   7280917, 20 Nov). a. was cleared 22 Nov, so the source can no longer answer; the reconciliation trashes any
   byte-identical second copy if it recurs.)
-- [ ] `api_server.py` and `webui.py` split by concern. Last. Moves only, no behaviour change, the
-  full suite green before and after.
+- [x] `api_server.py` and `webui.py` split by concern (55ea9ce, 16 Dec 2026). Moves only, no behaviour change.
+  172/177 route handlers → 12 `api_routes_*` modules (api_server.py 10,813 → 5,878 lines); 127 functions → 12
+  `webui_*` modules (webui.py 6,970 → 3,262). Cross-refs become `core.X` (`import <server> as core`); 192 routes
+  unchanged. Text/AST tests read the whole split via `tests/server_source.py` (strips the `core.` alias). Full
+  suite: same 10 pre-existing failures as HEAD, none new. Deploy restarts both servers — gated on an idle box.
 - [x] DROPPED by the operator, 16 Dec 2026. Gmail search-first link rewriting ([claude-gmail-search-first-dms.md](claude-gmail-search-first-dms.md)):
   only if P2.10 shows the link scan binds the mail pass.
 
