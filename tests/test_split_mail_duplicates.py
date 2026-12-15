@@ -191,7 +191,10 @@ def _copies_gm(tmp_path, copies):
         def trash(self, userId, id):
             return SimpleNamespace(execute=lambda: trashed.append(id) or {})
     tgt = SimpleNamespace(users=lambda: SimpleNamespace(messages=lambda: Msgs()))
-    gm = SimpleNamespace(tgt=tgt, _retry=lambda f, **k: f(), limiter=SimpleNamespace(acquire=lambda: None),
+    # the source holds the email once: copies on the target are not a source repeat to pair
+    one = SimpleNamespace(list=lambda **k: SimpleNamespace(execute=lambda: {"messages": [{"id": "s1"}]}))
+    src = SimpleNamespace(users=lambda: SimpleNamespace(messages=lambda: one))
+    gm = SimpleNamespace(tgt=tgt, src=src, _retry=lambda f, **k: f(), limiter=SimpleNamespace(acquire=lambda: None),
                          target_user="u@b.test", settings=SimpleNamespace(dry_run=False, source_domain="a.test"))
     return gm, db, trashed, enc
 

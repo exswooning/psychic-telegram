@@ -223,6 +223,9 @@ def keep_one_of_identical(gm, db, source: str, mid: str, source_raw: str, matche
     reads = {m["id"]: gm._retry(lambda i=m["id"]: gm.tgt.users().messages().get(
         userId="me", id=i, format="raw").execute()) for m in matches}
     if any(compare_message(decode(source_raw), decode(g.get("raw", "")))[0] == "different" for g in reads.values()):
+        paired = pair_source_repeats(gm, mid, source_raw, reads)
+        if paired:
+            return [{"id": paired}]
         raise RuntimeError("DMS destination match is absent or ambiguous: a copy differs from the source")
     live = sorted(i for i, g in reads.items() if "TRASH" not in (g.get("labelIds") or []))
     keep = (live or sorted(reads))[0]
@@ -230,6 +233,37 @@ def keep_one_of_identical(gm, db, source: str, mid: str, source_raw: str, matche
         if other != keep:
             trash_dms_duplicate(gm, db, source, mid, source_raw, other)
     return [{"id": keep}]
+
+
+def pair_source_repeats(gm, mid: str, source_raw: str, reads: dict) -> str | None:
+    """The source holds this Message-ID as many times as the target does (designzgenius, 15 Dec 2026: 4 pairs, the
+    same invoice or reply stored twice with different storage headers): pair copy for copy, each source copy with a
+    target copy equal to it, in id order. None when the counts differ or a source copy has no equal left -- a person
+    decides, as before. Reads only; trashes nothing."""
+    from verify_sample import compare_message
+    decode = lambda r: base64.urlsafe_b64decode(r + "=" * (-len(r) % 4))  # noqa: E731
+    from gmail_engine import GmailMigrator
+    msgid = GmailMigrator._message_id_header(source_raw)
+    if not msgid:
+        return None
+    found = gm._retry(lambda: gm.src.users().messages().list(
+        userId="me", q=f"rfc822msgid:{msgid}", includeSpamTrash=True).execute()).get("messages") or []
+    src_ids = sorted(m["id"] for m in found)
+    if len(src_ids) != len(reads) or mid not in src_ids:
+        return None
+    raws = {i: source_raw if i == mid else gm._retry(lambda i=i: gm.src.users().messages().get(
+        userId="me", id=i, format="raw").execute()).get("raw", "") for i in src_ids}
+    # ponytail: greedy in id order; a full bipartite match only if copies ever equal several sources unevenly
+    used: set[str] = set()
+    for sid in src_ids:
+        pick = next((t for t in sorted(reads) if t not in used and compare_message(
+            decode(raws[sid]), decode(reads[t].get("raw", "")))[0] != "different"), None)
+        if pick is None:
+            return None
+        used.add(pick)
+        if sid == mid:
+            return pick
+    return None
 
 
 def trash_dms_duplicate(gm, db, source: str, mid: str, source_raw: str, other: str) -> None:
