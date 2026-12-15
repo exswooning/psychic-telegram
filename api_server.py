@@ -4152,8 +4152,13 @@ def _signin_page(title: str, body: str, code: int = 200):
                         headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
+def _local_host(url_or_host: str) -> bool:
+    host = urllib.parse.urlsplit(url_or_host if "//" in url_or_host else "//" + url_or_host).hostname or ""
+    return host in ("localhost", "127.0.0.1", "::1")
+
+
 @app.get("/api/v2/signin")
-async def user_signin_start(account: int, u: str = ""):
+async def user_signin_start(request: Request, account: int, u: str = ""):
     """The link each source user opens: straight on to Google's sign-in for this migration's sign-in app."""
     from fastapi.responses import RedirectResponse
     import user_signin
@@ -4163,11 +4168,19 @@ async def user_signin_start(account: int, u: str = ""):
         if s.source_auth != "user":
             return None
         cfg = user_signin._client(s)
-        return user_signin.start(s, cfg, user_signin._redirect(cfg), u)
+        redirect = user_signin._redirect(cfg)
+        if _local_host(redirect) and not _local_host(request.headers.get("host", "")):
+            # Google would send this person back to localhost -- their own computer -- and the sign-in would be lost
+            # (adminless test, 15 Dec 2026). Say so before they sign in, not after.
+            return "local"
+        return user_signin.start(s, cfg, redirect, u)
     try:
         got = await _off_loop(work)
     except Exception:          # noqa: BLE001 - no account, no app: the same plain answer
         got = None
+    if got == "local":
+        return _signin_page("Not ready yet", "This sign-in link is not set up for use from other computers yet. "
+                            "Ask whoever sent it to finish setting it up, then open it again.", 409)
     if not got:
         return _signin_page("Link not active", "This sign-in link is not active. Ask whoever sent it for a new one.", 404)
     url, state, verifier = got
@@ -4230,8 +4243,13 @@ async def adminless_signins(account_id: int | None = None, check: bool = False, 
                 r["token"] = works.get(r["user"])
         for r in rows:
             r["link"] = f"{base}&u={urllib.parse.quote(r['user'])}"
+        public = os.getenv("BITPORT_SIGNIN_ORIGIN", "").rstrip("/")
+        local = _local_host(user_signin._redirect(user_signin._client(s)))
         return {"adminless": True, "link": base, "domain": s.source_domain, "people": rows,
-                "signedIn": sum(r["signedIn"] for r in rows)}
+                "signedIn": sum(r["signedIn"] for r in rows),
+                # The sign-in app sends people back to localhost: only this computer can sign in. The fix is one return
+                # address added to the app in the source org's Google Cloud console.
+                "localOnly": local, "addRedirect": f"{public}/api/v2/signin/callback" if (local and public) else ""}
     return await _off_loop(work)
 
 

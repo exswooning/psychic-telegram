@@ -114,3 +114,14 @@ def test_choosing_keep_or_chat_cannot_turn_them_on_for_an_adminless_run(monkeypa
                        "migrate_contacts": False, "migrate_tasks": False})()
     main._enable_selected_services(s, {"keep", "chat", "contacts", "tasks"})
     assert (s.migrate_keep, s.migrate_chat, s.migrate_contacts, s.migrate_tasks) == (False, False, True, True)
+
+
+def test_a_localhost_sign_in_app_is_refused_from_other_computers(tmp_path, monkeypatch):
+    _user_settings(tmp_path, monkeypatch)
+    local = {"web": {"client_id": "cid", "client_secret": "sec", "redirect_uris": ["http://localhost:8765/oauth/user-callback"]}}
+    (tmp_path / "keys" / "user-oauth-client.json").write_text(json.dumps(local))
+    c = TestClient(api_server.app)
+    r = c.get("/api/v2/signin?account=7", headers={"host": "bitport.example"}, follow_redirects=False)
+    assert r.status_code == 409 and "other computers" in r.text
+    r = c.get("/api/v2/signin?account=7", headers={"host": "localhost:8765"}, follow_redirects=False)
+    assert r.status_code == 302

@@ -23,3 +23,11 @@ it('an account with a source admin only offers the upload', async () => {
   expect(await screen.findByTestId('signins-setup')).toBeInTheDocument()
   expect(screen.queryByTestId('signins')).toBeNull()
 })
+
+it('warns when the links only work on this computer and names the address to add', async () => {
+  cp.get.mockResolvedValue({ adminless: true, link: 'http://localhost:8765/api/v2/signin?account=12', domain: 'src.example', signedIn: 0,
+    people: [], localOnly: true, addRedirect: 'https://bp.example/api/v2/signin/callback' })
+  render(<SigninsPanel accountId={12} />)
+  expect(await screen.findByText(/work only on this computer/)).toBeInTheDocument()
+  expect(screen.getByText('https://bp.example/api/v2/signin/callback')).toBeInTheDocument()
+})

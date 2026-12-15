@@ -10,7 +10,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export interface SigninPerson { user: string; signedIn: boolean; since: string | null; link: string; token?: string | null }
-export interface Signins { adminless: boolean; link?: string; domain?: string; people?: SigninPerson[]; signedIn?: number }
+export interface Signins { adminless: boolean; link?: string; domain?: string; people?: SigninPerson[]; signedIn?: number; localOnly?: boolean; addRedirect?: string }
 export const fetchSignins = (accountId: number, check = false) =>
   call<Signins>(`/api/v2/signins?account_id=${accountId}${check ? '&check=true' : ''}`)
 export const uploadSigninClient = (accountId: number, client: unknown) =>

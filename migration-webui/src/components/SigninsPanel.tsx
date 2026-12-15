@@ -63,6 +63,14 @@ export const SigninsPanel: React.FC<{ accountId: number }> = ({ accountId }) => 
         Send each person their link yourself (Bitport never emails anyone). They sign in with their {s.domain} account and
         press Allow; nothing else is needed from them. Only people who signed in are moved.
       </Typography>
+      {s.localOnly && (
+        <Alert severity="warning" sx={{ mb: 1 }}>
+          These links work only on this computer: the sign-in app sends people back to localhost.
+          {s.addRedirect
+            ? <> Add this return address to the app in the source organisation's Google Cloud console: <code>{s.addRedirect}</code></>
+            : ' Add Bitport\'s public sign-in address to the app in the source organisation\'s Google Cloud console.'}
+        </Alert>
+      )}
       {msg && <Alert severity="error" sx={{ mb: 1 }}>{msg}</Alert>}
       {people.length > 0 && (
         <Table size="small" aria-label="Sign-ins">
