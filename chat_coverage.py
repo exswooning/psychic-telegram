@@ -17,9 +17,14 @@ def add_checks(v, result, src, tgt, spaces):
         if kind != "HUMAN" or not name.startswith("users/"):
             raise RuntimeError("Chat principal type cannot be mapped: " + kind)
         if name not in cache:
-            original = v._x(lambda: v.auth.source_directory().users().get(
-                userKey=name.split("/")[-1], projection="basic").execute())
-            address = original.get("primaryEmail", "").lower()
+            uid = name.split("/")[-1]
+            if getattr(v.settings, "source_auth", "admin") == "user":
+                from chat_engine import person_email
+                address = v._x(lambda: person_email(v.auth, v.src_user, uid))
+            else:
+                original = v._x(lambda: v.auth.source_directory().users().get(
+                    userKey=uid, projection="basic").execute())
+                address = original.get("primaryEmail", "").lower()
             target_address = v.db.resolve_identity(address)
             if not target_address:
                 raise RuntimeError("Chat participant has no target account mapping: " + address)

@@ -82,6 +82,15 @@ log = logging.getLogger(__name__)
 OPTIONAL_PASS_ERRORS = (PermanentAPIError, RuntimeError, RefreshError)
 
 
+def person_email(auth, as_user: str, uid: str) -> str:
+    """No admin: a Chat user id's address from the directory as `as_user` sees it (directory.readonly)."""
+    person = auth.source_people(as_user).people().get(resourceName=f"people/{uid}",
+                                                      personFields="emailAddresses").execute()
+    emails = person.get("emailAddresses") or [{}]
+    return next((e.get("value") or "" for e in emails if (e.get("metadata") or {}).get("primary")),
+                emails[0].get("value") or "").lower()
+
+
 class ChatMigrator:
     # Unlimited by default, and shared: an unlimited Budget never changes, so this is
     # safe for instances built without __init__ (tests do). A SAMPLE run spends one
@@ -130,12 +139,7 @@ class ChatMigrator:
         try:
             if getattr(self.settings, "source_auth", "admin") == "user":
                 # No admin: the directory as this person sees it (directory.readonly, optional at sign-in).
-                person = self._retry(lambda: self.auth.source_people(self.source_user).people().get(
-                    resourceName=f"people/{uid}", personFields="emailAddresses",
-                ).execute())
-                email = next((e.get("value") or "" for e in person.get("emailAddresses", [])
-                              if (e.get("metadata") or {}).get("primary")),
-                             (person.get("emailAddresses") or [{}])[0].get("value") or "").lower()
+                email = self._retry(lambda: person_email(self.auth, self.source_user, uid))
             else:
                 user = self._retry(lambda: self.auth.source_directory().users().get(
                     userKey=uid, projection="basic",
