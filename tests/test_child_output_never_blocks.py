@@ -14,6 +14,7 @@ import sys
 import pytest
 
 import api_server
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 
 @pytest.fixture(autouse=True)
@@ -42,7 +43,7 @@ class TestNoLauncherUsesAnUnreadPipe:
         # Belt and braces: the failure is invisible until output gets large,
         # so a grep is a fair guard against it creeping back.
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "api_server.py"), encoding="utf-8").read()
+        src = server_source.source("api_server")
         assert "stdout=subprocess.PIPE" not in src, (
             "a launched process writing to an unread pipe deadlocks once it "
             "has produced ~64KB")

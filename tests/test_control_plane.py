@@ -32,6 +32,7 @@ from db import MigrationDB
 fastapi = pytest.importorskip("fastapi", reason="control plane deps not installed")
 pytest.importorskip("httpx", reason="starlette TestClient needs httpx")
 from fastapi.testclient import TestClient  # noqa: E402
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 
 @pytest.fixture
@@ -2929,7 +2930,7 @@ class TestTheModuleCanActuallyLog:
         import re
 
         import api_server
-        src = inspect.getsource(api_server)
+        src = server_source.source("api_server")
         used = set(re.findall(r"\b(\w+)\.(?:warning|error|info|debug)\(", src))
         for name in used:
             if name in ("log", "logging"):

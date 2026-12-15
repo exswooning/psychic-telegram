@@ -13,6 +13,7 @@ three call sites before it became one helper.
 import pytest
 
 import api_server
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 
 def _op(account_id=66, superadmin=True):
@@ -49,7 +50,7 @@ class TestTheResolver:
     def test_there_is_only_one_copy_of_the_rule(self):
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "api_server.py"), encoding="utf-8").read()
+        src = server_source.source("api_server")
         assert src.count("belongs to another account") == 1, (
             "the rule is being written out by hand again")
         assert src.count("def _resolve_account") == 1
@@ -61,7 +62,7 @@ class TestFullSetupUsesIt:
     def _src(self):
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        return open(os.path.join(root, "api_server.py"), encoding="utf-8").read()
+        return server_source.source("api_server")
 
     def test_the_body_can_name_an_account(self):
         assert "account_id" in api_server.StartFullSetup.model_fields

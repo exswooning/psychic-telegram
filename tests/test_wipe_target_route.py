@@ -11,6 +11,7 @@ knows which domain must be typed.
 import inspect
 
 import webui
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 
 def _cfg(monkeypatch, source="src.example", target="tgt.example"):
@@ -150,7 +151,7 @@ class TestAJobStartedElsewhereCanBeWatched:
     def test_the_route_resolves_the_account_being_watched(self):
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "webui.py"), encoding="utf-8").read()
+        src = server_source.source("webui")
         block = src.split('elif path == "/api/job":')[1][:1100]
         assert "resolve_target_account" in block
         assert '_job_snapshot(watching' in block

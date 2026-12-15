@@ -22,6 +22,7 @@ require_admin and require_active_subscription for every write.
 """
 import ast
 import os
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 # Calling any of these means the handler actually refuses an anonymous
 # caller. _gated is included because it enforces on behalf of its callers.
@@ -112,8 +113,7 @@ def test_the_whatsapp_webhook_actually_checks_its_caller(monkeypatch, tmp_path):
 
 def _routes():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    tree = ast.parse(open(os.path.join(root, "api_server.py"),
-                          encoding="utf-8").read())
+    tree = ast.parse(server_source.source("api_server"))
     for node in ast.walk(tree):
         if not isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef)):
             continue
@@ -158,8 +158,7 @@ class TestEveryRouteEnforces:
         for r in _routes():
             if r["enforced"] and "Depends(node_auth)" not in r["args"]:
                 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-                src = open(os.path.join(root, "api_server.py"),
-                           encoding="utf-8").read()
+                src = server_source.source("api_server")
                 assert any(e in src for e in ENFORCERS)
                 break
 
@@ -206,7 +205,7 @@ class TestTheRoutesThatActuallyLeaked:
         internet, because operator() turns an absent header into a viewer."""
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "api_server.py"), encoding="utf-8").read()
+        src = server_source.source("api_server")
         assert "def require_reader(" in src
         assert src.count("require_reader(op)") >= 12
 
@@ -325,6 +324,6 @@ class TestTheOperatorClaimCostsASecret:
         # its prefix through timing.
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "api_server.py"), encoding="utf-8").read()
+        src = server_source.source("api_server")
         body = src.split("def _operator_token_ok")[1].split("\ndef ")[0]
         assert "compare_digest" in body

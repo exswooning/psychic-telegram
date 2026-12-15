@@ -32,6 +32,7 @@ import re
 
 import api_server
 import webui
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -75,7 +76,7 @@ def _fastapi_routes() -> list[tuple[str, str, bool]]:
 
 def _webui_api_paths() -> set[str]:
     """Every /api/ path literal webui.py routes on."""
-    src = open(os.path.join(ROOT, "webui.py"), encoding="utf-8").read()
+    src = server_source.source("webui")
     return set(re.findall(r'path == "(/api/[^"]*)"', src)) | set(webui.Handler._POST_ROUTES)
 
 
@@ -116,7 +117,7 @@ class TestTheStdlibServer:
     def test_both_verbs_are_gated(self):
         """A gate on do_GET alone would leave /api/run -- which starts
         migrations and tenant wipes -- open to anyone."""
-        src = open(os.path.join(ROOT, "webui.py"), encoding="utf-8").read()
+        src = server_source.source("webui")
         for verb in ("def do_GET", "def do_POST"):
             body = src.split(verb, 1)[1][:900]
             assert "_authorised()" in body, f"{verb} does not check a credential"
@@ -124,7 +125,7 @@ class TestTheStdlibServer:
     def test_the_gate_runs_before_any_handler_work(self):
         """Ordering matters: a check placed after the body is read, or after
         a route dispatches, is not a gate."""
-        src = open(os.path.join(ROOT, "webui.py"), encoding="utf-8").read()
+        src = server_source.source("webui")
         # _do_POST: do_POST is now the crash-guard wrapper that delegates
         # to it. The gate still has to be the first thing the real handler
         # does -- wrapping it changed where to look, not what must hold.
@@ -140,5 +141,5 @@ class TestBothServersAgree:
         reintroduce it."""
         wsrc = inspect.getsource(webui.Handler._authorised)
         assert "BITPORT_OPERATOR_TOKEN" in wsrc and "compare_digest" in wsrc
-        asrc = open(os.path.join(ROOT, "api_server.py"), encoding="utf-8").read()
+        asrc = server_source.source("api_server")
         assert "BITPORT_OPERATOR_TOKEN" in asrc and "compare_digest" in asrc

@@ -9,6 +9,7 @@ import campaign as C
 import campaign_scenarios as S
 import known_issues
 import oversight
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 
 # ---- P2.2 completeness -----------------------------------------------------------------------------
@@ -527,8 +528,8 @@ def test_failure_steps_use_the_known_vocabulary_real_endpoints_and_real_failpoin
     import campaign_changes
     import campaign_failures as CF
     import failpoints
-    api_src = open(C.os.path.join(C.HERE, "api_server.py"), encoding="utf-8").read()
-    web_src = open(C.os.path.join(C.HERE, "webui.py"), encoding="utf-8").read()
+    api_src = server_source.source("api_server")
+    web_src = server_source.source("webui")
     for fid in PLAN_ROWS:
         for st in _steps(S.by_id()[f"fail:{fid}"].inject):
             assert st["do"] in CF.STEPS, (fid, st["do"])

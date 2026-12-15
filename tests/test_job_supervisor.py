@@ -19,6 +19,7 @@ import control_plane_db as cpdb
 import job_admission
 import job_supervisor
 from db import MigrationDB
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 STALL = 900
 
@@ -174,9 +175,7 @@ class TestItRunsWithoutBeingAsked:
     def test_the_api_server_starts_it(self):
         import api_server
         assert hasattr(api_server, "_supervise_jobs")
-        src = open(os.path.join(os.path.dirname(os.path.dirname(
-            os.path.abspath(__file__))), "api_server.py"),
-            encoding="utf-8").read()
+        src = server_source.source("api_server")
         assert "asyncio.create_task(_supervise_jobs())" in src, \
             "the supervisor must be started by lifespan, not on demand"
         assert "watchdog.cancel()" in src, \

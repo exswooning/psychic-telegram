@@ -22,6 +22,7 @@ import time
 import pytest
 
 import webui
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 
 @pytest.fixture(autouse=True)
@@ -153,7 +154,7 @@ class TestAButtonPressIsVisibleImmediately:
         # as it was before the press.
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "webui.py"), encoding="utf-8").read()
+        src = server_source.source("webui")
         body = src.split("def _invalidate_all")[1][:300]
         assert "invalidate_status()" in body
         assert "invalidate_spa_cache()" in body
@@ -166,7 +167,7 @@ class TestTheCheapReaderIsLeftAlone:
         buy nothing and make the live feed feel stuck."""
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "webui.py"), encoding="utf-8").read()
+        src = server_source.source("webui")
         # Just the handler line -- a wider window spills into the next
         # route, which IS cached, and the test then fails on its neighbour.
         route = src.split('elif path == "/api/spa/activity":')[1].splitlines()[1]

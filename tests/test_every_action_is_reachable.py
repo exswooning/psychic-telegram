@@ -23,6 +23,7 @@ everything.
 import os
 
 import webui
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -144,7 +145,7 @@ class TestThePhasedRunCanChooseItsServices:
         assert "setToggles(" in self._page()
 
     def test_the_state_is_readable_over_GET(self):
-        src = open(os.path.join(ROOT, "webui.py"), encoding="utf-8").read()
+        src = server_source.source("webui")
         block = src.split('elif path == "/api/toggles":')[1][:400]
         assert "_RUN_STATE" in block
 

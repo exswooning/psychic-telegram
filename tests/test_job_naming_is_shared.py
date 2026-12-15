@@ -11,6 +11,7 @@ pid. webui.py had its own copy of the same scan with its own command list,
 which is how the two could disagree at all.
 """
 import fleet_agent
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 
 class TestTheSubcommandIsFound:
@@ -46,7 +47,7 @@ class TestBothScannersAgree:
     def test_webui_uses_the_shared_rule(self):
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "webui.py"), encoding="utf-8").read()
+        src = server_source.source("webui")
         assert "fleet_agent.main_command(args)" in src
 
     def test_migrate_and_delta_are_in_it(self):
