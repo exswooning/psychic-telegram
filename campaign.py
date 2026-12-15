@@ -1101,6 +1101,14 @@ def run_scenario(sc: S.Scenario, driver: Driver, name: str, allow: set, wait: in
             return {**row, "status": status, "reason": why or made, "user": user, "change": made,
                     "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         if sc.how in READS_THE_RUN and not sc.act:
+            if sc.expect.get("incident") and sc.inject.get("opens_in"):
+                # A watcher opens inside another scenario's run: read the incidents from when THAT one started. From
+                # this check's own start nothing had opened, and every live watcher read "could not read" (fp2-live,
+                # 16 Dec 2026).
+                cause = read_results(name).get(sc.inject["opens_in"], {})
+                if not cause.get("started_at"):
+                    return {**row, "status": "UNVERIFIED", "reason": f"{sc.inject['opens_in']} has not run: it opens this one"}
+                driver.started = cause["started_at"]
             # The fixture user's own history in the control run: nothing is caused, no twin is spent (there are 19).
             user = driver.fixture_user(sc.fixtures[0]) if sc.fixtures else None
             return _read(sc, driver, row, user)
