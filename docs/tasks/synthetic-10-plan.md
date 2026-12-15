@@ -562,7 +562,7 @@ measurement before and after.
 - [~] **[opus]** (20 Nov: code behind `DMS_AT_MAIL_PASS`, OFF until measured: the DMS starts when the run's mail pass ends, users whose mail did not end clean held as before; a per-user start needs the console to accept users added to a running import, not yet probed) The DMS starts per user as that user's mail pass ends clean.
 - [x] (bc86185) The UI refuses a full verify while the DMS imports.
 - [x] (a963a49) One log file per run; DMS console readings appended to a history, never overwritten.
-- [~] (c81b049: timer and service written, not installed -- install after P3.4) A nightly cohort run with a morning report: the campaign on a systemd timer, one line in
+- [x] DROPPED by the operator, 16 Dec 2026 (no sandbox tenants after a./b.). (c81b049: timer and service written, not installed) A nightly cohort run with a morning report: the campaign on a systemd timer, one line in
   `monitor/INBOX.md`. Allowed by P0.7(a).
 - [~] Each known difference fixed or accepted. Open: why the DMS imported its own copy of 4 engine
   link mails (`gmail.duplicate`). (22 Nov: ACCEPTED on evidence, cause NOT proven. All 20 `dms_duplicate` trashes are
@@ -573,7 +573,7 @@ measurement before and after.
   byte-identical second copy if it recurs.)
 - [ ] `api_server.py` and `webui.py` split by concern. Last. Moves only, no behaviour change, the
   full suite green before and after.
-- [ ] Gmail search-first link rewriting ([claude-gmail-search-first-dms.md](claude-gmail-search-first-dms.md)):
+- [x] DROPPED by the operator, 16 Dec 2026. Gmail search-first link rewriting ([claude-gmail-search-first-dms.md](claude-gmail-search-first-dms.md)):
   only if P2.10 shows the link scan binds the mail pass.
 
 OPERATOR, security. The score cannot reach 10 without these: rotate the SSH and sudo password, the
@@ -590,7 +590,9 @@ old keys from root's `authorized_keys`; decide on rewriting the git history that
   admitted `link-rewrite` job. A known kind names it; nothing reads as a failed user.
 - [x] **A2 Follow-ons wait for pending link rewrites** (I stopped a verify-and-repair follow-on that would read 9k stale
   differences): rewrite -> mail rerun -> DMS -> verify.
-- [~] **A3 Remove `bitport-api.service.d/laptop.conf`'s USER_WORKERS=2** (every UI start needs 48 typed by hand).
+- [x] **A3 Remove `bitport-api.service.d/laptop.conf`'s USER_WORKERS=2** (every UI start needs 48 typed by hand). Done:
+  laptop.conf rewritten 7 Dec without it; 16 Dec the live API has no USER_WORKERS and API-started runs dispatch across
+  48 workers (resources.recommend) with nothing typed.
 - [x] **A4 The start dialog does not re-render the 300-row profile table per keystroke** (a field took ~1 min; my session
   timed out in it).
 - [x] **A5 One `dms_user_held` incident per DMS run listing its users** (254 separate ones on 7 Dec).
