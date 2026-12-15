@@ -60,7 +60,10 @@ def test_a_service_off_on_the_source_is_not_a_target_licence(auth, db, settings,
         monkeypatch.setattr(A, "dependency_preflight", lambda *a, **k: [])
         monkeypatch.setattr(A.Acceptance, "finish", lambda self, **k: {"complete": True})
         return main.migrate_user(auth, db, settings, SRC_USER, TGT_USER, {"chat"}, False, 0)
+    settings.source_auth = "user"
+    db.log_audit(SRC_USER, SRC_USER, "keep", "FAILED", "HTTP 403 before Keep was off for adminless runs")
     out = only_chat()
     assert "chat" in out.get("no_access", {}) and out.get("status") != "BLOCKED", out
     note = db.conn.execute("SELECT notes FROM identity_map WHERE source_email=?", (SRC_USER,)).fetchone()[0]
     assert "chat: off for this person on the source" in (note or ""), note
+    assert "keep" not in (note or ""), note       # a service adminless can never move does not hold it FAILED

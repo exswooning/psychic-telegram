@@ -754,7 +754,9 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
         # A pass judges only the services it ran. Status is one value per user, so the last pass used to
         # win: account 3, 13 Nov 2026 -- two users FAILED and 34 AWAITING_DMS after the mail pass all read
         # DONE once calendar/contacts/tasks ran clean, with nothing fixed and the mail still owed.
-        standing = _standing_failures(db, source_user, set(result["services"])) if track_status else {}
+        # A service this run can never move (Keep without an admin) cannot hold the user at FAILED forever.
+        never = {"keep"} if getattr(settings, "source_auth", "admin") == "user" else set()
+        standing = _standing_failures(db, source_user, set(result["services"]) | never) if track_status else {}
         if status == "DONE" and standing:
             status = "FAILED"
         elif status == "DONE" and prior_status == "AWAITING_DMS" and "gmail" not in result["services"]:
