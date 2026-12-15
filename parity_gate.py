@@ -36,8 +36,9 @@ SERVICE_OF = {**dict.fromkeys(("file", "folder", "acl", "comment", "shortcut", "
               # fails on a type the code writes that is in neither this map nor EVERY_SERVICE.
               **dict.fromkeys(("message", "message_link", "draft", "filter", "signature", "gmail", "label",
                                "dms_duplicate", "dms_draft_duplicate", "link_repair", "delegate", "forwarding", "message_labels", "reset_link_recovery",
-                               "vault_message"), "gmail"),
-              **dict.fromkeys(("event", "calendar", "calendar_acl", "calendar_subscription", "resource"), "calendar"),
+                               "vault_message", "mail_duplicate", "link_pending"), "gmail"),
+              **dict.fromkeys(("event", "calendar", "calendar_acl", "calendar_subscription", "resource",
+                               "calendar_guest_readd", "event_link_repair"), "calendar"),
               **dict.fromkeys(("contact", "contact_group", "shared_contact"), "contacts"),
               # Keep is not one of SERVICES (no one-to-one check yet): a note touches no checked service.
               "keep_note": "keep",
