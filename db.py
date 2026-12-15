@@ -81,6 +81,13 @@ CREATE TABLE IF NOT EXISTS identity_map (
 );
 CREATE INDEX IF NOT EXISTS ix_identity_target ON identity_map(target_email);
 
+-- Adminless only: colleagues who never signed in, paired by the target's directory (same localpart). Read by
+-- resolve_identity alone, so shares with them land on their new address; never migrated, never counted as users.
+CREATE TABLE IF NOT EXISTS colleague_map (
+    source_email   TEXT PRIMARY KEY,
+    target_email   TEXT NOT NULL
+);
+
 -- Module 1/3: the source-id -> target-id ledger. This is what makes the
 -- recursive mirror idempotent and what lets the delta pass find its target.
 CREATE TABLE IF NOT EXISTS id_mapping (
@@ -850,10 +857,11 @@ class MigrationDB:
             return None
         email = source_email.strip().lower()
         if self._identity_cache is None:
-            self._identity_cache = {
-                r["source_email"]: r["target_email"] for r in self.conn.execute(
-                    "SELECT source_email, target_email FROM identity_map")
-            }
+            cache = {r["source_email"]: r["target_email"] for r in self.conn.execute(
+                "SELECT source_email, target_email FROM colleague_map")}
+            cache.update({r["source_email"]: r["target_email"] for r in self.conn.execute(
+                "SELECT source_email, target_email FROM identity_map")})
+            self._identity_cache = cache
         return self._identity_cache.get(email)
 
     def all_identities(self, status: Optional[str] = None) -> list[sqlite3.Row]:

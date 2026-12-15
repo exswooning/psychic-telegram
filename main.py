@@ -1718,6 +1718,15 @@ def cmd_init_db(args, settings: Settings, db: MigrationDB, auth: AuthManager):
         from db import bulk_seed_identities
         bulk_seed_identities(db, pairs)
         print(f"Auto-mapped {len(pairs)} of {len(src_users)} source users.")
+        if getattr(settings, "source_auth", "admin") == "user":
+            # Adminless: no source directory, so a colleague who never signed in is unknown and every share with them
+            # was owed (t03-t05, 15 Dec 2026). The target's directory names them: same localpart, grants only.
+            mapped = {s.lower() for s, _ in pairs} | set(existing)
+            colleagues = [(t.split("@")[0] + "@" + settings.source_domain.lower(), t) for t in sorted(tgt_users)
+                          if t.split("@")[0] + "@" + settings.source_domain.lower() not in mapped]
+            with db.write() as c:
+                c.executemany("INSERT OR REPLACE INTO colleague_map(source_email, target_email) VALUES(?,?)", colleagues)
+            print(f"  {len(colleagues)} colleague(s) paired by the target's directory, for shares only.")
         for src, tgt in kept:
             print(f"  kept {src} -> {tgt} (an existing mapping, not a test account)")
         if missing:
@@ -2109,6 +2118,19 @@ def _migrate_shared_drives(db, auth, settings) -> None:
     only creates what is still missing. Never fatal: what fails here is left
     FAILED for repair's `shared_drives` family to retry.
     """
+    if getattr(settings, "source_auth", "admin") == "user" and getattr(settings, "target_admin", ""):
+        # Adminless: no admin lists the tenant's drives, so each person who signed in lists the drives they belong to
+        # and a signed-in member reads and copies each one; a drive already mapped is skipped (t03/t04, 15 Dec 2026).
+        import oauth_store
+        import shared_drives
+        for person in oauth_store.signed_in(settings.user_token_dir):
+            try:
+                stats = shared_drives.SharedDriveMigrator(auth, db, settings, person, settings.target_admin
+                                                          ).migrate_all(all_drives=False)
+                log.info("shared drives seen by %s: %s", person, stats)
+            except Exception as exc:      # noqa: BLE001 - one withdrawn sign-in must not cost the others' drives
+                log.warning("shared drives as %s failed: %s", person, str(exc)[:200])
+        return
     if not (getattr(settings, "source_admin", "") and getattr(settings, "target_admin", "")):
         log.warning("shared drives skipped: SOURCE_ADMIN/TARGET_ADMIN not set")
         return

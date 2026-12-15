@@ -128,13 +128,23 @@ class SharedDriveMigrator:
         with self._stats_lock:
             self.stats[key] += n
 
+    def _adminless(self) -> bool:
+        return getattr(self.settings, "source_auth", "admin") == "user"
+
+    def _can_act(self, email: str) -> bool:
+        """Adminless: Bitport acts only as people who signed in (no delegation to anyone else)."""
+        if not self._adminless():
+            return True
+        import oauth_store
+        return email.lower() in {u.lower() for u in oauth_store.signed_in(self.settings.user_token_dir)}
+
     # -- reading -------------------------------------------------------------
     def list_source_drives(self, all_drives: bool) -> list[dict]:
         out, token = [], None
         while True:
             kw = {"pageSize": 100, "pageToken": token,
                   "fields": "nextPageToken,drives(id,name,createdTime)"}
-            if all_drives:
+            if all_drives and not self._adminless():
                 kw["useDomainAdminAccess"] = True
             resp = self.src.drives().list(**kw).execute()
             out.extend(resp.get("drives", []))
@@ -202,7 +212,7 @@ class SharedDriveMigrator:
                         str(exc)[:120])
             return None
         users = [p for p in members if p.get("type") == "user"
-                 and p.get("emailAddress")]
+                 and p.get("emailAddress") and self._can_act(p["emailAddress"])]
         # Already a member? Stay as the admin -- fewer impersonations, and the
         # admin is the account whose access is least likely to be revoked.
         if any(p["emailAddress"].lower() == self.admin_user.lower() for p in users):
@@ -234,7 +244,7 @@ class SharedDriveMigrator:
         can_copy = ROLE_ORDER[:1 if managers_only else 3]   # organizer[, fileOrganizer, writer]
         found = [p for p in members if p.get("type") == "user"
                  and p.get("role") in can_copy and p.get("emailAddress")
-                 and self.db.resolve_identity(p["emailAddress"])]
+                 and self.db.resolve_identity(p["emailAddress"]) and self._can_act(p["emailAddress"])]
         found.sort(key=lambda p: can_copy.index(p["role"]))
         return [p["emailAddress"] for p in found]
 
@@ -243,7 +253,7 @@ class SharedDriveMigrator:
         while True:
             resp = (svc or self.src).permissions().list(
                 fileId=drive_id, supportsAllDrives=True,
-                useDomainAdminAccess=True, pageSize=100, pageToken=token,
+                useDomainAdminAccess=not self._adminless(), pageSize=100, pageToken=token,
                 fields=("nextPageToken,permissions(id,type,role,"
                         "emailAddress,domain)")).execute()
             out.extend(resp.get("permissions", []))
