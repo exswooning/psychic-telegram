@@ -90,7 +90,7 @@ F-scope: _filled in when the run ends_.
 
 | # | Row | Score | Evidence (16 Dec, 12:30 am NPT) |
 |---|---|---|---|
-| 1 | Every data type exercised | 0.9 | cohort audit 14 Dec: 56 covered, 1 absent (shared in from outside: seeded 16 Dec, audit re-running), 2 users not scanned; Meet recordings unseedable (no API makes one) |
+| 1 | Every data type exercised | 1 | cohort audit 16 Dec (30 users, all scanned): 57 covered, 0 absent, 0 unprobed; the last absent kind (a file shared in from outside a.) seeded from p001@b to c03@a; Meet recordings unseedable (no API makes one) |
 | 2 | Every known error handled | 0.9 | 36 PASS, 33 covered by unit tests, 6 unverified of 75 |
 | 3 | Every failure recovered | 0.1 | 2 FAIL, 53 unverified (twins used): re-running on reset twins |
 | 4 | Every benchmark can pass and fail | 0 | running |
@@ -101,7 +101,7 @@ F-scope: _filled in when the run ends_.
 | 9 | Fast | 0.5 | sampler and analyzer built; the 300-user run predates the sampler, so every phase reads UNKNOWN |
 | 10 | Unattended | 0.4 | the final checks were started and resumed by hand |
 | 11 | No open code items | 0.5 | 4 Phase 6 items open (operator to build or drop) |
-| | **Total** | **5.3** | |
+| | **Total** | **5.4** | |
 
 ## Open, in order
 
