@@ -77,3 +77,14 @@ every flip bumps the SOURCE file's modifiedTime to the flip time (a re-flipped f
 - What moves: Gmail (all mail by the engine), Drive (My Drive; no shared drives), Calendar, Contacts, Tasks. Server-side
   copy cross-org from a consumer account into a Workspace staging drive: unknown, test first; download_upload works.
 - Test only with a throwaway gmail.com account the operator supplies; never the operator's own.
+
+## Live test through the UI (15 Dec 2026, account 12: a. -> b., p137 only)
+
+p137 signed in through the link (localhost:8765 forward to the API); the run started from the API the UI calls.
+Moved by the person's own sign-in: Drive 210/210, mail 386 (0 missing), calendar 65/65, contacts 25/25, tasks 20/20
+identical. Not moved without an admin, by design: Keep, Chat, groups, the directory profile and photo.
+Six gaps found and fixed (lessons 61-66): split-mail default (now engine), readiness asked for an admin, the source
+manifest and the check asked for the directory, Keep re-enabled when chosen, and engine mail never looked for an
+existing copy (384 duplicates on b., deleted; the rerun adopted all 384). Left by the test setup, not Bitport: 6
+emails whose Drive links point to colleagues' files (rewritten by account 5's ledger, unknown to this one) and 2
+calendar shares with colleagues who never signed in (p206, c09). In a real run every person signs in, so both map.
