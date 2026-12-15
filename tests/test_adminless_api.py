@@ -107,13 +107,13 @@ def test_an_adminless_run_moves_all_its_mail_by_the_engine(monkeypatch):
     assert api_server._adminless_mail_mode(5, "split") == "split"
 
 
-def test_choosing_keep_or_chat_cannot_turn_them_on_for_an_adminless_run(monkeypatch):
+def test_choosing_keep_cannot_turn_it_on_for_an_adminless_run_but_chat_can(monkeypatch):
     import main
     monkeypatch.setattr("fidelity.dropped", lambda: set())
     s = type("S", (), {"source_auth": "user", "migrate_keep": False, "migrate_chat": False,
                        "migrate_contacts": False, "migrate_tasks": False})()
     main._enable_selected_services(s, {"keep", "chat", "contacts", "tasks"})
-    assert (s.migrate_keep, s.migrate_chat, s.migrate_contacts, s.migrate_tasks) == (False, False, True, True)
+    assert (s.migrate_keep, s.migrate_chat, s.migrate_contacts, s.migrate_tasks) == (False, True, True, True)
 
 
 def test_a_localhost_sign_in_app_is_refused_from_other_computers(tmp_path, monkeypatch):

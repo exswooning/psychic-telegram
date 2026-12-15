@@ -279,8 +279,7 @@ def government_exact_copy(account_id) -> bool:
 
 # Passes that read the source as its admin (directory, Cloud Identity, rooms, Chat's member lookups, Keep and the
 # shared-contacts feed are delegation-only): off when each user signs in for themselves (SOURCE_AUTH=user).
-USER_AUTH_OFF = ("migrate_sso", "migrate_groups", "migrate_chat", "migrate_resources", "migrate_shared_contacts",
-                 "migrate_keep", "migrate_form_links")
+USER_AUTH_OFF = ("migrate_sso", "migrate_resources", "migrate_shared_contacts", "migrate_keep", "migrate_form_links")
 
 # What a user is asked to allow when they sign in for themselves: their own data, read-only, plus `drive`
 # for a server-side copy (files.copy is a create call). openid/email say who signed in.
@@ -292,6 +291,15 @@ USER_SIGNIN_SCOPES = ["openid", "https://www.googleapis.com/auth/userinfo.email"
                       "https://www.googleapis.com/auth/calendar.acls.readonly",
                       "https://www.googleapis.com/auth/contacts.readonly",
                       "https://www.googleapis.com/auth/tasks.readonly"]
+
+# Asked for too, but optional: a person who unticks them still signs in, and only their Chat (spaces they are in) and
+# Groups (groups they can see) are skipped, by name. Chat's senders are users/{id}, turned into addresses through the
+# directory a user may read (directory.readonly), not the admin's.
+USER_SIGNIN_OPTIONAL_SCOPES = ["https://www.googleapis.com/auth/chat.spaces.readonly",
+                               "https://www.googleapis.com/auth/chat.messages.readonly",
+                               "https://www.googleapis.com/auth/chat.memberships.readonly",
+                               "https://www.googleapis.com/auth/directory.readonly",
+                               "https://www.googleapis.com/auth/cloud-identity.groups.readonly"]
 
 
 def source_scopes(settings: "Settings") -> list[str]:

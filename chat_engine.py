@@ -128,10 +128,19 @@ class ChatMigrator:
         if uid in self._email_cache:
             return self._email_cache[uid]
         try:
-            user = self._retry(lambda: self.auth.source_directory().users().get(
-                userKey=uid, projection="basic",
-            ).execute())
-            email = (user.get("primaryEmail") or "").lower()
+            if getattr(self.settings, "source_auth", "admin") == "user":
+                # No admin: the directory as this person sees it (directory.readonly, optional at sign-in).
+                person = self._retry(lambda: self.auth.source_people(self.source_user).people().get(
+                    resourceName=f"people/{uid}", personFields="emailAddresses",
+                ).execute())
+                email = next((e.get("value") or "" for e in person.get("emailAddresses", [])
+                              if (e.get("metadata") or {}).get("primary")),
+                             (person.get("emailAddresses") or [{}])[0].get("value") or "").lower()
+            else:
+                user = self._retry(lambda: self.auth.source_directory().users().get(
+                    userKey=uid, projection="basic",
+                ).execute())
+                email = (user.get("primaryEmail") or "").lower()
         except OPTIONAL_PASS_ERRORS as exc:
             log.debug("[%s] could not resolve %s: %s",
                      self.source_user, user_resource, exc)

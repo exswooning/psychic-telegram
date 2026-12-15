@@ -79,11 +79,11 @@ def start(settings, cfg: dict, redirect: str, login_hint: str = "") -> tuple[str
     """(Google's consent URL, state, PKCE verifier). Offline + consent, so a refresh token always comes back."""
     import base64
     import hashlib
-    from config import USER_SIGNIN_SCOPES
+    from config import USER_SIGNIN_OPTIONAL_SCOPES, USER_SIGNIN_SCOPES
     state, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
     q = {"client_id": _section(cfg)["client_id"], "redirect_uri": redirect, "response_type": "code",
-         "scope": " ".join(USER_SIGNIN_SCOPES), "access_type": "offline", "prompt": "consent", "state": state,
+         "scope": " ".join(USER_SIGNIN_SCOPES + USER_SIGNIN_OPTIONAL_SCOPES), "access_type": "offline", "prompt": "consent", "state": state,
          "code_challenge": challenge, "code_challenge_method": "S256", "hd": settings.source_domain or ""}
     if login_hint:
         q["login_hint"] = login_hint
