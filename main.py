@@ -629,6 +629,7 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
     # decide what may be marked done -- a dict with no counts in it looks
     # like a clean run to that function.
     no_access: dict[str, str] = {}
+    off_at_source: set[str] = set()     # refused while reading the source: off for this person there, not a target licence
     failures: dict[str, str] = {}
 
     try:
@@ -646,6 +647,7 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
                 # Only services the account cannot reach: skip and record them, migrate the rest.
                 for name, why in unreachable.items():
                     no_access[name] = str(why)
+                    off_at_source.add(name)
                     log.warning("[%s] no access to %s (%s) — skipping it and continuing with the rest",
                                 source_user, name, str(why)[:120])
                     db.log_audit(source_user, source_user, name, "SKIPPED_NO_ACCESS", str(why)[:300])
@@ -745,7 +747,7 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
             status = "FAILED"
         elif any(isinstance(v, dict) and v.get("awaiting_dms") for v in result["services"].values()) and status == "DONE":
             status = "AWAITING_DMS"
-        elif no_access and not result["services"]:
+        elif no_access and not result["services"] and set(no_access) - off_at_source:
             # Nothing this account has was in scope. BLOCKED, not FAILED:
             # waiting on a licence, not on a fix here.
             status = "BLOCKED"
@@ -758,7 +760,8 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
         elif status == "DONE" and prior_status == "AWAITING_DMS" and "gmail" not in result["services"]:
             status = "AWAITING_DMS"
         note = "; ".join(
-            [f"{n}: no access" for n in sorted(no_access)]
+            [f"{n}: {'off for this person on the source' if n in off_at_source else 'no access'}"
+             for n in sorted(no_access)]
             + ([f"{n}: failed in an earlier pass -- {why[:160]}" for n, why in sorted(standing.items())]
                if status == "FAILED" and not failures else [])
             # the reason too: "drive: failed" alone sent people to logs that a repair

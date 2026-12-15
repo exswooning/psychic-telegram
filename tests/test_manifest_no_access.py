@@ -46,3 +46,21 @@ def test_what_counts_as_unreachable():
     assert main._service_unreachable("Google Chat API has not been used in project 123 before")
     assert not main._service_unreachable("HTTP 403 userRateLimitExceeded")
     assert not main._service_unreachable("HTTP 500 backend error")
+
+
+def test_a_service_off_on_the_source_is_not_a_target_licence(auth, db, settings, identity, monkeypatch):
+    """Live 15 Dec (account 12, p137): Chat is off for p137 on the source, the run's only service, and the summary
+    told the operator to buy a licence on the TARGET. A refusal while reading the source is the source's."""
+    def only_chat(*a, **k):
+        settings.migrate_chat = True
+        settings.first_pass_acceptance = True
+        settings.sample_limit = None
+        settings.mail_only_with_links = False
+        monkeypatch.setattr(A, "inventory", lambda a, d, s, src, tgt, services: ({}, {"chat": CHAT_403}))
+        monkeypatch.setattr(A, "dependency_preflight", lambda *a, **k: [])
+        monkeypatch.setattr(A.Acceptance, "finish", lambda self, **k: {"complete": True})
+        return main.migrate_user(auth, db, settings, SRC_USER, TGT_USER, {"chat"}, False, 0)
+    out = only_chat()
+    assert "chat" in out.get("no_access", {}) and out.get("status") != "BLOCKED", out
+    note = db.conn.execute("SELECT notes FROM identity_map WHERE source_email=?", (SRC_USER,)).fetchone()[0]
+    assert "chat: off for this person on the source" in (note or ""), note
