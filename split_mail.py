@@ -514,8 +514,9 @@ def reconcile_dms(auth, db, settings, progress=None, users=None):
                             "DMS overlap changed the mapped destination identity"
                         )
                 shares_with = shared_copy(gm, db, source, mid, tid, full["raw"])
-                from gmail_engine import SYSTEM_LABELS
-                unmapped_labels = set(full.get("labelIds") or []) - SYSTEM_LABELS - set(db.get_label_map(source))
+                from gmail_engine import SUPERSTARS, SYSTEM_LABELS
+                unmapped_labels = (set(full.get("labelIds") or []) - SYSTEM_LABELS - SUPERSTARS
+                                   - set(db.get_label_map(source)))
                 if unmapped_labels:
                     raise RuntimeError("Source user labels have no destination label mapping; label parity incomplete")
                 if not verify_written_mail(

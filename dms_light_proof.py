@@ -99,7 +99,7 @@ def check(gm, db, source_user: str, mid: str, mapped: str | None, index: dict | 
     """('verified' | 'labels' | 'unknown', target_id, evidence). 'unknown' always means: prove it fully.
     With `index` (target_index) the target is matched and read from memory: one source read per message."""
     import verify_sample as V
-    from gmail_engine import SYSTEM_LABELS
+    from gmail_engine import SUPERSTARS, SYSTEM_LABELS
     sm, sh = _meta(gm, gm.src, mid, "gmail.light.source")
     msgid = sh.get("message-id")
     if not msgid and not mapped:
@@ -123,7 +123,7 @@ def check(gm, db, source_user: str, mid: str, mapped: str | None, index: dict | 
                             "AND source_id!=? LIMIT 1", (source_user, tid, mid)).fetchone()
     if clash:
         return "unknown", tid, {"why": "that target copy is mapped to another message"}
-    if set(sm.get("labelIds") or []) - SYSTEM_LABELS - set(db.get_label_map(source_user)):
+    if set(sm.get("labelIds") or []) - SYSTEM_LABELS - SUPERSTARS - set(db.get_label_map(source_user)):
         return "unknown", tid, {"why": "a source label has no target label yet"}
     tm, th = (copies or {}).get(tid) or _meta(gm, gm.tgt, tid, "gmail.light.target")
     facts = [k for k in COMPARED if sh.get(k, "") != th.get(k, "")]

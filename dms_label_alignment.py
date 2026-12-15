@@ -49,7 +49,7 @@ def candidates(conn, users=None) -> dict[str, list[tuple[str, str]]]:
 def align_one(gm, source_id: str, target_id: str, dry_run: bool = False) -> tuple[str, dict]:
     """('aligned' | 'already' | 'would' | 'skipped' | 'differs', detail) for one message."""
     import verify_sample as V
-    from gmail_engine import SYSTEM_LABELS
+    from gmail_engine import SUPERSTARS, SYSTEM_LABELS
     if gm.db.get_target_id(gm.source_user, source_id, "message") != target_id:
         return "skipped", {"why": "the ledger no longer maps this message to that target copy"}
     read = lambda svc, mid, label: set(gm._retry(lambda: svc.users().messages().get(      # noqa: E731
@@ -57,7 +57,7 @@ def align_one(gm, source_id: str, target_id: str, dry_run: bool = False) -> tupl
     gm.limiter.acquire()
     source = read(gm.src, source_id, "gmail.dms_labels.source")
     label_map = gm.db.get_label_map(gm.source_user)
-    if source - SYSTEM_LABELS - set(label_map):
+    if source - SYSTEM_LABELS - SUPERSTARS - set(label_map):
         return "skipped", {"why": "a source label has no label on the target yet"}
     desired = set(gm._map_label_ids(sorted(source)))
     gm.limiter.acquire()

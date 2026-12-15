@@ -66,6 +66,11 @@ SYSTEM_LABELS = {
     "IMPORTANT", "CHAT", "CATEGORY_PERSONAL", "CATEGORY_SOCIAL",
     "CATEGORY_PROMOTIONS", "CATEGORY_UPDATES", "CATEGORY_FORUMS",
 }
+# Gmail's coloured "superstars": shown in the Gmail UI, but no API can apply them, so a
+# copy never carries one and no label map can hold one. Not a user label to map.
+SUPERSTARS = {"YELLOW_STAR", "ORANGE_STAR", "RED_STAR", "PURPLE_STAR", "BLUE_STAR", "GREEN_STAR",
+              "RED_BANG", "ORANGE_GUILLEMET", "YELLOW_BANG", "GREEN_CHECK", "BLUE_INFO",
+              "PURPLE_QUESTION"}
 
 # Gmail's simple (non-resumable) upload path tops out at 5 MB.
 LARGE_MESSAGE_THRESHOLD = 5 * 1024 * 1024

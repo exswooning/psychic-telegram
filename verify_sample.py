@@ -427,11 +427,8 @@ def compare_draft(src_raw: bytes, tgt_raw: bytes, translate) -> tuple[str, list[
     return ("different" if diffs else "equivalent"), diffs
 
 
-# Gmail's coloured "superstars": shown in the Gmail UI, but no API can apply them, so a
-# copy never carries one. Not a difference this tool could close.
-SUPERSTARS = {"YELLOW_STAR", "ORANGE_STAR", "RED_STAR", "PURPLE_STAR", "BLUE_STAR", "GREEN_STAR",
-              "RED_BANG", "ORANGE_GUILLEMET", "YELLOW_BANG", "GREEN_CHECK", "BLUE_INFO",
-              "PURPLE_QUESTION"}
+# Gmail's coloured "superstars": no API can apply them. Not a difference this tool could close.
+from gmail_engine import SUPERSTARS  # noqa: E402
 
 
 CATEGORIES = {"CATEGORY_PERSONAL", "CATEGORY_SOCIAL", "CATEGORY_PROMOTIONS", "CATEGORY_UPDATES", "CATEGORY_FORUMS"}
