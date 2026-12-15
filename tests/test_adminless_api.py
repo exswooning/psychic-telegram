@@ -96,3 +96,12 @@ def test_people_lists_who_should_and_who_did_sign_in(tmp_path, monkeypatch):
     rows = {r["user"]: r for r in user_signin.people(s)}
     assert rows["ann@src.example"]["signedIn"] and not rows["bob@src.example"]["signedIn"]
     assert os.path.isdir(s.user_token_dir)
+
+
+def test_an_adminless_run_moves_all_its_mail_by_the_engine(monkeypatch):
+    import config
+    monkeypatch.setattr(config, "Settings", lambda account_id=None: type("S", (), {"source_auth": "user"})())
+    assert api_server._adminless_mail_mode(12, "split") == "engine"
+    assert api_server._adminless_mail_mode(12, None) == "engine"
+    monkeypatch.setattr(config, "Settings", lambda account_id=None: type("S", (), {"source_auth": "admin"})())
+    assert api_server._adminless_mail_mode(5, "split") == "split"

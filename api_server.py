@@ -2297,6 +2297,12 @@ def _mail_plan(services: list[str], mail_mode: str, rewrite: bool = True) -> tup
     return out, env, rewrite and "drive" in wanted and bool({"gmail", "calendar"} & set(wanted))
 
 
+def _adminless_mail_mode(account_id: int, mode: str | None) -> str | None:
+    """Adminless: Google's import (DMS) needs the source's admin, so every message goes by the engine."""
+    from config import Settings
+    return "engine" if Settings(account_id=account_id).source_auth == "user" else mode
+
+
 def _default_mail_mode(body: "StartMigration") -> str:
     """Full mail runs scan/rewrite link mail first, then hand off to DMS.
 
@@ -2840,6 +2846,7 @@ async def migrate_start(body: StartMigration, op: Operator = Depends(operator)):
     # superadmin pressing this on somebody else's page would otherwise
     # migrate into an empty account of their own and report success.
     account_id = _resolve_account(body, op)
+    body.mail_mode = _adminless_mail_mode(account_id, body.mail_mode)
 
     # Resolved once and written back, so the audit row and the DMS follow-on below both see
     # what this run actually does rather than "not said".
