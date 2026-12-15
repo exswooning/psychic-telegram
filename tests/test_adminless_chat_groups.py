@@ -39,10 +39,10 @@ def _mig(people, refusers=()):
 
 
 def test_groups_are_found_through_their_signed_in_members_and_read_as_them(monkeypatch):
-    sales = {"groupKey": {"id": "Sales@a.test"}, "displayName": "Sales", "group": "groups/1"}
+    sales = {"groupKey": {"id": "Sales@a.test"}, "displayName": "Sales", "group": "groups/1", "description": "Sales team"}
     monkeypatch.setattr(oauth_store, "signed_in", lambda d: ["ann@a.test", "bob@a.test", "cy@a.test"])
     m = _mig({"ann@a.test": [sales], "bob@a.test": [sales], "cy@a.test": []}, refusers={"cy@a.test"})
-    assert m.read_groups("source") == [{"email": "sales@a.test", "name": "Sales"}]
+    assert m.read_groups("source") == [{"email": "sales@a.test", "name": "Sales", "description": "Sales team"}]
     assert m._readers["sales@a.test"] == ("ann@a.test", "groups/1")
     assert m.read_members("source", "sales@a.test") == [
         {"email": "ann@a.test", "role": "OWNER", "type": "USER"},

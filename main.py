@@ -1551,7 +1551,9 @@ def _run_with_memory_pause(auth, db, settings, services, delta, delta_days,
             # can only land on an account that exists, and a pass that created only
             # its own users left everyone after it for the next pass.
             _ensure_run_accounts(auth, db, settings, only)
-            if whole_tenant and not delta:
+            # Adminless: every run is "everyone who signed in", and Groups is its only pre-pass step (the rest are
+            # off without an admin), so a run naming its people still moves their groups.
+            if (whole_tenant or getattr(settings, "source_auth", "admin") == "user") and not delta:
                 _before_passes(db, auth, settings, everything)
             os.environ["DRIVE_FAILED_USERS"] = ""
             # Split mode: the link-email inventory runs BESIDE the Drive pass, not after it. Its reads

@@ -89,7 +89,8 @@ class GroupMigrator:
                     for m in resp.get("memberships", []):
                         email = ((m.get("groupKey") or {}).get("id") or "").lower()
                         if email and email not in out:
-                            out[email] = {"email": email, "name": m.get("displayName") or email}
+                            out[email] = {"email": email, "name": m.get("displayName") or email,
+                                          "description": m.get("description", "")}
                             self._readers[email] = (person, m.get("group", ""))
                     token = next_page_token(resp, token, seen, "Cloud Identity direct groups")
                     if not token:
