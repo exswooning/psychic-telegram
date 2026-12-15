@@ -11,8 +11,12 @@ a. -> b. with p137@a (not an admin). Not deployed. Operator: work it only where 
 - The Sign-ins card then lists everyone who should and did sign in, copies a link per person or one for everyone,
   and "Check they still work" names a withdrawn sign-in. Bitport never emails the links.
 - The link is `<origin>/api/v2/signin?account=N`, served by the API (public, like login). The origin is the client's
-  redirect URI host, or BITPORT_SIGNIN_ORIGIN. A real client needs that address reachable from the internet
-  (open: Tailscale Funnel limited to /api/v2/signin, or another public host).
+  redirect URI host, or BITPORT_SIGNIN_ORIGIN.
+- Public address (15 Dec 2026, operator enabled Funnel): `https://l3novo.tail085751.ts.net/api/v2/signin`, Tailscale
+  Funnel on l3novo for that path ONLY (`tailscale funnel --bg --set-path /api/v2/signin http://127.0.0.1:8090/api/v2/signin`).
+  Checked from the internet: /api/v2/signin and its /callback reach the API; /, /app, /api/v2/status and every other
+  path get Tailscale's own 404. Off: `tailscale funnel --https=443 off`. A client's sign-in app needs the redirect URI
+  `https://l3novo.tail085751.ts.net/api/v2/signin/callback`.
 
 ## How it works
 
