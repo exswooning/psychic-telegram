@@ -2314,11 +2314,30 @@ def _tenant_step(name: str, fn) -> None:
         log.warning("%s failed: %s -- a re-run retries it", name, exc)
 
 
+def _ensure_target_chat_app(settings) -> str:
+    """Chat lands on the target only through its project's Chat app, a console form with no API. Ask Chat first (one
+    probe); fill the form (gcloud_browser_auth, signed in as the target admin) only when Google says the app is missing."""
+    import admin_secrets
+    import ensure_apis
+    usable, why = ensure_apis.chat_app_configured(settings, "target")
+    if usable is not False:
+        return f"no change ({why})"
+    import json
+    project = json.load(open(settings.target_sa_key)).get("project_id", "")
+    ok, detail = __import__("gcloud_browser_auth").configure_chat_app(
+        admin_secrets.email_for("target", settings), admin_secrets.password_for("target"), project, timeout=180)
+    if not ok:
+        raise RuntimeError(f"the target's Chat app is not set up and could not be set up: {detail}")
+    return f"configured the Chat app in {project}"
+
+
 def _before_passes(db, auth, settings, services: set) -> None:
     """Groups before Drive, rooms before Calendar -- each is what the per-user
     work after it points at. MIGRATE_GROUPS used to do nothing in a run at all:
     groups only moved when someone pressed a separate button, so every grant
     naming a group reached a target where the group did not exist."""
+    if "chat" in services and getattr(settings, "migrate_chat", False):
+        _tenant_step("chat app", lambda: _ensure_target_chat_app(settings))
     if getattr(settings, "migrate_groups", False):
         import groups_engine
         _tenant_step("groups", lambda: groups_engine.GroupMigrator(auth, db, settings).migrate())

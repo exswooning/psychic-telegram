@@ -69,3 +69,25 @@ def test_a_chat_sender_is_named_through_the_persons_own_directory_view():
     e._retry = lambda fn, label=None: fn()
     assert e._sender_email("users/123") == "ann@a.test"
     assert e._sender_email("users/123") == "ann@a.test" and calls == ["people/123"]
+
+
+def test_the_targets_chat_app_is_set_up_only_when_google_says_it_is_missing(monkeypatch, tmp_path):
+    import json
+    import sys
+
+    import admin_secrets
+    import ensure_apis
+    import main
+    key = tmp_path / "k.json"; key.write_text(json.dumps({"project_id": "tgt-1"}))
+    s = types.SimpleNamespace(target_sa_key=str(key))
+    calls = []
+    monkeypatch.setitem(sys.modules, "gcloud_browser_auth", types.SimpleNamespace(
+        configure_chat_app=lambda e, p, proj, timeout: calls.append(proj) or (True, "saved")))
+    monkeypatch.setattr(admin_secrets, "email_for", lambda side, st=None: "admin@b.test")
+    monkeypatch.setattr(admin_secrets, "password_for", lambda side: "x")
+    monkeypatch.setattr(ensure_apis, "chat_app_configured", lambda st, t: (True, "ok"))
+    assert main._ensure_target_chat_app(s).startswith("no change") and calls == []
+    monkeypatch.setattr(ensure_apis, "chat_app_configured", lambda st, t: (None, "probe could not run"))
+    assert main._ensure_target_chat_app(s).startswith("no change") and calls == []
+    monkeypatch.setattr(ensure_apis, "chat_app_configured", lambda st, t: (False, "Chat app not found"))
+    assert main._ensure_target_chat_app(s) == "configured the Chat app in tgt-1" and calls == ["tgt-1"]
