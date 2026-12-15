@@ -103,6 +103,18 @@ def check(settings, side: str, purpose: str, *, gate: bool = False) -> dict:
     domain = (getattr(settings, f"{side}_domain", "") or "").strip().lower()
     admin = (getattr(settings, f"{side}_admin", "") or "").strip()
 
+    if side == "source" and purpose == "migrate" and getattr(settings, "source_auth", "admin") == "user":
+        # Adminless: no admin and no key on the source; each person's own sign-in is what reads it.
+        import oauth_store
+        if not domain:
+            rows.append(_row("configured", False, "no source domain set up"))
+            return _done(side, purpose, domain, admin, rows)
+        rows.append(_row("configured", True, f"{domain}, no admin: each person signs in"))
+        people = [u for u in oauth_store.signed_in(settings.user_token_dir) if u.rsplit("@", 1)[-1] == domain]
+        rows.append(_row("sign-ins", bool(people), f"{len(people)} signed in" if people
+                         else "nobody has signed in yet: send each person their link"))
+        return _done(side, purpose, domain, admin, rows)
+
     # configured
     if not domain or not admin:
         rows.append(_row("configured", False, f"no {side} domain or admin set up"))
