@@ -423,3 +423,11 @@ def test_inline_acceptance_never_expands_a_sample_or_dms_handoff(settings,change
     if change=='untracked':kwargs['track_status']=False
     if change=='disabled':settings.first_pass_acceptance=False
     assert not main.inline_acceptance_enabled(settings,**kwargs)
+
+
+def test_an_adminless_manifest_leaves_out_the_directory(auth,db,settings,identity,monkeypatch):
+    monkeypatch.setattr(A,'inventory',lambda *a:({},{}))
+    monkeypatch.setattr(settings,'source_auth','user',raising=False)
+    assert A.Acceptance(auth,db,settings,SRC_USER,TGT_USER,{'drive'}).services==('drive',)
+    monkeypatch.setattr(settings,'source_auth','admin',raising=False)
+    assert 'directory' in A.Acceptance(auth,db,settings,SRC_USER,TGT_USER,{'drive'}).services

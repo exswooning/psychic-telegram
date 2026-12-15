@@ -265,7 +265,9 @@ class Acceptance:
     def __init__(self, auth, db, settings, source, target, services):
         self.auth, self.db, self.settings = auth, db, settings
         self.source, self.target = source, target
-        self.services = tuple(sorted(set(services) | {"directory"}))
+        # The directory profile is read as the source's admin: an adminless source (each person signs in) has none.
+        extra = set() if getattr(settings, "source_auth", "admin") == "user" else {"directory"}
+        self.services = tuple(sorted(set(services) | extra))
         self.run_id = uuid.uuid4().hex
         ensure(db)
         with db.write() as c:
