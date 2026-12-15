@@ -7416,6 +7416,30 @@ async def sharing(account_id: int | None = None, kind: str | None = None, q: str
     return data
 
 
+@app.get("/api/v2/migration-map")
+async def migration_map_view(account_id: int | None = None, op: Operator = Depends(operator)):
+    """Who is in the move, what each person brings, what is shared and through whom, and what waits on whom
+    (migration_map.py). The ledger and the sign-in folder only; no Google call."""
+    require_login(op)
+    aid = account_id if account_id is not None else op.account_id
+    _require_account_access(aid, op)
+
+    def _read():
+        import migration_map
+        from config import Settings
+        s = Settings(account_id=aid)
+        path = _ledger_path(aid)
+        if not os.path.isfile(path):
+            return None
+        with cpdb.ro(path) as conn:
+            return {"accountId": aid, **migration_map.build(conn, s.source_domain, s.source_auth == "user",
+                                                            s.user_token_dir)}
+    data = await _off_loop(_read)
+    if data is None:
+        raise HTTPException(404, "this migration has no ledger yet")
+    return data
+
+
 @app.get("/api/v2/mail-links")
 async def mail_links(account_id: int | None = None, status: str | None = None, q: str = "",
                      limit: int = 200, offset: int = 0, format: str = "json",
