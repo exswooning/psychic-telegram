@@ -2798,6 +2798,9 @@ def _enable_selected_services(settings: Settings, services: set[str]) -> None:
         settings.migrate_tasks = True
     if "keep" in services and "MIGRATE_KEEP" not in off:
         settings.migrate_keep = True
+    if getattr(settings, "source_auth", "admin") == "user":
+        # Adminless: Chat and Keep are read only as the source's admin (config.USER_AUTH_OFF); choosing them can't turn them on.
+        settings.migrate_chat = settings.migrate_keep = False
 
 
 # The order an --ordered run takes its services in, and why.

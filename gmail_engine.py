@@ -415,6 +415,21 @@ class GmailMigrator:
             c.execute("INSERT OR REPLACE INTO mail_insert_intent VALUES(?,?,datetime('now'))",
                       (self.source_user, source_id))
 
+    def _target_holds_unknown_mail(self) -> bool:
+        """The target mailbox holds more than this ledger put there (an earlier import, another ledger, a person's own
+        copy): look for each message before inserting it, or every one lands twice (adminless test, p137, 15 Dec 2026:
+        384 duplicates). Asked once per user."""
+        if not hasattr(self, "_unknown_target_mail"):
+            try:
+                total = self.tgt.users().getProfile(userId="me").execute().get("messagesTotal", 0)
+                mapped = self.db.conn.execute("SELECT COUNT(*) FROM id_mapping WHERE source_user=? AND type='message'",
+                                              (self.source_user,)).fetchone()[0]
+                # ponytail: 5 spares Google's welcome mail; a per-message lookup is the cost of being wrong
+                self._unknown_target_mail = total - mapped > 5
+            except Exception:      # noqa: BLE001 - unreadable: insert as before (the retry guard still adopts)
+                self._unknown_target_mail = False
+        return self._unknown_target_mail
+
     def _may_have_landed(self, source_id: str | None) -> bool:
         if not source_id:
             return False
@@ -558,7 +573,7 @@ class GmailMigrator:
                 from mail_identity import insert_without_message_id
                 return insert_without_message_id(self, source_id, raw, insert)
             if (getattr(self, "recover_unmapped", False) or self.settings.mail_only_with_links
-                    or self._may_have_landed(source_id)):
+                    or self._may_have_landed(source_id) or self._target_holds_unknown_mail()):
                 adopted = adopt_if_already_delivered()
                 if adopted is not None:
                     return adopted

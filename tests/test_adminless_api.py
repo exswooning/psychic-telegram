@@ -105,3 +105,12 @@ def test_an_adminless_run_moves_all_its_mail_by_the_engine(monkeypatch):
     assert api_server._adminless_mail_mode(12, None) == "engine"
     monkeypatch.setattr(config, "Settings", lambda account_id=None: type("S", (), {"source_auth": "admin"})())
     assert api_server._adminless_mail_mode(5, "split") == "split"
+
+
+def test_choosing_keep_or_chat_cannot_turn_them_on_for_an_adminless_run(monkeypatch):
+    import main
+    monkeypatch.setattr("fidelity.dropped", lambda: set())
+    s = type("S", (), {"source_auth": "user", "migrate_keep": False, "migrate_chat": False,
+                       "migrate_contacts": False, "migrate_tasks": False})()
+    main._enable_selected_services(s, {"keep", "chat", "contacts", "tasks"})
+    assert (s.migrate_keep, s.migrate_chat, s.migrate_contacts, s.migrate_tasks) == (False, False, True, True)
