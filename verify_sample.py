@@ -2901,6 +2901,9 @@ def run(auth, db, settings, users: list[str] | None = None, services=ALL_SERVICE
     ident = {r["source_email"]: r["target_email"] for r in db.all_identities() if r["entity_type"] == "user"}
     chosen = [u for u in (users or list(ident)) if u in ident]
     services = tuple(s for s in ALL_SERVICES if s in services)
+    if getattr(settings, "source_auth", "admin") == "user":
+        # Adminless: the directory profile is read as the source's admin, and it was never migrated (USER_AUTH_OFF).
+        services = tuple(s for s in services if s != "directory")
     # Chat is checked per user, and only where it is part of this migration (chat_in_scope). Where it is not,
     # the user's old Chat verdict and queue rows are retired: 8 verdicts and 41 rows from before Chat went
     # opt-in kept users INCOMPLETE for a service nobody was migrating (account 3, 8 Nov 2026).
