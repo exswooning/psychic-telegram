@@ -645,6 +645,12 @@ rebuilt layouts (its slides render identical).
 
 ## 11. State (newest first)
 
+- 16 Dec 2026, 12:30 am NPT (Claude): **gate PARITY 300/300 (15 Dec, 9:00 pm NPT); strict score 5.3.** Operator: cap
+  accepted at about 7, no new sandbox tenants (real client tenants only): row 7 stays 0; rows 9 and 10 move to the next
+  real client migration (UI start, untouched, sampler + phase_binding). Running on a./b. until they lapse: benchmarks,
+  watchers, the failure batches on reset twins (twins.json cleared), the errors leftovers; a file shared into c03@a from
+  p001@b (row 1's last ABSENT) and the cohort coverage audit. phase_binding on runs 2 and 3: every phase UNKNOWN (run 2
+  predates the sampler; run_metrics keep one hour).
 - 13 Dec 2026, 1:00 pm NPT (Claude): **P5.7 steps 1-4 done; parity gate 294/300.** Round a3 (548 changes), Delta + 30-user Delta (labels and share removals now carried), DMS catch-up (113 imported); manifest check 449 pass / 0 fail / 91 named / 30 superseded. Full unsampled check of all 300 (2 h 16 min, 0 INCOMPLETE): 264, then 265 after fixes (2374907: Docs judged by layout within 1 pt, 80/84 cleared; purge of 3+ spam copies, 20 deleted; source guard no longer reads a person's upload as Bitport's). Operator accepted the 100 events cancelled on a. (c94305b): 294/300. Left: p137 (9 Dec no-admin test left-overs), p250/t01/t11 (line spacing lost on Delta re-import, 4 Docs), p083/p197 (one inbox email imported twice), p082 (photo 503, automatic retry). Next: tally, guard re-baseline, F-scope/F-disk, P5.8. Score ~8.8.
 - 10 Dec 2026, 2:50 am NPT (Claude, overnight): **P5 steps 1-3 done, 4-5 riding the API's own DMS run, P5.6 partly done.**
   Trash purge 375/375 (0 errors; p121's triple left, named). Label run 239 aligned, NEEDS_RECHECK 281 -> 42 (content, step 3's).

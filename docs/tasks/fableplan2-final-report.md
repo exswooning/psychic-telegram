@@ -105,8 +105,9 @@ F-scope: _filled in when the run ends_.
 
 ## Open, in order
 
-1. Rows 7 and 10 need new sandbox tenants (proposed c. and d.sarafgloabalexim.com) set up like a./b., or the
-   operator accepts a cap near 7.
+1. Operator, 16 Dec: **cap accepted at about 7**; no new sandbox tenants (only real client tenants). Row 7 stays 0
+   (three wipes of a client's tenant are not acceptable). Rows 9 and 10 are proven on the next real client migration:
+   started from the UI, nobody acting until the final report, the sampler and phase analyzer running.
 2. Automate what was done by hand (lessons 5, 9, 12, 18, 27, 34): the duplicate purge and held-mail clearing before the
    gate; the repair check obeying Stop.
 3. The tally's mail count method (7 users); Keep and Gmail settings have no one-to-one comparison.
