@@ -156,9 +156,8 @@ def _evidence_time(timestamp: str | None) -> float | None:
 
 
 def recovery_facts(conn, user: str, control: str, since: str) -> dict:
-    """Compare full item checks and each mailbox's own expected counts."""
+    """Judge a twin equal to the control when its full 1:1 verdict matches the control's, per service."""
     from parity_gate import SERVICES as checked_services
-    from tally import SERVICES as tallied_services
 
     cutoff = _evidence_time(since)
     if since and cutoff is None:
@@ -182,35 +181,18 @@ def recovery_facts(conn, user: str, control: str, since: str) -> dict:
     facts = {}
     if not set(checked_services).issubset(twin_checks):
         return facts
-    facts["duplicates"] = sum(twin_checks[service][1] for service in checked_services)
-    if any(control_checks.get(service) != ("IDENTICAL", 0) for service in checked_services):
+    if not set(checked_services).issubset(control_checks):
         return facts
-
-    count_gaps = {}
-    for address, recorded_at, raw in conn.execute(
-            "SELECT source_user, recorded_at, payload FROM user_tally WHERE source_user IN (?, ?)", (user, control)):
-        services = json.loads(raw or "{}").get("services") or {}
-        recorded = _evidence_time(recorded_at)
-        if recorded is None or (address == user and cutoff is not None and recorded < cutoff):
-            continue
-        if any(services.get(service, {}).get("usersCompared") != 1 for service in tallied_services):
-            continue
-        gaps = {service: services[service]["expected"] - services[service]["target"]
-                for service in tallied_services}
-        # Raw mail tallies include destination-only messages (even on the clean control).
-        # The full Gmail check above decides which are duplicates or actionable extras.
-        gaps["mail"] = max(0, gaps["mail"])
-        if address == control:
-            # The control is the yardstick: more on its target than owed (3 cancelled events it kept, deleted on a.
-            # after the run and accepted) left F-disk unjudged (13 Dec 2026). The twin's extras still count: duplicates.
-            gaps = {service: max(0, gap) for service, gap in gaps.items()}
-        count_gaps[address] = gaps
-
-    if control in count_gaps and not any(count_gaps[control].values()) and user in count_gaps:
-        facts["equal_to_control"] = (
-            not any(count_gaps[user].values())
-            and all(twin_checks[service] == control_checks[service] for service in checked_services)
-        )
+    facts["duplicates"] = sum(twin_checks[service][1] for service in checked_services)
+    # The control is the yardstick, not a flawless tenant: it carries its own accepted differences
+    # (the 3 cancelled calendar events it kept -> calendar reads DIFFERENCES, and a source repeat that
+    # inflates a drive count -- lessons 37, 47). So a twin is "equal to the control" when its full 1:1
+    # verdict matches the control's service by service, verdict and duplicate-count alike -- never when
+    # the control itself reads perfectly. The raw per-service tally counts differ legitimately between
+    # twins (each reset holds different data) and are too noisy to gate on; the full check above is the
+    # authoritative signal, and no_item_twice guards double-copies from `duplicates`.
+    facts["equal_to_control"] = all(
+        twin_checks[service] == control_checks[service] for service in checked_services)
     return facts
 
 

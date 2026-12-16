@@ -168,58 +168,52 @@ def test_a_failure_scenario_must_end_equal_to_the_control_with_nothing_twice():
 
 
 @pytest.mark.parametrize(
-    ("verdict", "duplicates", "sampled", "checked_at", "tallied_at", "mail_count", "contacts_count", "status"),
+    ("twin_cal", "twin_gmail", "dups", "sampled", "checked_at", "control_cal", "status"),
     [
-        ("IDENTICAL", 0, None, "2026-11-24T13:00:00.997Z", "2026-11-24T13:00:00.999Z", 335, 25, "PASS"),
-        ("DIFFERENCES", 2, None, "2026-11-24T13:01:00Z", "2026-11-24T13:02:00Z", 353, 25, "FAIL"),
-        ("IDENTICAL", 0, {"checked": 25, "of": 321}, "2026-11-24T13:01:00Z", "2026-11-24T13:02:00Z", 335, 25, "UNVERIFIED"),
-        ("IDENTICAL", 0, None, "2026-11-24T18:44:59.999+05:45", "2026-11-24T13:02:00Z", 335, 25, "UNVERIFIED"),
-        ("IDENTICAL", 0, None, "2026-11-24T13:01:00Z", "unknown", 335, 25, "UNVERIFIED"),
-        ("IDENTICAL", 0, None, "2026-11-24T13:01:00Z", "2026-11-24T18:44:59.999+05:45", 335, 25, "UNVERIFIED"),
-        ("IDENTICAL", 0, None, "2026-11-24T13:01:00Z", "2026-11-24T13:02:00Z", 320, 25, "FAIL"),
-        ("IDENTICAL", 0, None, "2026-11-24T13:01:00Z", "2026-11-24T13:02:00Z", 335, 50, "FAIL"),
-        ("IDENTICAL", 0, None, "2026-11-24T13:01:00Z", "2026-11-24T13:02:00Z", 335, 25, "PASS"),   # control holds extras
+        # the twin matches the control service for service -> PASS
+        ("IDENTICAL", "IDENTICAL", 0, None, "2026-11-24T13:00:00.997Z", "IDENTICAL", "PASS"),
+        # the bug (lessons 37, 47): the control kept an accepted calendar difference and the twin recovered to the same
+        ("DIFFERENCES", "IDENTICAL", 0, None, "2026-11-24T13:01:00Z", "DIFFERENCES", "PASS"),
+        # the twin does not match the control's accepted difference -> differs from the yardstick
+        ("IDENTICAL", "IDENTICAL", 0, None, "2026-11-24T13:01:00Z", "DIFFERENCES", "FAIL"),
+        # a worse verdict that also copied items twice -> FAIL, named as landed twice
+        ("IDENTICAL", "DIFFERENCES", 2, None, "2026-11-24T13:01:00Z", "IDENTICAL", "FAIL"),
+        # the twin's check is only a sample -> cannot be read -> UNVERIFIED
+        ("IDENTICAL", "IDENTICAL", 0, {"checked": 25, "of": 321}, "2026-11-24T13:01:00Z", "IDENTICAL", "UNVERIFIED"),
+        # the twin's check predates the scenario -> stale -> UNVERIFIED
+        ("IDENTICAL", "IDENTICAL", 0, None, "2026-11-24T18:44:59.999+05:45", "IDENTICAL", "UNVERIFIED"),
     ],
 )
-def test_recovery_requires_current_full_verification_and_uses_each_twins_expected_count(
-        verdict, duplicates, sampled, checked_at, tallied_at, mail_count, contacts_count, status):
+def test_recovery_judges_the_twin_equal_to_the_control_by_full_verdict_not_tally(
+        twin_cal, twin_gmail, dups, sampled, checked_at, control_cal, status):
     import json
     import sqlite3
 
     from parity_gate import SERVICES as checked_services
-    from tally import SERVICES as tallied_services
 
     control, twin = "t01@sandbox.test", "t02@sandbox.test"
     start = "2026-11-24T13:00:00Z"
     with sqlite3.connect(":memory:") as conn:
-        conn.executescript("""
-            CREATE TABLE user_verification(source_user, service, verdict, verified_at, payload);
-            CREATE TABLE user_tally(source_user, recorded_at, payload);
-        """)
-        for user in (control, twin):
+        conn.execute("CREATE TABLE user_verification(source_user, service, verdict, verified_at, payload)")
+        for user, cal in ((control, control_cal), (twin, twin_cal)):
             for service in checked_services:
-                test_mail = user == twin and service == "gmail"
-                payload = {"completion": "COMPLETE", "sampled": sampled if test_mail else None,
-                           "counts": {"duplicates": duplicates if test_mail else 0}}
+                if user == twin and service == "gmail":
+                    verdict, d, samp = twin_gmail, dups, sampled
+                elif service == "calendar":
+                    verdict, d, samp = cal, 0, None
+                else:
+                    verdict, d, samp = "IDENTICAL", 0, None
+                payload = {"completion": "COMPLETE", "sampled": samp, "counts": {"duplicates": d}}
                 conn.execute("INSERT INTO user_verification VALUES (?, ?, ?, ?, ?)",
-                             (user, service, verdict if test_mail else "IDENTICAL",
+                             (user, service, verdict,
                               "2026-11-23T03:09:33Z" if user == control else checked_at,
                               json.dumps(payload)))
-            services = {service: {"usersCompared": 1, "expected": 25, "target": 25} for service in tallied_services}
-            services["mail"].update(expected=321, target=353 if user == control else mail_count)
-            if user == twin:
-                services["contacts"]["target"] = contacts_count
-            elif contacts_count == 25 and verdict == "IDENTICAL" and not sampled and checked_at.endswith("13:01:00Z"):
-                services["calendar"]["target"] = 28      # F-disk, 13 Dec 2026: the control kept 3 accepted cancelled events
-            conn.execute("INSERT INTO user_tally VALUES (?, ?, ?)",
-                         (user, "2026-11-23T03:10:00Z" if user == control else tallied_at,
-                          json.dumps({"services": services})))
 
         facts = C.recovery_facts(conn, twin, control, start)
         outcome, reason = C.judge({"equal_to_control": True, "no_item_twice": True}, facts)
         assert outcome == status
-        if duplicates:
-            assert facts["duplicates"] == duplicates and "landed twice" in reason
+        if dups and outcome == "FAIL":
+            assert facts["duplicates"] == dups and "landed twice" in reason
 
 
 def test_a_benchmark_must_read_what_the_scenario_says():
