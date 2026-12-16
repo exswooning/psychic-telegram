@@ -662,7 +662,7 @@ def repair_parent_folders(auth, db, settings, user, result, apply=False):
         try:
             sf = src.files().get(fileId=sid, supportsAllDrives=True, fields="parents").execute()
             tf = tgt.files().get(fileId=tid, supportsAllDrives=True,
-                                 fields="id,name,parents,ownedByMe,trashed,mimeType").execute()
+                                 fields="id,name,parents,ownedByMe,trashed,mimeType,driveId").execute()
             parents = sf.get("parents") or []
             if len(parents) != 1 or tf.get("trashed"):
                 out["left"].append({"target": tid, "why": "source has no single parent, or the copy is trashed"})
@@ -677,14 +677,28 @@ def repair_parent_folders(auth, db, settings, user, result, apply=False):
             # Adding the mapped folder cannot displace anything the user placed, so re-home it --
             # but only when opted in, so an automatic run never rearranges a live Drive on its own.
             if not current and not want.get("trashed") and getattr(settings, "reparent_orphans", False):
-                if not apply or settings.dry_run:
-                    out["candidates"] += 0  # counted above
-                else:
+                # Only a file the user OWNS in their My Drive can be re-homed by a lone addParents.
+                # An orphan owned by an outsider (a carried-in copy) or living in a shared drive cannot
+                # -- the add silently has no effect (live, designzgenius info@ 16 Dec: 37 such attempts
+                # each left the file exactly where it was). Leave those for a person instead of erroring.
+                if not tf.get("ownedByMe") or tf.get("driveId"):
+                    out["left"].append({"target": tid, "name": tf.get("name"),
+                                        "why": "orphan not owned in the user's My Drive; cannot re-home"})
+                    record(db, user, "drive-parent", tid, "NEEDS_ATTENTION",
+                           {"expected": expected, "current": current, "why": "orphan not owned in My Drive"})
+                    continue
+                if apply and not settings.dry_run:
                     tgt.files().update(fileId=tid, addParents=expected, supportsAllDrives=True,
                                        fields="id").execute()
                     after = tgt.files().get(fileId=tid, supportsAllDrives=True, fields="parents").execute()
-                    if (after.get("parents") or []) != [expected]:
-                        raise RuntimeError("re-home did not leave the orphan in its mapped folder")
+                    # Membership, not equality: a true orphan gains exactly [expected], but accept any
+                    # result that put it in its mapped folder. If the add had no effect, leave it, do not raise.
+                    if expected not in (after.get("parents") or []):
+                        out["left"].append({"target": tid, "name": tf.get("name"),
+                                            "why": "re-home had no effect (addParents did not take)"})
+                        record(db, user, "drive-parent", tid, "NEEDS_ATTENTION",
+                               {"expected": expected, "after": after.get("parents") or []})
+                        continue
                     record(db, user, "drive-parent", tid, "REHOMED",
                            {"to": expected, "name": tf.get("name"), "was": "orphan"})
                     out["changed"] += 1

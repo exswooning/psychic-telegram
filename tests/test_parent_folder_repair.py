@@ -51,6 +51,7 @@ def test_a_folder_with_another_name_is_left_and_reported(auth, db, settings, ide
 def test_an_orphan_is_rehomed_only_when_opted_in(auth, db, settings, identity):
     td, mapped, dup, tf, sf = _setup(auth, db, identity)
     td.store[tf]["parents"] = []                           # a past clean-up unlinked the copy
+    td.store[tf]["ownedByMe"] = True                       # the user owns it in their My Drive
     DIFF["differences"][0].update(source=sf, target=tf)
     settings.reparent_orphans = False
     out = _repair(auth, db, settings)
@@ -58,5 +59,20 @@ def test_an_orphan_is_rehomed_only_when_opted_in(auth, db, settings, identity):
 
     settings.reparent_orphans = True
     out = _repair(auth, db, settings)
-    assert out["changed"] == 1 and td.store[tf]["parents"] == [mapped]
+    assert out["changed"] == 1 and mapped in td.store[tf]["parents"]
     assert td.store[tf]["trashed"] is False
+
+
+def test_an_orphan_the_user_does_not_own_is_left_not_errored(auth, db, settings, identity):
+    """designzgenius info@ (16 Dec): 37 orphans owned by outsiders (carried-in copies) could not be
+    re-homed by a lone addParents -- the add silently no-opped. Leave them for a person, never error."""
+    td, mapped, dup, tf, sf = _setup(auth, db, identity)
+    td.store[tf]["parents"] = []
+    td.store[tf]["ownedByMe"] = False                      # a carried-in copy owned by an outsider
+    td.store[tf]["owners"] = [{"emailAddress": "someone@elsewhere.example"}]
+    DIFF["differences"][0].update(source=sf, target=tf)
+    settings.reparent_orphans = True
+    out = _repair(auth, db, settings)
+    assert out["changed"] == 0 and td.store[tf]["parents"] == []   # untouched, no futile move
+    assert not out["errors"]                                        # left cleanly, never raised
+    assert out["left"] and "not owned" in out["left"][0]["why"]
