@@ -39,6 +39,7 @@ import SeedOneService from '@/components/SeedOneService'
 import { removeTenantSetup } from '@/api/client'
 import { formatPct } from '@/utils/formatPct'
 import DomainSandboxToggle from '@/components/DomainSandboxToggle'
+import RunTools from '@/components/RunTools'
 
 const SEED_SCALES = ['tiny', 'small', 'medium', 'large', 'huge']
 const SEEDABLE_SERVICES = ['drive', 'gmail', 'calendar', 'chat', 'contacts',
@@ -374,6 +375,8 @@ const Jobs: React.FC = () => {
         Anything currently running is at the top; click a row below for the
         full breakdown of a tenant.
       </Typography>
+
+      <RunTools />
 
       {/* Running Now used to be a separate page, so a job started here was
           watched somewhere else. It is a label on these cards now. */}
@@ -1103,11 +1106,11 @@ const MigratePanel: React.FC<{ domain: string; targetReady: boolean; onStarted: 
         if (!r.ok) throw new Error(r.detail || 'could not start')
         // The server's own words, not a hardcoded "started": a full box
         // queues now and answers "queued at position 2", and claiming it
-        // started would send the operator to Mission Control to watch
+        // started would send the operator to watch
         // nothing happen.
         setDone(r.detail?.startsWith('the box is busy')
           ? r.detail
-          : `${ask ? 'Dry run' : 'Migration'} started -- track live per-user progress on Mission Control.`)
+          : `${ask ? 'Dry run' : 'Migration'} started -- track its progress in Running now above.`)
         setAsk(null)
         onStarted()
       } catch (e: unknown) {

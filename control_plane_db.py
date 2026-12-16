@@ -592,6 +592,20 @@ def upsert_node(node_id: str, **fields: Any) -> None:
             (node_id, *cols.values()))
 
 
+def forget_node(node_id: str, stale_after_s: int = 90) -> str:
+    """Drop an offline machine from the fleet list: 'gone', 'unknown' or 'online' (refused -- an online node
+    would re-register on its next heartbeat, and hiding a working machine helps nobody). A forgotten node that
+    comes back simply heartbeats in again, so this loses nothing but a stale row."""
+    n = next((r for r in fleet(stale_after_s) if r["node_id"] == node_id), None)
+    if n is None:
+        return "unknown"
+    if n["healthy"]:
+        return "online"
+    with rw() as conn:
+        conn.execute("DELETE FROM fleet_nodes WHERE node_id=?", (node_id,))
+    return "gone"
+
+
 def fleet(stale_after_s: int = 90) -> list[dict]:
     """
     Nodes, with liveness derived rather than stored.

@@ -111,8 +111,8 @@ const Users: React.FC = () => {
         <Alert severity="info" icon={<RunningIcon fontSize="inherit" />} sx={{ mb: 2 }}
           action={
             <Button color="inherit" size="small"
-                    onClick={() => navigate(activeJob.writesToLedger ? '/mission-control' : '/running-now')}>
-              {activeJob.writesToLedger ? 'Open Mission Control' : 'Open Running Now'}
+                    onClick={() => navigate('/jobs')}>
+              Open Jobs
             </Button>
           }>
           <strong>{activeJob.label}</strong> is running right now ({activeJob.detail}).

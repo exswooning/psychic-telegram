@@ -5823,6 +5823,7 @@ from api_routes_incidents import (
     get_node_directive,  # noqa: F401
     set_node_directive,  # noqa: F401
     set_node_takes_work,  # noqa: F401
+    forget_node,  # noqa: F401
     deadman_status,  # noqa: F401
     mfa_code,  # noqa: F401
     mfa_qr,  # noqa: F401

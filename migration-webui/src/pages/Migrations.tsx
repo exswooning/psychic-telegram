@@ -88,6 +88,10 @@ export const Migrations: React.FC = () => {
                 onClick={() => setLinkOpen(true)}>
           Start a new migration
         </Button>
+        <Button size="small" variant="outlined" data-testid="other-services"
+                onClick={() => navigate('/services')}>
+          Other services
+        </Button>
         <LinkDomainsDialog title="Start a migration" open={linkOpen}
                            onClose={() => setLinkOpen(false)} onLinked={refresh} />
         <IconButton size="small" onClick={refresh} aria-label="refresh">

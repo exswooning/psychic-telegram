@@ -273,15 +273,15 @@ def check_actions(pg, session, host: str) -> dict:
 # neither show nor change. That is how dry_run got in -- it silently
 # governed every one of the 43 actions and had no control anywhere.
 SETTING_HOMES = {
-    "dry_run":             ("/mission-control", "dry-run"),
-    "mail_transport":      ("/mission-control", "transport-split"),
-    "rewrite_drive_links": ("/mission-control", "rewrite-drive-links"),
-    "delta_days":          ("/mission-control", "delta-days"),
-    "redo_unrewritten_links": ("/mission-control", "redo-unrewritten"),
+    "dry_run":             ("/jobs", "dry-run"),
+    "mail_transport":      ("/jobs", "transport-split"),
+    "rewrite_drive_links": ("/jobs", "rewrite-drive-links"),
+    "delta_days":          ("/jobs", "delta-days"),
+    "redo_unrewritten_links": ("/jobs", "redo-unrewritten"),
     # run-users, NOT Job control's row ticks. Those scope api_server's
     # migrate/start and never touch _RUN_STATE, so pointing this at them
     # made the check pass while the setting it names had no control at all.
-    "users":               ("/mission-control", "run-users"),
+    "users":               ("/jobs", "run-users"),
     "services":            ("/services", "toggle-drive"),
 }
 

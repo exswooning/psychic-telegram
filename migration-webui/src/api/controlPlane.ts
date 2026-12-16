@@ -1088,6 +1088,10 @@ export const connectToCoordinator = (body: {
     method: 'POST', body: JSON.stringify(body),
   })
 
+/** Forget an offline machine (refused with 409 while it is online). It re-registers if it heartbeats again. */
+export const forgetNode = (nodeId: string) =>
+  cpFetch<{ nodeId: string; forgotten: boolean }>(`/api/v2/nodes/${encodeURIComponent(nodeId)}`, { method: 'DELETE' })
+
 /** Include or exclude one machine from the work. Read by that node on its
  *  next poll -- nothing is pushed to it. */
 export const setNodeTakesWork = (nodeId: string, takesWork: boolean) =>

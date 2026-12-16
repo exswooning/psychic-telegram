@@ -12,10 +12,10 @@
  */
 import React, { useCallback, useEffect, useState } from 'react'
 import {
-  Box, Chip, Paper, Stack, Switch, Table, TableBody, TableCell, TableHead,
+  Box, Button, Chip, Paper, Stack, Switch, Table, TableBody, TableCell, TableHead,
   TableRow, Tooltip, Typography,
 } from '@mui/material'
-import { fetchFleet, setNodeTakesWork } from '@/api/controlPlane'
+import { fetchFleet, forgetNode, setNodeTakesWork } from '@/api/controlPlane'
 import type { FleetNode } from '@/api/controlPlane'
 
 /** A percentage bar is meaningless without its denominator: "78%" of an
@@ -168,6 +168,17 @@ export const NodeList: React.FC = () => {
                             : () => setWhy((w) => w === n.node_id ? '' : n.node_id)}
                           sx={n.healthy ? undefined : { cursor: 'pointer' }}
                           data-testid={`state-${n.node_id}`} />
+                    {!n.healthy && (
+                      <Button size="small" color="inherit" disabled={busy === n.node_id}
+                              data-testid={`forget-${n.node_id}`}
+                              onClick={() => {
+                                if (!window.confirm(`Forget ${n.node_id}? It reappears if it checks in again.`)) return
+                                setBusy(n.node_id)
+                                forgetNode(n.node_id).catch(() => {}).finally(() => { setBusy(''); refresh() })
+                              }}>
+                        Forget
+                      </Button>
+                    )}
                   </TableCell>
                   <TableCell sx={{ fontSize: 12 }}>
                     {n.active_job || <span style={{ opacity: 0.6 }}>idle</span>}

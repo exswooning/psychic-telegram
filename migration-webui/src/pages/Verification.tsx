@@ -242,7 +242,7 @@ const VerifiedDomains: React.FC = () => {
 
   const closeMenu = () => setMenuFor(null)
   const goSeed = () => { closeMenu(); navigate('/wizard?mode=seed') }
-  const goMigrate = () => { closeMenu(); navigate('/mission-control') }
+  const goMigrate = () => { closeMenu(); navigate('/jobs') }
 
   return (
     <Card elevation={0} sx={{ borderRadius: 2, border: '1px solid', borderColor: 'divider', mb: 3 }}>

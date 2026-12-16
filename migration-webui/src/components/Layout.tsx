@@ -70,7 +70,7 @@ import { formatDuration } from '@/utils/formatters'
 import { formatPct } from '@/utils/formatPct'
 import { jobProgressPct } from './RunningJobDetail.utils'
 import WorkspaceShell from './WorkspaceShell'
-import { HomeOutlined, SecurityOutlined } from '@mui/icons-material'
+import { HomeOutlined } from '@mui/icons-material'
 import Menu from '@mui/material/Menu'
 import MenuItem from '@mui/material/MenuItem'
 import Logout from '@mui/icons-material/Logout'
@@ -112,13 +112,10 @@ const NAV_ITEMS = [
   { path: '/metrics', label: 'Metrics', icon: <MetricsIconNav /> , group: 'Check' },
   { path: '/benchmarks', label: 'Benchmarks', icon: <MetricsIconNav /> , group: 'Check' },
   { path: '/jobs', label: 'Jobs', icon: <JobsIconNav /> , group: 'Migrate' },
-  { path: '/mission-control', label: 'Mission Control', icon: <MissionIcon /> , group: 'Migrate' },
-  { path: '/pipeline', label: 'Pipeline', icon: <PipelineIcon /> , group: 'Migrate' },
   // Users lives inside a migration's report now -- per-user state only
   // means anything against the tenant pair it belongs to, and a
   // top-level page had to guess which migration you meant.
   { path: '/activity', label: 'Activity', icon: <ActivityIcon /> , group: 'Check' },
-  { path: '/system-health', label: 'System Health', icon: <BarChartIcon /> , group: 'Operate' },
   { path: '/verification', label: 'Verification', icon: <VerifyIcon /> , group: 'Check' },
   // Each user compared against both tenants as they finish; not the same page as the
   // domain/reconciliation checks above, which need a run and a person to press them.
@@ -144,7 +141,6 @@ const OPERATOR_NAV_ITEMS = [
   { path: '/deploy', label: 'Deploy', icon: <DeployIcon /> , group: 'Set up' },
   // The suite is the only evidence the tool behaves as described, and it
   // used to live entirely in whoever's terminal last ran it.
-  { path: '/tests', label: 'Test suite', icon: <TestsIconNav /> , group: 'Operate' },
   { path: '/identities', label: 'Identities', icon: <IdentitiesIconNav /> , group: 'Set up' },
   // Under Set up, not Admin: a 2-Step seed is something you store BEFORE a
   // run, and it was previously only reachable once a prompt had already
@@ -152,8 +148,6 @@ const OPERATOR_NAV_ITEMS = [
   // and fetch a key from Google.
   // Its own icon: it shipped sharing Identities' arrows, so two unrelated
   // items sat adjacent in the same group looking like a pair.
-  { path: '/maintenance', label: 'Maintenance', icon: <MaintenanceIconNav /> , group: 'Operate' },
-  { path: '/services', label: 'Other services', icon: <ScopeIconNav /> , group: 'Migrate' },
   { path: '/scope', label: 'Scope', icon: <ScopeIconNav /> , group: 'Check' },
   { path: '/logs', label: 'Logs', icon: <LogsIconNav /> , group: 'Operate' },
   { path: '/gcp-teardown', label: 'GCP Teardown', icon: <TeardownIconNav /> , group: 'Operate' },
@@ -207,7 +201,6 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   if (workspaceUI) {
     navItems.unshift({ path: '/overview', label: 'Overview', icon: <HomeOutlined />, group: 'Set up' })
     navItems.push({ path: '/users', label: 'People', icon: <PeopleIcon />, group: 'Check' }, { path: '/settings', label: 'Settings', icon: <SettingsIcon />, group: 'Admin' })
-    if (account?.is_superadmin) navItems.push({ path: '/deadman', label: 'Safety monitor', icon: <SecurityOutlined />, group: 'Operate' })
   }
   const [notifAnchor, setNotifAnchor] = useState<null | HTMLElement>(null)
   const [profileAnchor, setProfileAnchor] = useState<null | HTMLElement>(null)

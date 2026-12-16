@@ -1573,6 +1573,22 @@ async def set_node_directive(req: core.DirectiveRequest,
     return await core._off_loop(_write)
 
 
+@app.delete("/api/v2/nodes/{node_id}")
+async def forget_node(node_id: str, op: core.Operator = core.Depends(core.operator)):
+    """Forget an offline machine (the Nodes page's Forget button). An online one is refused."""
+    core.require_login(op)
+    core.require_superadmin(op)
+
+    def _do() -> dict:
+        r = cpdb.forget_node(node_id)
+        if r == "unknown":
+            raise core.HTTPException(404, f"no machine called {node_id!r} has checked in")
+        if r == "online":
+            raise core.HTTPException(409, f"{node_id} is online; turn off 'takes work' to exclude it instead")
+        return {"nodeId": node_id, "forgotten": True}
+    return await core._off_loop(_do)
+
+
 @app.post("/api/v2/nodes/takes-work")
 async def set_node_takes_work(req: core.NodeWorkFlag,
                               op: core.Operator = core.Depends(core.operator)):
