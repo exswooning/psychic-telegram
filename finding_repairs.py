@@ -673,6 +673,23 @@ def repair_parent_folders(auth, db, settings, user, result, apply=False):
                 out["verified"] += 1
                 continue
             want = tgt.files().get(fileId=expected, supportsAllDrives=True, fields="id,name,trashed").execute()
+            # Orphan: the copy has no parent at all (a past clean-up unlinked it; lesson 20/22).
+            # Adding the mapped folder cannot displace anything the user placed, so re-home it --
+            # but only when opted in, so an automatic run never rearranges a live Drive on its own.
+            if not current and not want.get("trashed") and getattr(settings, "reparent_orphans", False):
+                if not apply or settings.dry_run:
+                    out["candidates"] += 0  # counted above
+                else:
+                    tgt.files().update(fileId=tid, addParents=expected, supportsAllDrives=True,
+                                       fields="id").execute()
+                    after = tgt.files().get(fileId=tid, supportsAllDrives=True, fields="parents").execute()
+                    if (after.get("parents") or []) != [expected]:
+                        raise RuntimeError("re-home did not leave the orphan in its mapped folder")
+                    record(db, user, "drive-parent", tid, "REHOMED",
+                           {"to": expected, "name": tf.get("name"), "was": "orphan"})
+                    out["changed"] += 1
+                    out["verified"] += 1
+                continue
             here = [tgt.files().get(fileId=p, supportsAllDrives=True, fields="id,name").execute() for p in current]
             if want.get("trashed") or not here or any(h.get("name") != want.get("name") for h in here):
                 out["left"].append({"target": tid, "name": tf.get("name"),
@@ -693,6 +710,37 @@ def repair_parent_folders(auth, db, settings, user, result, apply=False):
             out["verified"] += 1
         except Exception as exc:      # noqa: BLE001 - one file failing must not stop the rest
             out["errors"].append(f"{tid}: {error_detail(exc)}")
+    return out
+
+
+def recopy_missing_drive(auth, db, settings, user, result, apply=False) -> dict:
+    """Re-copy mapped Drive files whose target was deleted or trashed (the check's "missing").
+    Forget the stale mapping and run ONE delta: a delta walks only the user's owned My Drive and
+    re-copies what is now unmapped -- it skips _walk_shared_with_me and the owned-sweep (both are
+    `not self.delta`), so the owed shared-in photos are never touched."""
+    out = {"candidates": 0, "changed": 0, "errors": [], "recopied": 0}
+    if not apply or settings.dry_run:
+        return out
+    target = _target(db, settings, user)
+    tgt = auth.target_drive(target)
+    # Forget only mappings whose target copy is CONFIRMED gone (404 or trashed); a mapped item merely
+    # absent from a listing may be owned by someone else on the target and must not be forgotten.
+    from migration_checks import reopen_missing_mappings
+    candidates = [m for m in result.get("missing", []) if m.get("source") and m.get("target")
+                  and m.get("type") in (None, "file")]
+    out["candidates"] = len(candidates)
+    reopened = reopen_missing_mappings(db, tgt, user, candidates)
+    if not reopened:
+        return out
+    try:
+        from drive_engine import DriveMigrator
+        from resilience import DailyQuotaGuard
+        quota = DailyQuotaGuard(db, target, settings.effective_upload_cap())
+        stats = DriveMigrator(auth, db, settings, user, target, quota).run(delta=True) or {}
+        out["changed"] = int(stats.get("copied", 0) or 0) + int(stats.get("files", 0) or 0)
+        out["recopied"] = reopened
+    except Exception as exc:      # noqa: BLE001 - the forgotten rows stand; the next repair retries
+        out["errors"].append(error_detail(exc))
     return out
 
 
@@ -866,6 +914,11 @@ def repair_drive(auth, db, settings, user, result, apply=False):
     out["verified"] += adopted["verified"]
     out["errors"].extend(adopted["errors"])
     out["parent_folders"] = repair_parent_folders(auth, db, settings, user, result, apply)
+    recopied = recopy_missing_drive(auth, db, settings, user, result, apply)
+    out["recopy_missing"] = recopied
+    out["candidates"] += recopied["candidates"]
+    out["changed"] += recopied["changed"]
+    out["errors"].extend(recopied["errors"])
     duplicates = quarantine_duplicates(auth, db, settings, user, result, apply)
     out["duplicates"] = duplicates
     out["candidates"] += duplicates["candidates"]

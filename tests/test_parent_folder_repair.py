@@ -46,3 +46,17 @@ def test_a_folder_with_another_name_is_left_and_reported(auth, db, settings, ide
     out = _repair(auth, db, settings)
     assert out["changed"] == 0 and td.store[tf]["parents"] == [dup]
     assert out["left"] and "same-name" in out["left"][0]["why"]
+
+
+def test_an_orphan_is_rehomed_only_when_opted_in(auth, db, settings, identity):
+    td, mapped, dup, tf, sf = _setup(auth, db, identity)
+    td.store[tf]["parents"] = []                           # a past clean-up unlinked the copy
+    DIFF["differences"][0].update(source=sf, target=tf)
+    settings.reparent_orphans = False
+    out = _repair(auth, db, settings)
+    assert out["changed"] == 0 and td.store[tf]["parents"] == []   # never moved on its own
+
+    settings.reparent_orphans = True
+    out = _repair(auth, db, settings)
+    assert out["changed"] == 1 and td.store[tf]["parents"] == [mapped]
+    assert td.store[tf]["trashed"] is False
