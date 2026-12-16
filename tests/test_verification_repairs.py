@@ -119,6 +119,17 @@ def test_scoped_repair_passes_user_and_service_filters(db, settings, monkeypatch
     assert set(calls[2][1]['users']) == {'only@src'}
 
 
+def test_scoped_repair_sweeps_reconcile_trashed_duplicates(db, settings, monkeypatch):
+    import repair, retry_failed, trash_duplicates
+    monkeypatch.setattr(repair, 'repair_verified_gmail_labels', lambda *a, **kw: {})
+    monkeypatch.setattr(retry_failed, 'retry', lambda *a, **kw: {})
+    seen = []
+    monkeypatch.setattr(trash_duplicates, 'purge_trashed', lambda a, d, s, u, **kw: seen.append((u, kw.get('apply'))) or {'deleted': 0})
+    out = R.scoped_repair(None, db, settings, 'only@src', {'gmail': blank()})
+    assert seen == [('only@src', True)]           # swept for this user, applied, without a manual ops run
+    assert 'trash_purged' in out
+
+
 def test_move_mode_blocks_source_mutating_repair(db, settings, monkeypatch):
     settings.transfer_mode = 'move'
     import retry_failed

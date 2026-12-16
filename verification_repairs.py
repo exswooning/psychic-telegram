@@ -623,6 +623,13 @@ def scoped_repair(auth, db, settings, user, per, progress=print):
         # The DMS's second Trash copy of a trashed email (operator, 9 Dec 2026: delete permanently).
         import trash_duplicates
         out["trash_duplicates"] = trash_duplicates.purge(auth, db, st, user, per["gmail"]["duplicates"])
+    if "gmail" in per:
+        # Copies the split-mail reconcile trashed during the run were cleared only by a manual ops
+        # script before the parity gate (lessons 5, 12, 18, 33); sweep them here so a run self-heals.
+        # Guarded (domain_guard, DMS_PURGE_TRASH_DUPLICATES), a no-op when there are none, and deletes
+        # only Bitport's own TRASHED dms_duplicate / dms_draft_duplicate rows for this user.
+        import trash_duplicates
+        out["trash_purged"] = trash_duplicates.purge_trashed(auth, db, st, user, apply=True)
     if any(i.get("type") == "draft" and i.get("status") == "UNMAPPED_SOURCE"
            for i in (per.get("gmail") or {}).get("notCopied", [])):
         import draft_recovery
