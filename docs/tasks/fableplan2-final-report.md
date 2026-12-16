@@ -92,7 +92,7 @@ F-scope: _filled in when the run ends_.
 |---|---|---|---|
 | 1 | Every data type exercised | 1 | cohort audit 16 Dec (30 users, all scanned): 57 covered, 0 absent, 0 unprobed; the last absent kind (a file shared in from outside a.) seeded from p001@b to c03@a; Meet recordings unseedable (no API makes one) |
 | 2 | Every known error handled | 0.9 | 36 PASS, 33 covered by unit tests, 6 unverified of 75 |
-| 3 | Every failure recovered | 0.1 | 2 FAIL, 53 unverified (twins used): re-running on reset twins |
+| 3 | Every failure recovered | 0.2 | 7 of 57 PASS (F-kill, F-lost, F-kill-random, F-stop, F-scope, F-suspend, F-source-delete; six by a judge-only re-pass of their genuine recovered twins after the 193d6f5 judge fix). 35 need fresh twins and 12 cannot be caused on a twin (tenant-wide groups/rooms/shared drives, DMS follow-on, F-reboot, move mode, F-licence by unit test). a. and b. stopped serving Drive and Calendar at 07:49Z 16 Dec (subscription end), so the 35 cannot run on them. |
 | 4 | Every benchmark can pass and fail | 0 | running |
 | 5 | Every watcher opens and closes | 0 | running |
 | 6 | Parity at scale | 1 | PARITY 300/300 |

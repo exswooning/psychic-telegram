@@ -304,6 +304,12 @@ class LiveDriver(Driver):
                                                     "reason": f"campaign {self.name}: the delta that copies an edit made on the source"})
 
     def take_twin(self, *, before_reset=None) -> str:
+        # A tenant that stopped serving (its subscription ended: a./b. at 07:49Z, 16 Dec 2026) failed two twins' resets
+        # as "reset target exited 1" and spent both. Ask the same gate wipe and reset ask, before a twin is marked used.
+        import oversight
+        for side in ("source", "target"):
+            if why := oversight.tenant_not_ready(self.account_id, side):
+                raise Unautomated(why)
         path = os.path.join(results_dir(self.name), "twins.json")
         try:
             with open(path, encoding="utf-8") as fh:

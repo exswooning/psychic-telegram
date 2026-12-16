@@ -621,7 +621,9 @@ def fresh_mail(tmp_path, monkeypatch):
 @pytest.fixture
 def fresh_driver(tmp_path, monkeypatch, fresh_mail):
     import accounts_auth
+    import oversight
 
+    monkeypatch.setattr(oversight, "tenant_not_ready", lambda account_id, side: None)
     monkeypatch.setattr(C, "HERE", str(tmp_path))
     monkeypatch.setattr(accounts_auth, "get_tenant_config", lambda aid, side: {"domain": "b.test"})
     d = object.__new__(C.LiveDriver)
@@ -664,6 +666,21 @@ def test_a_twin_is_reset_before_a_scenario_spends_it(fresh_driver, monkeypatch, 
     assert calls[0][3] != calls[1][3]
     assert reads == ["reset target", "reset target", "reset drive ledger", "reset drive ledger"]
     assert len(queue_polls) == (2 if queued else 0)
+
+
+@pytest.mark.parametrize("side", ["source", "target"])
+def test_a_tenant_that_stopped_serving_spends_no_twin(fresh_driver, monkeypatch, side):
+    """a./b. lapsed at 07:49Z 16 Dec 2026: two twins were spent on resets that could not reach Drive or Calendar."""
+    import oversight
+
+    d = fresh_driver
+    monkeypatch.setattr(oversight, "tenant_not_ready",
+                        lambda account_id, s: f"the {s} tenant is not ready -- incident #933" if s == side else None)
+    d.webui = lambda *a: pytest.fail("reset a twin on a tenant that is not ready")
+    with pytest.raises(C.Unautomated, match=f"the {side} tenant is not ready"):
+        d.take_twin()
+    import os
+    assert not os.path.exists(os.path.join(C.results_dir(d.name), "twins.json"))
 
 
 @pytest.mark.parametrize("refusal", [{"ok": False, "error": "protected target"}, {}])
