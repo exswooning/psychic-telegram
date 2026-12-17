@@ -8,9 +8,12 @@
  */
 import React, { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Alert, Box, Button, Paper, Stack, Typography } from '@mui/material'
+import { Alert, Box, Button, LinearProgress, Paper, Stack, TextField, Typography } from '@mui/material'
 import { CheckCircle, RadioButtonUnchecked } from '@mui/icons-material'
-import { fetchMetrics, fetchStatus, fetchTenantConfigStatus, startMigration } from '@/api/controlPlane'
+import { fetchFullSetupStatus, fetchMetrics, fetchStatus, fetchTenantConfigStatus, FullSetupStatus, startFullSetup,
+  startMigration } from '@/api/controlPlane'
+import MfaBanner from '@/components/MfaBanner'
+import DeviceHandoff from '@/components/DeviceHandoff'
 import { formatBytes, formatDuration } from '@/utils/formatters'
 import { fetchMigrationMap, fetchSignins, Signins } from '@/api/signins'
 import { useViewedAccount } from '@/hooks/useViewedAccount'
@@ -29,6 +32,68 @@ const Step: React.FC<{ n: number; title: string; done: boolean; children?: React
     {children}
   </Paper>
 )
+
+/** The client's admin email and password, then the same full setup the Setup Wizard runs (project, key, delegation),
+ *  with its live progress, 2-Step prompt and phone handoff. The password goes to the server once and is not kept here. */
+export const AdminConnect: React.FC<{ side: 'source' | 'target'; label: string; onDone: () => void }> = ({ side, label, onDone }) => {
+  const [open, setOpen] = useState(false)
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [st, setSt] = useState<FullSetupStatus | null>(null)
+  // The result on disk outlives its run: only one written after this Connect counts.
+  const [since, setSince] = useState(0)
+  const fresh = (v: FullSetupStatus | null) => !!v && !v.running && !!v.result && (v.resultAt ?? 0) >= since
+  const watching = busy || !!st?.running
+  useEffect(() => {
+    if (!watching) return undefined
+    const tick = () => fetchFullSetupStatus(side).then((v) => {
+      setSt(v)
+      if (fresh(v)) { setBusy(false); if (v.result?.ok) onDone() }
+    }).catch(() => {})
+    tick(); const t = setInterval(tick, 3000); return () => clearInterval(t)
+  }, [watching, side, onDone, since]) // eslint-disable-line react-hooks/exhaustive-deps
+  const domain = email.includes('@') ? email.split('@')[1].trim().toLowerCase() : ''
+  const go = async () => {
+    setErr(''); setSt(null); setSince(Math.floor(Date.now() / 1000) - 5); setBusy(true)
+    try {
+      const r = await startFullSetup(`connected from Get started (${side})`, side, domain, email.trim(), password, { dryRun: false })
+      setPassword('')
+      if (!r.ok) throw new Error(r.detail || 'Could not start.')
+    } catch (e) { setBusy(false); setErr(e instanceof Error ? e.message : String(e)) }
+  }
+  if (!open) return <Button variant="contained" onClick={() => setOpen(true)} data-testid={`connect-${side}`}>{label}</Button>
+  const failed = fresh(st) && !st?.result?.ok
+  return (
+    <Stack spacing={1.5} sx={{ maxWidth: 420 }}>
+      {!watching && (
+        <>
+          <TextField label="Admin email" type="email" value={email} onChange={(e) => setEmail(e.target.value)}
+                     inputProps={{ 'data-testid': `admin-email-${side}` }} autoComplete="off" />
+          <TextField label="Password" type="password" value={password} onChange={(e) => setPassword(e.target.value)}
+                     inputProps={{ 'data-testid': `admin-password-${side}` }} autoComplete="new-password" />
+          <Typography variant="body2" color="text.secondary">Used once to set up access, then not kept.</Typography>
+          <Stack direction="row" spacing={1}>
+            <Button variant="contained" disabled={!domain || !password} onClick={go} data-testid={`connect-go-${side}`}>Connect</Button>
+            <Button onClick={() => setOpen(false)}>Cancel</Button>
+          </Stack>
+        </>
+      )}
+      {watching && (
+        <Box data-testid={`connecting-${side}`}>
+          <Typography sx={{ mb: 1 }}>Setting up {domain || 'the Workspace'}… this takes a few minutes.</Typography>
+          {typeof st?.progressPct === 'number' ? <LinearProgress variant="determinate" value={st.progressPct} /> : <LinearProgress />}
+        </Box>
+      )}
+      <MfaBanner challenge={st?.challenge} />
+      <DeviceHandoff side={side} handoff={st?.handoff} />
+      {failed && <Alert severity="error">Setup did not finish{st?.result?.phases?.find((p) => !/ok|done|success|skip/i.test(p.status))
+        ? `: ${st.result.phases.find((p) => !/ok|done|success|skip/i.test(p.status))?.name}` : ''}. Check the email and password and try again.</Alert>}
+      {err && <Alert severity="error">{err}</Alert>}
+    </Stack>
+  )
+}
 
 export const GetStarted: React.FC = () => {
   const navigate = useNavigate()
@@ -114,7 +179,7 @@ export const GetStarted: React.FC = () => {
               Sign in once with the client's admin account. Bitport sets everything else up by itself.
             </Typography>
             {oldSide ? <Typography variant="body2" color="text.secondary">Connected: {oldSide}</Typography>
-              : <Button variant="contained" onClick={() => navigate('/wizard')}>Connect</Button>}
+              : <AdminConnect side="source" label="Connect" onDone={load} />}
           </Step>
         )}
 
@@ -122,9 +187,9 @@ export const GetStarted: React.FC = () => {
           <>
             <Step n={2} title="Connect the client's NEW Workspace" done={!!newSide}>
               <Typography sx={{ mb: 1.5 }}>
-                {newSide ? `Connected: ${newSide}.` : 'Sign in as the admin of the client\'s new Workspace. Choose “the source later” when asked.'}
+                {newSide ? `Connected: ${newSide}.` : 'Sign in with the admin account of the client\'s new Workspace.'}
               </Typography>
-              {!newSide && <Button variant="contained" onClick={() => navigate('/wizard?side=target')}>Connect</Button>}
+              {!newSide && <AdminConnect side="target" label="Connect" onDone={load} />}
             </Step>
             <Step n={3} title="Get the sign-in file from the client" done={!!signins?.adminless}>
               <Typography sx={{ mb: 1.5 }}>
@@ -174,8 +239,8 @@ export const GetStarted: React.FC = () => {
                   {busy ? 'Starting…' : 'Start moving'}
                 </Button>
                 {!ready && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                  {oldReady && !newSide ? <>Connect the client's new Workspace first. <Button size="small" onClick={() => navigate('/wizard?side=target')}>Connect new</Button></>
-                    : 'Finish the steps above first.'}</Typography>}
+                  {oldReady && !newSide ? "Connect the client's new Workspace first." : 'Finish the steps above first.'}</Typography>}
+                {oldReady && !newSide && <Box sx={{ mt: 1 }}><AdminConnect side="target" label="Connect the new Workspace" onDone={load} /></Box>}
               </>
             )}
             {msg && <Alert severity="error" sx={{ mt: 1.5 }}>{msg}</Alert>}

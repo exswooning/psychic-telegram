@@ -5,6 +5,8 @@ import { MemoryRouter } from 'react-router-dom'
 const cfg = { source: { hasKey: false, domain: '' }, target: { hasKey: false, domain: '' } }
 const signins = { adminless: false, signedIn: 0 }
 const startMigration = vi.fn().mockResolvedValue({ ok: true, actionId: 1, detail: '' })
+const startFullSetup = vi.fn().mockResolvedValue({ ok: true, actionId: 2, detail: '' })
+const setupStatus = { running: false, result: null as null | { ok: boolean; phases: [] }, resultAt: 0 }
 vi.mock('@/hooks/useViewedAccount', () => ({ useViewedAccount: () => 7 }))
 vi.mock('@/components/SigninsPanel', () => ({ default: () => <div data-testid="signins-panel" /> }))
 vi.mock('@/api/controlPlane', () => ({
@@ -12,6 +14,8 @@ vi.mock('@/api/controlPlane', () => ({
   fetchStatus: () => Promise.reject(new Error('no ledger')),
   fetchMetrics: () => Promise.resolve({ throughput: { etaSeconds: 7200, expectedBytes: 3 * 1024 ** 3 } }),
   startMigration: (...a: unknown[]) => startMigration(...a),
+  startFullSetup: (...a: unknown[]) => startFullSetup(...a),
+  fetchFullSetupStatus: () => Promise.resolve(setupStatus),
 }))
 vi.mock('@/api/signins', () => ({
   fetchSignins: () => Promise.resolve(signins),
@@ -31,6 +35,7 @@ describe('GetStarted', () => {
     store.clear(); startMigration.mockClear()
     cfg.source = { hasKey: false, domain: '' }; cfg.target = { hasKey: false, domain: '' }
     signins.adminless = false; signins.signedIn = 0
+    startFullSetup.mockClear(); setupStatus.running = false; setupStatus.result = null
   })
 
   it('asks about admin access first and shows only that route', async () => {
@@ -39,6 +44,20 @@ describe('GetStarted', () => {
     expect(screen.getByText(/Connect the client's NEW Workspace/)).toBeInTheDocument()
     expect(screen.queryByText(/Connect the client's old Workspace/)).toBeNull()
     expect(screen.getByTestId('start')).toBeDisabled()
+  })
+
+  it('Connect asks for the admin email and password and runs the full setup for that domain', async () => {
+    show()
+    fireEvent.click(await screen.findByTestId('route-admin'))
+    fireEvent.click(screen.getByTestId('connect-source'))
+    fireEvent.change(screen.getByTestId('admin-email-source'), { target: { value: 'admin@old.com' } })
+    fireEvent.change(screen.getByTestId('admin-password-source'), { target: { value: 'pw' } })
+    setupStatus.running = true
+    fireEvent.click(screen.getByTestId('connect-go-source'))
+    await waitFor(() => expect(startFullSetup).toHaveBeenCalledWith(
+      'connected from Get started (source)', 'source', 'old.com', 'admin@old.com', 'pw', { dryRun: false }))
+    expect(await screen.findByTestId('connecting-source')).toBeInTheDocument()
+    setupStatus.running = false
   })
 
   it('knows the admin route when the old side is already connected, and starts when both are', async () => {
