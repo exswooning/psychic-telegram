@@ -197,7 +197,8 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   const navItems = account?.is_superadmin
     ? [...NAV_ITEMS, ...seedItem, ...OPERATOR_NAV_ITEMS,
        { path: '/admin/accounts', label: 'Accounts (admin)',
-         icon: <AdminIconNav />, group: 'Admin' }]
+         icon: <AdminIconNav />, group: 'Admin' },
+       { path: '/approvals', label: 'Approvals', icon: <AdminIconNav />, group: 'Admin' }]
     : [...NAV_ITEMS, ...seedItem]
   if (workspaceUI) {
     navItems.unshift({ path: '/overview', label: 'Overview', icon: <HomeOutlined />, group: 'Set up' })

@@ -29,6 +29,7 @@ export const workspaceFeatures: WorkspaceFeature[] = [
   { path: '/nodes', label: 'Nodes', description: 'Join and manage migration workers.', group: 'Manage', operator: true },
   { path: '/logs', label: 'Logs', description: 'Operator logs, job output and diagnostics.', group: 'Manage', operator: true },
   { path: '/gcp-teardown', label: 'GCP Teardown', description: 'Review and remove temporary Cloud project setup.', group: 'Manage', operator: true },
+  { path: '/approvals', label: 'Approvals', description: 'Approve or disapprove the consent checklists operators send before a migration.', group: 'Manage', operator: true },
   { path: '/admin/accounts', label: 'Accounts (admin)', description: 'Bitport accounts, permissions and subscription access.', group: 'Manage', operator: true },
   { path: '/seed-wizard', label: 'Seed Wizard', description: 'Create synthetic sandbox data for migration trials.', group: 'Start', seed: true },
 ]

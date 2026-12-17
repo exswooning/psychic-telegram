@@ -16,6 +16,7 @@ import { fetchMe, Account } from '@/api/controlPlane'
 // app was one 1.6 MB file that every visitor downloaded before the sign-in page drew.
 const Wizard = lazy(() => import('@/pages/Wizard'))
 const GetStarted = lazy(() => import('@/pages/GetStarted'))
+const Approvals = lazy(() => import('@/pages/Approvals'))
 const Jobs = lazy(() => import('@/pages/Jobs'))
 const Nodes = lazy(() => import('@/pages/Nodes'))
 const Migrations = lazy(() => import('@/pages/Migrations'))
@@ -140,6 +141,7 @@ const App: React.FC = () => {
               <Route path="/logs" element={<Logs />} />
               <Route path="/gcp-teardown" element={<GcpTeardown />} />
               <Route path="/admin/accounts" element={<AdminAccounts />} />
+              <Route path="/approvals" element={<Approvals />} />
               <Route path="*" element={<Navigate to={workspaceUI ? "/overview" : "/status"} replace />} />
             </Routes>
           </Suspense></WorkspacePageBoundary>

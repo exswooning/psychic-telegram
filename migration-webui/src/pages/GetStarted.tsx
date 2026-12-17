@@ -10,8 +10,8 @@ import React, { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Alert, Box, Button, Checkbox, FormControlLabel, LinearProgress, Paper, Stack, TextField, Typography } from '@mui/material'
 import { CheckCircle, RadioButtonUnchecked } from '@mui/icons-material'
-import { fetchFullSetupStatus, fetchMetrics, fetchStatus, fetchTenantConfigStatus, FullSetupStatus, startFullSetup,
-  startMigration } from '@/api/controlPlane'
+import { ConsentRequest, fetchConsent, fetchFullSetupStatus, fetchMetrics, fetchStatus, fetchTenantConfigStatus, FullSetupStatus,
+  sendConsent, startFullSetup, startMigration } from '@/api/controlPlane'
 import MfaBanner from '@/components/MfaBanner'
 import DeviceHandoff from '@/components/DeviceHandoff'
 import { formatBytes, formatDuration } from '@/utils/formatters'
@@ -121,35 +121,69 @@ const KNOW: [string, string][] = [
   ['Finishing', 'The move is approved as complete, and its setup removed, only when the operator chooses. Nothing ends on a timer.'],
 ]
 
-/** Shown before the guided steps until the operator confirms the client knows and agrees; kept per migration in this browser. */
-const Consent: React.FC<{ onAccept: () => void }> = ({ onAccept }) => {
-  const [authorised, setAuthorised] = useState(false)
-  const [told, setTold] = useState(false)
+const AUTHORISED: [string, string] = ['The client has authorised this move', 'They asked for their data to be moved and know it ' +
+  'will be read by Bitport.']
+
+/** Before the guided steps: the operator ticks every item with the client, sends it, and a supervisor approves or
+ *  disapproves it on the Approvals page. Only an approved request opens the steps. Kept on the server per migration. */
+const Consent: React.FC<{ accountId: number; request: ConsentRequest | null; onSent: (r: ConsentRequest) => void; onRefresh: () => void }> =
+  ({ accountId, request, onSent, onRefresh }) => {
+  const list = [AUTHORISED, ...KNOW]
+  const [ticked, setTicked] = useState<boolean[]>(() => list.map(() => false))
+  const [note, setNote] = useState('')
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const all = ticked.every(Boolean)
+  const send = async () => {
+    setBusy(true); setErr('')
+    try {
+      const r = await sendConsent(accountId, list.map(([title, detail], i) => ({ title, detail, ticked: ticked[i] })), note)
+      onSent(r.request)
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
+  }
+  if (request?.status === 'pending') {
+    return (
+      <Box sx={{ maxWidth: 720, mx: 'auto', p: { xs: 2, sm: 3 } }} data-testid="consent-pending">
+        <Typography variant="h4" sx={{ fontWeight: 700, mb: 0.5 }}>Waiting for approval</Typography>
+        <Typography color="text.secondary" sx={{ mb: 2 }}>
+          The checklist was sent to a supervisor on {new Date(request.requested_at).toLocaleString()} by {request.requested_by}.
+          The steps open here once it is approved.
+        </Typography>
+        <Button variant="outlined" onClick={onRefresh}>Check again</Button>
+      </Box>
+    )
+  }
   return (
     <Box sx={{ maxWidth: 720, mx: 'auto', p: { xs: 2, sm: 3 } }} data-testid="consent">
       <Typography variant="h4" sx={{ fontWeight: 700, mb: 0.5 }}>Before you start</Typography>
-      <Typography color="text.secondary" sx={{ mb: 3 }}>
-        What happens to the client's data, and what Bitport needs from them. Read it with the client.
+      <Typography color="text.secondary" sx={{ mb: 2 }}>
+        Go through each item with the client and tick it. Then send the checklist to a supervisor to approve.
       </Typography>
-      <Paper variant="outlined" sx={{ p: 2.5, mb: 2 }}>
-        <Stack spacing={1.75}>
-          {KNOW.map(([t, d]) => (
-            <Box key={t}><Typography sx={{ fontWeight: 600 }}>{t}</Typography>
-              <Typography variant="body2" color="text.secondary">{d}</Typography></Box>
+      {request?.status === 'disapproved' && (
+        <Alert severity="error" sx={{ mb: 2 }} data-testid="consent-disapproved">
+          Not approved by {request.decided_by}: {request.decision_note}. Fix that, then send it again.
+        </Alert>
+      )}
+      <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
+        <Stack spacing={0.5}>
+          {list.map(([t, d], i) => (
+            <FormControlLabel key={t} sx={{ alignItems: 'flex-start', m: 0 }}
+              control={<Checkbox checked={ticked[i]} sx={{ mt: -0.5 }} inputProps={{ 'aria-label': t }}
+                onChange={(e) => setTicked((cur) => cur.map((v, j) => (j === i ? e.target.checked : v)))} />}
+              label={<Box sx={{ pb: 1 }}><Typography sx={{ fontWeight: 600 }}>{t}</Typography>
+                <Typography variant="body2" color="text.secondary">{d}</Typography></Box>} />
           ))}
         </Stack>
       </Paper>
-      <Stack sx={{ mb: 2 }}>
-        <FormControlLabel control={<Checkbox checked={authorised} onChange={(e) => setAuthorised(e.target.checked)}
-          inputProps={{ 'aria-label': 'authorised' }} />}
-          label="The client has authorised me to move their data." />
-        <FormControlLabel control={<Checkbox checked={told} onChange={(e) => setTold(e.target.checked)}
-          inputProps={{ 'aria-label': 'told' }} />}
-          label="The client knows and agrees to everything above." />
+      <TextField label="Note for the supervisor (optional)" value={note} onChange={(e) => setNote(e.target.value)}
+                 fullWidth multiline minRows={2} sx={{ mb: 2 }} />
+      <Stack direction="row" spacing={2} alignItems="center">
+        <Button variant="contained" size="large" disabled={!all || busy} onClick={send} data-testid="consent-send">
+          {busy ? 'Sending…' : 'Send to supervisor for approval'}
+        </Button>
+        <Typography variant="body2" color="text.secondary">{ticked.filter(Boolean).length} of {list.length} ticked</Typography>
       </Stack>
-      <Button variant="contained" size="large" disabled={!authorised || !told} onClick={onAccept} data-testid="consent-accept">
-        Agree and continue
-      </Button>
+      {err && <Alert severity="error" sx={{ mt: 2 }}>{err}</Alert>}
     </Box>
   )
 }
@@ -167,9 +201,16 @@ export const GetStarted: React.FC = () => {
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
 
-  const consentKey = `bitport.getStarted.consent.${aid ?? 'none'}`
-  const [consented, setConsented] = useState(() => !!localStorage.getItem(consentKey))
-  useEffect(() => { setConsented(!!localStorage.getItem(consentKey)) }, [consentKey])
+  // undefined: not read yet; null: nothing sent.
+  const [consent, setConsent] = useState<ConsentRequest | null | undefined>(undefined)
+  const loadConsent = useCallback(() => {
+    if (aid) fetchConsent(aid).then((r) => setConsent(r.request)).catch(() => setConsent(null))
+  }, [aid])
+  useEffect(() => { loadConsent() }, [loadConsent])
+  useEffect(() => {
+    if (consent?.status !== 'pending') return undefined
+    const t = setInterval(loadConsent, 15_000); return () => clearInterval(t)
+  }, [consent?.status, loadConsent])
   const load = useCallback(() => {
     const domainIfKey = (side: 'source' | 'target') =>
       fetchTenantConfigStatus(side, aid).then((s) => (s.hasKey ? s.domain || 'connected' : '')).catch(() => '')
@@ -205,12 +246,16 @@ export const GetStarted: React.FC = () => {
     } catch (e) { setMsg(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
   }
 
-  if (!consented) return <Consent onAccept={() => { localStorage.setItem(consentKey, new Date().toISOString()); setConsented(true) }} />
+  if (!aid || consent === undefined) return <Box sx={{ p: 3 }}><Typography color="text.secondary">Loading…</Typography></Box>
+  if (consent?.status !== 'approved') return <Consent accountId={aid} request={consent} onSent={setConsent} onRefresh={loadConsent} />
   return (
     <Box sx={{ maxWidth: 720, mx: 'auto', p: { xs: 2, sm: 3 } }}>
       <Typography variant="h4" sx={{ fontWeight: 700, mb: 0.5 }}>Move a client to their new Google Workspace</Typography>
       <Typography color="text.secondary" sx={{ mb: 3 }}>
         A few steps. Bitport does the technical part; nothing is deleted from the client's old Workspace.
+      </Typography>
+      <Typography variant="body2" color="success.main" sx={{ mt: -2, mb: 2 }} data-testid="consent-approved">
+        Consent approved by {consent.decided_by}{consent.decided_at ? `, ${new Date(consent.decided_at).toLocaleString()}` : ''}.
       </Typography>
 
       <Stack spacing={2}>

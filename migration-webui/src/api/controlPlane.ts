@@ -1089,6 +1089,22 @@ export const connectToCoordinator = (body: {
   })
 
 /** Forget an offline machine (refused with 409 while it is online). It re-registers if it heartbeats again. */
+/** A migration's consent checklist, sent by the operator and decided by a supervisor (api_routes_consent.py). */
+export interface ConsentRequest {
+  id: number; account_id: number; requested_by: string; requested_at: string
+  items: { title: string; detail: string }[]; note: string
+  status: 'pending' | 'approved' | 'disapproved'
+  decided_by: string | null; decided_at: string | null; decision_note: string | null
+}
+export const fetchConsent = (accountId: number) =>
+  cpFetch<{ request: ConsentRequest | null }>(`/api/v2/consent?account_id=${accountId}`)
+export const sendConsent = (accountId: number, items: { title: string; detail: string; ticked: boolean }[], note: string) =>
+  cpFetch<{ request: ConsentRequest }>('/api/v2/consent', { method: 'POST', body: JSON.stringify({ account_id: accountId, items, note }) })
+export const fetchConsentRequests = (status: 'pending' | '' = 'pending') =>
+  cpFetch<{ requests: ConsentRequest[] }>(`/api/v2/consent/requests?status=${status}`)
+export const decideConsent = (id: number, approve: boolean, note: string) =>
+  cpFetch<{ id: number; status: string }>(`/api/v2/consent/${id}/decide`, { method: 'POST', body: JSON.stringify({ approve, note }) })
+
 export const forgetNode = (nodeId: string) =>
   cpFetch<{ nodeId: string; forgotten: boolean }>(`/api/v2/nodes/${encodeURIComponent(nodeId)}`, { method: 'DELETE' })
 

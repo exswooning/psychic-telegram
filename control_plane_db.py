@@ -29,6 +29,7 @@ import sqlite3
 import sys
 import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any, Iterator
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -280,6 +281,57 @@ def rw() -> Iterator[sqlite3.Connection]:
         conn.commit()
     finally:
         conn.close()
+
+
+# ----------------------------------------------------------------------
+# consent_requests -- the operator's checklist, approved by a supervisor
+# ----------------------------------------------------------------------
+def _consent(row) -> dict | None:
+    if row is None:
+        return None
+    d = dict(row)
+    d["items"] = json.loads(d["items"] or "[]")
+    return d
+
+
+def request_consent(account_id: int, by: str, items: list, note: str = "") -> dict:
+    """File a checklist for a supervisor. A pending one for the same account is replaced, not stacked."""
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with rw() as conn:
+        conn.execute("DELETE FROM consent_requests WHERE account_id=? AND status='pending'", (account_id,))
+        cur = conn.execute("INSERT INTO consent_requests (account_id, requested_by, requested_at, items, note) "
+                           "VALUES (?,?,?,?,?)", (account_id, by, now, json.dumps(items), note or ""))
+        return _consent(conn.execute("SELECT * FROM consent_requests WHERE id=?", (cur.lastrowid,)).fetchone())
+
+
+def latest_consent(account_id: int) -> dict | None:
+    with rw() as conn:
+        return _consent(conn.execute("SELECT * FROM consent_requests WHERE account_id=? ORDER BY id DESC LIMIT 1",
+                                     (account_id,)).fetchone())
+
+
+def consents(status: str | None = None, limit: int = 100) -> list[dict]:
+    with rw() as conn:
+        rows = conn.execute("SELECT * FROM consent_requests" + (" WHERE status=?" if status else "")
+                            + " ORDER BY id DESC LIMIT ?", ((status, limit) if status else (limit,))).fetchall()
+    return [_consent(r) for r in rows]
+
+
+def decide_consent(request_id: int, by: str, approve: bool, note: str = "") -> str:
+    """'approved' / 'disapproved'; 'unknown', 'decided' (already), or 'self' (a supervisor never approves their own)."""
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with rw() as conn:
+        row = conn.execute("SELECT * FROM consent_requests WHERE id=?", (request_id,)).fetchone()
+        if row is None:
+            return "unknown"
+        if row["status"] != "pending":
+            return "decided"
+        if row["requested_by"] == by:
+            return "self"
+        status = "approved" if approve else "disapproved"
+        conn.execute("UPDATE consent_requests SET status=?, decided_by=?, decided_at=?, decision_note=? WHERE id=?",
+                     (status, by, now, note or "", request_id))
+        return status
 
 
 # ----------------------------------------------------------------------

@@ -5217,6 +5217,8 @@ from api_routes_claims import (
     repair_survey,  # noqa: F401
     repair_apply,  # noqa: F401
 )  # noqa: E402
+import api_routes_consent  # noqa: E402,F401 -- the consent checklist and its supervisor approval (17 Dec 2026)
+from api_routes_consent import consent_state, consent_send, consent_requests, consent_decide  # noqa: E402,F401
 
 
 # ---------------------------------------------------------------------------

@@ -6,6 +6,9 @@ const cfg = { source: { hasKey: false, domain: '' }, target: { hasKey: false, do
 const signins = { adminless: false, signedIn: 0 }
 const startMigration = vi.fn().mockResolvedValue({ ok: true, actionId: 1, detail: '' })
 const startFullSetup = vi.fn().mockResolvedValue({ ok: true, actionId: 2, detail: '' })
+const approved = { id: 1, status: 'approved', decided_by: 'sup', decided_at: '2026-12-17T00:00:00Z', requested_by: 'op', requested_at: '2026-12-17T00:00:00Z' }
+const consent: { request: unknown } = { request: approved }
+const sendConsent = vi.fn().mockResolvedValue({ request: { ...approved, status: 'pending' } })
 const setupStatus = { running: false, result: null as null | { ok: boolean; phases: [] }, resultAt: 0 }
 vi.mock('@/hooks/useViewedAccount', () => ({ useViewedAccount: () => 7 }))
 vi.mock('@/components/SigninsPanel', () => ({ default: () => <div data-testid="signins-panel" /> }))
@@ -16,6 +19,8 @@ vi.mock('@/api/controlPlane', () => ({
   startMigration: (...a: unknown[]) => startMigration(...a),
   startFullSetup: (...a: unknown[]) => startFullSetup(...a),
   fetchFullSetupStatus: () => Promise.resolve(setupStatus),
+  fetchConsent: () => Promise.resolve(consent),
+  sendConsent: (...a: unknown[]) => sendConsent(...a),
 }))
 vi.mock('@/api/signins', () => ({
   fetchSignins: () => Promise.resolve(signins),
@@ -32,24 +37,34 @@ const show = () => render(<MemoryRouter><GetStarted /></MemoryRouter>)
 
 describe('GetStarted', () => {
   beforeEach(() => {
-    store.clear(); store.set('bitport.getStarted.consent.7', '2026-12-17T00:00:00Z'); startMigration.mockClear()
+    store.clear(); consent.request = approved; sendConsent.mockClear(); startMigration.mockClear()
     cfg.source = { hasKey: false, domain: '' }; cfg.target = { hasKey: false, domain: '' }
     signins.adminless = false; signins.signedIn = 0
     startFullSetup.mockClear(); setupStatus.running = false; setupStatus.result = null
   })
 
-  it('shows the consent screen first, and the steps only once both boxes are ticked and agreed', async () => {
-    store.clear()
+  it('the checklist must be fully ticked and is sent to a supervisor; the steps wait for approval', async () => {
+    consent.request = null
     show()
-    expect(screen.getByTestId('consent')).toBeInTheDocument()
+    expect(await screen.findByTestId('consent')).toBeInTheDocument()
     expect(screen.queryByTestId('route-admin')).toBeNull()
-    expect(screen.getByTestId('consent-accept')).toBeDisabled()
-    fireEvent.click(screen.getByLabelText('authorised'))
-    expect(screen.getByTestId('consent-accept')).toBeDisabled()
-    fireEvent.click(screen.getByLabelText('told'))
-    fireEvent.click(screen.getByTestId('consent-accept'))
-    expect(await screen.findByTestId('route-admin')).toBeInTheDocument()
-    expect(store.get('bitport.getStarted.consent.7')).toBeTruthy()
+    const boxes = screen.getAllByRole('checkbox')
+    boxes.slice(1).forEach((b) => fireEvent.click(b))
+    expect(screen.getByTestId('consent-send')).toBeDisabled()
+    fireEvent.click(boxes[0])
+    fireEvent.click(screen.getByTestId('consent-send'))
+    await waitFor(() => expect(sendConsent).toHaveBeenCalled())
+    const items = sendConsent.mock.calls[0][1] as { ticked: boolean }[]
+    expect(items.length).toBe(boxes.length)
+    expect(items.every((i) => i.ticked)).toBe(true)
+    expect(await screen.findByTestId('consent-pending')).toBeInTheDocument()
+    expect(screen.queryByTestId('route-admin')).toBeNull()
+  })
+
+  it('a disapproval shows the supervisor\'s reason above the checklist', async () => {
+    consent.request = { ...approved, status: 'disapproved', decision_note: 'storage not checked' }
+    show()
+    expect(await screen.findByTestId('consent-disapproved')).toHaveTextContent('storage not checked')
   })
 
   it('asks about admin access first and shows only that route', async () => {
