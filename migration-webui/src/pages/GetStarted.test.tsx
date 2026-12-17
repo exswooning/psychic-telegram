@@ -61,6 +61,17 @@ describe('GetStarted', () => {
     expect(screen.queryByTestId('route-admin')).toBeNull()
   })
 
+  it('offers the message for the client and copies it', async () => {
+    consent.request = null
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    show()
+    expect(await screen.findByTestId('client-message')).toHaveTextContent('Your old Workspace is only read')
+    fireEvent.click(screen.getByTestId('copy-client-message'))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining('Please reply to confirm')))
+    expect(await screen.findByText('Copied')).toBeInTheDocument()
+  })
+
   it('a disapproval shows the supervisor\'s reason above the checklist', async () => {
     consent.request = { ...approved, status: 'disapproved', decision_note: 'storage not checked' }
     show()

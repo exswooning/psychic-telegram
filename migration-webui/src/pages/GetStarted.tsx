@@ -121,6 +121,35 @@ const KNOW: [string, string][] = [
   ['Finishing', 'The move is approved as complete, and its setup removed, only when the operator chooses. Nothing ends on a timer.'],
 ]
 
+/** For the operator to paste to the client: the checklist, written to them. Same facts as KNOW; change both together. */
+export const CLIENT_MESSAGE = `Hi,
+
+Before we move your Google Workspace, here is what will happen.
+
+What moves: your email, Drive files and folders (with their sharing), calendars, contacts and tasks, from your old Google Workspace to your new one. Chat is not moved unless you ask for it.
+
+Your old Workspace is only read. Nothing there is deleted or changed.
+
+What we need from you: someone who can sign in to admin.google.com signs in once for your old and your new Workspace, so we can set up access. If nobody can sign in as admin on the old one, each person instead opens a link we send them and presses Allow; then only the data of the people who did that is moved.
+
+What setup adds: a Google Cloud project, a service account and an access grant in each Workspace (read-only on the old one, read and write on the new one). We remove them when the move is finished.
+
+The admin password: it is used for that setup and kept on our migration server in a file only its administrator can read, so we can remove the setup at the end. Please change it once the move is finished.
+
+Email: most of it is moved by Google's own mail import, which your admin approves once. You will see an approval email and an access entry in your old Workspace. Links to Drive files inside your emails will point at the new copies.
+
+Nobody is told: we send no emails to anyone about the move. Google itself may email your people a notice when comments on their Docs are copied.
+
+What we keep: a record of what was moved (names and IDs, not the contents) so we can check and repair the move.
+
+What may not move: files owned by people outside your company, and anything your new Workspace has no room for. We will list anything that did not move. Please make sure the new Workspace has enough storage.
+
+How long: hours to days, depending on size. Google limits how much can be copied each day, so large Workspaces move in daily batches.
+
+We will tell you when it is finished. The setup is removed only after that.
+
+Please reply to confirm you are happy for us to go ahead.`
+
 const AUTHORISED: [string, string] = ['The client has authorised this move', 'They asked for their data to be moved and know it ' +
   'will be read by Bitport.']
 
@@ -133,6 +162,7 @@ const Consent: React.FC<{ accountId: number; request: ConsentRequest | null; onS
   const [note, setNote] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  const [copied, setCopied] = useState(false)
   const all = ticked.every(Boolean)
   const send = async () => {
     setBusy(true); setErr('')
@@ -164,6 +194,20 @@ const Consent: React.FC<{ accountId: number; request: ConsentRequest | null; onS
           Not approved by {request.decided_by}: {request.decision_note}. Fix that, then send it again.
         </Alert>
       )}
+      <Paper variant="outlined" sx={{ p: 2, mb: 2 }} data-testid="client-message">
+        <Stack direction="row" alignItems="center" sx={{ mb: 1 }}>
+          <Typography sx={{ fontWeight: 600, flexGrow: 1 }}>Message for the client</Typography>
+          <Button size="small" variant="outlined" data-testid="copy-client-message"
+                  onClick={() => navigator.clipboard?.writeText(CLIENT_MESSAGE).then(() => setCopied(true))}>
+            {copied ? 'Copied' : 'Copy'}
+          </Button>
+        </Stack>
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+          Paste this to the client before you tick the list, and keep their reply.
+        </Typography>
+        <Box component="pre" sx={{ m: 0, p: 1.5, bgcolor: 'action.hover', borderRadius: 1, whiteSpace: 'pre-wrap',
+                                   fontFamily: 'inherit', fontSize: 14, maxHeight: 260, overflow: 'auto' }}>{CLIENT_MESSAGE}</Box>
+      </Paper>
       <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
         <Stack spacing={0.5}>
           {list.map(([t, d], i) => (
