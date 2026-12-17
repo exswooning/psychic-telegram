@@ -15,6 +15,7 @@ import { fetchMe, Account } from '@/api/controlPlane'
 // Every page past sign-in is its own file, fetched the first time it is opened: the whole
 // app was one 1.6 MB file that every visitor downloaded before the sign-in page drew.
 const Wizard = lazy(() => import('@/pages/Wizard'))
+const GetStarted = lazy(() => import('@/pages/GetStarted'))
 const Jobs = lazy(() => import('@/pages/Jobs'))
 const Nodes = lazy(() => import('@/pages/Nodes'))
 const Migrations = lazy(() => import('@/pages/Migrations'))
@@ -110,6 +111,7 @@ const App: React.FC = () => {
               <Route path="/metrics" element={<Metrics />} />
               <Route path="/benchmarks" element={<Benchmarks />} />
               <Route path="/migrations/:accountId/metrics" element={<Metrics />} />
+              <Route path="/start" element={<GetStarted />} />
               <Route path="/wizard" element={<Wizard />} />
               {/* Setup Wizard and Seed Wizard merged into one doorway --
                  old bookmarks/links still land on the Seed path directly. */}

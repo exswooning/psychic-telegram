@@ -1,0 +1,181 @@
+/**
+ * Get started: the guided setup for someone who knows nothing about Google admin consoles. One question first -- can you
+ * manage the OLD Google Workspace? -- then only the steps for that route, each ticked off from real state:
+ *   admin:     set up both sides in the Setup Wizard (one admin sign-in each).
+ *   adminless: set up the NEW side only, upload the old organisation's sign-in app, everyone clicks their link.
+ * Then what was found, a Start button and the plain progress page (/simple). No jargon on screen; the wizard and the
+ * sign-in panel it links to do the actual work.
+ */
+import React, { useCallback, useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { Alert, Box, Button, Paper, Stack, Typography } from '@mui/material'
+import { CheckCircle, RadioButtonUnchecked } from '@mui/icons-material'
+import { fetchStatus, fetchTenantConfigStatus, startMigration } from '@/api/controlPlane'
+import { fetchMigrationMap, fetchSignins, Signins } from '@/api/signins'
+import { useViewedAccount } from '@/hooks/useViewedAccount'
+import SigninsPanel from '@/components/SigninsPanel'
+
+type Route = 'admin' | 'adminless'
+const KEY = 'bitport.getStarted.route'
+const n = (v: number) => v.toLocaleString()
+
+const Step: React.FC<{ n: number; title: string; done: boolean; children?: React.ReactNode }> = ({ n: num, title, done, children }) => (
+  <Paper variant="outlined" sx={{ p: 2.5 }} data-testid={`step-${num}`}>
+    <Stack direction="row" spacing={1.5} alignItems="center" sx={{ mb: children ? 1.5 : 0 }}>
+      {done ? <CheckCircle color="success" /> : <RadioButtonUnchecked color="disabled" />}
+      <Typography variant="h6" sx={{ fontWeight: 600 }}>{num}. {title}</Typography>
+    </Stack>
+    {children}
+  </Paper>
+)
+
+export const GetStarted: React.FC = () => {
+  const navigate = useNavigate()
+  const aid = useViewedAccount()
+  const [route, setRoute] = useState<Route | null>(() => (localStorage.getItem(KEY) as Route | null))
+  const [oldSide, setOldSide] = useState('')
+  const [newSide, setNewSide] = useState('')
+  const [signins, setSignins] = useState<Signins | null>(null)
+  const [found, setFound] = useState<{ people: number; files: number; emails: number } | null>(null)
+  const [started, setStarted] = useState(false)
+  const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(() => {
+    const domainIfKey = (side: 'source' | 'target') =>
+      fetchTenantConfigStatus(side, aid).then((s) => (s.hasKey ? s.domain || 'connected' : '')).catch(() => '')
+    domainIfKey('source').then(setOldSide)
+    domainIfKey('target').then(setNewSide)
+    if (aid) {
+      fetchSignins(aid).then(setSignins).catch(() => setSignins(null))
+      fetchMigrationMap(aid).then((m) => setFound({
+        people: m.summary.people,
+        files: m.people.reduce((t, p) => t + (p.found?.files ?? 0), 0),
+        emails: m.people.reduce((t, p) => t + (p.found?.messages ?? 0), 0),
+      })).catch(() => setFound(null))
+      fetchStatus(aid).then((v) => setStarted(v.headline.state !== 'empty')).catch(() => setStarted(false))
+    }
+  }, [aid])
+  useEffect(() => { load() }, [load])
+
+  // What is already set up answers the question for them.
+  const known: Route | null = signins?.adminless ? 'adminless' : oldSide ? 'admin' : null
+  const r = known ?? route
+  const choose = (v: Route | null) => { setRoute(v); if (v) localStorage.setItem(KEY, v); else localStorage.removeItem(KEY) }
+
+  const oldReady = r === 'admin' ? !!oldSide : (signins?.signedIn ?? 0) > 0
+  const ready = oldReady && !!newSide
+  const start = async () => {
+    setBusy(true); setMsg('')
+    try {
+      const res = await startMigration('started from Get started', ['all'], [], false, aid)
+      if (!res.ok) throw new Error(res.detail || 'Could not start.')
+      navigate(aid ? `/simple?account=${aid}` : '/simple')
+    } catch (e) { setMsg(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
+  }
+
+  return (
+    <Box sx={{ maxWidth: 720, mx: 'auto', p: { xs: 2, sm: 3 } }}>
+      <Typography variant="h4" sx={{ fontWeight: 700, mb: 0.5 }}>Move to your new Google Workspace</Typography>
+      <Typography color="text.secondary" sx={{ mb: 3 }}>
+        A few steps. Bitport does the technical part; nothing is deleted from your old Workspace.
+      </Typography>
+
+      <Stack spacing={2}>
+        <Step n={1} title="Can you manage your OLD Google Workspace?" done={!!r}>
+          {!r ? (
+            <>
+              <Typography sx={{ mb: 2 }}>
+                Open <b>admin.google.com</b> signed in with your old work email. If you see a list of everyone in your
+                company, you can manage it.
+              </Typography>
+              <Stack direction="row" spacing={1.5}>
+                <Button variant="contained" onClick={() => choose('admin')} data-testid="route-admin">Yes, I can</Button>
+                <Button variant="outlined" onClick={() => choose('adminless')} data-testid="route-adminless">No, I can't</Button>
+              </Stack>
+            </>
+          ) : (
+            <Stack direction="row" spacing={1} alignItems="center">
+              <Typography>
+                {r === 'admin' ? 'Yes: Bitport will use your admin sign-in.' : 'No: each person will sign in once instead.'}
+              </Typography>
+              {!known && <Button size="small" onClick={() => choose(null)}>Change</Button>}
+            </Stack>
+          )}
+        </Step>
+
+        {r === 'admin' && (
+          <Step n={2} title="Connect your old and new Workspace" done={!!oldSide && !!newSide}>
+            <Typography sx={{ mb: 1.5 }}>
+              Sign in once to each, as the admin. Bitport sets everything else up by itself.
+            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+              Old: {oldSide || 'not connected yet'} · New: {newSide || 'not connected yet'}
+            </Typography>
+            {!(oldSide && newSide) && <Button variant="contained" onClick={() => navigate('/wizard')}>Connect</Button>}
+          </Step>
+        )}
+
+        {r === 'adminless' && (
+          <>
+            <Step n={2} title="Connect your NEW Workspace" done={!!newSide}>
+              <Typography sx={{ mb: 1.5 }}>
+                {newSide ? `Connected: ${newSide}.` : 'Sign in as the admin of the new Workspace. Choose “the source later” when asked.'}
+              </Typography>
+              {!newSide && <Button variant="contained" onClick={() => navigate('/wizard?side=target')}>Connect</Button>}
+            </Step>
+            <Step n={3} title="Get the sign-in file from your old company" done={!!signins?.adminless}>
+              <Typography sx={{ mb: 1.5 }}>
+                Someone in your old company makes a small sign-in file in their Google Cloud (it takes 5 minutes) and
+                sends it to you. Upload it below. It lets each person give Bitport access to their own email and files.
+              </Typography>
+              {aid && !signins?.adminless && newSide && <SigninsPanel accountId={aid} />}
+              {!newSide && <Typography variant="body2" color="text.secondary">Do step 2 first.</Typography>}
+            </Step>
+            <Step n={4} title="Everyone clicks their link" done={(signins?.signedIn ?? 0) > 0}>
+              <Typography sx={{ mb: 1.5 }}>
+                Send each person their link. They sign in with their old work email and press <b>Allow</b>. Only the
+                people who did are moved.
+              </Typography>
+              {aid && signins?.adminless && <SigninsPanel accountId={aid} />}
+            </Step>
+          </>
+        )}
+
+        {r && (
+          <Step n={r === 'admin' ? 3 : 5} title="What you have" done={!!found && found.people > 0}>
+            {found && found.people > 0 ? (
+              <Stack direction="row" spacing={4} data-testid="found">
+                {([['People', found.people], ['Files', found.files], ['Emails', found.emails]] as const).map(([l, v]) => (
+                  <Box key={l}><Typography variant="h5" sx={{ fontWeight: 700 }}>{n(v)}</Typography>
+                    <Typography color="text.secondary">{l}</Typography></Box>
+                ))}
+              </Stack>
+            ) : <Typography color="text.secondary">Counted once both sides are connected.</Typography>}
+          </Step>
+        )}
+
+        {r && (
+          <Step n={r === 'admin' ? 4 : 6} title="Move everything" done={started}>
+            {started ? (
+              <Button variant="contained" onClick={() => navigate(aid ? `/simple?account=${aid}` : '/simple')}>See progress</Button>
+            ) : (
+              <>
+                <Typography sx={{ mb: 1.5 }}>
+                  Email, files, calendars, contacts and tasks. You can close this page; it keeps going.
+                </Typography>
+                <Button variant="contained" size="large" disabled={!ready || busy} onClick={start} data-testid="start">
+                  {busy ? 'Starting…' : 'Start moving'}
+                </Button>
+                {!ready && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>Finish the steps above first.</Typography>}
+              </>
+            )}
+            {msg && <Alert severity="error" sx={{ mt: 1.5 }}>{msg}</Alert>}
+          </Step>
+        )}
+      </Stack>
+    </Box>
+  )
+}
+
+export default GetStarted

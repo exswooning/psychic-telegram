@@ -4,6 +4,7 @@ export interface WorkspaceFeature { path: string; label: string; description: st
 export const workspaceFeatures: WorkspaceFeature[] = [
   { path: '/tools', label: 'All tools', description: 'Find every tool available to your account.', group: 'Manage' },
   { path: '/overview', label: 'Overview', description: 'Your migration at a glance and the next place to go.', group: 'Start' },
+  { path: '/start', label: 'Get started', description: 'Guided setup: one question about admin access, then only the steps you need.', group: 'Start' },
   { path: '/wizard', label: 'Setup Wizard', description: 'Connect tenants, credentials, scopes and account provisioning.', group: 'Start' },
   { path: '/migrations', label: 'Migrations', description: 'Tenant pairs, users, service progress, migration reports, and other services (mail, calendars, sharing, Chat).', group: 'Move' },
   { path: '/jobs', label: 'Jobs', description: 'Run, queue, resume and stop work. Drive transfer methods and hybrid email.', group: 'Move' },

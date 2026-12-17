@@ -95,6 +95,7 @@ import Logout from '@mui/icons-material/Logout'
 const NAV_GROUP_ORDER = ['Set up', 'Migrate', 'Check', 'Operate', 'Admin'] as const
 
 const NAV_ITEMS = [
+  { path: '/start', label: 'Get started', icon: <HomeOutlined />, group: 'Set up' },
   { path: '/wizard', label: 'Setup Wizard', icon: <WizardIconNav /> , group: 'Set up' },
   // Every account has a tenant pair, so this is not gated -- a client
   // sees only its own, which the endpoint enforces rather than the nav.
