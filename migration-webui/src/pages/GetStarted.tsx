@@ -80,28 +80,28 @@ export const GetStarted: React.FC = () => {
 
   return (
     <Box sx={{ maxWidth: 720, mx: 'auto', p: { xs: 2, sm: 3 } }}>
-      <Typography variant="h4" sx={{ fontWeight: 700, mb: 0.5 }}>Move to your new Google Workspace</Typography>
+      <Typography variant="h4" sx={{ fontWeight: 700, mb: 0.5 }}>Move a client to their new Google Workspace</Typography>
       <Typography color="text.secondary" sx={{ mb: 3 }}>
-        A few steps. Bitport does the technical part; nothing is deleted from your old Workspace.
+        A few steps. Bitport does the technical part; nothing is deleted from the client's old Workspace.
       </Typography>
 
       <Stack spacing={2}>
-        <Step n={1} title="Can you log in to admin.google.com, or does your IT department have access to the admin account?" done={!!r}>
+        <Step n={1} title="Does the client have access to their admin account (admin.google.com)?" done={!!r}>
           {!r ? (
             <>
               <Typography sx={{ mb: 2 }}>
-                This is for your OLD Google Workspace. If you're not sure, ask your IT person whether they can log in to
-                <b> admin.google.com</b> and see everyone in your company.
+                This is for the client's OLD Google Workspace. If you're not sure, ask the client or their IT person
+                whether they can log in to <b>admin.google.com</b> and see everyone in their company.
               </Typography>
               <Stack direction="row" spacing={1.5}>
-                <Button variant="contained" onClick={() => choose('admin')} data-testid="route-admin">Yes, I or my IT can</Button>
-                <Button variant="outlined" onClick={() => choose('adminless')} data-testid="route-adminless">No, nobody can</Button>
+                <Button variant="contained" onClick={() => choose('admin')} data-testid="route-admin">Yes, they have it</Button>
+                <Button variant="outlined" onClick={() => choose('adminless')} data-testid="route-adminless">No, they don't</Button>
               </Stack>
             </>
           ) : (
             <Stack direction="row" spacing={1} alignItems="center">
               <Typography>
-                {r === 'admin' ? 'Yes: Bitport will use the admin sign-in.' : 'No: each person will sign in once instead.'}
+                {r === 'admin' ? 'Yes: Bitport will use the client\'s admin sign-in.' : 'No: each of the client\'s people will sign in once instead.'}
               </Typography>
               {!known && <Button size="small" onClick={() => choose(null)}>Change</Button>}
             </Stack>
@@ -109,9 +109,9 @@ export const GetStarted: React.FC = () => {
         </Step>
 
         {r === 'admin' && (
-          <Step n={2} title="Connect your old Workspace" done={!!oldSide}>
+          <Step n={2} title="Connect the client's old Workspace" done={!!oldSide}>
             <Typography sx={{ mb: 1.5 }}>
-              Sign in once with the admin account. Bitport sets everything else up by itself.
+              Sign in once with the client's admin account. Bitport sets everything else up by itself.
             </Typography>
             {oldSide ? <Typography variant="body2" color="text.secondary">Connected: {oldSide}</Typography>
               : <Button variant="contained" onClick={() => navigate('/wizard')}>Connect</Button>}
@@ -120,25 +120,25 @@ export const GetStarted: React.FC = () => {
 
         {r === 'adminless' && (
           <>
-            <Step n={2} title="Connect your NEW Workspace" done={!!newSide}>
+            <Step n={2} title="Connect the client's NEW Workspace" done={!!newSide}>
               <Typography sx={{ mb: 1.5 }}>
-                {newSide ? `Connected: ${newSide}.` : 'Sign in as the admin of the new Workspace. Choose “the source later” when asked.'}
+                {newSide ? `Connected: ${newSide}.` : 'Sign in as the admin of the client\'s new Workspace. Choose “the source later” when asked.'}
               </Typography>
               {!newSide && <Button variant="contained" onClick={() => navigate('/wizard?side=target')}>Connect</Button>}
             </Step>
-            <Step n={3} title="Get the sign-in file from your old company" done={!!signins?.adminless}>
+            <Step n={3} title="Get the sign-in file from the client" done={!!signins?.adminless}>
               <Typography sx={{ mb: 1.5 }}>
-                {signins?.adminless ? 'Done: the sign-in file is uploaded.' : `Someone in your old company makes a small
+                {signins?.adminless ? 'Done: the sign-in file is uploaded.' : `Someone at the client's company makes a small
                 sign-in file in their Google Cloud (it takes 5 minutes) and sends it to you. Upload it below. It lets each
                 person give Bitport access to their own email and files.`}
               </Typography>
               {aid && !signins?.adminless && newSide && <SigninsPanel accountId={aid} />}
               {!newSide && <Typography variant="body2" color="text.secondary">Do step 2 first.</Typography>}
             </Step>
-            <Step n={4} title="Everyone clicks their link" done={(signins?.signedIn ?? 0) > 0}>
+            <Step n={4} title="The client's people click their link" done={(signins?.signedIn ?? 0) > 0}>
               <Typography sx={{ mb: 1.5 }}>
-                Send each person their link. They sign in with their old work email and press <b>Allow</b>. Only the
-                people who did are moved.
+                Send each of the client's people their link. They sign in with their old work email and press
+                <b> Allow</b>. Only the people who did are moved.
               </Typography>
               {aid && signins?.adminless && <SigninsPanel accountId={aid} />}
             </Step>
@@ -146,7 +146,7 @@ export const GetStarted: React.FC = () => {
         )}
 
         {r && (
-          <Step n={r === 'admin' ? 3 : 5} title="What you have" done={!!found && found.people > 0}>
+          <Step n={r === 'admin' ? 3 : 5} title="What the client has" done={!!found && found.people > 0}>
             {found && found.people > 0 ? (
               <Stack direction="row" spacing={4} useFlexGap flexWrap="wrap" data-testid="found">
                 {([['Users', n(found.people)], ['Files', n(found.files)], ['Emails', n(found.emails)],
@@ -174,7 +174,7 @@ export const GetStarted: React.FC = () => {
                   {busy ? 'Starting…' : 'Start moving'}
                 </Button>
                 {!ready && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                  {oldReady && !newSide ? <>Connect your new Workspace first. <Button size="small" onClick={() => navigate('/wizard?side=target')}>Connect new</Button></>
+                  {oldReady && !newSide ? <>Connect the client's new Workspace first. <Button size="small" onClick={() => navigate('/wizard?side=target')}>Connect new</Button></>
                     : 'Finish the steps above first.'}</Typography>}
               </>
             )}

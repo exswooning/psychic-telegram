@@ -36,15 +36,15 @@ describe('GetStarted', () => {
   it('asks about admin access first and shows only that route', async () => {
     show()
     fireEvent.click(await screen.findByTestId('route-adminless'))
-    expect(screen.getByText(/Connect your NEW Workspace/)).toBeInTheDocument()
-    expect(screen.queryByText(/Connect your old and new Workspace/)).toBeNull()
+    expect(screen.getByText(/Connect the client's NEW Workspace/)).toBeInTheDocument()
+    expect(screen.queryByText(/Connect the client's old Workspace/)).toBeNull()
     expect(screen.getByTestId('start')).toBeDisabled()
   })
 
   it('knows the admin route when the old side is already connected, and starts when both are', async () => {
     cfg.source = { hasKey: true, domain: 'old.com' }; cfg.target = { hasKey: true, domain: 'new.com' }
     show()
-    expect(await screen.findByText('Yes: Bitport will use the admin sign-in.')).toBeInTheDocument()
+    expect(await screen.findByText("Yes: Bitport will use the client's admin sign-in.")).toBeInTheDocument()
     expect(await screen.findByText('15')).toBeInTheDocument()       // files found
     expect(await screen.findByText('about 2h 0m')).toBeInTheDocument()
     expect(screen.getByText('3 GB')).toBeInTheDocument()
@@ -56,7 +56,7 @@ describe('GetStarted', () => {
   it('adminless is ready once the new side is connected and someone signed in', async () => {
     cfg.target = { hasKey: true, domain: 'new.com' }; signins.adminless = true; signins.signedIn = 1
     show()
-    expect(await screen.findByText('No: each person will sign in once instead.')).toBeInTheDocument()
+    expect(await screen.findByText("No: each of the client's people will sign in once instead.")).toBeInTheDocument()
     await waitFor(() => expect(screen.getByTestId('start')).toBeEnabled())
   })
 })
