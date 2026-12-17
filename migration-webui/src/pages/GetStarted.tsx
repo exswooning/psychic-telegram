@@ -76,7 +76,7 @@ export const AdminConnect: React.FC<{ side: 'source' | 'target'; label: string; 
                      inputProps={{ 'data-testid': `admin-password-${side}` }} autoComplete="new-password" />
           <Typography variant="body2" color="text.secondary">
             Kept only on Bitport's server, in a file only its administrator can read, so Bitport can remove this setup when the
-            move is finished.</Typography>
+            migration is finished.</Typography>
           <Stack direction="row" spacing={1}>
             <Button variant="contained" disabled={!domain || !password} onClick={go} data-testid={`connect-go-${side}`}>Connect</Button>
             <Button onClick={() => setOpen(false)}>Cancel</Button>
@@ -99,43 +99,64 @@ export const AdminConnect: React.FC<{ side: 'source' | 'target'; label: string; 
 }
 
 const KNOW: [string, string][] = [
-  ['What moves', 'Email, Drive files and folders (with their sharing), calendars, contacts and tasks, from the client\'s old ' +
-    'Google Workspace to their new one. Chat is not moved unless asked for.'],
+  ['What is migrated', 'Email, Drive files and folders (with their sharing), calendars, contacts and tasks, from the client\'s old ' +
+    'Google Workspace to their new one. Chat is not migrated unless asked for.'],
   ['The old Workspace is only read', 'Nothing there is deleted or changed. Bitport\'s access to it is read-only.'],
   ['What setup adds to each Workspace', 'A Google Cloud project, a service account and an access grant for it in the admin ' +
     'console: read-only on the old Workspace, read and write on the new one. They stay until the operator removes them at ' +
-    'the end of the move.'],
+    'the end of the migration.'],
   ['The admin password', 'It is used to do that setup by signing in to Google\'s consoles. It is kept on Bitport\'s server ' +
-    'in a file only its administrator can read, so the setup can be removed later. Change it once the move is finished.'],
-  ['Email', 'Most email is moved by Google\'s own mail import, which the client\'s admin approves once; that leaves an ' +
-    'approval email and an access entry in the old Workspace. Links to Drive files inside emails are pointed at the new copies.'],
-  ['Nobody is told', 'Bitport sends no emails to anyone, inside or outside the company, about the move. Google itself may ' +
-    'email the client\'s own people a notice when comments on their Docs are copied.'],
-  ['What Bitport keeps', 'A record of what was moved (names and IDs, not the contents) so it can check and repair the move. ' +
+    'in a file only its administrator can read, so the setup can be removed later. Change it once the migration is finished.'],
+  ['Email', 'Most email is migrated by Google\'s own mail import, which the client\'s admin approves once; that leaves an ' +
+    'approval email and an access entry in the old Workspace. Links to Drive files inside emails are pointed at the migrated files.'],
+  ['Nobody is told', 'Bitport sends no emails to anyone, inside or outside the company, about the migration. Google itself may ' +
+    'email the client\'s own people a notice when comments on their Docs are migrated.'],
+  ['What Bitport keeps', 'A record of what was migrated (names and IDs, not the contents) so it can check and repair the migration. ' +
     'Some data, mostly email, passes through Bitport\'s server on its way and is not kept there once it lands.'],
-  ['What may not move', 'Files owned by people outside the company, and anything the new Workspace has no room for. ' +
-    'They are listed, never silently dropped. The new Workspace needs enough storage before the move starts.'],
-  ['How long', 'Hours to days, depending on size. Google limits how much can be copied each day, so large Workspaces ' +
-    'move in daily batches.'],
-  ['Without an admin', 'Each person signs in once and only their own data moves. All of their email is moved by Bitport.'],
-  ['Finishing', 'The move is approved as complete, and its setup removed, only when the operator chooses. Nothing ends on a timer.'],
+  ['What may not be migrated', 'Files owned by people outside the company, and anything the new Workspace has no room for. ' +
+    'They are listed, never silently dropped. The new Workspace needs enough storage before the migration starts.'],
+  ['How long', 'Hours to days, depending on size. Google limits how much can be migrated each day, so large Workspaces ' +
+    'are migrated in daily batches.'],
+  ['Without an admin', 'Each person signs in once and only their own data is migrated. All of their email is migrated by Bitport.'],
+  ['Finishing', 'The migration is approved as complete, and its setup removed, only when the operator chooses. Nothing ends on a timer.'],
 ]
 
-/** For the operator to paste to the client: plain, no technical detail (operator, 17 Dec 2026). The full detail is the
- *  checklist below, which the operator goes through. */
+/** For the operator to paste to the client: descriptive, plain, no technical detail (operator, 17 Dec 2026). The
+ *  technical detail is the checklist below, which the operator goes through. Keep both true together. */
 export const CLIENT_MESSAGE = `Hi,
 
-We are ready to move your Google Workspace to your new one: your email, files, calendars, contacts and tasks.
+We are ready to migrate your Google Workspace to your new one. Here is what to expect, from start to finish.
 
-No data will be changed. Nothing in your current Workspace is changed or deleted; we only copy it across.
+WHAT WILL BE MIGRATED
+- Email: every message, with its attachments and the labels or folders it is filed under.
+- Files: your documents, spreadsheets, presentations and other files, kept in the same folders and shared with the same colleagues as today.
+- Calendars: your events, meetings and the people invited to them.
+- Contacts and tasks.
+Links inside your emails that point to your files will open the migrated files in your new Workspace.
 
-What we need from you: your admin signs in once so we can set things up. If nobody has admin access, we will send each person a link to click instead.
+NO DATA WILL BE CHANGED
+Nothing in your current Workspace is changed or deleted. Everyone can keep working as normal while the migration runs. Anything that arrives or changes during the migration is brought across in a final catch-up before we finish.
 
-It takes from a few hours to a few days, depending on how much there is. We will let you know when it is finished.
+WHAT WE NEED FROM YOU
+1. The person who manages your current Google Workspace signs in once with us, so we can set things up. If nobody in your company can do this, we will instead send each person their own link: they sign in with their work email and click Allow. It takes under a minute, and only the people who do it are migrated.
+2. The person who manages your new Google Workspace signs in once with us as well.
+3. Every person who should be migrated needs an account in the new Workspace, and the new Workspace needs enough storage space for everything. We will tell you if anything is missing.
+
+HOW LONG IT TAKES
+From a few hours to a few days, depending on how much there is. Larger Workspaces are migrated in stages over several days. You do not need to do anything while it runs.
+
+WHAT MAY NOT COME ACROSS
+Files that people outside your company own and have shared with you stay with their owners. If anything cannot be migrated, we will list it for you rather than leave it out quietly.
+
+YOUR PRIVACY
+We do not contact anyone, inside or outside your company, about the migration. We keep only a list of what was migrated so we can check it; we do not keep copies of your email or files.
+
+WHEN IT IS FINISHED
+We check every account against the original and send you a summary, including anything that needs your attention. Once you confirm you are happy, we remove our access. We recommend changing your admin password at that point.
 
 Please reply to confirm you are happy for us to go ahead.`
 
-const AUTHORISED: [string, string] = ['The client has authorised this move', 'They asked for their data to be moved and know it ' +
+const AUTHORISED: [string, string] = ['The client has authorised this migration', 'They asked for their data to be migrated and know it ' +
   'will be read by Bitport.']
 
 /** Before the guided steps: the operator ticks every item with the client, sends it, and a supervisor approves or
@@ -279,7 +300,7 @@ export const GetStarted: React.FC = () => {
   if (consent?.status !== 'approved') return <Consent accountId={aid} request={consent} onSent={setConsent} onRefresh={loadConsent} />
   return (
     <Box sx={{ maxWidth: 720, mx: 'auto', p: { xs: 2, sm: 3 } }}>
-      <Typography variant="h4" sx={{ fontWeight: 700, mb: 0.5 }}>Move a client to their new Google Workspace</Typography>
+      <Typography variant="h4" sx={{ fontWeight: 700, mb: 0.5 }}>Migrate a client to their new Google Workspace</Typography>
       <Typography color="text.secondary" sx={{ mb: 3 }}>
         A few steps. Bitport does the technical part; nothing is deleted from the client's old Workspace.
       </Typography>
@@ -340,7 +361,7 @@ export const GetStarted: React.FC = () => {
             <Step n={4} title="The client's people click their link" done={(signins?.signedIn ?? 0) > 0}>
               <Typography sx={{ mb: 1.5 }}>
                 Send each of the client's people their link. They sign in with their old work email and press
-                <b> Allow</b>. Only the people who did are moved.
+                <b> Allow</b>. Only the people who did are migrated.
               </Typography>
               {aid && signins?.adminless && <SigninsPanel accountId={aid} />}
             </Step>
@@ -353,7 +374,7 @@ export const GetStarted: React.FC = () => {
               <Stack direction="row" spacing={4} useFlexGap flexWrap="wrap" data-testid="found">
                 {([['Users', n(found.people)], ['Files', n(found.files)], ['Emails', n(found.emails)],
                    ...(eta?.bytes ? [['Size', formatBytes(eta.bytes)]] : []),
-                   ['Time to move', eta?.seconds ? `about ${formatDuration(eta.seconds * 1000)}` : 'shown once moving starts'],
+                   ['Time to migrate', eta?.seconds ? `about ${formatDuration(eta.seconds * 1000)}` : 'shown once the migration starts'],
                 ] as [string, string][]).map(([l, v]) => (
                   <Box key={l}><Typography variant="h5" sx={{ fontWeight: 700 }}>{v}</Typography>
                     <Typography color="text.secondary">{l}</Typography></Box>
@@ -364,7 +385,7 @@ export const GetStarted: React.FC = () => {
         )}
 
         {r && (
-          <Step n={r === 'admin' ? 4 : 6} title="Move everything" done={started}>
+          <Step n={r === 'admin' ? 4 : 6} title="Migrate everything" done={started}>
             {started ? (
               <Button variant="contained" onClick={() => navigate(aid ? `/simple?account=${aid}` : '/simple')}>See progress</Button>
             ) : (
@@ -373,7 +394,7 @@ export const GetStarted: React.FC = () => {
                   Email, files, calendars, contacts and tasks. You can close this page; it keeps going.
                 </Typography>
                 <Button variant="contained" size="large" disabled={!ready || busy} onClick={start} data-testid="start">
-                  {busy ? 'Starting…' : 'Start moving'}
+                  {busy ? 'Starting…' : 'Start the migration'}
                 </Button>
                 {!ready && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
                   {oldReady && !newSide ? "Connect the client's new Workspace first." : 'Finish the steps above first.'}</Typography>}

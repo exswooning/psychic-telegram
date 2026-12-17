@@ -35,9 +35,9 @@ def test_the_counts_and_headline_are_the_ledgers_own(sdb):
     assert out["accounts"] == {"total": 5, "moved": 2, "running": 1, "secondPass": 1, "waiting": 1}
     assert out["counts"] == {"files": 3, "folders": 1, "emails": 0}
     assert out["headline"]["state"] == "on_track"                      # one is still running
-    assert [a["user"] for a in out["attention"]] == ["u4"] and out["attention"][0]["note"] == "Some files still need copying"
+    assert [a["user"] for a in out["attention"]] == ["u4"] and out["attention"][0]["note"] == "Some files still need migrating"
     by = {r["user"]: r for r in out["accountList"]}
-    assert by["u1"]["status"] == "Moved" and by["u3"]["note"] == "Being moved now" and by["u5"]["status"] == "Waiting"
+    assert by["u1"]["status"] == "Migrated" and by["u3"]["note"] == "Being migrated now" and by["u5"]["status"] == "Waiting"
 
 
 def test_progress_counts_a_user_when_their_last_file_landed_not_when_a_later_pass_touched_them(sdb):

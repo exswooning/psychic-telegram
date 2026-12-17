@@ -41,7 +41,7 @@ export const Simple: React.FC = () => {
             </Typography>
             <Box sx={{ my: 2 }}><Ring done={files?.done ?? 0} total={files?.total ?? 0} /></Box>
             <Typography variant="h6">{view.headline.text}</Typography>
-            <Typography color="text.secondary">{n(view.accounts.moved)} of {n(view.accounts.total)} people moved</Typography>
+            <Typography color="text.secondary">{n(view.accounts.moved)} of {n(view.accounts.total)} people migrated</Typography>
           </Box>
 
           <Paper variant="outlined" sx={{ p: 2 }}>
@@ -60,14 +60,14 @@ export const Simple: React.FC = () => {
             {([['Files', view.counts.files], ['Folders', view.counts.folders], ['Emails', view.counts.emails]] as const).map(([l, v]) => (
               <Paper key={l} variant="outlined" sx={{ p: 2, flex: 1, textAlign: 'center' }}>
                 <Typography variant="h5" sx={{ fontWeight: 700 }}>{n(v)}</Typography>
-                <Typography color="text.secondary">{l} moved</Typography>
+                <Typography color="text.secondary">{l} migrated</Typography>
               </Paper>
             ))}
           </Stack>
 
           {c && (
             <Paper variant="outlined" sx={{ p: 2 }} data-testid="simple-check">
-              <Typography variant="h6">{n(c.atParity)} of {n(c.users)} people have an exact copy</Typography>
+              <Typography variant="h6">{n(c.atParity)} of {n(c.users)} people match exactly</Typography>
               {c.left.length === 0 ? <Typography color="success.main">Nothing is left.</Typography> : (
                 <>
                   <Typography color="text.secondary" sx={{ mt: 1 }}>Still being looked at:</Typography>

@@ -7,7 +7,7 @@ import type { StatusView } from '@/api/controlPlane'
 
 const view: StatusView = {
   generatedAt: '2026-12-06T16:00:00Z', source: 'a.example.com', target: 'b.example.com',
-  headline: { state: 'all_moved', text: 'Everything is moved.' },
+  headline: { state: 'all_moved', text: 'Everything is migrated.' },
   accounts: { total: 300, moved: 300, running: 0, secondPass: 0, waiting: 0 },
   counts: { files: 151154, folders: 10450, emails: 230406 },
   stages: [{ key: 'files', title: 'Files and folders', done: 300, total: 300, state: 'done', detail: '' },
@@ -23,8 +23,8 @@ vi.mock('@/api/controlPlane', () => ({
 
 it('shows progress and what is left, and no technical detail', async () => {
   render(<MemoryRouter initialEntries={['/simple?account=5']}><Simple /></MemoryRouter>)
-  expect(await screen.findByText('Everything is moved.')).toBeInTheDocument()
-  expect(screen.getByText('296 of 300 people have an exact copy')).toBeInTheDocument()
+  expect(await screen.findByText('Everything is migrated.')).toBeInTheDocument()
+  expect(screen.getByText('296 of 300 people match exactly')).toBeInTheDocument()
   expect(screen.getByText(/Line spacing differs in a few Docs \(3 people\)/)).toBeInTheDocument()
   expect(screen.getByText('296 of 300')).toBeInTheDocument()
   expect(screen.queryByText(/4242|verify|Operator/)).toBeNull()

@@ -13,8 +13,8 @@ import json
 import sqlite3
 from datetime import datetime, timezone
 
-STATUS_LABEL = {"DONE": "Moved", "RUNNING": "In progress", "FAILED": "Second pass", "PENDING": "Waiting",
-                "BLOCKED": "Needs you", "INTERRUPTED": "In progress", "AWAITING_DMS": "Moved, email pending"}
+STATUS_LABEL = {"DONE": "Migrated", "RUNNING": "In progress", "FAILED": "Second pass", "PENDING": "Waiting",
+                "BLOCKED": "Needs you", "INTERRUPTED": "In progress", "AWAITING_DMS": "Migrated, email pending"}
 from mail_completion import OK_VERDICTS as MAIL_OK
 CLEAN_VERDICTS = ("IDENTICAL", "EMPTY")
 RUN_LABEL = {"migrate": "Files and data transfer", "delta": "Catch-up transfer", "dms": "Email transfer",
@@ -28,7 +28,7 @@ def plain_note(note: str | None, status: str) -> str:
     if status == "DONE":
         return ""
     if status in ("RUNNING", "INTERRUPTED"):
-        return "Being moved now"
+        return "Being migrated now"
     if status == "PENDING":
         return "Waiting its turn"
     if status == "BLOCKED":
@@ -36,7 +36,7 @@ def plain_note(note: str | None, status: str) -> str:
     if "no access" in n:
         return "The new account was not ready; it is retried in the final pass"
     if "no copy" in n or "not copied" in n:
-        return "Some files still need copying"
+        return "Some files still need migrating"
     if "comment" in n:
         return "Some comments need a second read"
     return "A few items need a second try"
@@ -199,17 +199,17 @@ def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, st
     elif approved_at:
         headline = {"state": "approved", "text": "Approved: the migration is complete."}
     elif all(s["state"] == "done" for s in stages[:-2]) and check and check["verdict"] == "PARITY":
-        headline = {"state": "all_moved", "text": "Everything is moved and matches exactly. Your sign-off is next."}
+        headline = {"state": "all_moved", "text": "Everything is migrated and matches exactly. Your sign-off is next."}
     elif all(s["state"] == "done" for s in stages[:-2]) and check:
         n = check["users"] - check["atParity"]
-        headline = {"state": "all_moved", "text": f"Everything is moved. {check['atParity']} of {check['users']} accounts "
+        headline = {"state": "all_moved", "text": f"Everything is migrated. {check['atParity']} of {check['users']} accounts "
                                                   f"match exactly; {n} need{'s' if n == 1 else ''} a look below."}
     elif all(s["state"] == "done" for s in stages[:-2]):
-        headline = {"state": "all_moved", "text": "Everything is moved. The full comparison and your sign-off come next."}
+        headline = {"state": "all_moved", "text": "Everything is migrated. The full comparison and your sign-off come next."}
     elif failed and not by_status.get("RUNNING"):
         headline = {"state": "attention", "text": f"{failed} account{'s' if failed != 1 else ''} need a second pass."}
     else:
-        headline = {"state": "on_track", "text": "The move is under way."}
+        headline = {"state": "on_track", "text": "The migration is under way."}
     return {
         "generatedAt": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": domains[0], "target": domains[1], "headline": headline,
