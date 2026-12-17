@@ -126,8 +126,9 @@ export const GetStarted: React.FC = () => {
             </Step>
             <Step n={3} title="Get the sign-in file from your old company" done={!!signins?.adminless}>
               <Typography sx={{ mb: 1.5 }}>
-                Someone in your old company makes a small sign-in file in their Google Cloud (it takes 5 minutes) and
-                sends it to you. Upload it below. It lets each person give Bitport access to their own email and files.
+                {signins?.adminless ? 'Done: the sign-in file is uploaded.' : `Someone in your old company makes a small
+                sign-in file in their Google Cloud (it takes 5 minutes) and sends it to you. Upload it below. It lets each
+                person give Bitport access to their own email and files.`}
               </Typography>
               {aid && !signins?.adminless && newSide && <SigninsPanel accountId={aid} />}
               {!newSide && <Typography variant="body2" color="text.secondary">Do step 2 first.</Typography>}
