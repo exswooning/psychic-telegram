@@ -407,8 +407,79 @@ def apply(account_id: int, *, dry_run: bool = False, stop: bool = False, by: str
         action = cpdb.begin_action(by, "system", "domain-rename.apply", "primary-domain rename applied",
                                    f"account:{account_id}", res, None, account_id)
         cpdb.finish_action(action, "OK", " -> ".join(res["pair"]))
+        res["finalRun"] = owe_final_run(account_id, path, by)
     domain_guard.forget_renames()
     return res
+
+
+# -- the last run (operator, 17 Dec 2026) --------------------------------------------------
+# A recorded switch is the end of a migration: one final Delta of everything over the window since the
+# last run, then nothing more. Owed by every apply (the sweep's or a person's), started by the API's
+# sweep, which removes the mark once the Delta is admitted. Automatic repairs are paused at once, so no
+# follow-on runs on the switched tenants after it (a Delta starts no follow-ons of its own: main.py).
+FINAL_FILE = "final_run_owed-{aid}.json"      # per account: two accounts can share a ledger folder
+
+
+def _final_path(db_path: str, account_id: int) -> str:
+    return os.path.join(os.path.dirname(db_path), FINAL_FILE.format(aid=account_id))
+
+
+def owe_final_run(account_id: int, db_path: str, by: str) -> dict:
+    owed = {"accountId": account_id, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "by": by,
+            "days": final_run_days(db_path)}
+    try:
+        import verification_repairs
+        from db import MigrationDB
+        d = MigrationDB(db_path)
+        try:
+            verification_repairs.pause(d)
+        finally:
+            d.close()
+        owed["repairsPaused"] = True
+    except Exception as exc:      # noqa: BLE001 - said in the incident; the Delta is still owed
+        owed["repairsPaused"] = f"not paused: {exc!r}"[:200]
+    with open(_final_path(db_path, account_id), "w", encoding="utf-8") as fh:
+        json.dump(owed, fh)
+    return owed
+
+
+def final_run_days(db_path: str, now: datetime | None = None) -> int:
+    """The Delta's window: back to the ledger's newest recorded item plus a day, 1 to 90 (7 when unknown)."""
+    try:
+        with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30) as c:
+            last = c.execute("SELECT MAX(timestamp) FROM audit_log").fetchone()[0]
+        then = datetime.fromisoformat(last.replace("Z", "+00:00"))
+        if then.tzinfo is None:
+            then = then.replace(tzinfo=timezone.utc)
+        return max(1, min(90, ((now or datetime.now(timezone.utc)) - then).days + 2))
+    except Exception:      # noqa: BLE001
+        return 7
+
+
+def final_runs_owed() -> list[dict]:
+    out = []
+    with cpdb.ro() as c:
+        rows = c.execute("SELECT DISTINCT account_id, db_path FROM tenant_configs WHERE COALESCE(db_path,'')<>''").fetchall()
+    for aid, path in rows:
+        f = _final_path(path, aid)
+        if os.path.exists(f):
+            try:
+                out.append({**json.load(open(f, encoding="utf-8")), "accountId": aid, "dbPath": path})
+            except (OSError, ValueError):
+                out.append({"accountId": aid, "dbPath": path, "days": 7})
+    return out
+
+
+def final_run_started(owed: dict, ok: bool, detail: str) -> None:
+    if ok:
+        try:
+            os.remove(_final_path(owed["dbPath"], owed["accountId"]))
+        except FileNotFoundError:
+            pass
+    _incident(owed["accountId"], "final-run" if ok else "final-run-not-started",
+              "After the domain switch: the final Delta " + ("started" if ok else "could not start yet"),
+              f"{owed.get('days')} day(s) back, all services; automatic repairs paused: {owed.get('repairsPaused')}. "
+              + str(detail)[:400] + ("" if ok else " -- retried next sweep."), "info" if ok else "warn")
 
 
 def _busy(account_id: int, path: str) -> list[str]:
@@ -502,7 +573,7 @@ def _close_unsure(account_id, reason: str) -> None:
 
 def auto_step(account_id: int, *, lookup=_lookup, baseline=None, apply_fn=None) -> dict:
     """One automatic look. Both sides renamed: stop, apply, retake the source baseline, and
-    return what should pick the work up ({"resume": "migrate"|"verify"}). One side, or any
+    owe the final Delta (apply does: owe_final_run). One side, or any
     unknown: an incident and nothing else. Both pending: nothing."""
     states = detect(account_id, lookup)
     got = {s["state"] for s in states.values()}
@@ -534,15 +605,7 @@ def auto_step(account_id: int, *, lookup=_lookup, baseline=None, apply_fn=None) 
             baseline(account_id)
     except Exception as exc:      # noqa: BLE001 - the guard keeps the old baseline; say so
         _incident(account_id, "baseline", "Source baseline not retaken after the rename", repr(exc)[:300])
-    from config import Settings
-    resume = "migrate" if needs_migrate(Settings(account_id=account_id).db_path) else "verify"
-    return {"state": "applied", "sides": states, "apply": res, "resume": resume}
-
-
-def resumed(account_id: int, what: str, ok: bool, detail: str) -> None:
-    _incident(account_id, "resumed" if ok else "resume-failed",
-              f"After the domain rename: {what} {'started' if ok else 'not started'}", str(detail)[:500],
-              "info" if ok else "error")
+    return {"state": "applied", "sides": states, "apply": res}
 
 
 # -- CLI ---------------------------------------------------------------------------------

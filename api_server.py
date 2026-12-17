@@ -4232,10 +4232,9 @@ def _domain_rename_apply_child(aid, **_) -> dict:
 
 
 async def _domain_rename_sweep() -> None:
-    """An account with a planned primary-domain rename (domain_rename.py): once Google shows
-    both sides renamed, stop its jobs, rewrite its ledger and config, retake the source
-    baseline, and start the run that picks the work up -- the Drive migrate again while a
-    user is unfinished, otherwise the one-to-one checks."""
+    """Every configured side is watched for a switch nobody recorded (domain_rename.watch). An account with
+    a planned primary-domain rename: once Google shows both sides renamed, stop its jobs, rewrite its ledger
+    and config, retake the source baseline. Then every applied switch gets its one final Delta."""
     import domain_rename
     for aid in await _off_loop(domain_rename.watched_accounts):
         try:      # a switch nobody recorded (designzgenius, 17 Dec 2026): watch every configured side
@@ -4249,23 +4248,21 @@ async def _domain_rename_sweep() -> None:
         r = await _off_loop(domain_rename.auto_step, aid, baseline=_source_guard_baseline,
                             apply_fn=_domain_rename_apply_child)
         log.info("domain rename: account %s %s", aid, r.get("state"))
-        if not r.get("resume"):
-            continue
-        op = Operator(name="domain rename", role="admin", account_id=aid, login_id=aid, is_superadmin=True)
-        why = "resume after the primary-domain rename"
+    # The last run (operator, 17 Dec 2026): every applied switch, the sweep's or a person's, owes one final
+    # Delta of everything since the last run, then nothing more (repairs were paused when it was applied).
+    for owed in await _off_loop(domain_rename.final_runs_owed):
+        aid = owed["accountId"]
+        op = Operator(name="domain switch", role="admin", account_id=aid, login_id=aid, is_superadmin=True)
         try:
-            if r["resume"] == "migrate":
-                res = await migrate_start(StartMigration(reason=why, account_id=aid, services=["drive"],
-                                                         checks_after_run=True), op)
-            else:
-                res = await one_to_one_run(RunVerification(reason=why, account_id=aid), op)
+            res = await migrate_delta(StartDelta(reason="the final Delta after the domain switch", account_id=aid,
+                                                 days=int(owed.get("days") or 7)), op)
             got = json.loads(res.body)
             ok, detail = bool(got.get("ok")), str(got.get("detail"))
         except HTTPException as exc:
             ok, detail = False, f"{exc.status_code}: {exc.detail}"
         except Exception as exc:      # noqa: BLE001
             ok, detail = False, repr(exc)
-        await _off_loop(domain_rename.resumed, aid, r["resume"], ok, detail)
+        await _off_loop(domain_rename.final_run_started, owed, ok, detail)
 
 
 async def _housekeeping_loop() -> None:

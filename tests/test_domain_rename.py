@@ -354,14 +354,16 @@ def test_auto_says_nothing_when_google_cannot_be_reached_and_closes_unsure_once_
     assert len(closed) == 1 and "still pending" in closed[0][1] and not incidents
 
 
-def test_auto_applies_rebaselines_and_says_what_resumes(cp, incidents, monkeypatch):
+def test_auto_applies_rebaselines_and_owes_one_final_delta(cp, incidents, monkeypatch):
     _ledger(cp.ledger)
     _plan()
     domain_rename.detect(7, BEFORE)
     based = []
     r = domain_rename.auto_step(7, lookup=AFTER, baseline=based.append)
     assert r["state"] == "applied" and based == [7]
-    assert r["resume"] == "verify"          # ward1 DONE, ward2 FAILED on acceptance alone
+    assert "resume" not in r                # the final Delta replaces "pick the work up"
+    (owed,) = domain_rename.final_runs_owed()
+    assert owed["accountId"] == 7 and owed["repairsPaused"] is True and 1 <= owed["days"] <= 90
     assert [i["fingerprint"].rsplit(":", 1)[1] for i in incidents] == ["detected", "applied"]
     with sqlite3.connect(cp.ledger) as c:
         c.execute(f"UPDATE identity_map SET status='INTERRUPTED' WHERE source_email='ward1@{SRC_TO}'")
@@ -484,3 +486,57 @@ def test_watch_holds_a_target_rename_onto_a_lost_sources_old_name(cp, incidents)
     assert not domain_rename.plans(7)                                   # nothing applied alone
     summary = incidents[-1]["summary"]
     assert f"--source {SRC}:NEW_DOMAIN --target {TGT}:{TGT_TO}" in summary
+
+
+
+# -- the last run after a switch (operator, 17 Dec 2026) ------------------------------------
+def test_a_hand_applied_switch_owes_the_final_delta_and_pauses_repairs(cp, incidents):
+    import verification_repairs
+    _ledger(cp.ledger)
+    _plan()
+    domain_rename.detect(7, BEFORE)
+    res = domain_rename.apply(7, by="operator")
+    assert res["ok"] and res["finalRun"]["repairsPaused"] is True
+    d = db.MigrationDB(cp.ledger)
+    try:
+        assert not verification_repairs.enabled(d)
+    finally:
+        d.close()
+    (owed,) = domain_rename.final_runs_owed()
+    domain_rename.final_run_started(owed, False, "slot busy")
+    assert domain_rename.final_runs_owed()                       # still owed: tried again next sweep
+    domain_rename.final_run_started(owed, True, "delta admitted")
+    assert domain_rename.final_runs_owed() == []                 # one run, then nothing more
+    assert [i["fingerprint"].rsplit(":", 1)[1] for i in incidents] == ["final-run-not-started", "final-run"]
+
+
+def test_final_run_window_reaches_back_to_the_last_recorded_item(tmp_path):
+    from datetime import datetime, timezone
+    path = str(tmp_path / "m.db")
+    db.MigrationDB(path).close()
+    with sqlite3.connect(path) as c:
+        c.execute("INSERT INTO audit_log (source_user, item_id, item_type, status, timestamp) "
+                  "VALUES ('a@x', 'i', 'file', 'SUCCESS', '2026-12-10T08:00:00Z')")
+    now = datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc)
+    assert domain_rename.final_run_days(path, now) == 9          # 7 days back, plus a day, plus the day begun
+    assert domain_rename.final_run_days(str(tmp_path / "none.db"), now) == 7
+
+
+def test_the_sweep_starts_each_owed_final_delta_once(monkeypatch):
+    pytest.importorskip("fastapi")
+    import asyncio
+    import api_server
+    from fastapi.responses import JSONResponse
+    owed = {"accountId": 11, "dbPath": "/x/migration.db", "days": 9}
+    asked, said = [], []
+    monkeypatch.setattr(domain_rename, "watched_accounts", lambda: [])
+    monkeypatch.setattr(domain_rename, "accounts_pending", lambda: [])
+    monkeypatch.setattr(domain_rename, "final_runs_owed", lambda: [owed])
+    monkeypatch.setattr(domain_rename, "final_run_started", lambda o, ok, detail: said.append((o["accountId"], ok)))
+
+    async def fake_delta(body, op):
+        asked.append((body.account_id, body.days, body.services, op.account_id))
+        return JSONResponse({"ok": True, "detail": "admitted"})
+    monkeypatch.setattr(api_server, "migrate_delta", fake_delta)
+    asyncio.run(api_server._domain_rename_sweep())
+    assert asked == [(11, 9, ["all"], 11)] and said == [(11, True)]
