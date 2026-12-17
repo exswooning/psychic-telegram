@@ -109,7 +109,8 @@ const KNOW: [string, string][] = [
     'in a file only its administrator can read, so the setup can be removed later. Change it once the move is finished.'],
   ['Email', 'Most email is moved by Google\'s own mail import, which the client\'s admin approves once; that leaves an ' +
     'approval email and an access entry in the old Workspace. Links to Drive files inside emails are pointed at the new copies.'],
-  ['Nobody is told', 'Bitport sends no emails to anyone, inside or outside the company, about the move.'],
+  ['Nobody is told', 'Bitport sends no emails to anyone, inside or outside the company, about the move. Google itself may ' +
+    'email the client\'s own people a notice when comments on their Docs are copied.'],
   ['What Bitport keeps', 'A record of what was moved (names and IDs, not the contents) so it can check and repair the move. ' +
     'Some data, mostly email, passes through Bitport\'s server on its way and is not kept there once it lands.'],
   ['What may not move', 'Files owned by people outside the company, and anything the new Workspace has no room for. ' +
