@@ -43,7 +43,7 @@ describe('GetStarted', () => {
   it('knows the admin route when the old side is already connected, and starts when both are', async () => {
     cfg.source = { hasKey: true, domain: 'old.com' }; cfg.target = { hasKey: true, domain: 'new.com' }
     show()
-    expect(await screen.findByText('Yes: Bitport will use your admin sign-in.')).toBeInTheDocument()
+    expect(await screen.findByText('Yes: Bitport will use the admin sign-in.')).toBeInTheDocument()
     expect(await screen.findByText('15')).toBeInTheDocument()       // files found
     await waitFor(() => expect(screen.getByTestId('start')).toBeEnabled())
     fireEvent.click(screen.getByTestId('start'))

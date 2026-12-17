@@ -82,22 +82,22 @@ export const GetStarted: React.FC = () => {
       </Typography>
 
       <Stack spacing={2}>
-        <Step n={1} title="Can you manage your OLD Google Workspace?" done={!!r}>
+        <Step n={1} title="Can you log in to admin.google.com, or does your IT department have access to the admin account?" done={!!r}>
           {!r ? (
             <>
               <Typography sx={{ mb: 2 }}>
-                Open <b>admin.google.com</b> signed in with your old work email. If you see a list of everyone in your
-                company, you can manage it.
+                This is for your OLD Google Workspace. If you're not sure, ask your IT person whether they can log in to
+                <b> admin.google.com</b> and see everyone in your company.
               </Typography>
               <Stack direction="row" spacing={1.5}>
-                <Button variant="contained" onClick={() => choose('admin')} data-testid="route-admin">Yes, I can</Button>
-                <Button variant="outlined" onClick={() => choose('adminless')} data-testid="route-adminless">No, I can't</Button>
+                <Button variant="contained" onClick={() => choose('admin')} data-testid="route-admin">Yes, I or my IT can</Button>
+                <Button variant="outlined" onClick={() => choose('adminless')} data-testid="route-adminless">No, nobody can</Button>
               </Stack>
             </>
           ) : (
             <Stack direction="row" spacing={1} alignItems="center">
               <Typography>
-                {r === 'admin' ? 'Yes: Bitport will use your admin sign-in.' : 'No: each person will sign in once instead.'}
+                {r === 'admin' ? 'Yes: Bitport will use the admin sign-in.' : 'No: each person will sign in once instead.'}
               </Typography>
               {!known && <Button size="small" onClick={() => choose(null)}>Change</Button>}
             </Stack>
