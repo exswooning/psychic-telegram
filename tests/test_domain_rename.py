@@ -387,3 +387,100 @@ def test_the_cli_prints_json_the_api_can_read(cp):
                         "--dry-run"], cwd=here, capture_output=True, text=True, env=dict(os.environ))
     got = json.loads(p.stdout)
     assert p.returncode == 0 and got["dryRun"] and got["steps"][0]["side"] == "source"
+
+
+# -- watch: a switch nobody recorded (designzgenius, 17 Dec 2026) ---------------------------
+GONE = "invalid_grant: Invalid email or User ID"
+
+
+class IdDirectory:
+    """Like Directory, but each person has a permanent id that also signs in, and Google's own
+    refusal text for a subject that no longer exists."""
+
+    def __init__(self, people: dict):      # {address it resolves as: (primary, customer, id)}
+        self.people = people
+
+    def __call__(self, key, subject, user_key):
+        ids = {p[2]: p for p in self.people.values()}
+        if subject not in self.people and subject not in ids:
+            raise RuntimeError(GONE)
+        p = self.people.get(user_key) or ids.get(user_key)
+        return {"id": p[2], "primaryEmail": p[0], "customerId": p[1]} if p else None
+
+
+S_ADMIN, T_ADMIN = f"it.department@{SRC}", f"info@{TGT}"
+HEALTHY = IdDirectory({S_ADMIN: (S_ADMIN, "C_SRC", "111"), T_ADMIN: (T_ADMIN, "C_TGT", "222")})
+
+
+def test_watch_records_each_admins_id_while_healthy_and_plans_nothing(cp, incidents):
+    got = domain_rename.watch(7, HEALTHY)
+    assert {s: v["state"] for s, v in got.items()} == {"source": "ok", "target": "ok"}
+    seen = json.load(open(os.path.join(os.path.dirname(cp.ledger), domain_rename.WATCH_FILE)))
+    assert seen["source"] == {"email": S_ADMIN, "id": "111", "customerId": "C_SRC"}
+    assert seen["target"]["id"] == "222"
+    assert not domain_rename.plans(7) and not incidents
+
+
+def test_watch_finds_a_source_that_dropped_its_domain_by_the_admins_id(cp, incidents):
+    domain_rename.watch(7, HEALTHY)
+    # the source tenant gave dharan.gov.np away: its old address is refused, its id still signs in
+    moved = IdDirectory({f"it.department@{SRC_TO}": (f"it.department@{SRC_TO}", "C_SRC", "111"),
+                         T_ADMIN: (T_ADMIN, "C_TGT", "222")})
+    got = domain_rename.watch(7, moved)
+    assert got["source"]["state"] == "switched" and got["source"]["to"] == SRC_TO
+    assert got["target"]["state"] == "ok"
+    (p,) = domain_rename.plans(7, pending_only=True)
+    assert (p["side"], p["from_domain"], p["to_domain"], p["customer_id"]) == ("source", SRC, SRC_TO, "C_SRC")
+    assert [i["title"] for i in incidents] == ["Domain switch detected"]
+    # the existing sweep can now prove it: the new name is this tenant's, the old one is gone
+    state, _ = domain_rename.side_state(p, "key", moved)
+    assert state == "renamed"
+    assert domain_rename.watch(7, moved) == {"state": "planned"}       # one plan at a time
+
+
+def test_watch_finds_a_target_rename_through_its_old_address(cp, incidents):
+    domain_rename.watch(7, HEALTHY)
+    renamed = IdDirectory({S_ADMIN: (S_ADMIN, "C_SRC", "111"),
+                           T_ADMIN: (f"info@{TGT_TO}", "C_TGT", "222"),        # old name now an alias
+                           f"info@{TGT_TO}": (f"info@{TGT_TO}", "C_TGT", "222")})
+    got = domain_rename.watch(7, renamed)
+    assert got["target"] == {"state": "switched", "to": TGT_TO, "detail": f"{T_ADMIN} is now info@{TGT_TO}"}
+    assert [(p["side"], p["to_domain"], p["customer_id"]) for p in domain_rename.plans(7)] == [("target", TGT_TO, "C_TGT")]
+
+
+def test_watch_an_admin_gone_with_no_recorded_id_is_an_error_not_a_guess(cp, incidents):
+    gone = IdDirectory({T_ADMIN: (T_ADMIN, "C_TGT", "222")})            # never seen healthy
+    got = domain_rename.watch(7, gone)
+    assert got["source"]["state"] == "lost"
+    assert not domain_rename.plans(7)
+    (i,) = incidents
+    assert i["severity"] == "error" and "domain_rename.py plan --account-id 7 --source" in i["summary"]
+
+
+def test_watch_never_follows_an_id_into_another_customer_or_another_name(cp, incidents):
+    domain_rename.watch(7, HEALTHY)
+    other = IdDirectory({f"it.department@{SRC_TO}": (f"it.department@{SRC_TO}", "C_OTHER", "111"),
+                         T_ADMIN: (T_ADMIN, "C_TGT", "222")})
+    assert domain_rename.watch(7, other)["source"]["state"] == "lost"
+    renamed_person = IdDirectory({f"someone@{SRC_TO}": (f"someone@{SRC_TO}", "C_SRC", "111"),
+                                  T_ADMIN: (T_ADMIN, "C_TGT", "222")})
+    assert domain_rename.watch(7, renamed_person)["source"]["state"] == "unknown"
+    assert not domain_rename.plans(7)
+
+
+def test_watch_ignores_a_network_failure(cp, incidents):
+    def down(key, subject, user_key):
+        raise RuntimeError("Unable to find the server at oauth2.googleapis.com")
+    got = domain_rename.watch(7, down)
+    assert {v["state"] for v in got.values()} == {"unreachable"} and not incidents and not domain_rename.plans(7)
+
+
+def test_watch_holds_a_target_rename_onto_a_lost_sources_old_name(cp, incidents):
+    # designzgenius: the source dropped its domain (no id ever recorded), then the target took it
+    domain_rename.watch(7, IdDirectory({T_ADMIN: (T_ADMIN, "C_TGT", "222")}))
+    took = IdDirectory({T_ADMIN: (f"info@{TGT_TO}", "C_TGT", "222"), f"info@{TGT_TO}": (f"info@{TGT_TO}", "C_TGT", "222")})
+    got = domain_rename.watch(7, took)
+    assert got["source"]["state"] == "lost" and got["target"]["state"] == "switched"
+    assert not domain_rename.plans(7)                                   # nothing applied alone
+    summary = incidents[-1]["summary"]
+    assert f"--source {SRC}:NEW_DOMAIN --target {TGT}:{TGT_TO}" in summary

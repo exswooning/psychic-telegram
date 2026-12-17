@@ -4237,6 +4237,11 @@ async def _domain_rename_sweep() -> None:
     baseline, and start the run that picks the work up -- the Drive migrate again while a
     user is unfinished, otherwise the one-to-one checks."""
     import domain_rename
+    for aid in await _off_loop(domain_rename.watched_accounts):
+        try:      # a switch nobody recorded (designzgenius, 17 Dec 2026): watch every configured side
+            await _off_loop(domain_rename.watch, aid)
+        except Exception as exc:      # noqa: BLE001 - one account's look must not stop the others
+            log.warning("domain watch: account %s: %r", aid, exc)
     for aid in await _off_loop(domain_rename.accounts_pending):
         t = _REPAIR_THREADS.get(aid)
         if t is not None and t.is_alive():

@@ -19,6 +19,9 @@ name, and the domain guard would refuse every write into a target called dharan.
           target's new name is the source's old one -- re-stamps the pair, and points the
           account's tenant_configs at the new names
   status  the plan as recorded
+  watch   (no plan needed) each configured side's admin, every sweep: records its permanent Google id
+          while healthy; when it has moved to another domain (found by the old address or, on a source
+          that dropped the domain, by that id) records the rename plan; gone with no id: an error incident
 
 The API runs auto_step each oversight sweep for an account with a plan not yet applied:
 when both sides read renamed it stops the account's jobs, applies, and says which run picks
@@ -69,7 +72,8 @@ def accounts_pending() -> list[int]:
 def _configs(account_id: int) -> dict:
     with cpdb.ro() as c:
         return {r["side"]: dict(r) for r in c.execute(
-            "SELECT side, domain, admin_email FROM tenant_configs WHERE account_id=?", (account_id,))}
+            "SELECT side, domain, admin_email, sa_key_path, db_path FROM tenant_configs WHERE account_id=?",
+            (account_id,))}
 
 
 def plan(account_id: int, renames: dict, by: str) -> list[dict]:
@@ -115,7 +119,7 @@ def _lookup(key_path: str, subject: str, user_key: str) -> dict | None:
     d = build("admin", "directory_v1", http=google_auth_httplib2.AuthorizedHttp(creds, http=_http(60)),
               cache_discovery=False)
     try:
-        return d.users().get(userKey=user_key, fields="primaryEmail,customerId").execute()
+        return d.users().get(userKey=user_key, fields="id,primaryEmail,customerId").execute()
     except HttpError as exc:
         if exc.resp.status == 404 or (exc.resp.status == 403 and b"Not Authorized" in (exc.content or b"")):
             return None
@@ -175,6 +179,113 @@ def detect(account_id: int, lookup=_lookup) -> dict:
         state, why = side_state(p, keys[p["side"]], lookup)
         out[p["side"]] = {"state": state, "detail": why, "from": p["from_domain"], "to": p["to_domain"]}
     return out
+
+
+# -- watch: a switch nobody recorded (17 Dec 2026) ----------------------------------------
+# designzgenius's operator moved designzgenius.com into the new tenant by hand mid catch-up; with no
+# plan recorded nothing looked, and the catch-up only held its users as "source check could not run".
+# Every configured side is now watched each sweep. While its admin reads healthy, the admin's permanent
+# Google id is kept (a token can name the id as its subject: proven on d.designzgenius.com 17 Dec), so
+# after a switch the old tenant is still reachable and says its new name.
+WATCH_FILE = "domain_watch.json"
+
+
+def _gone(exc: BaseException) -> bool:
+    """Google's refusal of a subject that no longer exists in that tenant."""
+    return "invalid email or user id" in str(exc).lower()
+
+
+def watched_accounts() -> list[int]:
+    with cpdb.ro() as c:
+        return [r[0] for r in c.execute(
+            "SELECT DISTINCT account_id FROM tenant_configs WHERE COALESCE(admin_email,'')<>'' "
+            "AND COALESCE(sa_key_path,'')<>'' AND COALESCE(domain,'')<>''")]
+
+
+def _watch_side(side: str, cfg: dict, seen: dict, lookup) -> tuple[str, str | None, str, str | None]:
+    """(ok|switched|lost|unknown|unreachable|skip, new domain, why, customer id) for one configured side.
+    Records the admin's id in `seen` while the admin reads as itself."""
+    admin, dom, key = (cfg.get("admin_email") or "").strip().lower(), _norm(cfg.get("domain")), cfg.get("sa_key_path")
+    if not admin or not dom or not key or not os.path.exists(key):
+        return "skip", None, "no admin or key", None
+    try:
+        u = lookup(key, admin, admin)
+    except Exception as exc:      # noqa: BLE001
+        if _unreachable(exc):
+            return "unreachable", None, str(exc)[:200], None
+        if not _gone(exc):
+            return "unknown", None, f"{admin} could not be read: {exc}"[:300], None
+        u = None
+    if u and _primary(u) == admin:
+        old = seen.get(side) or {}
+        if u.get("id") and (old.get("id") != u["id"] or old.get("email") != admin):
+            seen[side] = {"email": admin, "id": u.get("id"), "customerId": u.get("customerId")}
+        return "ok", None, "", None
+    rec = seen.get(side) or {}
+    if not u:
+        if not rec.get("id") or rec.get("email") != admin:
+            return "lost", None, f"{admin} no longer exists in the {side} tenant, and its permanent id was never recorded", None
+        try:
+            u = lookup(key, rec["id"], rec["id"])
+        except Exception as exc:      # noqa: BLE001
+            return ("unreachable" if _unreachable(exc) else "lost"), None, f"{admin} is gone and its id {rec['id']} could not be read: {exc}"[:300], None
+    now = _primary(u)
+    if rec.get("customerId") and (u or {}).get("customerId") != rec["customerId"]:
+        return "lost", None, f"{admin} now reads as {now or 'nothing'} in another Google customer", None
+    local, _, new = now.partition("@")
+    if not new or new == dom:
+        return "unknown", None, f"{admin} reads as {now or 'nothing'}", None
+    if local != admin.split("@")[0]:
+        return "unknown", None, f"{admin} is now {now}: a different name, not only a different domain", None
+    return "switched", new, f"{admin} is now {now}", (u or {}).get("customerId")
+
+
+def watch(account_id: int, lookup=_lookup) -> dict:
+    """One look at every configured side. A side whose admin now lives on another domain is recorded as a
+    planned rename (with the tenant id read now), so auto_step applies it once Google shows it complete; a
+    side whose admin is gone with no way to find its new name opens an error incident naming the fix."""
+    if plans(account_id, pending_only=True):
+        return {"state": "planned"}
+    cfg = _configs(account_id)
+    base = next((c.get("db_path") for c in cfg.values() if c.get("db_path")), None)
+    path = os.path.join(os.path.dirname(base), WATCH_FILE) if base else None
+    try:
+        seen = json.load(open(path, encoding="utf-8")) if path and os.path.exists(path) else {}
+    except (OSError, ValueError):
+        seen = {}
+    before = json.dumps(seen, sort_keys=True)
+    out = {side: _watch_side(side, cfg[side], seen, lookup) for side in SIDES if side in cfg}
+    if path and json.dumps(seen, sort_keys=True) != before:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(seen, fh, indent=1)
+    switched = {s: (cfg[s]["domain"], r[1]) for s, r in out.items() if r[0] == "switched"}
+    lost = [s for s, r in out.items() if r[0] == "lost"]
+    if switched and lost:
+        # A target found renamed onto the lost source's old name must not be applied alone (apply refuses a
+        # merge): both sides are recorded together, once a person names the source's new domain.
+        for s in lost:
+            out[s] = (out[s][0], None, out[s][2] + "; also seen: " + "; ".join(
+                f"{x}: {cfg[x]['domain']} -> {new}" for x, (_, new) in switched.items()), None)
+        switched = {}
+    if switched:
+        plan(account_id, switched, "domain watch")
+        with cpdb.rw() as c:
+            for s, r in out.items():
+                if r[0] == "switched" and r[3]:
+                    c.execute("UPDATE domain_renames SET customer_id=? WHERE account_id=? AND side=? "
+                              "AND applied_at IS NULL", (r[3], account_id, s))
+        _incident(account_id, "watch-switched", "Domain switch detected",
+                  "; ".join(f"{s}: {cfg[s]['domain']} -> {new} ({out[s][2]})" for s, (_, new) in switched.items())
+                  + ". Recorded; the rename sweep stops this account's jobs and rewrites its ledger once Google "
+                  "shows the switch complete.", "warn")
+    for s, r in out.items():
+        if r[0] == "lost":
+            _incident(account_id, f"watch-lost-{s}", f"The {s} domain {cfg[s]['domain']} no longer answers",
+                      f"{r[2]}. Every run of this account will fail. If the domain was switched, record it: "
+                      f"python domain_rename.py plan --account-id {account_id} --{s} {cfg[s]['domain']}:NEW_DOMAIN"
+                      + "".join(f" --{x} {cfg[x]['domain']}:{out[x][1]}" for x in out if out[x][0] == "switched"),
+                      "error")
+    return {s: {"state": r[0], "to": r[1], "detail": r[2]} for s, r in out.items()}
 
 
 # -- apply -------------------------------------------------------------------------------
@@ -444,7 +555,7 @@ def _pair(text: str) -> tuple[str, str]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("command", choices=("plan", "status", "detect", "apply"))
+    ap.add_argument("command", choices=("plan", "status", "detect", "apply", "watch"))
     ap.add_argument("--account-id", type=int, required=True)
     ap.add_argument("--source", type=_pair)
     ap.add_argument("--target", type=_pair)
@@ -465,6 +576,8 @@ def main(argv: list[str] | None = None) -> int:
         out = {"plans": plans(a.account_id)}
     elif a.command == "detect":
         out = detect(a.account_id)
+    elif a.command == "watch":
+        out = watch(a.account_id)
     else:
         out = apply(a.account_id, dry_run=a.dry_run, stop=a.stop_jobs, by=a.by)
     print(json.dumps(out, indent=2, default=str))
