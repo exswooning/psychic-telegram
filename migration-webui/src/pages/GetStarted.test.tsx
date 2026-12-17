@@ -32,10 +32,24 @@ const show = () => render(<MemoryRouter><GetStarted /></MemoryRouter>)
 
 describe('GetStarted', () => {
   beforeEach(() => {
-    store.clear(); startMigration.mockClear()
+    store.clear(); store.set('bitport.getStarted.consent.7', '2026-12-17T00:00:00Z'); startMigration.mockClear()
     cfg.source = { hasKey: false, domain: '' }; cfg.target = { hasKey: false, domain: '' }
     signins.adminless = false; signins.signedIn = 0
     startFullSetup.mockClear(); setupStatus.running = false; setupStatus.result = null
+  })
+
+  it('shows the consent screen first, and the steps only once both boxes are ticked and agreed', async () => {
+    store.clear()
+    show()
+    expect(screen.getByTestId('consent')).toBeInTheDocument()
+    expect(screen.queryByTestId('route-admin')).toBeNull()
+    expect(screen.getByTestId('consent-accept')).toBeDisabled()
+    fireEvent.click(screen.getByLabelText('authorised'))
+    expect(screen.getByTestId('consent-accept')).toBeDisabled()
+    fireEvent.click(screen.getByLabelText('told'))
+    fireEvent.click(screen.getByTestId('consent-accept'))
+    expect(await screen.findByTestId('route-admin')).toBeInTheDocument()
+    expect(store.get('bitport.getStarted.consent.7')).toBeTruthy()
   })
 
   it('asks about admin access first and shows only that route', async () => {

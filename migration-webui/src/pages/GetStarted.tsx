@@ -8,7 +8,7 @@
  */
 import React, { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Alert, Box, Button, LinearProgress, Paper, Stack, TextField, Typography } from '@mui/material'
+import { Alert, Box, Button, Checkbox, FormControlLabel, LinearProgress, Paper, Stack, TextField, Typography } from '@mui/material'
 import { CheckCircle, RadioButtonUnchecked } from '@mui/icons-material'
 import { fetchFullSetupStatus, fetchMetrics, fetchStatus, fetchTenantConfigStatus, FullSetupStatus, startFullSetup,
   startMigration } from '@/api/controlPlane'
@@ -98,6 +98,61 @@ export const AdminConnect: React.FC<{ side: 'source' | 'target'; label: string; 
   )
 }
 
+const KNOW: [string, string][] = [
+  ['What moves', 'Email, Drive files and folders (with their sharing), calendars, contacts and tasks, from the client\'s old ' +
+    'Google Workspace to their new one. Chat is not moved unless asked for.'],
+  ['The old Workspace is only read', 'Nothing there is deleted or changed. Bitport\'s access to it is read-only.'],
+  ['What setup adds to each Workspace', 'A Google Cloud project, a service account and an access grant for it in the admin ' +
+    'console: read-only on the old Workspace, read and write on the new one. They stay until the operator removes them at ' +
+    'the end of the move.'],
+  ['The admin password', 'It is used to do that setup by signing in to Google\'s consoles. It is kept on Bitport\'s server ' +
+    'in a file only its administrator can read, so the setup can be removed later. Change it once the move is finished.'],
+  ['Email', 'Most email is moved by Google\'s own mail import, which the client\'s admin approves once; that leaves an ' +
+    'approval email and an access entry in the old Workspace. Links to Drive files inside emails are pointed at the new copies.'],
+  ['Nobody is told', 'Bitport sends no emails to anyone, inside or outside the company, about the move.'],
+  ['What Bitport keeps', 'A record of what was moved (names and IDs, not the contents) so it can check and repair the move. ' +
+    'Some data, mostly email, passes through Bitport\'s server on its way and is not kept there once it lands.'],
+  ['What may not move', 'Files owned by people outside the company, and anything the new Workspace has no room for. ' +
+    'They are listed, never silently dropped. The new Workspace needs enough storage before the move starts.'],
+  ['How long', 'Hours to days, depending on size. Google limits how much can be copied each day, so large Workspaces ' +
+    'move in daily batches.'],
+  ['Without an admin', 'Each person signs in once and only their own data moves. All of their email is moved by Bitport.'],
+  ['Finishing', 'The move is approved as complete, and its setup removed, only when the operator chooses. Nothing ends on a timer.'],
+]
+
+/** Shown before the guided steps until the operator confirms the client knows and agrees; kept per migration in this browser. */
+const Consent: React.FC<{ onAccept: () => void }> = ({ onAccept }) => {
+  const [authorised, setAuthorised] = useState(false)
+  const [told, setTold] = useState(false)
+  return (
+    <Box sx={{ maxWidth: 720, mx: 'auto', p: { xs: 2, sm: 3 } }} data-testid="consent">
+      <Typography variant="h4" sx={{ fontWeight: 700, mb: 0.5 }}>Before you start</Typography>
+      <Typography color="text.secondary" sx={{ mb: 3 }}>
+        What happens to the client's data, and what Bitport needs from them. Read it with the client.
+      </Typography>
+      <Paper variant="outlined" sx={{ p: 2.5, mb: 2 }}>
+        <Stack spacing={1.75}>
+          {KNOW.map(([t, d]) => (
+            <Box key={t}><Typography sx={{ fontWeight: 600 }}>{t}</Typography>
+              <Typography variant="body2" color="text.secondary">{d}</Typography></Box>
+          ))}
+        </Stack>
+      </Paper>
+      <Stack sx={{ mb: 2 }}>
+        <FormControlLabel control={<Checkbox checked={authorised} onChange={(e) => setAuthorised(e.target.checked)}
+          inputProps={{ 'aria-label': 'authorised' }} />}
+          label="The client has authorised me to move their data." />
+        <FormControlLabel control={<Checkbox checked={told} onChange={(e) => setTold(e.target.checked)}
+          inputProps={{ 'aria-label': 'told' }} />}
+          label="The client knows and agrees to everything above." />
+      </Stack>
+      <Button variant="contained" size="large" disabled={!authorised || !told} onClick={onAccept} data-testid="consent-accept">
+        Agree and continue
+      </Button>
+    </Box>
+  )
+}
+
 export const GetStarted: React.FC = () => {
   const navigate = useNavigate()
   const aid = useViewedAccount()
@@ -111,6 +166,9 @@ export const GetStarted: React.FC = () => {
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
 
+  const consentKey = `bitport.getStarted.consent.${aid ?? 'none'}`
+  const [consented, setConsented] = useState(() => !!localStorage.getItem(consentKey))
+  useEffect(() => { setConsented(!!localStorage.getItem(consentKey)) }, [consentKey])
   const load = useCallback(() => {
     const domainIfKey = (side: 'source' | 'target') =>
       fetchTenantConfigStatus(side, aid).then((s) => (s.hasKey ? s.domain || 'connected' : '')).catch(() => '')
@@ -146,6 +204,7 @@ export const GetStarted: React.FC = () => {
     } catch (e) { setMsg(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
   }
 
+  if (!consented) return <Consent onAccept={() => { localStorage.setItem(consentKey, new Date().toISOString()); setConsented(true) }} />
   return (
     <Box sx={{ maxWidth: 720, mx: 'auto', p: { xs: 2, sm: 3 } }}>
       <Typography variant="h4" sx={{ fontWeight: 700, mb: 0.5 }}>Move a client to their new Google Workspace</Typography>
