@@ -34,7 +34,8 @@ const Step: React.FC<{ n: number; title: string; done: boolean; children?: React
 )
 
 /** The client's admin email and password, then the same full setup the Setup Wizard runs (project, key, delegation),
- *  with its live progress, 2-Step prompt and phone handoff. The password goes to the server once and is not kept here. */
+ *  with its live progress, 2-Step prompt and phone handoff. The server keeps the login root-only (startFullSetup's keepLogin
+ *  default) so the end-of-migration teardown can sign in; this page keeps nothing. */
 export const AdminConnect: React.FC<{ side: 'source' | 'target'; label: string; onDone: () => void }> = ({ side, label, onDone }) => {
   const [open, setOpen] = useState(false)
   const [email, setEmail] = useState('')
@@ -73,7 +74,9 @@ export const AdminConnect: React.FC<{ side: 'source' | 'target'; label: string; 
                      inputProps={{ 'data-testid': `admin-email-${side}` }} autoComplete="off" />
           <TextField label="Password" type="password" value={password} onChange={(e) => setPassword(e.target.value)}
                      inputProps={{ 'data-testid': `admin-password-${side}` }} autoComplete="new-password" />
-          <Typography variant="body2" color="text.secondary">Used once to set up access, then not kept.</Typography>
+          <Typography variant="body2" color="text.secondary">
+            Kept only on Bitport's server, in a file only its administrator can read, so Bitport can remove this setup when the
+            move is finished.</Typography>
           <Stack direction="row" spacing={1}>
             <Button variant="contained" disabled={!domain || !password} onClick={go} data-testid={`connect-go-${side}`}>Connect</Button>
             <Button onClick={() => setOpen(false)}>Cancel</Button>
