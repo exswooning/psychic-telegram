@@ -121,32 +121,17 @@ const KNOW: [string, string][] = [
   ['Finishing', 'The move is approved as complete, and its setup removed, only when the operator chooses. Nothing ends on a timer.'],
 ]
 
-/** For the operator to paste to the client: the checklist, written to them. Same facts as KNOW; change both together. */
+/** For the operator to paste to the client: plain, no technical detail (operator, 17 Dec 2026). The full detail is the
+ *  checklist below, which the operator goes through. */
 export const CLIENT_MESSAGE = `Hi,
 
-Before we move your Google Workspace, here is what will happen.
+We are ready to move your Google Workspace to your new one: your email, files, calendars, contacts and tasks.
 
-What moves: your email, Drive files and folders (with their sharing), calendars, contacts and tasks, from your old Google Workspace to your new one. Chat is not moved unless you ask for it.
+No data will be changed. Nothing in your current Workspace is changed or deleted; we only copy it across.
 
-Your old Workspace is only read. Nothing there is deleted or changed.
+What we need from you: your admin signs in once so we can set things up. If nobody has admin access, we will send each person a link to click instead.
 
-What we need from you: someone who can sign in to admin.google.com signs in once for your old and your new Workspace, so we can set up access. If nobody can sign in as admin on the old one, each person instead opens a link we send them and presses Allow; then only the data of the people who did that is moved.
-
-What setup adds: a Google Cloud project, a service account and an access grant in each Workspace (read-only on the old one, read and write on the new one). We remove them when the move is finished.
-
-The admin password: it is used for that setup and kept on our migration server in a file only its administrator can read, so we can remove the setup at the end. Please change it once the move is finished.
-
-Email: most of it is moved by Google's own mail import, which your admin approves once. You will see an approval email and an access entry in your old Workspace. Links to Drive files inside your emails will point at the new copies.
-
-Nobody is told: we send no emails to anyone about the move. Google itself may email your people a notice when comments on their Docs are copied.
-
-What we keep: a record of what was moved (names and IDs, not the contents) so we can check and repair the move.
-
-What may not move: files owned by people outside your company, and anything your new Workspace has no room for. We will list anything that did not move. Please make sure the new Workspace has enough storage.
-
-How long: hours to days, depending on size. Google limits how much can be copied each day, so large Workspaces move in daily batches.
-
-We will tell you when it is finished. The setup is removed only after that.
+It takes from a few hours to a few days, depending on how much there is. We will let you know when it is finished.
 
 Please reply to confirm you are happy for us to go ahead.`
 

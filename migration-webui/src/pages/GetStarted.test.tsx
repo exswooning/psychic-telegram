@@ -66,7 +66,7 @@ describe('GetStarted', () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
     show()
-    expect(await screen.findByTestId('client-message')).toHaveTextContent('Your old Workspace is only read')
+    expect(await screen.findByTestId('client-message')).toHaveTextContent('No data will be changed')
     fireEvent.click(screen.getByTestId('copy-client-message'))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining('Please reply to confirm')))
     expect(await screen.findByText('Copied')).toBeInTheDocument()
