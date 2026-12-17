@@ -10,6 +10,7 @@ vi.mock('@/components/SigninsPanel', () => ({ default: () => <div data-testid="s
 vi.mock('@/api/controlPlane', () => ({
   fetchTenantConfigStatus: (side: 'source' | 'target') => Promise.resolve(cfg[side]),
   fetchStatus: () => Promise.reject(new Error('no ledger')),
+  fetchMetrics: () => Promise.resolve({ throughput: { etaSeconds: 7200, expectedBytes: 3 * 1024 ** 3 } }),
   startMigration: (...a: unknown[]) => startMigration(...a),
 }))
 vi.mock('@/api/signins', () => ({
@@ -45,6 +46,8 @@ describe('GetStarted', () => {
     show()
     expect(await screen.findByText('Yes: Bitport will use the admin sign-in.')).toBeInTheDocument()
     expect(await screen.findByText('15')).toBeInTheDocument()       // files found
+    expect(await screen.findByText('about 2h 0m')).toBeInTheDocument()
+    expect(screen.getByText('3 GB')).toBeInTheDocument()
     await waitFor(() => expect(screen.getByTestId('start')).toBeEnabled())
     fireEvent.click(screen.getByTestId('start'))
     await waitFor(() => expect(startMigration).toHaveBeenCalledWith('started from Get started', ['all'], [], false, 7))

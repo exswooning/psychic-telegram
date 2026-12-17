@@ -10,7 +10,8 @@ import React, { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Alert, Box, Button, Paper, Stack, Typography } from '@mui/material'
 import { CheckCircle, RadioButtonUnchecked } from '@mui/icons-material'
-import { fetchStatus, fetchTenantConfigStatus, startMigration } from '@/api/controlPlane'
+import { fetchMetrics, fetchStatus, fetchTenantConfigStatus, startMigration } from '@/api/controlPlane'
+import { formatBytes, formatDuration } from '@/utils/formatters'
 import { fetchMigrationMap, fetchSignins, Signins } from '@/api/signins'
 import { useViewedAccount } from '@/hooks/useViewedAccount'
 import SigninsPanel from '@/components/SigninsPanel'
@@ -37,6 +38,7 @@ export const GetStarted: React.FC = () => {
   const [newSide, setNewSide] = useState('')
   const [signins, setSignins] = useState<Signins | null>(null)
   const [found, setFound] = useState<{ people: number; files: number; emails: number } | null>(null)
+  const [eta, setEta] = useState<{ seconds: number | null; bytes: number } | null>(null)
   const [started, setStarted] = useState(false)
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
@@ -53,6 +55,8 @@ export const GetStarted: React.FC = () => {
         files: m.people.reduce((t, p) => t + (p.found?.files ?? 0), 0),
         emails: m.people.reduce((t, p) => t + (p.found?.messages ?? 0), 0),
       })).catch(() => setFound(null))
+      fetchMetrics(aid, 1).then((m) => setEta(m.throughput ? { seconds: m.throughput.etaSeconds, bytes: m.throughput.expectedBytes } : null))
+        .catch(() => setEta(null))
       fetchStatus(aid).then((v) => setStarted(v.headline.state !== 'empty')).catch(() => setStarted(false))
     }
   }, [aid])
@@ -105,14 +109,12 @@ export const GetStarted: React.FC = () => {
         </Step>
 
         {r === 'admin' && (
-          <Step n={2} title="Connect your old and new Workspace" done={!!oldSide && !!newSide}>
+          <Step n={2} title="Connect your old Workspace" done={!!oldSide}>
             <Typography sx={{ mb: 1.5 }}>
-              Sign in once to each, as the admin. Bitport sets everything else up by itself.
+              Sign in once with the admin account. Bitport sets everything else up by itself.
             </Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-              Old: {oldSide || 'not connected yet'} · New: {newSide || 'not connected yet'}
-            </Typography>
-            {!(oldSide && newSide) && <Button variant="contained" onClick={() => navigate('/wizard')}>Connect</Button>}
+            {oldSide ? <Typography variant="body2" color="text.secondary">Connected: {oldSide}</Typography>
+              : <Button variant="contained" onClick={() => navigate('/wizard')}>Connect</Button>}
           </Step>
         )}
 
@@ -146,9 +148,12 @@ export const GetStarted: React.FC = () => {
         {r && (
           <Step n={r === 'admin' ? 3 : 5} title="What you have" done={!!found && found.people > 0}>
             {found && found.people > 0 ? (
-              <Stack direction="row" spacing={4} data-testid="found">
-                {([['People', found.people], ['Files', found.files], ['Emails', found.emails]] as const).map(([l, v]) => (
-                  <Box key={l}><Typography variant="h5" sx={{ fontWeight: 700 }}>{n(v)}</Typography>
+              <Stack direction="row" spacing={4} useFlexGap flexWrap="wrap" data-testid="found">
+                {([['Users', n(found.people)], ['Files', n(found.files)], ['Emails', n(found.emails)],
+                   ...(eta?.bytes ? [['Size', formatBytes(eta.bytes)]] : []),
+                   ['Time to move', eta?.seconds ? `about ${formatDuration(eta.seconds * 1000)}` : 'shown once moving starts'],
+                ] as [string, string][]).map(([l, v]) => (
+                  <Box key={l}><Typography variant="h5" sx={{ fontWeight: 700 }}>{v}</Typography>
                     <Typography color="text.secondary">{l}</Typography></Box>
                 ))}
               </Stack>
@@ -168,7 +173,9 @@ export const GetStarted: React.FC = () => {
                 <Button variant="contained" size="large" disabled={!ready || busy} onClick={start} data-testid="start">
                   {busy ? 'Starting…' : 'Start moving'}
                 </Button>
-                {!ready && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>Finish the steps above first.</Typography>}
+                {!ready && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+                  {oldReady && !newSide ? <>Connect your new Workspace first. <Button size="small" onClick={() => navigate('/wizard?side=target')}>Connect new</Button></>
+                    : 'Finish the steps above first.'}</Typography>}
               </>
             )}
             {msg && <Alert severity="error" sx={{ mt: 1.5 }}>{msg}</Alert>}
