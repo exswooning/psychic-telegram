@@ -34,7 +34,10 @@ const SourceGuardPanel: React.FC<{ accountId?: number; sourceDomain?: string }> 
   useEffect(() => { load(); const t = setInterval(load, 30000); return () => clearInterval(t) }, [load])
   if (!g) return null
 
-  const r = g.latest
+  // A check made while a seed is writing to the source (verdict WRITER) is a short report with no changes, unread or
+  // auditLog: reading r.auditLog.byBitport on it took the whole migration page down (l3novo, 1 Dec 2026).
+  const r = g.latest ? { ...g.latest, changes: g.latest.changes ?? [], unread: g.latest.unread ?? [],
+                         changeCount: g.latest.changeCount ?? 0, auditLog: g.latest.auditLog ?? {} } : null
   const v = !g.snapshotTakenAt ? VERDICT.NO_SNAPSHOT : r ? VERDICT[r.verdict] : null
   const mine = r?.auditLog.byBitport ?? []
   const others = r?.auditLog.deletionsByOthers ?? []

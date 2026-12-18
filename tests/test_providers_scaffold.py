@@ -10,6 +10,7 @@ import os
 import pytest
 
 import providers as P
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OPERATIONS = [n for n, f in inspect.getmembers(P.DriveProvider, inspect.isfunction) if not n.startswith("_")]
@@ -82,4 +83,6 @@ class TestTheRecordsAreUsable:
 
     def test_nothing_imports_it_yet_so_no_engine_behaviour_can_have_changed(self):
         for name in ("drive_engine.py", "gmail_engine.py", "main.py", "api_server.py"):
-            assert "import providers" not in open(os.path.join(ROOT, name), encoding="utf-8").read(), name
+            src = (server_source.source("api_server") if name == "api_server.py"
+                   else open(os.path.join(ROOT, name), encoding="utf-8").read())
+            assert "import providers" not in src, name

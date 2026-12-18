@@ -148,8 +148,17 @@ class TestRecordPidStampsOneRow:
     def test_two_pending_reservations_do_not_share_a_pid(self, table):
         # An unbounded UPDATE stamped every pending row for that pair, which
         # made two different jobs look like one process.
-        job_admission.try_admit(7, "migrate")
-        job_admission.try_admit(7, "migrate")
-        job_admission.record_pid(7, "migrate", 4242)
+        # A second job of one name is refused now (TestOneJobOfANamePerAccount); two names of one account.
+        job_admission.try_admit(7, "discover")
+        job_admission.try_admit(7, "user-tally")
+        job_admission.record_pid(7, "discover", 4242)
         pids = sorted((r["pid"] or 0) for r in job_admission.list_active())
         assert pids == [0, 4242]
+
+
+class TestOneJobOfANamePerAccount:
+    def test_a_second_copy_is_refused(self, table):
+        assert job_admission.try_admit(5, "dms")[0]
+        ok, why = job_admission.try_admit(5, "dms")
+        assert not ok and why.startswith(job_admission.ALREADY_RUNNING)
+        assert job_admission.try_admit(6, "dms")[0]      # another account is not held back

@@ -21,6 +21,7 @@ from __future__ import annotations
 import pytest
 
 import webui
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 
 @pytest.fixture(autouse=True)
@@ -92,7 +93,7 @@ class TestItReachesTheEngine:
     def test_only_the_launch_actions_get_it(self):
         """Every other action has a fixed argv and no business inheriting a
         per-run choice."""
-        src = open("webui.py", encoding="utf-8").read()
+        src = server_source.source("webui")
         seg = src.split("if name in _LAUNCH_KEYS:", 1)[1][:120]
         assert "_launch_env(env)" in seg
 

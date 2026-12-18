@@ -33,6 +33,7 @@ Rules learned the hard way, which the code below keeps:
 """
 from __future__ import annotations
 
+import json
 import random
 import re
 import threading
@@ -42,7 +43,7 @@ from datetime import datetime, timezone
 from config import DEFERRED_TO_DMS
 
 SERVICES = ("drive_files", "drive_folders", "mail", "calendar", "contacts", "tasks")
-LABEL = {"drive_files": "Drive files", "drive_folders": "Drive folders", "mail": "Mail messages",
+LABEL = {"drive_files": "Drive files", "drive_folders": "Drive folders", "mail": "Emails",
          "calendar": "Calendar events", "contacts": "Contacts", "tasks": "Tasks"}
 # audit_log item_type -> the service whose count it explains
 SKIP_TYPE = {"file": "drive_files", "folder": "drive_folders", "message": "mail",
@@ -62,6 +63,17 @@ def classify(error: str) -> str:
 # every one can be exercised without a tenant.
 # ---------------------------------------------------------------------------
 _COMPARED = ("name", "mimeType", "size", "md5Checksum", "modifiedTime")
+
+
+def _next_page(response: dict, token: str | None, seen: set[str], operation: str) -> str | None:
+    """Return the next token, stopping an API that repeats a page forever."""
+    next_token = response.get("nextPageToken")
+    if not next_token:
+        return None
+    if next_token == token or next_token in seen:
+        raise RuntimeError(f"{operation} repeated a page token")
+    seen.add(next_token)
+    return next_token
 
 
 def count_drive(drive, settings, iter_items=None, keep: dict | None = None) -> tuple[int, int]:
@@ -130,16 +142,17 @@ NOT_GOOGLE_WELCOME = ('-from:mail-noreply@google.com -(from:notify-noreply@googl
                       'subject:"Google Cloud Organization is now available")')
 
 
-def count_mail(gmail, retry=lambda f: f, keep: set | None = None) -> int:
-    total, token = 0, None
+def count_mail(gmail, retry=lambda f: f, keep: set | None = None, window: dict | None = None) -> int:
+    total, token, seen = 0, None, set()
     while True:
         resp = retry(lambda t=token: gmail.users().messages().list(
-            userId="me", maxResults=500, pageToken=t, includeSpamTrash=True, q=NOT_GOOGLE_WELCOME,
+            userId="me", maxResults=500, pageToken=t, includeSpamTrash=True,
+            q=__import__("scope_filter").gmail_query(NOT_GOOGLE_WELCOME, window or {}),
             fields="messages/id,nextPageToken").execute())()
         total += len(resp.get("messages", []))
         if keep is not None:
             keep.update(m["id"] for m in resp.get("messages", []))
-        token = resp.get("nextPageToken")
+        token = _next_page(resp, token, seen, "Gmail message count")
         if not token:
             return total
 
@@ -148,51 +161,52 @@ def list_drafts(gmail, retry=lambda f: f) -> dict[str, str]:
     """draft id -> its message id. Drafts are recorded by DRAFT id (gmail_engine), and
     their messages also show in the message list, so mail is compared without them and
     drafts as drafts."""
-    out, token = {}, None
+    out, token, seen = {}, None, set()
     while True:
         resp = retry(lambda t=token: gmail.users().drafts().list(
             userId="me", maxResults=500, pageToken=t, includeSpamTrash=True,
             fields="drafts(id,message/id),nextPageToken").execute())()
         out.update({d["id"]: (d.get("message") or {}).get("id") for d in resp.get("drafts", [])})
-        token = resp.get("nextPageToken")
+        token = _next_page(resp, token, seen, "Gmail draft inventory")
         if not token:
             return out
 
 
-def count_calendar(cal, retry=lambda f: f, keep: set | None = None) -> int:
+def count_calendar(cal, retry=lambda f: f, keep: set | None = None, window: dict | None = None) -> int:
     # singleEvents=False, as the engine lists: a recurring meeting is one event.
-    total, token = 0, None
+    total, token, seen = 0, None, set()
     while True:
         resp = retry(lambda t=token: cal.events().list(
             calendarId="primary", maxResults=250, singleEvents=False, showDeleted=False,
-            pageToken=t, fields="items(id),nextPageToken").execute())()
+            pageToken=t, fields="items(id),nextPageToken",
+            **__import__("scope_filter").calendar_kwargs(window or {})).execute())()
         total += len(resp.get("items", []))
         if keep is not None:
             keep.update(e["id"] for e in resp.get("items", []))
-        token = resp.get("nextPageToken")
+        token = _next_page(resp, token, seen, "Calendar event count")
         if not token:
             return total
 
 
 def count_contacts(people, retry=lambda f: f, keep: set | None = None) -> int:
-    total, token = 0, None
+    total, token, seen = 0, None, set()
     while True:
         resp = retry(lambda t=token: people.people().connections().list(
             resourceName="people/me", pageSize=200, pageToken=t, personFields="metadata").execute())()
         total += len(resp.get("connections", []))
         if keep is not None:
             keep.update(c["resourceName"] for c in resp.get("connections", []))
-        token = resp.get("nextPageToken")
+        token = _next_page(resp, token, seen, "Contacts count")
         if not token:
             return total
 
 
 def count_tasks(tasks, retry=lambda f: f, keep: set | None = None) -> int:
-    total, ltok = 0, None
+    total, ltok, seen_lists = 0, None, set()
     while True:
         lists = retry(lambda t=ltok: tasks.tasklists().list(maxResults=100, pageToken=t).execute())()
         for tl in lists.get("items", []):
-            tok = None
+            tok, seen_tasks = None, set()
             while True:
                 resp = retry(lambda t=tok, i=tl["id"]: tasks.tasks().list(
                     tasklist=i, maxResults=100, pageToken=t, showCompleted=True, showHidden=True,
@@ -200,12 +214,25 @@ def count_tasks(tasks, retry=lambda f: f, keep: set | None = None) -> int:
                 total += len(resp.get("items", []))
                 if keep is not None:
                     keep.update(x["id"] for x in resp.get("items", []))
-                tok = resp.get("nextPageToken")
+                tok = _next_page(resp, tok, seen_tasks, "Task count")
                 if not tok:
                     break
-        ltok = lists.get("nextPageToken")
+        ltok = _next_page(lists, ltok, seen_lists, "Task-list inventory")
         if not ltok:
             return total
+
+
+def _window(settings) -> dict:
+    import sqlite3
+    import scope_filter
+    try:
+        conn = sqlite3.connect(f"file:{settings.db_path}?mode=ro", uri=True)
+        try:
+            return scope_filter.load(conn)
+        finally:
+            conn.close()
+    except Exception:      # noqa: BLE001 - no ledger: no window
+        return {}
 
 
 def count_side(auth, settings, side: str, user: str, retry=lambda f: f,
@@ -229,14 +256,16 @@ def count_side(auth, settings, side: str, user: str, retry=lambda f: f,
     go(("drive_files", "drive_folders"), lambda: count_drive(pick("drive")(user), settings,
                                                              keep=keep))
     kept = (lambda svc: None) if ids is None else (lambda svc: ids.setdefault(svc, set()))
-    go(("mail",), lambda: count_mail(pick("gmail")(user), retry, kept("mail")))
-    go(("calendar",), lambda: count_calendar(pick("calendar")(user), retry, kept("calendar")))
+    window = _window(settings)      # the account's date window: counted on both sides exactly as the run copied
+    go(("mail",), lambda: count_mail(pick("gmail")(user), retry, kept("mail"), window))
+    go(("calendar",), lambda: count_calendar(pick("calendar")(user), retry, kept("calendar"), window))
     go(("contacts",), lambda: count_contacts(pick("people")(user), retry, kept("contacts")))
     go(("tasks",), lambda: count_tasks(pick("tasks")(user), retry, kept("tasks")))
     if ids is not None:
         try:
             ids["drafts"] = list_drafts(pick("gmail")(user), retry)
-        except Exception:      # noqa: BLE001 - drafts then go unchecked, mail still is
+        except Exception as exc:      # noqa: BLE001 - drafts then go unchecked, mail still is
+            out["errors"]["drafts"] = f"{type(exc).__name__}: {str(exc)[:160]}"
             log.debug("drafts could not be listed", exc_info=True)
     return out
 
@@ -317,7 +346,8 @@ def aggregate(rows: list[dict]) -> dict:
             # A MOVED file left the source for the target: the source no longer counts
             # it, the target does, and it is owed all the same.
             expected = (src - skipped + (r.get("moved") or {}).get(svc, 0)
-                        + (r.get("carried") or {}).get(svc, 0))
+                        + (r.get("carried") or {}).get(svc, 0)
+                        - min(src, (r.get("explained") or {}).get(svc, 0)))
             s["source"] += src
             s["target"] += tgt
             s["skipped"] += skipped
@@ -433,12 +463,14 @@ def run(settings, db, auth, *, users: list[str] | None = None, sample_users: int
         pairs = [p for p in pairs if p[0].lower() in want]
     skipped = skipped_by_user(db.conn)
     moved = moved_by_user(db.conn)
+    dups = source_duplicates(db)
     rows, lock, done = [], threading.Lock(), [0]
 
     def one(pair):
         src_user, tgt_user = pair
         row = {"user": src_user, "target_user": tgt_user, "skipped": skipped.get(src_user, {}),
                "moved": moved.get(src_user, {}),
+               "explained": {"mail": dups.get(src_user, 0)},
                "source": count_fn(auth, settings, "source", src_user, retry),
                "target": count_fn(auth, settings, "target", tgt_user, retry)}
         with lock:
@@ -447,8 +479,17 @@ def run(settings, db, auth, *, users: list[str] | None = None, sample_users: int
             if done[0] % 10 == 0 or done[0] == len(pairs):
                 progress(f"tally: [{done[0]}/{len(pairs)}] users counted")
 
+    def tracked_one(pair):
+        import metrics
+        configured = max(1, workers)
+        metrics.METRICS.worker_started(configured)
+        try:
+            return one(pair)
+        finally:
+            metrics.METRICS.worker_finished()
+
     with futures.ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        list(pool.map(one, pairs))
+        list(pool.map(tracked_one, pairs))
     counts = aggregate(sorted(rows, key=lambda r: r["user"]))
 
     deep_agg = None
@@ -505,6 +546,32 @@ import logging
 log = logging.getLogger("tally")
 
 
+def source_duplicates(db) -> dict[str, int]:
+    """{source user: messages repeating another's Message-ID} from the newest mailbox count check that found them
+    (mail_completion's SOURCE_DUPLICATES): Google's import keeps one of each, so the target holds that many fewer
+    and the mailbox is still whole. 7 users read 1-2 short here while identical one to one (a. -> b., 13 Dec 2026)."""
+    import re
+    latest: dict[str, int] = {}
+    seen: set = set()
+    try:
+        for (report,) in db.conn.execute("SELECT report FROM mail_count_checks ORDER BY checked_at DESC"):
+            for u in json.loads(report).get("users") or []:
+                who = u.get("source") or ""
+                if not who or who in seen:
+                    continue
+                seen.add(who)
+                if u.get("verdict") == "SOURCE_DUPLICATES":
+                    d = u.get("duplicates")
+                    if d is None:               # reports from before the field: the note names it
+                        m = re.match(r"(\d+) source message", u.get("note") or "")
+                        d = int(m.group(1)) if m else 0
+                    if d:
+                        latest[who] = int(d)
+    except Exception:      # noqa: BLE001 - no table or an unreadable report: nothing explained
+        return {}
+    return latest
+
+
 def tally_user(auth, settings, db, source_user: str, target_user: str,
                retry=lambda f: f) -> dict:
     """Count one user's items on both tenants and roll them up to a single row's worth of
@@ -517,6 +584,7 @@ def tally_user(auth, settings, db, source_user: str, target_user: str,
     tgt_ids: dict = {}
     row = {"user": source_user, "target_user": target_user, "skipped": skipped,
            "moved": moved_by_user(db.conn, source_user).get(source_user, {}),
+           "explained": {"mail": source_duplicates(db).get(source_user, 0)},
            "source": count_side(auth, settings, "source", source_user, retry, keep=src_items,
                                 ids=src_ids),
            "target": count_side(auth, settings, "target", target_user, retry, keep=tgt_items,
@@ -528,7 +596,8 @@ def tally_user(auth, settings, db, source_user: str, target_user: str,
         payload["carriedIn"] = row["carried"]
         payload["driveItems"] = compare_drive(
             src_items, tgt_items, db.mapped_ids(source_user, ("file", "folder")))
-    payload["items"] = compare_services(db, source_user, src_ids, tgt_ids)
+    payload["items"] = compare_services(db, source_user, src_ids, tgt_ids,
+                                         row["source"]["errors"], row["target"]["errors"])
     return payload
 
 
@@ -538,23 +607,45 @@ def carried_in(db, source_user: str, owned: dict) -> dict[str, int]:
     the user's Drive by design, so the target holds them beyond the user's own files.
     Live, dharan.gov.np pilot: 9 such copies (owned by personal Gmail accounts) read as
     "more on the target than the source". A moved file (same id both sides) is not one."""
+    # An item copied into a shared drive is mapped under the user who copied it (a. -> b., 13 Dec 2026: info@, organizer of
+    # 10 shared drives, "expected" 416 files for its 216): it lands in that shared drive, never in the user's own Drive.
+    drives = {r[0] for r in db.conn.execute("SELECT target_id FROM id_mapping WHERE type='shared_drive'")}
+    parent = dict(db.conn.execute("SELECT target_id, parent_target_id FROM id_mapping WHERE source_user=? "
+                                  "AND type IN ('file','folder')", (source_user,)).fetchall())
+
+    def in_shared_drive(tid) -> bool:
+        seen = set()
+        while tid and tid not in seen:
+            if tid in drives:
+                return True
+            seen.add(tid)
+            tid = parent.get(tid)
+        return False
     out = {}
     for svc, kind in (("drive_files", "file"), ("drive_folders", "folder")):
         out[svc] = sum(1 for sid, tid in db.mapped_ids(source_user, (kind,)).items()
-                       if sid not in owned and sid != tid)
+                       if sid not in owned and sid != tid and not in_shared_drive(parent.get(tid)))
     return out
 
 
-def compare_services(db, source_user: str, src_ids: dict, tgt_ids: dict) -> dict:
+def compare_services(db, source_user: str, src_ids: dict, tgt_ids: dict,
+                     source_errors: dict | None = None, target_errors: dict | None = None) -> dict:
     """compare_ids for every service both sides could list. A recorded skip is not a
     miss; a draft's message is not compared as mail (drafts are, as drafts)."""
     rows = db.conn.execute(
         "SELECT item_id FROM audit_log WHERE source_user=? AND status LIKE 'SKIPPED%'",
         (source_user,)).fetchall()
     skipped = {r[0] for r in rows}
+    draft_errors = {}
+    if (source_errors or {}).get("drafts"):
+        draft_errors["source"] = (source_errors or {})["drafts"]
+    if (target_errors or {}).get("drafts"):
+        draft_errors["target"] = (target_errors or {})["drafts"]
     src_draft_msgs = set((src_ids.get("drafts") or {}).values())
     tgt_draft_msgs = set((tgt_ids.get("drafts") or {}).values())
     out = {}
+    if draft_errors:
+        out["drafts"] = {"incomplete": True, "errors": draft_errors}
     for svc, types in ITEM_TYPES.items():
         if svc not in src_ids or svc not in tgt_ids:
             continue

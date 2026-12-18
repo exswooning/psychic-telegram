@@ -31,7 +31,7 @@ class TestAllFourAreMigrated:
             assert hasattr(gmail_engine.GmailMigrator, name), name
 
     def test_they_run_with_the_other_settings(self):
-        src = _code(gmail_engine.GmailMigrator.run)
+        src = _code(gmail_engine.GmailMigrator._migrate_settings)
         for name in ("_migrate_vacation", "_migrate_imap_pop",
                      "_migrate_forwarding", "_migrate_delegates"):
             assert name in src, name
@@ -40,7 +40,7 @@ class TestAllFourAreMigrated:
         """They need the settings scope, which config only grants when
         migrate_gmail_settings is on. Running them unconditionally would
         fail every run that did not ask for it."""
-        src = _code(gmail_engine.GmailMigrator.run)
+        src = _code(gmail_engine.GmailMigrator._migrate_settings)
         i = src.index("if self.settings.migrate_gmail_settings:")
         assert i < src.index("_migrate_delegates")
 
@@ -229,5 +229,8 @@ class TestNothingInARunMailsAnyone:
         """Drive emails whoever can see a file about a new comment; written after the
         sharing, that included a client's outside collaborators."""
         import drive_engine
-        src = _code(drive_engine.DriveMigrator._finish_item)
+        # Both the usual finish and finish-in-staging write through this one helper.
+        src = _code(drive_engine.DriveMigrator._write_comments_and_grants)
         assert src.index("_sync_comments(") < src.index("_sync_acls(")
+        assert "_write_comments_and_grants(" in _code(drive_engine.DriveMigrator._finish_item)
+        assert "_write_comments_and_grants(" in _code(drive_engine.DriveMigrator._finish_in_staging)

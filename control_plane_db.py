@@ -29,6 +29,7 @@ import sqlite3
 import sys
 import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any, Iterator
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -49,7 +50,9 @@ def _db_path() -> str:
     if named:
         return named
     path = Settings().db_path
-    if f"{os.sep}data{os.sep}accounts{os.sep}" in os.path.abspath(path):
+    # An A/B arm's own ledger copy (BITPORT_LEDGER) is no more the control plane than an account's:
+    # it has no tenant_configs, so every arm's migrate died at startup (live, 2026-10-31).
+    if os.getenv("BITPORT_LEDGER") or f"{os.sep}data{os.sep}accounts{os.sep}" in os.path.abspath(path):
         return os.path.join(os.path.dirname(os.path.abspath(__file__)), "migration.db")
     return path
 
@@ -278,6 +281,57 @@ def rw() -> Iterator[sqlite3.Connection]:
         conn.commit()
     finally:
         conn.close()
+
+
+# ----------------------------------------------------------------------
+# consent_requests -- the operator's checklist, approved by a supervisor
+# ----------------------------------------------------------------------
+def _consent(row) -> dict | None:
+    if row is None:
+        return None
+    d = dict(row)
+    d["items"] = json.loads(d["items"] or "[]")
+    return d
+
+
+def request_consent(account_id: int, by: str, items: list, note: str = "") -> dict:
+    """File a checklist for a supervisor. A pending one for the same account is replaced, not stacked."""
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with rw() as conn:
+        conn.execute("DELETE FROM consent_requests WHERE account_id=? AND status='pending'", (account_id,))
+        cur = conn.execute("INSERT INTO consent_requests (account_id, requested_by, requested_at, items, note) "
+                           "VALUES (?,?,?,?,?)", (account_id, by, now, json.dumps(items), note or ""))
+        return _consent(conn.execute("SELECT * FROM consent_requests WHERE id=?", (cur.lastrowid,)).fetchone())
+
+
+def latest_consent(account_id: int) -> dict | None:
+    with rw() as conn:
+        return _consent(conn.execute("SELECT * FROM consent_requests WHERE account_id=? ORDER BY id DESC LIMIT 1",
+                                     (account_id,)).fetchone())
+
+
+def consents(status: str | None = None, limit: int = 100) -> list[dict]:
+    with rw() as conn:
+        rows = conn.execute("SELECT * FROM consent_requests" + (" WHERE status=?" if status else "")
+                            + " ORDER BY id DESC LIMIT ?", ((status, limit) if status else (limit,))).fetchall()
+    return [_consent(r) for r in rows]
+
+
+def decide_consent(request_id: int, by: str, approve: bool, note: str = "") -> str:
+    """'approved' / 'disapproved'; 'unknown', 'decided' (already), or 'self' (a supervisor never approves their own)."""
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with rw() as conn:
+        row = conn.execute("SELECT * FROM consent_requests WHERE id=?", (request_id,)).fetchone()
+        if row is None:
+            return "unknown"
+        if row["status"] != "pending":
+            return "decided"
+        if row["requested_by"] == by:
+            return "self"
+        status = "approved" if approve else "disapproved"
+        conn.execute("UPDATE consent_requests SET status=?, decided_by=?, decided_at=?, decision_note=? WHERE id=?",
+                     (status, by, now, note or "", request_id))
+        return status
 
 
 # ----------------------------------------------------------------------
@@ -588,6 +642,20 @@ def upsert_node(node_id: str, **fields: Any) -> None:
             f"INSERT INTO fleet_nodes (node_id, {names}) VALUES (?, {marks}) "
             f"ON CONFLICT(node_id) DO UPDATE SET {updates}",
             (node_id, *cols.values()))
+
+
+def forget_node(node_id: str, stale_after_s: int = 90) -> str:
+    """Drop an offline machine from the fleet list: 'gone', 'unknown' or 'online' (refused -- an online node
+    would re-register on its next heartbeat, and hiding a working machine helps nobody). A forgotten node that
+    comes back simply heartbeats in again, so this loses nothing but a stale row."""
+    n = next((r for r in fleet(stale_after_s) if r["node_id"] == node_id), None)
+    if n is None:
+        return "unknown"
+    if n["healthy"]:
+        return "online"
+    with rw() as conn:
+        conn.execute("DELETE FROM fleet_nodes WHERE node_id=?", (node_id,))
+    return "gone"
 
 
 def fleet(stale_after_s: int = 90) -> list[dict]:

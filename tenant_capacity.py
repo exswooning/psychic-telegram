@@ -91,3 +91,41 @@ def refusal(target: dict, source: dict, whole_tenant: bool = True) -> str | None
         return (f"the target will have {gb(limit - t['usage'])} free once its accounts exist, "
                 f"but the source uses {gb(s['usage'])}")
     return None
+
+
+_SEAT_CACHE: dict = {}
+
+
+def seat_holders_outside_migration(settings, directory=None, mapped=None, ttl: int = 300) -> list[str]:
+    """Target accounts that hold a licence seat but are not part of this migration (not an admin, mapped to no source user): what
+    to rename or remove to free one when a run stops at "Domain user limit reached". On a. -> b. (6 Dec 2026) one empty fixture
+    account held the 300th seat while p120 had none, and finding it was by hand. Deleting an account holds its seat about 20
+    days, so reusing (renaming) one is the quick way. Cached for `ttl` s: a run with many unseated users asks once. [] on any error --
+    a diagnosis must never throw."""
+    import sqlite3
+    import time
+    key = settings.target_domain
+    hit = _SEAT_CACHE.get(key)
+    if hit and time.time() - hit[0] < ttl and directory is None:
+        return hit[1]
+    try:
+        if directory is None:
+            from auth import AuthManager
+            directory = AuthManager(settings).directory("target")
+        if mapped is None:
+            with sqlite3.connect(f"file:{settings.db_path}?mode=ro", uri=True) as c:
+                mapped = {r[0].lower() for r in c.execute("SELECT target_email FROM identity_map WHERE target_email IS NOT NULL")}
+        admin = (settings.target_admin or "").lower()
+        out, token = [], None
+        while True:
+            r = directory.users().list(domain=settings.target_domain, maxResults=500, pageToken=token,
+                                       fields="nextPageToken,users(primaryEmail,isAdmin)").execute()
+            out += [u["primaryEmail"].lower() for u in r.get("users", []) if not u.get("isAdmin")]
+            token = r.get("nextPageToken")
+            if not token:
+                break
+        found = sorted(u for u in out if u not in mapped and u != admin)
+    except Exception:      # noqa: BLE001
+        return []
+    _SEAT_CACHE[key] = (time.time(), found)
+    return found

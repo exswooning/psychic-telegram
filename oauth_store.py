@@ -145,3 +145,37 @@ def credentials_from_dict(data: dict):
         client_secret=data.get("client_secret"),
         scopes=data.get("scopes"),
     )
+
+
+# -- one token per user (SOURCE_AUTH=user: no source admin) ---------------------------------------------------
+# Each user's own grant, one file per address under the account's key directory, mode 0600 in a 0700 directory.
+
+def _user_path(directory: str, email: str) -> str:
+    email = email.strip().lower()
+    if not email or "/" in email or email.startswith("."):
+        raise ValueError(f"not an address: {email!r}")
+    return os.path.join(directory, f"{email}.json")
+
+
+def save_user(directory: str, email: str, data: dict) -> None:
+    os.makedirs(directory, exist_ok=True)
+    os.chmod(directory, stat.S_IRWXU)
+    path = _user_path(directory, email)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+
+
+def load_user(directory: str, email: str) -> Optional[dict]:
+    path = _user_path(directory, email)
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def signed_in(directory: str) -> list[str]:
+    """Every user who has signed in, by address."""
+    if not os.path.isdir(directory):
+        return []
+    return sorted(n[:-5] for n in os.listdir(directory) if n.endswith(".json"))

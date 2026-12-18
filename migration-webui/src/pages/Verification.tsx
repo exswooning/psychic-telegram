@@ -44,6 +44,8 @@ import { tint } from '@/theme'
 import { describeElapsed } from '@/hooks/useRunningJobs'
 import { verificationEstimate } from '@/components/RunningJobDetail.utils'
 import PairParityCard from '@/components/PairParityCard'
+import VerificationUserResults from '@/components/VerificationUserResults'
+import { plainRunDetail } from '@/utils/runDetail'
 
 const runWhen = (value: string | null): string => {
   if (!value) return '—'
@@ -99,7 +101,8 @@ const VerificationRuns: React.FC = () => {
   const estimate = job?.running
     ? verificationEstimate(job.lines, job.elapsed) : null
 
-  return (
+  return (<>
+    <VerificationUserResults accountId={accountId} />
     <Card elevation={0} sx={{ borderRadius: 2, border: '1px solid', borderColor: 'divider', mb: 3 }}>
       <CardContent sx={{ p: 3 }}>
         <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1 }}>
@@ -160,7 +163,7 @@ const VerificationRuns: React.FC = () => {
                   <TableCell><Typography variant="body2" sx={{ fontVariantNumeric: 'tabular-nums' }}>{runDuration(run)}</Typography></TableCell>
                   <TableCell><RunOutcome run={run} /></TableCell>
                   <TableCell sx={{ maxWidth: 320 }}>
-                    {run.detail && <Tooltip title={run.detail}><Typography variant="body2" color="text.secondary" noWrap>{run.detail}</Typography></Tooltip>}
+                    {run.detail && <Tooltip title={plainRunDetail(run.detail)}><Typography variant="body2" color="text.secondary" noWrap>{plainRunDetail(run.detail)}</Typography></Tooltip>}
                   </TableCell>
                 </TableRow>
               ))}
@@ -176,7 +179,7 @@ const VerificationRuns: React.FC = () => {
         </TableContainer>
       </CardContent>
     </Card>
-  )
+  </>)
 }
 
 /**
@@ -239,7 +242,7 @@ const VerifiedDomains: React.FC = () => {
 
   const closeMenu = () => setMenuFor(null)
   const goSeed = () => { closeMenu(); navigate('/wizard?mode=seed') }
-  const goMigrate = () => { closeMenu(); navigate('/mission-control') }
+  const goMigrate = () => { closeMenu(); navigate('/jobs') }
 
   return (
     <Card elevation={0} sx={{ borderRadius: 2, border: '1px solid', borderColor: 'divider', mb: 3 }}>
@@ -249,7 +252,7 @@ const VerifiedDomains: React.FC = () => {
           <Typography variant="h6" sx={{ fontWeight: 600, flexGrow: 1 }}>Verified Domains</Typography>
           <Tooltip title="Re-check">
             <span>
-              <IconButton size="small" onClick={refresh} disabled={loading}>
+              <IconButton size="small" onClick={refresh} disabled={loading} aria-label="Re-check">
                 <RefreshIcon fontSize="small" />
               </IconButton>
             </span>
@@ -350,6 +353,9 @@ const Verification: React.FC = () => {
 
       <VerificationRuns />
 
+      {/* The whole-tenant counts (webui's legacy check). Hidden until one has run: for an account it never ran on they
+          read "Overall Confidence 0%" and "Not Started" under 300 users' saved results (a. -> b., 13 Dec 2026). */}
+      {verification.some((v) => v.status !== 'not_started') && <>
       <Card elevation={0} sx={{ borderRadius: 2, border: '1px solid', borderColor: 'divider', mb: 3 }}>
         <CardContent sx={{ p: 3, display: 'flex', alignItems: 'center', gap: 3 }}>
           <Avatar sx={[{ width: 64, height: 64 }, tint(overallConfidence >= 95 ? 'success' : overallConfidence >= 80 ? 'warning' : 'error')]}>
@@ -429,7 +435,8 @@ const Verification: React.FC = () => {
           </TableContainer>
         </CardContent>
       </Card>
-    
+      </>}
+
       {/* The read-only "is this right?" family. Every one of these had an
           ACTIONS entry and no button in this app -- verify, acl_audit,
           verify_ledger, ui_check, the two scope probes and the external-share

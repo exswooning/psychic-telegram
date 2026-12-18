@@ -25,6 +25,7 @@ import pytest
 import account_context
 import webui
 from db import MigrationDB
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 
 @pytest.fixture(autouse=True)
@@ -177,7 +178,7 @@ class TestTheEndpointResolvesTheMigrationOnScreen:
     def test_the_route_asks_account_context(self):
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "webui.py"), encoding="utf-8").read()
+        src = server_source.source("webui")
         route = src.split('elif path == "/api/status":')[1][:220]
         assert "_on_screen()" in route
         assert "status_payload()" not in route, "unscoped, serves env.sh"
@@ -221,7 +222,7 @@ class TestBothServersAnswerWithTheSameRule:
     def test_api_server_delegates_rather_than_keeping_a_copy(self):
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "api_server.py"), encoding="utf-8").read()
+        src = server_source.source("api_server")
         body = src.split("def _account_in_context")[1].split("\ndef ")[0]
         assert "account_context.in_context" in body
         assert "job_admission.list_active" not in body, "a second copy"
@@ -256,7 +257,7 @@ class TestEveryLedgerRouteIsScoped:
     def _src(self):
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        return open(os.path.join(root, "webui.py"), encoding="utf-8").read()
+        return server_source.source("webui")
 
     def test_each_one_asks_which_migration_is_on_screen(self):
         src = self._src()

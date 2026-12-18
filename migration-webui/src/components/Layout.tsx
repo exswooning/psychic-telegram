@@ -1,3 +1,4 @@
+import BenchmarkPill from './BenchmarkPill'
 import { appLink, workspaceUI } from '@/workspace'
 import React, { useEffect, useRef, useState } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
@@ -30,6 +31,7 @@ import {
   CompareArrows as OneToOneIcon,
   Calculate as TallyIcon,
   History as HistoryIconNav,
+  Insights as StatusIconNav,
   Assessment as ReportIcon,
   ListAlt as ActivityIcon,
   Menu as MenuIcon,
@@ -68,7 +70,7 @@ import { formatDuration } from '@/utils/formatters'
 import { formatPct } from '@/utils/formatPct'
 import { jobProgressPct } from './RunningJobDetail.utils'
 import WorkspaceShell from './WorkspaceShell'
-import { HomeOutlined, SecurityOutlined } from '@mui/icons-material'
+import { HomeOutlined } from '@mui/icons-material'
 import Menu from '@mui/material/Menu'
 import MenuItem from '@mui/material/MenuItem'
 import Logout from '@mui/icons-material/Logout'
@@ -93,9 +95,12 @@ import Logout from '@mui/icons-material/Logout'
 const NAV_GROUP_ORDER = ['Set up', 'Migrate', 'Check', 'Operate', 'Admin'] as const
 
 const NAV_ITEMS = [
+  { path: '/start', label: 'Get started', icon: <HomeOutlined />, group: 'Set up' },
   { path: '/wizard', label: 'Setup Wizard', icon: <WizardIconNav /> , group: 'Set up' },
   // Every account has a tenant pair, so this is not gated -- a client
   // sees only its own, which the endpoint enforces rather than the nav.
+  // Where the migration stands, in plain words: the home page (13 Dec 2026: the one view that is right for the account viewed).
+  { path: '/status', label: 'Status', icon: <StatusIconNav /> , group: 'Migrate' },
   { path: '/migrations', label: 'Migrations', icon: <MigrationsIconNav /> , group: 'Migrate' },
   // The target kept as a live copy of the source, after the migration itself -- the
   // same pair, carried on. Next to Migrations because it is what a migration becomes.
@@ -106,17 +111,16 @@ const NAV_ITEMS = [
   // first is a step between them and the answer. The endpoint resolves
   // the account -- a client's own, an operator's running one.
   { path: '/metrics', label: 'Metrics', icon: <MetricsIconNav /> , group: 'Check' },
+  { path: '/benchmarks', label: 'Benchmarks', icon: <MetricsIconNav /> , group: 'Check' },
   { path: '/jobs', label: 'Jobs', icon: <JobsIconNav /> , group: 'Migrate' },
-  { path: '/mission-control', label: 'Mission Control', icon: <MissionIcon /> , group: 'Migrate' },
-  { path: '/pipeline', label: 'Pipeline', icon: <PipelineIcon /> , group: 'Migrate' },
   // Users lives inside a migration's report now -- per-user state only
   // means anything against the tenant pair it belongs to, and a
   // top-level page had to guess which migration you meant.
   { path: '/activity', label: 'Activity', icon: <ActivityIcon /> , group: 'Check' },
-  { path: '/system-health', label: 'System Health', icon: <BarChartIcon /> , group: 'Operate' },
   { path: '/verification', label: 'Verification', icon: <VerifyIcon /> , group: 'Check' },
   // Each user compared against both tenants as they finish; not the same page as the
   // domain/reconciliation checks above, which need a run and a person to press them.
+  // Where the migration stands, in plain words: progress, what needs a second pass, what is under way.
   { path: '/one-to-one', label: 'One-to-one', icon: <OneToOneIcon /> , group: 'Check' },
   // An exhaustive per-user count on both tenants, not a sample -- distinct from
   // one-to-one just above, which opens and compares a bounded slice of items.
@@ -138,7 +142,6 @@ const OPERATOR_NAV_ITEMS = [
   { path: '/deploy', label: 'Deploy', icon: <DeployIcon /> , group: 'Set up' },
   // The suite is the only evidence the tool behaves as described, and it
   // used to live entirely in whoever's terminal last ran it.
-  { path: '/tests', label: 'Test suite', icon: <TestsIconNav /> , group: 'Operate' },
   { path: '/identities', label: 'Identities', icon: <IdentitiesIconNav /> , group: 'Set up' },
   // Under Set up, not Admin: a 2-Step seed is something you store BEFORE a
   // run, and it was previously only reachable once a prompt had already
@@ -146,8 +149,6 @@ const OPERATOR_NAV_ITEMS = [
   // and fetch a key from Google.
   // Its own icon: it shipped sharing Identities' arrows, so two unrelated
   // items sat adjacent in the same group looking like a pair.
-  { path: '/maintenance', label: 'Maintenance', icon: <MaintenanceIconNav /> , group: 'Operate' },
-  { path: '/services', label: 'Other services', icon: <ScopeIconNav /> , group: 'Migrate' },
   { path: '/scope', label: 'Scope', icon: <ScopeIconNav /> , group: 'Check' },
   { path: '/logs', label: 'Logs', icon: <LogsIconNav /> , group: 'Operate' },
   { path: '/gcp-teardown', label: 'GCP Teardown', icon: <TeardownIconNav /> , group: 'Operate' },
@@ -196,12 +197,12 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   const navItems = account?.is_superadmin
     ? [...NAV_ITEMS, ...seedItem, ...OPERATOR_NAV_ITEMS,
        { path: '/admin/accounts', label: 'Accounts (admin)',
-         icon: <AdminIconNav />, group: 'Admin' }]
+         icon: <AdminIconNav />, group: 'Admin' },
+       { path: '/approvals', label: 'Approvals', icon: <AdminIconNav />, group: 'Admin' }]
     : [...NAV_ITEMS, ...seedItem]
   if (workspaceUI) {
     navItems.unshift({ path: '/overview', label: 'Overview', icon: <HomeOutlined />, group: 'Set up' })
     navItems.push({ path: '/users', label: 'People', icon: <PeopleIcon />, group: 'Check' }, { path: '/settings', label: 'Settings', icon: <SettingsIcon />, group: 'Admin' })
-    if (account?.is_superadmin) navItems.push({ path: '/deadman', label: 'Safety monitor', icon: <SecurityOutlined />, group: 'Operate' })
   }
   const [notifAnchor, setNotifAnchor] = useState<null | HTMLElement>(null)
   const [profileAnchor, setProfileAnchor] = useState<null | HTMLElement>(null)
@@ -443,14 +444,18 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
           color: 'text.primary',
         }}
       >
-        <Toolbar sx={{ gap: 1.5, flexWrap: 'wrap', py: 0.5 }}>
-          <IconButton edge="start" color="inherit" onClick={handleDrawerToggle}>
+        {/* One row, always: wrapped onto two at 1440 px, the second row covered every page's title and the menu's
+            first heading (14 Dec 2026). What does not fit hides, widest first: host, then memory/disk. */}
+        <Toolbar sx={{ gap: 1.5, flexWrap: 'nowrap', py: 0.5, overflow: 'hidden', '& > *': { flexShrink: 0 } }}>
+          <IconButton edge="start" color="inherit" onClick={handleDrawerToggle} aria-label="Open navigation">
             <MenuIcon />
           </IconButton>
           <Typography variant="h6" noWrap component="div" sx={{ fontWeight: 700, mr: 1 }}>
             Bitport
           </Typography>
-          <MigrationSwitcher />
+          {/* A superadmin chooses the migration with "Viewing account" (it switches both); two boxes naming the same
+              pair took half the bar. */}
+          {!account?.is_superadmin && <MigrationSwitcher />}
 
           {/* Live job indicator: same running/name/progress/eta/elapsed the
              inline UI's header dot shows, so both surfaces read the same
@@ -511,6 +516,8 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
             </Box>
           )}
 
+          <BenchmarkPill />
+
           <Box sx={{ flexGrow: 1 }} />
           <ViewingAccountSelect />
 
@@ -524,7 +531,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
             </>
           ) : ''}>
             <Box sx={{
-              display: { xs: 'none', lg: 'flex' }, alignItems: 'center', gap: 0.5,
+              display: { xs: 'none', xl: 'flex' }, alignItems: 'center', gap: 0.5,
               px: 1, py: 0.5, borderRadius: 1, border: '1px solid', borderColor: 'divider',
               bgcolor: 'background.default', cursor: 'default',
             }}>
@@ -535,7 +542,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
             </Box>
           </Tooltip>
 
-          <Box sx={{ display: { xs: 'none', md: 'flex' }, alignItems: 'center', gap: 2, mx: 1 }}>
+          <Box sx={{ display: { xs: 'none', lg: 'flex' }, alignItems: 'center', gap: 2, mx: 1 }}>
             <Box sx={{ width: 90 }}>
               <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
                 <Typography variant="caption" color="text.secondary">Memory</Typography>
@@ -600,7 +607,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
             return (
               <>
                 <Badge badgeContent={items.length} color="error" invisible={items.length === 0}>
-                  <IconButton color="inherit" onClick={(e) => setNotifAnchor(e.currentTarget)}>
+                  <IconButton color="inherit" onClick={(e) => setNotifAnchor(e.currentTarget)} aria-label="Notifications">
                     <NotificationsIcon />
                   </IconButton>
                 </Badge>

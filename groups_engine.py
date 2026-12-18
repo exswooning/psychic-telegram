@@ -38,9 +38,11 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import failpoints
 
 from auth import AuthManager
 from config import Settings
+from pagination import next_page_token
 from db import MigrationDB
 
 log = logging.getLogger(__name__)
@@ -65,25 +67,81 @@ class GroupMigrator:
     def _dir(self, tenant: str, write: bool = False):
         return self.auth.directory(tenant, groups=write)
 
+    def _adminless(self) -> bool:
+        return getattr(getattr(self, "settings", None), "source_auth", "admin") == "user"
+
+    def _ci(self, person: str):
+        """Cloud Identity as a person who signed in (cloud-identity.groups.readonly, optional at sign-in)."""
+        return self.auth._service("source", "cloudidentity", person)
+
+    def _adminless_groups(self) -> list[dict]:
+        """No admin: the groups each signed-in person is a direct member of, read as that person. A group with no
+        signed-in member is not seen; a person who unticked the Groups permission is skipped by name."""
+        import oauth_store
+        self._readers: dict[str, tuple[str, str]] = {}
+        out: dict[str, dict] = {}
+        for person in oauth_store.signed_in(self.settings.user_token_dir):
+            token, seen = None, set()
+            try:
+                while True:
+                    resp = self._ci(person).groups().memberships().searchDirectGroups(
+                        parent="groups/-", query=f"member_key_id == '{person}'", pageToken=token).execute()
+                    for m in resp.get("memberships", []):
+                        email = ((m.get("groupKey") or {}).get("id") or "").lower()
+                        if email and email not in out:
+                            out[email] = {"email": email, "name": m.get("displayName") or email,
+                                          "description": m.get("description", "")}
+                            self._readers[email] = (person, m.get("group", ""))
+                    token = next_page_token(resp, token, seen, "Cloud Identity direct groups")
+                    if not token:
+                        break
+            except Exception as exc:  # noqa: BLE001 - one person's refusal must not end the pass
+                log.warning("[groups] %s: their groups are unreadable, skipped (%s)", person, exc)
+                self.db.log_audit(LEDGER_USER, f"groups-of:{person}", "group", "SKIPPED",
+                                  f"no Groups permission from this person's sign-in: {exc}")
+        return list(out.values())
+
+    def _adminless_members(self, group_email: str) -> list[dict]:
+        """A group's members, read as the signed-in member who found it; shaped like the Directory's members."""
+        if not hasattr(self, "_readers"):
+            self._adminless_groups()
+        person, name = self._readers[group_email.lower()]
+        rank = {"OWNER": 3, "MANAGER": 2, "MEMBER": 1}
+        out, token, seen = [], None, set()
+        while True:
+            resp = self._ci(person).groups().memberships().list(parent=name, view="FULL", pageToken=token).execute()
+            for m in resp.get("memberships", []):
+                roles = [r.get("name", "MEMBER") for r in m.get("roles", [])] or ["MEMBER"]
+                out.append({"email": ((m.get("preferredMemberKey") or {}).get("id") or "").lower(),
+                            "role": max(roles, key=lambda r: rank.get(r, 0)),
+                            "type": "GROUP" if m.get("type") == "GROUP" else "USER"})
+            token = next_page_token(resp, token, seen, "Cloud Identity group members")
+            if not token:
+                return out
+
     def read_groups(self, tenant: str) -> list[dict]:
+        if tenant == "source" and self._adminless():
+            return self._adminless_groups()
         svc = self._dir(tenant)
-        out, token = [], None
+        out, token, seen = [], None, set()
         while True:
             resp = svc.groups().list(customer="my_customer", maxResults=200,
                                      pageToken=token).execute()
+            token = next_page_token(resp, token, seen, "Directory group inventory")
             out.extend(resp.get("groups", []))
-            token = resp.get("nextPageToken")
             if not token:
                 return out
 
     def read_members(self, tenant: str, group_email: str) -> list[dict]:
+        if tenant == "source" and self._adminless():
+            return self._adminless_members(group_email)
         svc = self._dir(tenant)
-        out, token = [], None
+        out, token, seen = [], None, set()
         while True:
             resp = svc.members().list(groupKey=group_email, maxResults=200,
                                       pageToken=token).execute()
+            token = next_page_token(resp, token, seen, "Directory group-member inventory")
             out.extend(resp.get("members", []))
-            token = resp.get("nextPageToken")
             if not token:
                 return out
 
@@ -135,7 +193,8 @@ class GroupMigrator:
                 if g.get(k):
                     body[k] = g[k]
             try:
-                self._dir("target", write=True).groups().insert(body=body).execute()
+                created = self._dir("target", write=True).groups().insert(body=body).execute()
+                failpoints.hit("groups.created", created)
             except Exception as exc:  # noqa: BLE001
                 self.db.log_audit(LEDGER_USER, src_email, "group", "FAILED", str(exc))
                 self.stats["failed"] += 1
@@ -173,6 +232,11 @@ class GroupMigrator:
                 self.stats["members_skipped"] += 1
                 continue
             if mapped.lower() in already:
+                # A prior insert may have landed immediately before a kill.
+                # The target membership inventory is authoritative; restore
+                # the missing ledger row while keeping the member count stable.
+                self.db.record_mapping(LEDGER_USER, key,
+                                       f"{tgt_email}:{mapped}", "group_member")
                 self.stats["members_skipped"] += 1
                 continue
             if self.settings.dry_run:
@@ -180,8 +244,9 @@ class GroupMigrator:
                 continue
             body = {"email": mapped, "role": m.get("role", "MEMBER")}
             try:
-                self._dir("target", write=True).members().insert(
+                created = self._dir("target", write=True).members().insert(
                     groupKey=tgt_email, body=body).execute()
+                failpoints.hit("groups.member.created", created)
             except Exception as exc:  # noqa: BLE001
                 self.db.log_audit(LEDGER_USER, key, "group_member", "FAILED",
                                   str(exc))

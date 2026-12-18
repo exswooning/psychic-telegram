@@ -482,3 +482,22 @@ class TestItDoesNotCrashloop:
         assert "_print_log_tail" in src
         tail = _code(node_agent.Agent._print_log_tail)
         assert "node_agent_run.log" in tail
+
+
+class TestForgettingANode:
+    def _node(self, node_id, last_seen):
+        with cpdb.rw() as conn:
+            conn.execute("INSERT INTO fleet_nodes (node_id, last_seen) VALUES (?, ?)", (node_id, last_seen))
+
+    def test_an_offline_node_is_forgotten_and_an_online_one_refused(self, db):
+        import time
+        self._node("dead", "2026-11-12T05:27:26Z")
+        self._node("live", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        assert cpdb.forget_node("live") == "online"
+        assert cpdb.forget_node("dead") == "gone"
+        assert cpdb.forget_node("dead") == "unknown"
+        assert [n["node_id"] for n in cpdb.fleet()] == ["live"]
+
+    def test_only_a_superadmin_may_forget(self):
+        import api_server
+        assert "require_superadmin(op)" in _code(api_server.forget_node)

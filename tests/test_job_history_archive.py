@@ -163,3 +163,12 @@ class TestATranscriptWithNoResultFileStillCounts:
                if r["name"] == "reset target"][0]
         assert row["finished"], "no timestamp on a transcript-only run"
 
+
+
+def test_another_tools_json_in_the_jobs_folder_is_skipped(account_id):
+    """form_deep_check_p56.json (a list) in account 5's jobs folder 500'd /api/v2/jobs/completed."""
+    _finish(account_id, "seed", 0, 1_700_000_000, ["x"])
+    d = os.path.dirname(webui.job_result_path(account_id, "x"))
+    with open(os.path.join(d, "form_deep_check_p56.json"), "w", encoding="utf-8") as fh:
+        fh.write('[{"form": 1}]')
+    assert [r["name"] for r in webui.completed_jobs(account_id)] == ["seed"]

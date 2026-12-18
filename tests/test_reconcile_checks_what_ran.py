@@ -22,6 +22,7 @@ import pytest
 
 import webui
 from db import MigrationDB
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 
 @pytest.fixture
@@ -93,7 +94,7 @@ class TestTheMigrationIsNotWidened:
     def test_only_the_counter_reads_the_ledger(self):
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "webui.py"), encoding="utf-8").read()
+        src = server_source.source("webui")
         block = src.split("if name in _PHASE_GATED_ACTIONS:")[1][:300]
         assert 'name == "phased_count_only"' in block
         assert "phased_migrate" not in block.split("else")[0]

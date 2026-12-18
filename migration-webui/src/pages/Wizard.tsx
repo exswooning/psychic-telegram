@@ -344,7 +344,7 @@ const Wizard: React.FC = () => {
   // comes out of the address, and the target card signs in with it.
   const [targetEmail, setTargetEmail] = useState(saved?.targetEmail ?? '')
   const [targetPassword, setTargetPassword] = useState('')
-  const [role, setRole] = useState<'source' | 'target'>(saved?.role ?? 'source')
+  const [role, setRole] = useState<'source' | 'target'>(saved?.role ?? (params.get('side') === 'target' ? 'target' : 'source'))
   const [purpose, setPurpose] = useState<Purpose | null>(saved ? 'migrate' : null)
   // No saved run, but a side already holds a key: open on the tenants themselves, where
   // their Ready / Not ready verdict is, not on the sign-in form. "Change" goes back to it.

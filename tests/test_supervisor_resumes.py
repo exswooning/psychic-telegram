@@ -17,6 +17,7 @@ import pytest
 
 import job_admission
 import job_supervisor
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 
 class TestWhatCanBeResumed:
@@ -120,7 +121,7 @@ class TestTheLaunchIsRecorded:
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         for name in ("api_server.py", "webui.py"):
-            src = open(os.path.join(root, name), encoding="utf-8").read()
+            src = server_source.source(name[:-3])
             assert "record_launch(" in src, f"{name} records no argv"
             assert "job_admission.record_pid(" not in src.split(
                 "def _reconcile")[0], f"{name} still records only a pid"

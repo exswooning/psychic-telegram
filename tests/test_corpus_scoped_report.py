@@ -2,9 +2,10 @@
 rows for deleted users; those must not count against this run."""
 import re
 import os
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = open(os.path.join(ROOT, "api_server.py"), encoding="utf-8").read()
+SRC = server_source.source("api_server")
 
 
 def _block(anchor):

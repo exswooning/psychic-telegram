@@ -67,3 +67,30 @@ def test_no_pair_configured_touches_nothing(tmp_path):
     _with_users(p, "a.com", "b.com")
     assert ledger.claim_for_pair(p, "", "b.com") is None
     assert _users(p) == 3
+
+
+def test_an_accounts_ledger_without_its_account_is_refused_not_archived(tmp_path, capsys):
+    """Account 11, 12 Dec 2026: MIGRATION_DB pointed at its ledger, --account-id left out, the default pair archived it."""
+    import types
+    import pytest
+    import main
+    p = tmp_path / "data" / "accounts" / "11" / "migration.db"
+    p.parent.mkdir(parents=True)
+    _with_users(str(p), "designzgenius.com", "d.designzgenius.com")
+    settings = types.SimpleNamespace(account_id=None, db_path=str(p), source_domain="tenanta.com", target_domain="tenantb.com")
+    with pytest.raises(SystemExit):
+        main._claim_ledger(settings)
+    assert "run with --account-id" in capsys.readouterr().out
+    assert _users(str(p)) == 3 and not [f for f in os.listdir(p.parent) if ".pair-" in f]
+
+
+def test_a_ledger_another_process_holds_is_never_archived(tmp_path, monkeypatch):
+    """Account 11, 12 Dec 2026: archived under the API and a verify, whose writes to the deleted WAL corrupted it."""
+    import pytest
+    p = str(tmp_path / "m.db")
+    _with_users(p, "a.com", "b.com")
+    ledger.claim_for_pair(p, "a.com", "b.com")
+    monkeypatch.setattr(ledger, "_held_by_others", lambda path: [4242])
+    with pytest.raises(RuntimeError, match="4242"):
+        ledger.claim_for_pair(p, "c.com", "d.com")
+    assert _users(p) == 3 and not [f for f in os.listdir(tmp_path) if ".pair-" in f]

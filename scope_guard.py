@@ -100,6 +100,8 @@ def audit(settings: Settings, tenants: tuple[str, ...] = ("source", "target"),
     """
     gaps: list[ScopeGap] = []
     for tenant in tenants:
+        if tenant == "source" and getattr(settings, "source_auth", "admin") == "user":
+            continue      # no delegation to check: each user's own sign-in (auth._user_credentials) is checked when used
         want = (scopes or {}).get(tenant) or verify_scopes.required_scopes(
             settings, tenant)
         key, subject = verify_scopes._key_and_subject(settings, tenant)
@@ -214,6 +216,12 @@ def _console_login(settings: Settings | None, tenant: str | None) -> dict:
     pick = lambda k: (os.getenv(k) or filed.get(k) or "").strip()   # noqa: E731
     side = "source" if tenant == "source" else "target"
     domain = ((getattr(settings, f"{side}_domain", "") if settings else "") or "").lower()
+    import domain_guard
+    if side == "source" and domain_guard.is_government(domain):
+        # Nothing signs in to a government source's console on its own -- no re-grant, no
+        # narrowing, no seed key (operator, 16 Nov 2026: dharan.gov.np "should not be
+        # modified at all"). A change there is a person's, made by hand.
+        return {}
     keys = ("DWD_EMAIL_SOURCE", "DWD_PASSWORD_SOURCE") if side == "source" else ("DWD_EMAIL", "DWD_PASSWORD")
 
     def on_domain(email: str) -> bool:

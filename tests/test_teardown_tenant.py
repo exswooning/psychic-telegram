@@ -61,6 +61,16 @@ class TestDeleteProjectOnly:
         assert result["ok"] is True
         assert "deleted" in result["phases"][0]["detail"]
 
+    def test_teardown_skips_the_console_review_meant_for_creating_a_project(self, monkeypatch):
+        """designzgenius, 18 Dec 2026: gcloud signed in, then the create-readiness review refused the delete."""
+        asked = {}
+        monkeypatch.setattr(tt.gcloud_browser_auth, "login",
+                            lambda *a, **k: asked.update(k) or (True, "signed in", "/tmp/cloudsdk-x"))
+        monkeypatch.setattr(tt.gcloud_browser_auth, "cleanup", lambda cfg: None)
+        monkeypatch.setattr(tt.provision_gcp, "delete_project", lambda project, env=None: (True, "deleted"))
+        tt.run_teardown("wsmig-src-1", "", "admin@example.com", "pw")
+        assert asked.get("console_terms") is False
+
     def test_gcloud_signin_failure_is_reported(self, monkeypatch):
         monkeypatch.setattr(tt.gcloud_browser_auth, "login",
                             lambda *a, **k: (False, "captcha", ""))

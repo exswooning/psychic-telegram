@@ -44,9 +44,22 @@ class TestSeedDriveLimiter:
 
     def test_a_previous_runs_learned_ceiling_starts_the_next_one(self, settings):
         d = MigrationDB(settings.db_path)
-        d.save_rate_ceiling("seed", 2.5)
+        d.save_rate_ceiling("seed", 8.0)
         lim = s._seed_drive_limiter(settings)
-        assert lim.ceiling == 2.5
+        assert lim.ceiling == 8.0
+
+    def test_a_learned_ceiling_never_starts_below_the_floor(self, settings):
+        """a.'s daily byte cap refuses like a pacing limit: it taught 0.24 calls/s (30 Nov 2026) and the
+        next passes crawled at 40-70 minutes a user."""
+        d = MigrationDB(settings.db_path)
+        d.save_rate_ceiling("seed", 0.237)
+        assert s._seed_drive_limiter(settings).ceiling == s._CEILING_FLOOR
+
+    def test_a_backoff_never_saves_a_ceiling_below_the_floor(self, settings):
+        lim = s._seed_drive_limiter(settings)
+        lim.rate = 1.0
+        lim.penalise()
+        assert MigrationDB(settings.db_path).load_rate_ceiling("seed") >= s._CEILING_FLOOR
 
     def test_never_starts_above_the_configured_guard(self, settings, monkeypatch):
         """A stale or bogus learned value must not start a run hotter than
@@ -60,7 +73,7 @@ class TestSeedDriveLimiter:
 
     def test_a_real_rejection_persists_the_tightened_ceiling(self, settings):
         lim = s._seed_drive_limiter(settings)
-        lim.rate = 4.0
+        lim.rate = 12.0
         lim.penalise()
         d = MigrationDB(settings.db_path)
         assert d.load_rate_ceiling("seed") == pytest.approx(lim.ceiling)

@@ -103,6 +103,19 @@ class Phase:
 _NO_BROWSER_MARKER = "no browser available"
 
 
+
+def dwd_link(client_id: str, scopes: str, domain: str = "", admin_email: str = "") -> str:
+    """The Admin console's delegation page with the client and scopes filled in, opened on the tenant's own domain and
+    admin login (GAM's `check serviceaccount` link: without dn/authuser a browser signed in to several Google accounts
+    opened it on whichever came first)."""
+    import urllib.parse
+    q = {"overwriteClientId": "true", "clientIdToAdd": client_id, "clientScopeToAdd": scopes}
+    if domain:
+        q["dn"] = domain
+    if admin_email:
+        q["authuser"] = admin_email
+    return "https://admin.google.com/ac/owl/domainwidedelegation?" + urllib.parse.urlencode(q)
+
 def log(msg: str) -> None:
     """Diagnostic line, on stderr.
 
@@ -332,7 +345,7 @@ def run_full_setup(
     # the phases in between know or care that a phone is buzzing.
     _challenge = {"text": ""}
     # A sign-in moved to the operator's own device (see _on_handoff below).
-    _handoff: dict = {"v": None, "used": False}
+    _handoff: dict = {"v": None, "used": False, "resumeLabel": ""}
     _last_pct, _last_label = {"v": 0}, {"v": ""}
 
     def _progress(pct: int, label: str) -> None:
@@ -370,15 +383,20 @@ def run_full_setup(
     def _on_handoff(h: dict | None) -> None:
         """Google keeps challenging the server's browser (live: it asked it for a phone
         number), so the sign-in is finished where the admin already is signed in."""
+        if h is not None and _handoff["v"] is None:
+            _handoff["resumeLabel"] = _last_label["v"]
         _handoff["v"] = h
-        _handoff["used"] = _handoff["used"] or h is not None
+        _handoff["used"] = _handoff["used"] or bool(h and h.get("kind") in ("signin", "dwd"))
         _challenge["text"] = ""
-        _progress(_last_pct["v"], _last_label["v"])
+        label = ("Needs approval: " + h.get("title", "Google setup notice")
+                 if h and h.get("kind") == "review" else _handoff["resumeLabel"] or _last_label["v"])
+        _progress(_last_pct["v"], label)
 
     if progress_file:
         signin_challenge.HANDOFF_AFTER = 45
         gcloud_browser_auth.HANDOFF = _on_handoff
         gcloud_browser_auth.CODE_FILE = progress_file + ".code"
+        gcloud_browser_auth.NOTICE_FILE = progress_file + ".notice-response"
 
     def _allow_drive_sdk() -> None:
         import project_creation
@@ -455,13 +473,9 @@ def run_full_setup(
     def _grant_on_device(client_id: str, scopes: str, required: list[str]) -> bool:
         """Delegation, authorised on the operator's device from a pre-filled Admin
         console link; done when every required scope mints, as verification asks."""
-        import urllib.parse
         import scope_guard
         _on_handoff({"kind": "dwd", "clientId": client_id, "scopes": scopes,
-                     "url": "https://admin.google.com/ac/owl/domainwidedelegation?"
-                            + urllib.parse.urlencode({"overwriteClientId": "true",
-                                                      "clientIdToAdd": client_id,
-                                                      "clientScopeToAdd": scopes})})
+                     "url": dwd_link(client_id, scopes, domain, admin_email)})
         try:
             deadline = time.time() + 30 * 60
             while time.time() < deadline:
@@ -788,7 +802,7 @@ def run_full_setup(
     if dry_run:
         phases.append(Phase("domain-wide delegation (skipped: dry run)"))
         return {"side": side, "ok": True, "phases": [x.as_dict() for x in phases],
-                "clientId": client_id}
+                "clientId": client_id, "dryRun": True}
 
     # -- 2. Domain-wide delegation, driven end to end -----------------------
     p = Phase(f"domain-wide delegation ({side})")
