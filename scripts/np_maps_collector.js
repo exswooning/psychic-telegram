@@ -28,6 +28,7 @@ const NP_NOT_OWN = /(^|\.)(booking|agoda|tripadvisor|expedia|hotels|airbnb|makem
 
 // Seconds between searches. 1.5-4 s ran ~230 searches before Google's "unusual traffic" page (18 Dec); go slower.
 const NP_PAUSE_MS = 10000;
+const NP_BLOCKED = /unusual traffic|not a robot/i;
 const npSleep = ms => new Promise(r => setTimeout(r, ms));
 const npGet = k => JSON.parse(localStorage.getItem(k) || 'null');
 const npSet = (k, v) => localStorage.setItem(k, JSON.stringify(v));
@@ -54,6 +55,7 @@ async function npPlaceSite(frame, name, href) {
   for (let i = 0; i < 40; i++) {
     await npSleep(250);
     const d = frame.contentDocument, h1 = d?.querySelector('h1')?.innerText;
+    if (NP_BLOCKED.test(d?.body?.innerText.slice(0, 600) || '')) throw new Error('captcha');
     if (h1 && h1.trim() === name.trim()) {
       const a = d.querySelector('a[data-item-id="authority"]');
       if (a) return {site: a.href, tel: d.querySelector('button[data-item-id^="phone"]')?.getAttribute('data-item-id')
@@ -70,13 +72,11 @@ async function npSearch(q, key, frame, placeFrame) {
   for (let i = 0; i < 40; i++) {
     await npSleep(500);
     d = frame.contentDocument;
+    if (NP_BLOCKED.test(d?.body?.innerText.slice(0, 600) || '')) throw new Error('captcha');
     feed = d?.querySelector('div[role=feed]');
     if (feed?.querySelector('a.hfpxzc')) break;
   }
-  if (!feed?.querySelector('a.hfpxzc')) {
-    if (/unusual traffic|not a robot/i.test(d?.body?.innerText || '')) throw new Error('captcha');
-    return 0;  // a search with no list (one exact match, or nothing)
-  }
+  if (!feed?.querySelector('a.hfpxzc')) return 0;  // a search with no list (one exact match, or nothing)
   let last = -1, same = 0;
   for (let i = 0; i < 40; i++) {
     feed.scrollBy(0, 20000); await npSleep(1300);
@@ -103,6 +103,7 @@ async function npSearch(q, key, frame, placeFrame) {
       if (!name) continue;
       const r = await npPlaceSite(placeFrame, name, a.href);
       if (r) { added += npKeep(store, name, r.site, r.tel, r.addr, q); npSet(key, store); }
+      await npSleep(800 + Math.random() * 1200);
     }
   }
   npSet(key, store);
@@ -112,24 +113,25 @@ async function npSearch(q, key, frame, placeFrame) {
 function npStart(queries, key = 'npleads') {
   window.__npStop = false;
   window.__npRun = (async () => {
-    const frame = npFrame(), placeFrame = npFrame();
     const done = npGet(key + '_done') || [];
     for (const q of queries) {
       if (done.includes(q)) continue;
       if (window.__npStop) break;
+      // Fresh frames per search: one frame reloaded for ~25 min froze the whole tab (18 Dec, 4 times).
+      // ponytail: not yet run for a full session; if a tab still freezes, reopen it every ~20 min (progress is kept).
+      const frame = npFrame(), placeFrame = npFrame();
       let added;
       try { added = await npSearch(q, key, frame, placeFrame); } catch (e) {
         npSet(key + '_status', {...npGet(key + '_status'), stopped: e.message, at: new Date().toISOString()});
         if (e.message === 'captcha') return;  // solve it by hand, then npStart again
         added = 'err ' + e.message;
-      }
+      } finally { frame.remove(); placeFrame.remove(); }
       done.push(q); npSet(key + '_done', done);
       npSet(key + '_status', {at: new Date().toISOString(), last: q, added,
         done: done.filter(x => queries.includes(x)).length, total: queries.length});
       await npSleep(NP_PAUSE_MS + Math.random() * NP_PAUSE_MS);
     }
     npSet(key + '_status', {...npGet(key + '_status'), finished: !window.__npStop});
-    frame.remove(); placeFrame.remove();
   })();
   return 'started';
 }
