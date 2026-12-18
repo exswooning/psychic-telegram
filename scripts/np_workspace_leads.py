@@ -48,11 +48,13 @@ PROVIDERS = [  # (MX host ending, provider)
 ]
 FIELDS = ["domain", "mail_provider", "likely_vendor", "name", "title", "phone", "address", "category", "source",
           "mx", "dns_host", "spf"]
-# Colleges and universities qualify for Google Workspace for Education (free), so they are not leads; study-abroad
+# Schools, colleges and universities qualify for Google Workspace for Education (free), so they are not leads; study-abroad
 # and admission consultancies are businesses and are, even on .edu/.edu.np or with "university" in the name
 # (operator, 18 Dec). Judged on the domain, the Maps name and the site's own title and description.
 EDU_DOMAINS = ("ac.np", ".edu")  # .edu.np also holds schools and consultancies: judged by the words alone
-EDU_NAME = re.compile(r"college|university|campus|vishwavidyalaya|vidhyapeeth|mahavidyalaya", re.I)
+EDU_NAME = re.compile(r"college|university|campus|vishwavidyalaya|vidhyapeeth|mahavidyalaya"
+                      r"|school|vidh?yalaya|vidh?ya mandir|secondary|boarding|montessori|kindergarten|pre-?school",
+                      re.I)  # not "academy": training institutes use it too, and they are businesses
 CONSULT = re.compile(r"consult|abroad|overseas|visa\b|ielts|\bpte\b|toefl|immigration|admission (service|partner|agent)"
                      r"|study\s*in\s*(australia|uk|usa|canada|japan|korea|germany|europe|new zealand|ireland|france)",
                      re.I)
@@ -87,7 +89,7 @@ def site_title(domain):
 CITIES = ["Kathmandu", "Lalitpur", "Bhaktapur", "Pokhara", "Biratnagar", "Birgunj", "Butwal", "Bharatpur", "Dharan",
           "Hetauda", "Itahari", "Nepalgunj", "Dhangadhi", "Janakpur", "Bhairahawa", "Damak", "Birtamod", "Tulsipur"]
 CATEGORIES = ["company", "office", "software company", "IT company", "bank", "finance company", "insurance company",
-              "cooperative", "school", "hospital", "clinic", "hotel", "resort",
+              "cooperative", "hospital", "clinic", "hotel", "resort",
               "travel agency", "trekking agency", "consultancy", "education consultancy", "NGO", "law firm",
               "chartered accountant", "manufacturer", "trading company", "distributor", "real estate company",
               "construction company", "engineering consultancy", "media company", "advertising agency"]
@@ -228,7 +230,22 @@ def main():
         print(f"google maps: {len(info)} businesses with their own website", file=sys.stderr)
         domains |= set(info)
 
-    skipped = a.out.removesuffix(".csv") + ".colleges.csv"  # colleges/universities, kept for a look, not leads
+    skipped = a.out.removesuffix(".csv") + ".education.csv"  # schools/colleges/universities: kept for a look, not leads
+    if os.path.exists(a.out):  # re-judge rows an earlier run (or an earlier rule) wrote
+        old = list(csv.DictReader(open(a.out)))
+        out_ = [r for r in old if education(r["domain"], f'{r.get("name", "")} {r.get("title", "")}')]
+        if out_:
+            with open(a.out, "w", newline="") as f:
+                w = csv.DictWriter(f, FIELDS, extrasaction="ignore")
+                w.writeheader()
+                w.writerows(r for r in old if r not in out_)
+            new = not os.path.exists(skipped)
+            with open(skipped, "a", newline="") as f:
+                w = csv.DictWriter(f, FIELDS, extrasaction="ignore")
+                if new:
+                    w.writeheader()
+                w.writerows(out_)
+            print(f"moved {len(out_)} education rows to {skipped}", file=sys.stderr)
     done = set()
     for path in (a.out, skipped):
         if os.path.exists(path):

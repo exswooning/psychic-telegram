@@ -12,7 +12,7 @@
 const NP_CITIES = ['Kathmandu', 'Lalitpur', 'Bhaktapur', 'Pokhara', 'Biratnagar', 'Birgunj', 'Butwal', 'Bharatpur',
   'Dharan', 'Itahari', 'Hetauda', 'Nepalgunj', 'Dhangadhi', 'Janakpur', 'Bhairahawa'];
 const NP_CATEGORIES = ['company', 'office', 'software company', 'IT company', 'bank', 'finance company',
-  'insurance company', 'cooperative', 'school', 'hospital', 'clinic',
+  'insurance company', 'cooperative', 'hospital', 'clinic',
   'travel agency', 'trekking agency', 'consultancy', 'education consultancy', 'NGO', 'law firm',
   'chartered accountant', 'manufacturer', 'trading company', 'distributor', 'real estate company',
   'construction company', 'engineering consultancy', 'media company', 'advertising agency'];
@@ -30,7 +30,7 @@ const npStatus = (key = 'npleads') => ({...npGet(key + '_status'), businesses: O
 function npKeep(store, name, website, phone, info, q) {
   let host;
   try { host = new URL(website).hostname.replace(/^www\./, ''); } catch { return 0; }
-  // Colleges are kept here and judged by np_workspace_leads.py on the site's own title: a consultancy on .edu.np or
+  // Schools and colleges are kept here and judged by np_workspace_leads.py on the site's own title: a consultancy on .edu.np or
   // named "University Admission ..." is a lead.
   if (store[host] || NP_NOT_OWN.test(host + '/')) return 0;
   store[host] = [name, phone, info, q];
