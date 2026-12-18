@@ -84,8 +84,13 @@ def _safe_auth_detail(text: str) -> str:
     return re.sub(r"[A-Za-z0-9_./~+-]{32,}", "[redacted]", text)
 
 
-def login(email: str, password: str, timeout: int = 180) -> tuple[bool, str, str]:
+def login(email: str, password: str, timeout: int = 180,
+          console_terms: bool = True) -> tuple[bool, str, str]:
     """Returns (ok, detail, cloudsdk_config_dir).
+
+    console_terms=False skips the Cloud console first-use review after gcloud signs in: that review readies the
+    console to CREATE a project, which a teardown never does (designzgenius, 18 Dec 2026: the delete was refused
+    on a Free Trial banner after a good sign-in).
 
     cloudsdk_config_dir is '' on failure (already cleaned up). On success it
     is the caller's responsibility to point every subsequent `gcloud`
@@ -138,7 +143,7 @@ def login(email: str, password: str, timeout: int = 180) -> tuple[bool, str, str
         return False, _safe_auth_detail((buf + rest).strip())[-300:] or "gcloud printed no sign-in URL", ""
 
     log(f"driving browser sign-in for {email}")
-    no = _drive_browser(proc, url, email, password, timeout)
+    no = _drive_browser(proc, url, email, password, timeout, console_terms)
     if no == _HANDED_OVER:
         completed = _await_device(proc, url, timeout)
         if completed is False:
@@ -305,7 +310,7 @@ def _device_handoff_due(password_at: float | None, sent_code: bool, clock: float
                 and not sent_code and clock - password_at >= 60)
 
 
-def _drive_browser(proc, url: str, email: str, password: str, timeout: int) -> str:
+def _drive_browser(proc, url: str, email: str, password: str, timeout: int, console_terms: bool = True) -> str:
     """Types email/password, clicks through gcloud's own OAuth consent
     screen, then just watches `proc` -- the local `gcloud auth login`
     listener catching the browser's redirect to localhost is the only
@@ -425,7 +430,8 @@ def _drive_browser(proc, url: str, email: str, password: str, timeout: int) -> s
             # succeeded; return control to the provisioning caller.
             # Keep this signed-in browser alive for a separately reviewed Cloud
             # first-use dialog; no generic legal-button acceptance.
-            detail = _review_cloud_console_terms(page, email, max(deadline - time.time(), 1), password)
+            detail = (_review_cloud_console_terms(page, email, max(deadline - time.time(), 1), password)
+                      if console_terms else "")
             if detail:
                 browser.close()
                 return detail

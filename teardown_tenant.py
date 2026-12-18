@@ -108,7 +108,7 @@ def run_teardown(
         phases.append(p)
         _progress(60, f"signing in to gcloud as {admin_email}")
         ok, detail, cloudsdk_config = gcloud_browser_auth.login(
-            admin_email, admin_password, timeout=timeout)
+            admin_email, admin_password, timeout=timeout, console_terms=False)   # deletes, never creates
         admin_password = None  # noqa: F841
         if not ok:
             p.status, p.detail = "failed", f"gcloud sign-in failed: {detail}"
