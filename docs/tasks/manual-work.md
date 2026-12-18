@@ -21,4 +21,5 @@ Times NPT (UTC+5:45).
 | 18 Dec afternoon + 7:58 pm | 11 | operator + Claude | Approved the Cloud SDK access page twice in chat; Claude wrote each single-use approval to the notice response file | No UI for teardown notices | 84 | no |
 | 18 Dec 7:55 pm | box | Claude | Deployed the teardown console-review skip by patch | Normal deploy | - | - |
 | 18 Dec 8:02 pm | 11 | Claude | Project wsmig-tgt-56615 deleted; shredded keys/11/target-sa.json and the target login; tested both sides refuse the key | Part of the hand teardown | 84 | no |
+| 18 Dec 10:59 pm | box | Claude | Brought the box's API to HEAD (30 files copied whole, operator GO), fixed the completed-jobs 500 the smoke test found | One-time catch-up so later deploys need no hand inserts | 86 | yes (done) |
 | open | 11 | operator | Delete the dead delegation entry for client 118106808594117404087 in source.designzgenius.com's admin console | Bitport no longer has access there | 82 | stays manual |
