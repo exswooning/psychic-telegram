@@ -25,6 +25,7 @@ import concurrent.futures
 import csv
 import json
 import os
+import re
 import ssl
 import sys
 import time
@@ -37,7 +38,7 @@ try:  # python.org's macOS Python ships without root certificates; certifi has t
 except ImportError:
     CTX = None
 
-SUFFIXES = ["com.np", "org.np", "edu.np", "net.np", "gov.np", "info.np", "mil.np", "coop.np", "name.np"]
+SUFFIXES = ["com.np", "org.np", "net.np", "gov.np", "info.np", "mil.np", "coop.np", "name.np"]
 DOH = "https://cloudflare-dns.com/dns-query?"
 PROVIDERS = [  # (MX host ending, provider)
     ("google.com", "Google Workspace"), ("googlemail.com", "Google Workspace"),
@@ -46,17 +47,28 @@ PROVIDERS = [  # (MX host ending, provider)
 ]
 FIELDS = ["domain", "mail_provider", "likely_vendor", "name", "phone", "address", "category", "source",
           "mx", "dns_host", "spf"]
+# Colleges and universities qualify for Google Workspace for Education (free), so they are not leads (operator, 18 Dec).
+EDU_DOMAINS = ("edu.np", "ac.np", ".edu")
+EDU_NAME = re.compile(r"college|university|campus|vishwavidyalaya|vidhyapeeth|\bmahavidyalaya", re.I)
+
+
+def education(domain, name=""):
+    return domain.endswith(EDU_DOMAINS) or bool(EDU_NAME.search(name or ""))
+
+
 CITIES = ["Kathmandu", "Lalitpur", "Bhaktapur", "Pokhara", "Biratnagar", "Birgunj", "Butwal", "Bharatpur", "Dharan",
           "Hetauda", "Itahari", "Nepalgunj", "Dhangadhi", "Janakpur", "Bhairahawa", "Damak", "Birtamod", "Tulsipur"]
 CATEGORIES = ["company", "office", "software company", "IT company", "bank", "finance company", "insurance company",
-              "cooperative", "school", "college", "university", "hospital", "clinic", "hotel", "resort",
+              "cooperative", "school", "hospital", "clinic", "hotel", "resort",
               "travel agency", "trekking agency", "consultancy", "education consultancy", "NGO", "law firm",
               "chartered accountant", "manufacturer", "trading company", "distributor", "real estate company",
               "construction company", "engineering consultancy", "media company", "advertising agency"]
 # A Maps "website" that is a social page or a site builder is not the company's own domain.
 NOT_OWN = ("facebook.com", "instagram.com", "business.site", "linktr.ee", "wa.me", "whatsapp.com", "google.com",
            "youtube.com", "tiktok.com", "blogspot.com", "wixsite.com", "wordpress.com", "linkedin.com", "twitter.com",
-           "x.com", "goo.gl", "bit.ly", "site123.me", "weebly.com", "daraz.com.np")
+           "x.com", "goo.gl", "bit.ly", "site123.me", "weebly.com", "daraz.com.np", "booking.com", "agoda.com",
+           "tripadvisor.com", "expedia.com", "hotels.com", "airbnb.com", "makemytrip.com", "trip.com",
+           "hostelworld.com", "goibibo.com", "bedsandhotels.com")
 NEPAL = {"low": {"latitude": 26.3, "longitude": 80.0}, "high": {"latitude": 30.5, "longitude": 88.3}}
 
 
@@ -188,9 +200,18 @@ def main():
         print(f"google maps: {len(info)} businesses with their own website", file=sys.stderr)
         domains |= set(info)
 
+    domains = {d for d in domains if not education(d, info.get(d, {}).get("name"))}
     done = set()
-    if os.path.exists(a.out):
-        done = {r["domain"] for r in csv.DictReader(open(a.out))}
+    if os.path.exists(a.out):  # also prunes education rows an earlier run wrote
+        old = list(csv.DictReader(open(a.out)))
+        keep = [r for r in old if not education(r["domain"], r.get("name"))]
+        if len(keep) < len(old):
+            with open(a.out, "w", newline="") as f:
+                w = csv.DictWriter(f, FIELDS, extrasaction="ignore")
+                w.writeheader()
+                w.writerows(keep)
+            print(f"removed {len(old) - len(keep)} college/university rows", file=sys.stderr)
+        done = {r["domain"] for r in keep}
     todo = sorted(domains - done)
     print(f"{len(domains)} domains, {len(done)} already checked, {len(todo)} to check", file=sys.stderr)
 

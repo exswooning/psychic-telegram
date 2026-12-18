@@ -1,6 +1,7 @@
 // Google Maps -> businesses with their own website, for scripts/np_workspace_leads.py.
 // Use: open https://www.google.com/maps?hl=en in a browser, paste this file into the DevTools console, then run
 //   npStart(npQueries())          // runs in the tab for hours; keep the tab open; re-run to resume
+//   npStart(npHotelQueries(), 'npleads_h')   // hotels/resorts, slower (opens each place); may run in a 2nd tab
 //   npStatus()                    // progress
 //   window.__npStop = true        // stop after the current search
 //   npExport()                    // downloads maps_leads.csv
@@ -11,26 +12,50 @@
 const NP_CITIES = ['Kathmandu', 'Lalitpur', 'Bhaktapur', 'Pokhara', 'Biratnagar', 'Birgunj', 'Butwal', 'Bharatpur',
   'Dharan', 'Itahari', 'Hetauda', 'Nepalgunj', 'Dhangadhi', 'Janakpur', 'Bhairahawa'];
 const NP_CATEGORIES = ['company', 'office', 'software company', 'IT company', 'bank', 'finance company',
-  'insurance company', 'cooperative', 'school', 'college', 'university', 'hospital', 'clinic',
+  'insurance company', 'cooperative', 'school', 'hospital', 'clinic',
   'travel agency', 'trekking agency', 'consultancy', 'education consultancy', 'NGO', 'law firm',
   'chartered accountant', 'manufacturer', 'trading company', 'distributor', 'real estate company',
   'construction company', 'engineering consultancy', 'media company', 'advertising agency'];
 const npQueries = () => NP_CITIES.flatMap(city => NP_CATEGORIES.map(cat => `${cat} in ${city}, Nepal`));
+const npHotelQueries = () => NP_CITIES.concat(['Chitwan', 'Sauraha', 'Nagarkot', 'Lumbini', 'Bandipur', 'Thamel'])
+  .flatMap(city => ['hotel', 'resort'].map(cat => `${cat} in ${city}, Nepal`));
+// A booking or listing site given as a business's website is not its own domain.
+const NP_NOT_OWN = /(^|\.)(booking|agoda|tripadvisor|expedia|hotels|airbnb|makemytrip|trip|hostelworld|goibibo|bedsandhotels|facebook|instagram|business\.site|linktr|wa\.me|google)\./;
+
+// Colleges and universities qualify for Google Workspace for Education (free): not leads.
+const NP_EDU = /college|university|campus|vishwavidyalaya|vidhyapeeth|mahavidyalaya/i;
 
 const npSleep = ms => new Promise(r => setTimeout(r, ms));
 const npGet = k => JSON.parse(localStorage.getItem(k) || 'null');
 const npSet = (k, v) => localStorage.setItem(k, JSON.stringify(v));
-const npStatus = () => ({...npGet('npleads_status'), businesses: Object.keys(npGet('npleads') || {}).length});
+const npStatus = (key = 'npleads') => ({...npGet(key + '_status'), businesses: Object.keys(npGet(key) || {}).length});
 
 function npKeep(store, name, website, phone, info, q) {
   let host;
   try { host = new URL(website).hostname.replace(/^www\./, ''); } catch { return 0; }
-  if (store[host]) return 0;
+  if (store[host] || NP_NOT_OWN.test(host + '/') || NP_EDU.test(name) || /\.(edu|ac)(\.np)?$/.test(host)) return 0;
   store[host] = [name, phone, info, q];
   return 1;
 }
 
-async function npSearch(q) {
+// The place page loads its website after the HTML, and opening it in this tab would end the loop: load it in a
+// hidden same-origin frame instead (~1 s with a website, ~4 s without).
+async function npPlaceSite(frame, name, href) {
+  frame.src = href;
+  for (let i = 0; i < 40; i++) {
+    await npSleep(250);
+    const d = frame.contentDocument, h1 = d?.querySelector('h1')?.innerText;
+    if (h1 && h1.trim() === name.trim()) {
+      const a = d.querySelector('a[data-item-id="authority"]');
+      if (a) return {site: a.href, tel: d.querySelector('button[data-item-id^="phone"]')?.getAttribute('data-item-id')
+        ?.replace('phone:tel:', '') || '', addr: d.querySelector('button[data-item-id="address"]')?.innerText.trim() || ''};
+      if (i > 16) return null;
+    }
+  }
+  return null;
+}
+
+async function npSearch(q, key) {
   const before = document.querySelector('div[role=feed] a.hfpxzc')?.href;
   const box = document.querySelector('input[name=q]');
   box.focus(); box.value = q; box.dispatchEvent(new Event('input', {bubbles: true}));
@@ -54,47 +79,62 @@ async function npSearch(q) {
     same = n === last ? same + 1 : 0; last = n;
     if (same >= 4) break;
   }
-  const store = npGet('npleads') || {};
+  const store = npGet(key) || {};
   const cards = [...feed.querySelectorAll('div.Nv2PK')];
   let added = 0;
   const lines = c => c.innerText.split('\n').map(s => s.trim()).filter(s => s && !/^(Website|Directions|\d\.\d.*)$/.test(s));
   const phone = t => (t.match(/(?:\+977[-\s]?)?\d{2,4}-\d{5,8}/) || [''])[0];
-  // ponytail: only list cards that show a Website button; hotel lists show prices instead, and opening each place
-  // loads a new page (ends this loop). Hotels need a per-place pass if they matter.
-  for (const c of cards.filter(c => c.querySelector('a[data-value="Website"]'))) {
+  const withSite = cards.filter(c => c.querySelector('a[data-value="Website"]'));
+  for (const c of withSite) {
     const l = lines(c);
     added += npKeep(store, c.querySelector('a.hfpxzc')?.getAttribute('aria-label') || l[0],
       c.querySelector('a[data-value="Website"]').href, phone(c.innerText), l.slice(1, 3).join(' | '), q);
   }
-  npSet('npleads', store);
+  if (!withSite.length && cards.length) {  // hotel-style lists show prices, not websites: open each place
+    const frame = document.createElement('iframe');
+    frame.style.cssText = 'position:fixed;left:-3000px;width:1200px;height:900px';
+    document.body.appendChild(frame);
+    try {
+      for (const c of cards.slice(0, 120)) {
+        if (window.__npStop) break;
+        const a = c.querySelector('a.hfpxzc'), name = a?.getAttribute('aria-label');
+        if (!name) continue;
+        const r = await npPlaceSite(frame, name, a.href);
+        if (r) added += npKeep(store, name, r.site, r.tel, r.addr, q);
+      }
+    } finally { frame.remove(); }
+  }
+  npSet(key, store);
   return added;
 }
 
-function npStart(queries) {
+function npStart(queries, key = 'npleads') {
   window.__npStop = false;
   window.__npRun = (async () => {
-    const done = npGet('npleads_done') || [];
+    const done = npGet(key + '_done') || [];
     for (const q of queries) {
       if (done.includes(q)) continue;
       if (window.__npStop) break;
       let added;
-      try { added = await npSearch(q); } catch (e) {
-        npSet('npleads_status', {...npGet('npleads_status'), stopped: e.message, at: new Date().toISOString()});
+      try { added = await npSearch(q, key); } catch (e) {
+        npSet(key + '_status', {...npGet(key + '_status'), stopped: e.message, at: new Date().toISOString()});
         if (e.message === 'captcha') return;  // solve it by hand, then npStart again
         added = 'err ' + e.message;
       }
-      done.push(q); npSet('npleads_done', done);
-      npSet('npleads_status', {at: new Date().toISOString(), last: q, added, done: done.length, total: queries.length});
+      done.push(q); npSet(key + '_done', done);
+      npSet(key + '_status', {at: new Date().toISOString(), last: q, added, done: done.length, total: queries.length});
       await npSleep(1500 + Math.random() * 2500);
     }
-    npSet('npleads_status', {...npGet('npleads_status'), finished: !window.__npStop});
+    npSet(key + '_status', {...npGet(key + '_status'), finished: !window.__npStop});
   })();
   return 'started';
 }
 
 function npCsv() {
   const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const rows = Object.entries(npGet('npleads') || {}).map(([host, [name, phone, info, q]]) =>
+  const all = {...(npGet('npleads_h') || {}), ...(npGet('npleads') || {})};
+  const rows = Object.entries(all).filter(([host, [name]]) => !NP_NOT_OWN.test(host + '/') && !NP_EDU.test(name)
+    && !/\.(edu|ac)(\.np)?$/.test(host)).map(([host, [name, phone, info, q]]) =>
     [host, name, phone, info, q.replace(/ in .*/, ''), 'google maps'].map(esc).join(','));
   return ['domain,name,phone,address,category,source', ...rows].join('\n');
 }
