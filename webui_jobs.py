@@ -138,6 +138,8 @@ def completed_jobs(account_id: int | None) -> list[dict]:
                 res = json.load(fh)
         except (OSError, json.JSONDecodeError):
             continue
+        if not isinstance(res, dict):   # another tool's JSON in the jobs folder, not a run result
+            continue
         archived.add(m.group("stem"))
         out.append(row(res, m.group("stem"), f[: -len(".json")]))
 
@@ -169,7 +171,7 @@ def completed_jobs(account_id: int | None) -> list[dict]:
         seen.add(stem)
         res = (core.load_job_result(account_id, stem.replace("_", " "))
                or core.load_job_result(account_id, stem))
-        if res:
+        if isinstance(res, dict) and res:   # e.g. form_deep_check_p56.json is a list, not a run (500'd the page)
             out.append(row(res, stem, None))
     out.sort(key=lambda j: j.get("finished") or 0, reverse=True)
     return out
