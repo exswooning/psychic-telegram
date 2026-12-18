@@ -51,6 +51,10 @@ def _message_ids(make_gmail, workers: int = 8) -> dict[str, str | None]:
             local.g = make_gmail()      # a client is not thread-safe
         m = retry_on_google_error(max_retries=6)(lambda: local.g.users().messages().get(
             userId="me", id=i, format="metadata", metadataHeaders=["Message-ID"]).execute())()
+        if "DRAFT" in (m.get("labelIds") or []):
+            # A draft is copied by the drafts pass, and Google gives the copy a new Message-ID: read as unknown, never
+            # missing (creative@designzgenius: all 9 "missing" were drafts, 18 Dec 2026).
+            return None
         return next((h["value"].strip() for h in (m.get("payload") or {}).get("headers", [])
                      if h["name"].lower() == "message-id"), None)
 

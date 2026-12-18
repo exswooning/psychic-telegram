@@ -155,3 +155,26 @@ def test_over_the_cap_says_so_and_a_final_run_copies_everything(tmp_path, monkey
     item, out, calls = _run(tmp_path / "final", src, tgt, repair_max=10**9, monkeypatch=monkeypatch,
                             copier=lambda ids: tgt.msgs.update({f"c{i}": src.msgs[i] for i in ids}))
     assert len(calls) == 1 and item["verdict"] == "REPAIRED_MISSING" and item["repaired"] == 30 and out["blocked"] == 0
+
+
+class DraftBox(Box):
+    """Drafts carry the DRAFT label; a copied draft has a new Message-ID."""
+    def __init__(self, mids, drafts):
+        super().__init__(mids)
+        self.drafts = set()
+        for n, mid in enumerate(drafts):
+            self.msgs[f"d{n}"] = mid
+            self.drafts.add(f"d{n}")
+
+    def execute(self):
+        got = super().execute()
+        if self._k == "g" and self._id in self.drafts:
+            got["labelIds"] = ["DRAFT"]
+        return got
+
+
+def test_drafts_are_never_called_missing(tmp_path, monkeypatch):
+    src = DraftBox(["<a>", "<b>"], drafts=["<draft-1@source>", "<draft-2@source>"])
+    tgt = DraftBox(["<a>", "<b>"], drafts=["<new-id-1@target>", "<new-id-2@target>"])    # same drafts, new ids
+    item, out, calls = _run(tmp_path, src, tgt, repair_max=25, monkeypatch=monkeypatch)
+    assert item["verdict"] == "COUNTS_MATCH" and "missingCount" not in item and calls == [] and out["blocked"] == 0
