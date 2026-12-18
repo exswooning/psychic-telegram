@@ -535,8 +535,8 @@ def test_the_sweep_starts_each_owed_final_delta_once(monkeypatch):
     monkeypatch.setattr(domain_rename, "final_run_started", lambda o, ok, detail: said.append((o["accountId"], ok)))
 
     async def fake_delta(body, op):
-        asked.append((body.account_id, body.days, body.services, op.account_id))
+        asked.append((body.account_id, body.days, body.services, op.account_id, body.final))
         return JSONResponse({"ok": True, "detail": "admitted"})
     monkeypatch.setattr(api_server, "migrate_delta", fake_delta)
     asyncio.run(api_server._domain_rename_sweep())
-    assert asked == [(11, 9, ["all"], 11)] and said == [(11, True)]
+    assert asked == [(11, 9, ["all"], 11, True)] and said == [(11, True)]

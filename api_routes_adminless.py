@@ -291,6 +291,8 @@ async def migrate_delta(body: core.StartDelta, op: core.Operator = core.Depends(
     from config import Settings
     mode = body.mail_mode or ("split" if "gmail" in core._expand_all(body.services) else "engine")
     services, env, ordered = core._mail_plan(body.services, mode, Settings(account_id=account_id).rewrite_drive_links)
+    if body.final:
+        env = {**(env if env is not None else os.environ), "MAIL_GAP_FINAL": "1"}
     argv = ([core.PY, "main.py"] + core._account_argv(account_id)
             + ["delta", "--services", ",".join(services),
                "--days", str(body.days)])

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 
 def full_mail_check(settings) -> bool:
@@ -90,7 +91,33 @@ def _repair_missing(auth, db, settings, source: str, ids: list[str]) -> dict:
     return repair.repair_verified_missing_mail(auth, db, st, report, apply=True, lost_by_dms=True)
 
 
-def compare_mail_counts(auth, db, settings, progress=print, source_users=(), repair_max: int = 0):
+def _copy_missing(item, miss, sids, auth, db, settings, source, target, repair_max, count) -> None:
+    """Name the missing messages; when there are at most `repair_max`, copy them and read the target by Message-ID again.
+    Every failed copy keeps its error (`copyErrors`): "a repair copied 6: still short" said nothing about why."""
+    item.update(missingCount=len(miss), missing=miss[:50])
+    if len(miss) > repair_max:
+        if repair_max:
+            item["note"] = (f"{len(miss)} missing: more than this check copies ({repair_max}, MAIL_GAP_REPAIR_MAX); "
+                            "left for the import, or for a final run")
+        return
+    got = _repair_missing(auth, db, settings, source, miss)
+    left = missing_by_message_id(sids, _message_ids(lambda: auth.target_gmail(target)))
+    t2 = count(auth.target_gmail(target))
+    item["targetMessages"], item["difference"] = t2, t2 - item["sourceMessages"]
+    if got.get("errors"):
+        item["copyErrors"] = [str(e)[:300] for e in got["errors"]][:20]
+    if not left:
+        item.update(verdict="REPAIRED_MISSING", repaired=got.get("mapped", 0), missingCount=0, missing=[],
+                    note=f"{len(miss)} message(s) missing by Message-ID were copied from the source "
+                         f"({got.get('mapped', 0)} landed)")
+    else:
+        item.update(missingCount=len(left), missing=left[:50],
+                    note=f"{len(miss)} missing; a repair copied {got.get('mapped', 0)}, {len(left)} still missing"
+                         + (f": {item['copyErrors'][0]}" if item.get("copyErrors") else ""))
+
+
+def compare_mail_counts(auth, db, settings, progress=print, source_users=(), repair_max: int = 0,
+                        by_id: bool | None = None):
     """Two profile reads per mapped user (plus one metadata read per source message when a gap needs explaining);
     never fetch message bodies. Writes nothing, except: a mailbox still short after the welcome mail and repeated Message-IDs
     is read against the target by Message-ID, the really-missing messages are NAMED (`missing`), and when there are at most
@@ -101,6 +128,8 @@ def compare_mail_counts(auth, db, settings, progress=print, source_users=(), rep
     """
     from db import utc_now
     from resilience import retry_on_google_error
+    if by_id is None:
+        by_id = os.getenv("MAIL_CHECK_BY_ID", "1") != "0"
     out = {"scope": "mailbox counts only; not 1:1 content, labels or identity verification",
            "checkedAt": utc_now(), "users": [], "blocked": 0}
     for row in db.all_identities():
@@ -123,6 +152,7 @@ def compare_mail_counts(auth, db, settings, progress=print, source_users=(), rep
             s, t = count(auth.source_gmail(source)), count(auth.target_gmail(target))
             item.update(sourceMessages=s, targetMessages=t, difference=t-s,
                         verdict="COUNTS_MATCH" if s == t else "TARGET_HAS_EXTRAS" if t > s else "TARGET_SHORT")
+            sids = None
             if t != s:
                 # A newly created account already holds Google's own welcome mail, and the DMS then brings the source's copies
                 # across: +2 on every new account (p119, p177, a. -> b., 2 Dec 2026: 4 blocked exits for 259 new mailboxes).
@@ -146,17 +176,20 @@ def compare_mail_counts(auth, db, settings, progress=print, source_users=(), rep
                         # Not the welcome mail and not repeats: read the target by Message-ID and name what is really missing.
                         miss = missing_by_message_id(sids, _message_ids(lambda: auth.target_gmail(target)))
                         if miss:
-                            item.update(missingCount=len(miss), missing=miss[:50])
-                            if len(miss) <= repair_max:
-                                got = _repair_missing(auth, db, settings, source, miss)
-                                t2 = count(auth.target_gmail(target))
-                                item["targetMessages"], item["difference"] = t2, t2 - s
-                                if t2 - s == welcome - d:
-                                    item.update(verdict="REPAIRED_MISSING", repaired=got.get("mapped", 0),
-                                                note=f"{len(miss)} message(s) the import lost were copied from the source "
-                                                     f"({got.get('mapped', 0)} landed)")
-                                else:
-                                    item["note"] = f"{len(miss)} lost message(s); a repair copied {got.get('mapped', 0)}: {got.get('errors') or 'still short'}"
+                            _copy_missing(item, miss, sids, auth, db, settings, source, target, repair_max, count)
+            # Totals can hide a gap: equal-sized gaps and extras cancel out (info@designzgenius: 128 missing behind
+            # SOURCE_DUPLICATES, then COUNTS_MATCH, 17-18 Dec 2026; lesson 81). Within the scan limit every mailbox the
+            # totals call fine is read by Message-ID too. MAIL_CHECK_BY_ID=0 goes back to totals alone.
+            if (by_id and s <= DUP_SCAN_MAX and "missingCount" not in item
+                    and item["verdict"] in ("COUNTS_MATCH", "TARGET_HAS_EXTRAS", "TARGET_HAS_EXTRAS_WELCOME", "SOURCE_DUPLICATES")):
+                if sids is None:
+                    sids = _message_ids(lambda: auth.source_gmail(source))
+                miss = missing_by_message_id(sids, _message_ids(lambda: auth.target_gmail(target)))
+                if miss:
+                    item.update(countVerdict=item["verdict"], verdict="TARGET_MISSING",
+                                note=f"the totals read {item['verdict']}, but {len(miss)} source message(s) are on no target "
+                                     "message by Message-ID")
+                    _copy_missing(item, miss, sids, auth, db, settings, source, target, repair_max, count)
             if item["verdict"] not in OK_VERDICTS:
                 out["blocked"] += 1
         except Exception as exc:  # missing access is unknown, never zero

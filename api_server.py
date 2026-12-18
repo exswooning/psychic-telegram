@@ -464,6 +464,9 @@ class StartDelta(WriteAction):
     # id of the migration on screen, because a superadmin is usually looking
     # at somebody else's.
     account_id: int | None = None
+    # The last run of a migration (after a domain switch): no import follows it, so its mail check copies
+    # every missing message instead of naming more than MAIL_GAP_REPAIR_MAX of them (lesson 81).
+    final: bool = False
 
 
 class JobSignal(WriteAction):
@@ -4255,7 +4258,7 @@ async def _domain_rename_sweep() -> None:
         op = Operator(name="domain switch", role="admin", account_id=aid, login_id=aid, is_superadmin=True)
         try:
             res = await migrate_delta(StartDelta(reason="the final Delta after the domain switch", account_id=aid,
-                                                 days=int(owed.get("days") or 7)), op)
+                                                 days=int(owed.get("days") or 7), final=True), op)
             got = json.loads(res.body)
             ok, detail = bool(got.get("ok")), str(got.get("detail"))
         except HTTPException as exc:

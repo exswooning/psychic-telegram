@@ -842,9 +842,12 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
     if (track_status and "gmail" in services and result.get("status") == "DONE"
             and not full_mail_check(settings) and not SHUTDOWN.is_set()):
         from mail_completion import compare_mail_counts
+        # The final Delta after a domain switch (MAIL_GAP_FINAL): no import follows it, so whatever is missing is copied
+        # here whatever its size; every other run only names it (lesson 81).
+        final = os.getenv("MAIL_GAP_FINAL") == "1"
         result["mailCountCheck"] = compare_mail_counts(auth, db, settings,
             progress=lambda message: log.info("[%s] %s", source_user, message),
-            source_users=(source_user,))
+            source_users=(source_user,), repair_max=10**9 if final else 0)
     if checkpoints:
         from migration_checks import capture_and_save
         result["storage_check"] = capture_and_save(auth, db, source_user, target_user, services, "after")

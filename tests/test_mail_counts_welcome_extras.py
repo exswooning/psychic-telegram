@@ -57,8 +57,11 @@ def test_a_shortfall_still_blocks_and_equal_counts_pass(tmp_path):
     assert _run(tmp_path, {"q@a.test": Gmail(10, 2)}, {"q@a.test": Gmail(10, 2)})["blocked"] == 0
 
 
-def test_a_shortfall_that_is_the_sources_repeated_message_ids_is_explained(tmp_path):
-    """4 Dec 2026, a. -> b.: c04/p031/p067/p194 short by 1-2, p043-style users hidden behind +2 welcome mail."""
+def test_a_shortfall_that_is_the_sources_repeated_message_ids_is_explained(tmp_path, monkeypatch):
+    """4 Dec 2026, a. -> b.: c04/p031/p067/p194 short by 1-2, p043-style users hidden behind +2 welcome mail.
+    The totals arithmetic alone: these fakes' targets are numbered, not copies of the source, so the Message-ID read
+    (lesson 81, tests/test_mail_gap_repair.py) is switched off here."""
+    monkeypatch.setenv("MAIL_CHECK_BY_ID", "0")
     out = _run(tmp_path, {"p@a.test": Gmail(10, 2, dups=1)}, {"p@a.test": Gmail(9, 2)})
     assert out["blocked"] == 0 and out["users"][0]["verdict"] == "SOURCE_DUPLICATES"
     out = _run(tmp_path, {"p@a.test": Gmail(10, 2, dups=1)}, {"p@a.test": Gmail(11, 4)})    # +2 welcome, -1 duplicate

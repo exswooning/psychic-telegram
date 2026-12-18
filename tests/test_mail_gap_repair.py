@@ -105,3 +105,53 @@ def test_a_repair_that_does_not_close_the_gap_is_said_not_hidden(tmp_path, monke
     tgt = Box(["<a>"])
     item, out, calls = _run(tmp_path, src, tgt, repair_max=25, monkeypatch=monkeypatch)      # the copier adds nothing
     assert item["verdict"] == "TARGET_SHORT" and out["blocked"] == 1 and "a repair copied" in item["note"]
+
+
+# -- lesson 81 (designzgenius, 17-18 Dec 2026): totals can hide a gap -------------------------
+def test_equal_totals_hiding_a_gap_are_read_by_message_id(tmp_path, monkeypatch):
+    src = Box(["<a>", "<b>", "<c>"])
+    tgt = Box(["<a>", "<b>", "<new-on-target>"])                      # <c> missing, an extra makes the totals equal
+    item, out, calls = _run(tmp_path, src, tgt, repair_max=0, monkeypatch=monkeypatch)
+    assert item["countVerdict"] == "COUNTS_MATCH" and item["verdict"] == "TARGET_MISSING"
+    assert item["missing"] == ["m2"] and out["blocked"] == 1 and calls == []
+
+
+def test_repeats_that_happen_to_explain_the_totals_no_longer_hide_a_gap(tmp_path, monkeypatch):
+    src = Box(["<a>", "<a>", "<b>", "<c>"])                            # one repeat: the totals say "explained"
+    tgt = Box(["<a>", "<b>", "<x>"])                                   # ...but <c> is missing behind an extra <x>
+    item, out, calls = _run(tmp_path, src, tgt, repair_max=25, monkeypatch=monkeypatch,
+                            copier=lambda ids: tgt.msgs.update({"y": "<c>"}))
+    assert item["countVerdict"] in ("SOURCE_DUPLICATES", "COUNTS_MATCH") and item["verdict"] == "REPAIRED_MISSING"
+    assert out["blocked"] == 0 and len(calls) == 1
+
+
+def test_a_target_with_extras_is_read_too_and_the_switch_turns_it_off(tmp_path, monkeypatch):
+    src = Box(["<a>", "<b>"])
+    tgt = Box(["<a>", "<x>", "<y>"])
+    item, _, _ = _run(tmp_path, src, tgt, monkeypatch=monkeypatch)
+    assert item["verdict"] == "TARGET_MISSING" and item["countVerdict"] == "TARGET_HAS_EXTRAS"
+    monkeypatch.setenv("MAIL_CHECK_BY_ID", "0")
+    item, _, _ = _run(tmp_path / "off", src, tgt, monkeypatch=monkeypatch) if (tmp_path / "off").mkdir() is None else None
+    assert item["verdict"] == "TARGET_HAS_EXTRAS" and "missingCount" not in item
+
+
+def test_a_failed_copy_keeps_its_error(tmp_path, monkeypatch):
+    src, tgt = Box(["<a>", "<b>"]), Box(["<a>"])
+
+    def refusing(auth, db, settings, report, apply=False, lost_by_dms=False):
+        return {"mapped": 0, "errors": ["m1: 400 Invalid To header"]}
+    monkeypatch.setattr(repair, "repair_verified_missing_mail", refusing)
+    item = mail_completion.compare_mail_counts(Auth(src, tgt), _db(tmp_path), SETTINGS, progress=lambda m: None,
+                                               repair_max=25)["users"][0]
+    assert item["copyErrors"] == ["m1: 400 Invalid To header"] and "Invalid To header" in item["note"]
+
+
+def test_over_the_cap_says_so_and_a_final_run_copies_everything(tmp_path, monkeypatch):
+    src = Box([f"<{i}>" for i in range(40)])
+    tgt = Box([f"<{i}>" for i in range(10)])
+    item, _, calls = _run(tmp_path, src, tgt, repair_max=25, monkeypatch=monkeypatch)
+    assert calls == [] and "more than this check copies (25" in item["note"]
+    (tmp_path / "final").mkdir()
+    item, out, calls = _run(tmp_path / "final", src, tgt, repair_max=10**9, monkeypatch=monkeypatch,
+                            copier=lambda ids: tgt.msgs.update({f"c{i}": src.msgs[i] for i in ids}))
+    assert len(calls) == 1 and item["verdict"] == "REPAIRED_MISSING" and item["repaired"] == 30 and out["blocked"] == 0
