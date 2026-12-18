@@ -26,6 +26,8 @@ const npHotelQueries = () => NP_CITIES.concat(['Chitwan', 'Sauraha', 'Nagarkot',
 // A booking or listing site given as a business's website is not its own domain.
 const NP_NOT_OWN = /(^|\.)(booking|agoda|tripadvisor|expedia|hotels|airbnb|makemytrip|trip|hostelworld|goibibo|bedsandhotels|facebook|instagram|business\.site|linktr|wa\.me|google)\./;
 
+// Seconds between searches. 1.5-4 s ran ~230 searches before Google's "unusual traffic" page (18 Dec); go slower.
+const NP_PAUSE_MS = 10000;
 const npSleep = ms => new Promise(r => setTimeout(r, ms));
 const npGet = k => JSON.parse(localStorage.getItem(k) || 'null');
 const npSet = (k, v) => localStorage.setItem(k, JSON.stringify(v));
@@ -124,7 +126,7 @@ function npStart(queries, key = 'npleads') {
       done.push(q); npSet(key + '_done', done);
       npSet(key + '_status', {at: new Date().toISOString(), last: q, added,
         done: done.filter(x => queries.includes(x)).length, total: queries.length});
-      await npSleep(1500 + Math.random() * 2500);
+      await npSleep(NP_PAUSE_MS + Math.random() * NP_PAUSE_MS);
     }
     npSet(key + '_status', {...npGet(key + '_status'), finished: !window.__npStop});
     frame.remove(); placeFrame.remove();

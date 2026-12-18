@@ -46,7 +46,7 @@ PROVIDERS = [  # (MX host ending, provider)
     ("outlook.com", "Microsoft 365"), ("zoho.com", "Zoho"), ("zoho.in", "Zoho"), ("zohomail.com", "Zoho"),
     ("secureserver.net", "GoDaddy"), ("titan.email", "Titan"), ("mailgun.org", "Mailgun"),
 ]
-FIELDS = ["domain", "mail_provider", "likely_vendor", "name", "title", "phone", "address", "category", "source",
+FIELDS = ["domain", "mail_provider", "likely_vendor", "name", "title", "phone", "emails", "address", "category", "source",
           "mx", "dns_host", "spf"]
 # Schools, colleges and universities qualify for Google Workspace for Education (free), so they are not leads; study-abroad
 # and admission consultancies are businesses and are, even on .edu/.edu.np or with "university" in the name
@@ -67,23 +67,70 @@ def education(domain, text=""):
     return domain.endswith(EDU_DOMAINS) or bool(EDU_NAME.search(text))
 
 
-NOVERIFY = ssl._create_unverified_context()  # reading a public page title only; small sites' certs are often broken
+NOVERIFY = ssl._create_unverified_context()  # reading public pages only; small sites' certs are often broken
+EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+JUNK_EMAIL = re.compile(r"\.(png|jpe?g|gif|svg|webp|css|js)$|@2x|example\.|sentry|wixpress|@(domain|email|yourdomain)\.",
+                        re.I)
+PHONE = re.compile(r"(?<![\d-])(?:\+?977[-\s]?)?(?:9[78]\d{8}|0\d{1,2}-\d{6,7})(?![\d-])")  # mobiles, and landlines written 01-4xxxxxx
+CONTACT_PAGES = ("/contact", "/contact-us", "/contact.html", "/contactus")
 
 
-def site_title(domain):
-    """'<title> -- <meta description>' of the home page, or '' when there is no site."""
-    for url in (f"https://{domain}", f"http://{domain}"):
+def _page(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=6, context=NOVERIFY) as r:
+        return r.read(300_000).decode("utf-8", "ignore"), r.geturl()
+
+
+def _cfemail(hexstr):  # Cloudflare's email obfuscation: the first byte XORs the rest
+    k = int(hexstr[:2], 16)
+    return "".join(chr(int(hexstr[i:i + 2], 16) ^ k) for i in range(2, len(hexstr), 2))
+
+
+def _contacts(page):
+    page = html.unescape(page)
+    cf = re.findall(r'data-cfemail="([0-9a-fA-F]+)"', page) + re.findall(r"email-protection#([0-9a-fA-F]+)", page)
+    emails = EMAIL.findall(page) + [_cfemail(h) for h in cf]
+    phones = re.findall(r"tel:([+\d][\d\s-]{6,})", page) + PHONE.findall(page)
+    return emails, phones
+
+
+def join_phones(phones, limit=3):
+    seen, out = set(), []
+    for p in phones:
+        p = " ".join(p.split()).strip(" -")
+        digits = re.sub(r"\D", "", p).removeprefix("977").lstrip("0")  # +977-1-4229588 == 01-4229588
+        if len(digits) >= 7 and digits not in seen:
+            seen.add(digits)
+            out.append(p)
+    return " / ".join(out[:limit])
+
+
+def site_info(domain):
+    """The home page's title and description, and the emails and phone numbers the site publishes (home page, or a
+    contact page when the home page shows no email)."""
+    for base in (f"https://{domain}", f"http://{domain}"):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=6, context=NOVERIFY) as r:
-                page = r.read(200_000).decode("utf-8", "ignore")
+            page, final = _page(base)
         except Exception:
             continue
         t = re.search(r"<title[^>]*>(.*?)</title>", page, re.S | re.I)
         d = re.search(r"<meta[^>]+name=[\"']description[\"'][^>]+content=[\"']([^\"']*)", page, re.I)
         parts = [html.unescape(m.group(1)).strip() for m in (t, d) if m]
-        return " -- ".join(" ".join(p.split()) for p in parts if p)[:300]
-    return ""
+        emails, phones = _contacts(page)
+        if not emails:
+            for path in CONTACT_PAGES:
+                try:
+                    e2, p2 = _contacts(_page(urllib.parse.urljoin(final, path))[0])
+                except Exception:
+                    continue
+                emails, phones = emails + e2, phones + p2
+                if e2:
+                    break
+        emails = list(dict.fromkeys(e.lower().strip(".") for e in emails if not JUNK_EMAIL.search(e)))
+        emails.sort(key=lambda e: not e.endswith("@" + domain))  # the company's own address first
+        return {"title": " -- ".join(" ".join(p.split()) for p in parts if p)[:300], "emails": " / ".join(emails[:3]),
+                "phone": join_phones(phones)}
+    return {"title": "", "emails": "", "phone": ""}
 
 
 CITIES = ["Kathmandu", "Lalitpur", "Bhaktapur", "Pokhara", "Biratnagar", "Birgunj", "Butwal", "Bharatpur", "Dharan",
@@ -189,7 +236,7 @@ def check(domain):
     elif host == domain:
         vendor = "own DNS (ask them)"
     return {"domain": domain, "mail_provider": provider(mx), "mx": " ".join(mx), "dns_host": " ".join(ns),
-            "likely_vendor": vendor, "spf": spf, "title": site_title(domain)}
+            "likely_vendor": vendor, "spf": spf, **site_info(domain)}
 
 
 def main():
@@ -201,6 +248,7 @@ def main():
     ap.add_argument("--maps", action="store_true", help="also take businesses' websites from Google Maps")
     ap.add_argument("--cities", default=",".join(CITIES))
     ap.add_argument("--categories", default=",".join(CATEGORIES))
+    ap.add_argument("--refresh-sites", action="store_true", help="re-read every lead's site (title, emails, phones)")
     ap.add_argument("--workers", type=int, default=32)
     a = ap.parse_args()
 
@@ -231,6 +279,27 @@ def main():
         domains |= set(info)
 
     skipped = a.out.removesuffix(".csv") + ".education.csv"  # schools/colleges/universities: kept for a look, not leads
+    for path in (a.out, skipped):  # an older file's columns: rewrite it with today's, so appended rows line up
+        if os.path.exists(path):
+            rows = list(csv.DictReader(open(path)))
+            if rows and list(rows[0]) != FIELDS:
+                with open(path, "w", newline="") as f:
+                    w = csv.DictWriter(f, FIELDS, extrasaction="ignore", restval="")
+                    w.writeheader()
+                    w.writerows(rows)
+    if a.refresh_sites and os.path.exists(a.out):  # re-read every lead's site: title, emails, phones
+        rows = list(csv.DictReader(open(a.out)))
+        with concurrent.futures.ThreadPoolExecutor(a.workers) as pool:
+            for i, (r, site) in enumerate(zip(rows, pool.map(site_info, [r["domain"] for r in rows])), 1):
+                maps_phone = r["phone"] if r.get("source") == "google maps" else ""
+                r |= site
+                r["phone"] = join_phones([maps_phone, *site["phone"].split(" / ")])
+                if i % 500 == 0:
+                    print(f"sites {i}/{len(rows)}", file=sys.stderr)
+        with open(a.out, "w", newline="") as f:
+            w = csv.DictWriter(f, FIELDS, extrasaction="ignore", restval="")
+            w.writeheader()
+            w.writerows(rows)
     if os.path.exists(a.out):  # re-judge rows an earlier run (or an earlier rule) wrote
         old = list(csv.DictReader(open(a.out)))
         out_ = [r for r in old if education(r["domain"], f'{r.get("name", "")} {r.get("title", "")}')]
@@ -262,7 +331,10 @@ def main():
         for i, fut in enumerate(concurrent.futures.as_completed({pool.submit(check, d): d for d in todo}), 1):
             try:
                 row = {"source": "crt.sh/list", **fut.result()}
-                row |= info.get(row["domain"], {})
+                maps = info.get(row["domain"], {})
+                site_phone = row["phone"]
+                row |= maps
+                row["phone"] = join_phones([maps.get("phone", ""), *site_phone.split(" / ")])
                 (wx if education(row["domain"], f'{row.get("name", "")} {row["title"]}') else w).writerow(row)
             except Exception as e:
                 print(f"skip: {e}", file=sys.stderr)  # not written, so the next run retries it
