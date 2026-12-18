@@ -23,6 +23,7 @@ import argparse
 import collections
 import concurrent.futures
 import csv
+import html
 import json
 import os
 import re
@@ -38,22 +39,49 @@ try:  # python.org's macOS Python ships without root certificates; certifi has t
 except ImportError:
     CTX = None
 
-SUFFIXES = ["com.np", "org.np", "net.np", "gov.np", "info.np", "mil.np", "coop.np", "name.np"]
+SUFFIXES = ["com.np", "org.np", "edu.np", "net.np", "gov.np", "info.np", "mil.np", "coop.np", "name.np"]
 DOH = "https://cloudflare-dns.com/dns-query?"
 PROVIDERS = [  # (MX host ending, provider)
     ("google.com", "Google Workspace"), ("googlemail.com", "Google Workspace"),
     ("outlook.com", "Microsoft 365"), ("zoho.com", "Zoho"), ("zoho.in", "Zoho"), ("zohomail.com", "Zoho"),
     ("secureserver.net", "GoDaddy"), ("titan.email", "Titan"), ("mailgun.org", "Mailgun"),
 ]
-FIELDS = ["domain", "mail_provider", "likely_vendor", "name", "phone", "address", "category", "source",
+FIELDS = ["domain", "mail_provider", "likely_vendor", "name", "title", "phone", "address", "category", "source",
           "mx", "dns_host", "spf"]
-# Colleges and universities qualify for Google Workspace for Education (free), so they are not leads (operator, 18 Dec).
-EDU_DOMAINS = ("edu.np", "ac.np", ".edu")
-EDU_NAME = re.compile(r"college|university|campus|vishwavidyalaya|vidhyapeeth|\bmahavidyalaya", re.I)
+# Colleges and universities qualify for Google Workspace for Education (free), so they are not leads; study-abroad
+# and admission consultancies are businesses and are, even on .edu/.edu.np or with "university" in the name
+# (operator, 18 Dec). Judged on the domain, the Maps name and the site's own title and description.
+EDU_DOMAINS = ("ac.np", ".edu")  # .edu.np also holds schools and consultancies: judged by the words alone
+EDU_NAME = re.compile(r"college|university|campus|vishwavidyalaya|vidhyapeeth|mahavidyalaya", re.I)
+CONSULT = re.compile(r"consult|abroad|overseas|visa\b|ielts|\bpte\b|toefl|immigration|admission (service|partner|agent)"
+                     r"|study\s*in\s*(australia|uk|usa|canada|japan|korea|germany|europe|new zealand|ireland|france)",
+                     re.I)
 
 
-def education(domain, name=""):
-    return domain.endswith(EDU_DOMAINS) or bool(EDU_NAME.search(name or ""))
+def education(domain, text=""):
+    text = f"{domain} {text or ''}"
+    if CONSULT.search(text):
+        return False
+    return domain.endswith(EDU_DOMAINS) or bool(EDU_NAME.search(text))
+
+
+NOVERIFY = ssl._create_unverified_context()  # reading a public page title only; small sites' certs are often broken
+
+
+def site_title(domain):
+    """'<title> -- <meta description>' of the home page, or '' when there is no site."""
+    for url in (f"https://{domain}", f"http://{domain}"):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=6, context=NOVERIFY) as r:
+                page = r.read(200_000).decode("utf-8", "ignore")
+        except Exception:
+            continue
+        t = re.search(r"<title[^>]*>(.*?)</title>", page, re.S | re.I)
+        d = re.search(r"<meta[^>]+name=[\"']description[\"'][^>]+content=[\"']([^\"']*)", page, re.I)
+        parts = [html.unescape(m.group(1)).strip() for m in (t, d) if m]
+        return " -- ".join(" ".join(p.split()) for p in parts if p)[:300]
+    return ""
 
 
 CITIES = ["Kathmandu", "Lalitpur", "Bhaktapur", "Pokhara", "Biratnagar", "Birgunj", "Butwal", "Bharatpur", "Dharan",
@@ -159,7 +187,7 @@ def check(domain):
     elif host == domain:
         vendor = "own DNS (ask them)"
     return {"domain": domain, "mail_provider": provider(mx), "mx": " ".join(mx), "dns_host": " ".join(ns),
-            "likely_vendor": vendor, "spf": spf}
+            "likely_vendor": vendor, "spf": spf, "title": site_title(domain)}
 
 
 def main():
@@ -171,7 +199,7 @@ def main():
     ap.add_argument("--maps", action="store_true", help="also take businesses' websites from Google Maps")
     ap.add_argument("--cities", default=",".join(CITIES))
     ap.add_argument("--categories", default=",".join(CATEGORIES))
-    ap.add_argument("--workers", type=int, default=24)
+    ap.add_argument("--workers", type=int, default=32)
     a = ap.parse_args()
 
     domains, info = set(), {}
@@ -200,30 +228,25 @@ def main():
         print(f"google maps: {len(info)} businesses with their own website", file=sys.stderr)
         domains |= set(info)
 
-    domains = {d for d in domains if not education(d, info.get(d, {}).get("name"))}
+    skipped = a.out.removesuffix(".csv") + ".colleges.csv"  # colleges/universities, kept for a look, not leads
     done = set()
-    if os.path.exists(a.out):  # also prunes education rows an earlier run wrote
-        old = list(csv.DictReader(open(a.out)))
-        keep = [r for r in old if not education(r["domain"], r.get("name"))]
-        if len(keep) < len(old):
-            with open(a.out, "w", newline="") as f:
-                w = csv.DictWriter(f, FIELDS, extrasaction="ignore")
-                w.writeheader()
-                w.writerows(keep)
-            print(f"removed {len(old) - len(keep)} college/university rows", file=sys.stderr)
-        done = {r["domain"] for r in keep}
+    for path in (a.out, skipped):
+        if os.path.exists(path):
+            done |= {r["domain"] for r in csv.DictReader(open(path))}
     todo = sorted(domains - done)
     print(f"{len(domains)} domains, {len(done)} already checked, {len(todo)} to check", file=sys.stderr)
 
-    new = not done
-    with open(a.out, "a", newline="") as f, concurrent.futures.ThreadPoolExecutor(a.workers) as pool:
-        w = csv.DictWriter(f, FIELDS)
-        if new:
-            w.writeheader()
+    with open(a.out, "a", newline="") as f, open(skipped, "a", newline="") as fx, \
+            concurrent.futures.ThreadPoolExecutor(a.workers) as pool:
+        w, wx = csv.DictWriter(f, FIELDS), csv.DictWriter(fx, FIELDS)
+        for fh, wr in ((f, w), (fx, wx)):
+            if fh.tell() == 0:
+                wr.writeheader()
         for i, fut in enumerate(concurrent.futures.as_completed({pool.submit(check, d): d for d in todo}), 1):
             try:
-                row = fut.result()
-                w.writerow({"source": "crt.sh/list", **row, **info.get(row["domain"], {})})
+                row = {"source": "crt.sh/list", **fut.result()}
+                row |= info.get(row["domain"], {})
+                (wx if education(row["domain"], f'{row.get("name", "")} {row["title"]}') else w).writerow(row)
             except Exception as e:
                 print(f"skip: {e}", file=sys.stderr)  # not written, so the next run retries it
             if i % 500 == 0:

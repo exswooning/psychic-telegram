@@ -22,9 +22,6 @@ const npHotelQueries = () => NP_CITIES.concat(['Chitwan', 'Sauraha', 'Nagarkot',
 // A booking or listing site given as a business's website is not its own domain.
 const NP_NOT_OWN = /(^|\.)(booking|agoda|tripadvisor|expedia|hotels|airbnb|makemytrip|trip|hostelworld|goibibo|bedsandhotels|facebook|instagram|business\.site|linktr|wa\.me|google)\./;
 
-// Colleges and universities qualify for Google Workspace for Education (free): not leads.
-const NP_EDU = /college|university|campus|vishwavidyalaya|vidhyapeeth|mahavidyalaya/i;
-
 const npSleep = ms => new Promise(r => setTimeout(r, ms));
 const npGet = k => JSON.parse(localStorage.getItem(k) || 'null');
 const npSet = (k, v) => localStorage.setItem(k, JSON.stringify(v));
@@ -33,7 +30,9 @@ const npStatus = (key = 'npleads') => ({...npGet(key + '_status'), businesses: O
 function npKeep(store, name, website, phone, info, q) {
   let host;
   try { host = new URL(website).hostname.replace(/^www\./, ''); } catch { return 0; }
-  if (store[host] || NP_NOT_OWN.test(host + '/') || NP_EDU.test(name) || /\.(edu|ac)(\.np)?$/.test(host)) return 0;
+  // Colleges are kept here and judged by np_workspace_leads.py on the site's own title: a consultancy on .edu.np or
+  // named "University Admission ..." is a lead.
+  if (store[host] || NP_NOT_OWN.test(host + '/')) return 0;
   store[host] = [name, phone, info, q];
   return 1;
 }
@@ -133,8 +132,7 @@ function npStart(queries, key = 'npleads') {
 function npCsv() {
   const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const all = {...(npGet('npleads_h') || {}), ...(npGet('npleads') || {})};
-  const rows = Object.entries(all).filter(([host, [name]]) => !NP_NOT_OWN.test(host + '/') && !NP_EDU.test(name)
-    && !/\.(edu|ac)(\.np)?$/.test(host)).map(([host, [name, phone, info, q]]) =>
+  const rows = Object.entries(all).filter(([host]) => !NP_NOT_OWN.test(host + '/')).map(([host, [name, phone, info, q]]) =>
     [host, name, phone, info, q.replace(/ in .*/, ''), 'google maps'].map(esc).join(','));
   return ['domain,name,phone,address,category,source', ...rows].join('\n');
 }
