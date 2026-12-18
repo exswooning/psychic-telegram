@@ -1,13 +1,17 @@
 // Google Maps -> businesses with their own website, for scripts/np_workspace_leads.py.
 // Use: open https://www.google.com/maps?hl=en in a browser, paste this file into the DevTools console, then run
-//   npStart(npQueries())          // runs in the tab for hours; keep the tab open; re-run to resume
+//   npStart(npQueries())                     // runs in the tab for hours; keep the tab open; re-run to resume
 //   npStart(npHotelQueries(), 'npleads_h')   // hotels/resorts, slower (opens each place); may run in a 2nd tab
-//   npStatus()                    // progress
-//   window.__npStop = true        // stop after the current search
-//   npExport()                    // downloads maps_leads.csv
+//   npStatus() / npStatus('npleads_h')       // progress
+//   window.__npStop = true                   // stop after the current search
+//   npExport()                               // downloads maps_leads.csv (both keys)
 // then: python3 scripts/np_workspace_leads.py --no-crt --domains ~/Downloads/maps_leads.csv -o leads.csv
 // Results live in this tab's localStorage (google.com), so a closed tab or a reload loses nothing.
-// ponytail: Maps' class names (Nv2PK, hfpxzc) change now and then; when a search finds 0, check them first.
+// Each search and each place loads in a hidden same-origin frame: the tab itself never navigates (which would end
+// the loop), and nothing depends on Maps' search box, which stops answering scripted input after a few hundred.
+// Schools and colleges are kept here; np_workspace_leads.py judges them on the site's own title (a study-abroad
+// consultancy on .edu.np is a lead).
+// ponytail: Maps' class names (Nv2PK, hfpxzc) change now and then; when every search finds 0, check them first.
 
 const NP_CITIES = ['Kathmandu', 'Lalitpur', 'Bhaktapur', 'Pokhara', 'Biratnagar', 'Birgunj', 'Butwal', 'Bharatpur',
   'Dharan', 'Itahari', 'Hetauda', 'Nepalgunj', 'Dhangadhi', 'Janakpur', 'Bhairahawa'];
@@ -27,18 +31,22 @@ const npGet = k => JSON.parse(localStorage.getItem(k) || 'null');
 const npSet = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 const npStatus = (key = 'npleads') => ({...npGet(key + '_status'), businesses: Object.keys(npGet(key) || {}).length});
 
+function npFrame() {
+  const f = document.createElement('iframe');
+  f.style.cssText = 'position:fixed;left:-3000px;top:0;width:1200px;height:900px';
+  document.body.appendChild(f);
+  return f;
+}
+
 function npKeep(store, name, website, phone, info, q) {
   let host;
   try { host = new URL(website).hostname.replace(/^www\./, ''); } catch { return 0; }
-  // Schools and colleges are kept here and judged by np_workspace_leads.py on the site's own title: a consultancy on .edu.np or
-  // named "University Admission ..." is a lead.
   if (store[host] || NP_NOT_OWN.test(host + '/')) return 0;
   store[host] = [name, phone, info, q];
   return 1;
 }
 
-// The place page loads its website after the HTML, and opening it in this tab would end the loop: load it in a
-// hidden same-origin frame instead (~1 s with a website, ~4 s without).
+// The place page loads its website after the HTML: ~1 s with a website, ~4 s without.
 async function npPlaceSite(frame, name, href) {
   frame.src = href;
   for (let i = 0; i < 40; i++) {
@@ -54,20 +62,17 @@ async function npPlaceSite(frame, name, href) {
   return null;
 }
 
-async function npSearch(q, key) {
-  const before = document.querySelector('div[role=feed] a.hfpxzc')?.href;
-  const box = document.querySelector('input[name=q]');
-  box.focus(); box.value = q; box.dispatchEvent(new Event('input', {bubbles: true}));
-  document.querySelector('button[aria-label=Search]').click();
-  let feed;
-  for (let i = 0; i < 30; i++) {
+async function npSearch(q, key, frame, placeFrame) {
+  frame.src = '/maps/search/' + encodeURIComponent(q) + '?hl=en';
+  let d, feed;
+  for (let i = 0; i < 40; i++) {
     await npSleep(500);
-    feed = document.querySelector('div[role=feed]');
-    const first = feed?.querySelector('a.hfpxzc')?.href;
-    if (feed && first && first !== before) break;
+    d = frame.contentDocument;
+    feed = d?.querySelector('div[role=feed]');
+    if (feed?.querySelector('a.hfpxzc')) break;
   }
-  if (!feed) {
-    if (/unusual traffic|not a robot/i.test(document.body.innerText)) throw new Error('captcha');
+  if (!feed?.querySelector('a.hfpxzc')) {
+    if (/unusual traffic|not a robot/i.test(d?.body?.innerText || '')) throw new Error('captcha');
     return 0;  // a search with no list (one exact match, or nothing)
   }
   let last = -1, same = 0;
@@ -90,18 +95,13 @@ async function npSearch(q, key) {
       c.querySelector('a[data-value="Website"]').href, phone(c.innerText), l.slice(1, 3).join(' | '), q);
   }
   if (!withSite.length && cards.length) {  // hotel-style lists show prices, not websites: open each place
-    const frame = document.createElement('iframe');
-    frame.style.cssText = 'position:fixed;left:-3000px;width:1200px;height:900px';
-    document.body.appendChild(frame);
-    try {
-      for (const c of cards.slice(0, 120)) {
-        if (window.__npStop) break;
-        const a = c.querySelector('a.hfpxzc'), name = a?.getAttribute('aria-label');
-        if (!name) continue;
-        const r = await npPlaceSite(frame, name, a.href);
-        if (r) added += npKeep(store, name, r.site, r.tel, r.addr, q);
-      }
-    } finally { frame.remove(); }
+    for (const c of cards.slice(0, 120)) {
+      if (window.__npStop) break;
+      const a = c.querySelector('a.hfpxzc'), name = a?.getAttribute('aria-label');
+      if (!name) continue;
+      const r = await npPlaceSite(placeFrame, name, a.href);
+      if (r) { added += npKeep(store, name, r.site, r.tel, r.addr, q); npSet(key, store); }
+    }
   }
   npSet(key, store);
   return added;
@@ -110,21 +110,24 @@ async function npSearch(q, key) {
 function npStart(queries, key = 'npleads') {
   window.__npStop = false;
   window.__npRun = (async () => {
+    const frame = npFrame(), placeFrame = npFrame();
     const done = npGet(key + '_done') || [];
     for (const q of queries) {
       if (done.includes(q)) continue;
       if (window.__npStop) break;
       let added;
-      try { added = await npSearch(q, key); } catch (e) {
+      try { added = await npSearch(q, key, frame, placeFrame); } catch (e) {
         npSet(key + '_status', {...npGet(key + '_status'), stopped: e.message, at: new Date().toISOString()});
         if (e.message === 'captcha') return;  // solve it by hand, then npStart again
         added = 'err ' + e.message;
       }
       done.push(q); npSet(key + '_done', done);
-      npSet(key + '_status', {at: new Date().toISOString(), last: q, added, done: done.length, total: queries.length});
+      npSet(key + '_status', {at: new Date().toISOString(), last: q, added,
+        done: done.filter(x => queries.includes(x)).length, total: queries.length});
       await npSleep(1500 + Math.random() * 2500);
     }
     npSet(key + '_status', {...npGet(key + '_status'), finished: !window.__npStop});
+    frame.remove(); placeFrame.remove();
   })();
   return 'started';
 }
