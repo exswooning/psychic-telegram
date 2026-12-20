@@ -1,6 +1,7 @@
 // Google Maps -> businesses with their own website, for scripts/np_workspace_leads.py.
 // Use: open https://www.google.com/maps?hl=en in a browser, paste this file into the DevTools console, then run
 //   npStart(npQueries())                     // runs in the tab for hours; keep the tab open; re-run to resume
+//   npStart(npMoreQueries())                 // round 2: Kathmandu neighbourhoods, more business types, more towns
 //   npStart(npHotelQueries(), 'npleads_h')   // hotels/resorts, slower (opens each place); may run in a 2nd tab
 //   npStatus() / npStatus('npleads_h')       // progress
 //   window.__npStop = true                   // stop after the current search
@@ -21,6 +22,24 @@ const NP_CATEGORIES = ['company', 'office', 'software company', 'IT company', 'b
   'chartered accountant', 'manufacturer', 'trading company', 'distributor', 'real estate company',
   'construction company', 'engineering consultancy', 'media company', 'advertising agency'];
 const npQueries = () => NP_CITIES.flatMap(city => NP_CATEGORIES.map(cat => `${cat} in ${city}, Nepal`));
+// Round 2. A Maps search lists ~120 places at most, so Kathmandu valley is searched by neighbourhood too.
+const NP_AREAS = ['New Baneshwor', 'Putalisadak', 'Thamel', 'Lazimpat', 'Naxal', 'Koteshwor', 'Kalimati', 'Kupondole',
+  'Pulchowk', 'Jawalakhel', 'Maharajgunj', 'Baluwatar', 'Chabahil', 'Kalanki', 'Tripureshwor', 'Sinamangal',
+  'Bagbazar', 'Dillibazar', 'Sanepa', 'Jhamsikhel'];
+const NP_AREA_CATEGORIES = ['company', 'office', 'software company', 'IT company', 'consultancy', 'trading company',
+  'travel agency', 'trekking agency', 'manpower company', 'education consultancy', 'NGO'];
+const NP_MORE_CATEGORIES = ['manpower company', 'recruitment agency', 'logistics company', 'courier service',
+  'cargo company', 'hydropower company', 'pharmaceutical company', 'microfinance', 'remittance company',
+  'digital marketing agency', 'web design company', 'event management company', 'printing press', 'garment factory',
+  'export company', 'automobile showroom', 'electronics store', 'furniture store', 'security company',
+  'architecture firm', 'interior design company', 'dental clinic', 'diagnostic center', 'training institute',
+  'stock broker', 'internet service provider'];
+const NP_MORE_CITIES = ['Damak', 'Birtamod', 'Banepa', 'Ghorahi', 'Tulsipur', 'Tansen', 'Rajbiraj', 'Mahendranagar'];
+const npMoreQueries = () => [
+  ...NP_AREAS.flatMap(a => NP_AREA_CATEGORIES.map(cat => `${cat} in ${a}, Kathmandu, Nepal`)),
+  ...NP_CITIES.slice(0, 8).flatMap(city => NP_MORE_CATEGORIES.map(cat => `${cat} in ${city}, Nepal`)),
+  ...NP_MORE_CITIES.flatMap(city => NP_CATEGORIES.map(cat => `${cat} in ${city}, Nepal`)),
+];
 const npHotelQueries = () => NP_CITIES.concat(['Chitwan', 'Sauraha', 'Nagarkot', 'Lumbini', 'Bandipur', 'Thamel'])
   .flatMap(city => ['hotel', 'resort'].map(cat => `${cat} in ${city}, Nepal`));
 // A booking or listing site given as a business's website is not its own domain.
