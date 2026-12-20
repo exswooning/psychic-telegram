@@ -420,3 +420,33 @@ def test_a_task_whose_insert_reply_was_lost_is_adopted_on_retry_not_made_twice(t
     tgt = auth.target_tasks(TGT_USER)
     assert stats.get("adopted") == 1 and stats["failed"] == 0
     assert len(tgt.task_store[next(iter(tgt.lists))]) == 1
+
+
+def test_other_contacts_become_contacts_gmail_can_suggest(contacts, auth, db):
+    """designzgenius, 20 Dec 2026: compose suggested nobody -- 6 contacts moved, Gmail's "Other contacts" never did."""
+    import contacts_engine
+    src = auth.source_people(SRC_USER)
+    src.add_contact("Ada", "ada@example.com")
+    src.add_other("Ada again", "ADA@example.com")       # already a contact: not copied twice
+    src.add_other("Client One", "client1@example.com")
+    src.add_other("", None)                              # nobody to address: skipped
+    stats = contacts.run()
+    tgt = auth.target_people(TGT_USER)
+    mails = sorted(e["value"] for c in tgt.contacts.values() for e in c.get("emailAddresses") or [])
+    assert mails == ["ada@example.com", "client1@example.com"], mails
+    assert stats["other_contacts"] == 1
+    group = next(r for r, g in tgt.groups.items() if g["name"] == contacts_engine.OTHER_GROUP)
+    assert len(tgt.group_members[group]) == 1
+    assert db.conn.execute("select count(*) from id_mapping where type='other_contact'").fetchone()[0] == 1
+    again = contacts_engine.ContactsMigrator(auth, db, contacts.settings, SRC_USER, TGT_USER).run()
+    assert again.get("other_contacts", 0) == 0 and len(tgt.contacts) == 2
+
+
+def test_other_contacts_scope_is_source_read_only_and_optional(settings):
+    from config import CONTACTS_OTHER_READONLY_SCOPE, source_scopes, target_scopes
+    import fidelity
+    assert CONTACTS_OTHER_READONLY_SCOPE in source_scopes(settings)
+    assert CONTACTS_OTHER_READONLY_SCOPE not in target_scopes(settings)
+    assert fidelity.extra_scopes(settings, "migrate_other_contacts")["source"] == [CONTACTS_OTHER_READONLY_SCOPE]
+    settings.migrate_other_contacts = False
+    assert CONTACTS_OTHER_READONLY_SCOPE not in source_scopes(settings)

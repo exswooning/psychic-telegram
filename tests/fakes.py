@@ -2417,6 +2417,7 @@ class FakePeople(FakeService):
         self.contacts: dict[str, dict] = {}
         self.groups: dict[str, dict] = {}
         self.group_members: dict[str, list[str]] = defaultdict(list)
+        self.others: list[dict] = []
         # Sync tokens, for the mirror; an expired one answers 400 FAILED_PRECONDITION.
         self._pseq = 0
         self._contact_seq: dict[str, int] = {}
@@ -2461,6 +2462,22 @@ class FakePeople(FakeService):
 
     def contactGroups(self):
         return _PeopleGroups(self)
+
+    def add_other(self, name: str, email: Optional[str]) -> str:
+        """An "Other contacts" entry: someone Gmail collected from mail."""
+        rid = f"otherContacts/{self._new_id('o')}"
+        self.others.append({"resourceName": rid, "names": [{"displayName": name}],
+                            "emailAddresses": [{"value": email}] if email else []})
+        return rid
+
+    def otherContacts(self):
+        svc = self
+
+        class _Other:
+            def list(self, **kw):
+                return _Call(svc, "people.otherContacts.list",
+                             lambda **_: {"otherContacts": copy.deepcopy(svc.others)}, kw)
+        return _Other()
 
 
 class _PeoplePeople:

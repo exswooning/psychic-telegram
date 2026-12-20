@@ -19,8 +19,9 @@ group cannot reference a person who has not been created yet.
 
 What does not
 -------------
-  * The "Other contacts" auto-collected list -- readable, but the API has no
-    way to write into it. They reappear on their own as people send mail.
+  * The "Other contacts" auto-collected list itself: the API cannot write into it. Its people are copied as
+    ordinary contacts in the group OTHER_GROUP instead (migrate_other_contacts), because Gmail's compose
+    suggestions come mostly from it and a migrated user found nobody to address (designzgenius, 20 Dec 2026).
   * Directory contacts, which are not personal data at all -- they come from
     the target tenant's own directory once accounts exist.
 """
@@ -145,6 +146,15 @@ def _contact_write_body(person: dict) -> tuple[dict, int]:
 MARKER_KEY = "bitport.source"
 
 
+OTHER_GROUP = "Other contacts (old account)"
+OTHER_FIELDS = "names,emailAddresses,phoneNumbers,metadata"
+KINDS = ("contact", "other_contact")     # an other contact is mapped as its own kind: verify reads people/ only
+
+
+def _mails(person: dict) -> set[str]:
+    return {(e.get("value") or "").strip().lower() for e in person.get("emailAddresses") or [] if e.get("value")}
+
+
 def _marker(person: dict) -> str | None:
     return next((d.get("value") for d in person.get("clientData") or [] if d.get("key") == MARKER_KEY), None)
 
@@ -234,7 +244,7 @@ class ContactsMigrator:
         """A mapped contact deleted on the target (a mailbox emptied after the ledger was written) is
         copied again, not skipped as migrated. Only a 404 for that very contact counts as gone."""
         rows = list(self.db.conn.execute(
-            "SELECT source_id, target_id FROM id_mapping WHERE source_user=? AND type='contact'",
+            "SELECT source_id, target_id, type FROM id_mapping WHERE source_user=? AND type IN ('contact','other_contact')",
             (self.source_user,)))
         self._strays = {}
         if self.settings.dry_run:
@@ -248,11 +258,11 @@ class ContactsMigrator:
         # An unmapped target contact is kept by identity: a run killed between createContact and
         # record_mapping left it, and the next run adopts it instead of making a second (F-kill, 27 Nov 2026:
         # contacts.created@2 left two "Jordan Petrov" on b.).
-        mapped = {t for _, t in rows}
+        mapped = {t for _, t, _ in rows}
         for rn, p in live.items():
             if rn not in mapped and _identity(p):
                 self._strays.setdefault(_identity(p), []).append(rn)
-        for source_id, target_id in rows:
+        for source_id, target_id, kind in rows:
             if target_id in live:
                 continue
             try:
@@ -261,7 +271,7 @@ class ContactsMigrator:
                     resourceName=t, personFields="names").execute())
             except Exception as exc:      # noqa: BLE001
                 if "404" in str(exc) or "not found" in str(exc).lower():
-                    self.db.forget_mapping(self.source_user, source_id, "contact")
+                    self.db.forget_mapping(self.source_user, source_id, kind)
                     self.stats["recopied_missing"] = self.stats.get("recopied_missing", 0) + 1
 
     def _list_target(self) -> dict | None:
@@ -287,7 +297,8 @@ class ContactsMigrator:
         marker first, then by identity -- unmapped either way."""
         live = self._list_target() or {}
         mapped = {r[0] for r in self.db.conn.execute(
-            "SELECT target_id FROM id_mapping WHERE source_user=? AND type='contact'", (self.source_user,))}
+            "SELECT target_id FROM id_mapping WHERE source_user=? AND type IN ('contact','other_contact')",
+            (self.source_user,))}
         free = {rn: p for rn, p in live.items() if rn not in mapped}
         return (next((rn for rn, p in free.items() if _marker(p) == rid), None)
                 or next((rn for rn, p in free.items() if _identity(person) and _identity(p) == _identity(person)), None))
@@ -298,7 +309,8 @@ class ContactsMigrator:
         if self.settings.dry_run:
             return
         mapped = dict(self.db.conn.execute(
-            "SELECT source_id, target_id FROM id_mapping WHERE source_user=? AND type='contact'", (self.source_user,)))
+            "SELECT source_id, target_id FROM id_mapping WHERE source_user=? AND type IN ('contact','other_contact')",
+            (self.source_user,)))
         for rn, p in (self._list_target() or {}).items():
             src = _marker(p)
             if src and src in mapped and mapped[src] != rn:
@@ -322,6 +334,8 @@ class ContactsMigrator:
                            "signal received", self.source_user)
                 break
             self._migrate_contact(person, group_map)
+        if getattr(self.settings, "migrate_other_contacts", False) and not shutdown_requested():
+            self._migrate_other_contacts()
         self._drop_marked_duplicates()
         return dict(self.stats)
 
@@ -450,9 +464,52 @@ class ContactsMigrator:
                           modified_time=_update_time(person))
         self.stats["updated"] += 1
 
-    def _migrate_contact(self, person: dict, group_map: dict) -> None:
+    def _migrate_other_contacts(self) -> None:
+        """The people Gmail collected from mail ("Other contacts"), as ordinary contacts in OTHER_GROUP, unless the
+        target already has a contact with one of their addresses. Gmail's compose suggestions come mostly from them."""
+        have = set().union(*(_mails(p) for p in (self._list_target() or {}).values()))
+        group, token, seen = None, None, set()
+        while True:
+            self.limiter.acquire()
+            resp = self._retry(lambda t=token: self.src.otherContacts().list(
+                pageSize=1000, pageToken=t, readMask=OTHER_FIELDS).execute(), label="other contacts")
+            token = next_page_token(resp, token, seen, "Other contacts inventory")
+            for person in resp.get("otherContacts", []):
+                if shutdown_requested():
+                    return
+                rid, mails = person.get("resourceName"), _mails(person)
+                mapped = self.db.get_target_id(self.source_user, rid, "other_contact")
+                if not mails or (mails & have and not mapped):
+                    continue        # nothing to address, or already a contact on the target
+                made = self._migrate_contact(person, {}, kind="other_contact")
+                if not made:
+                    continue
+                have |= mails
+                self.stats["other_contacts"] = self.stats.get("other_contacts", 0) + 1
+                group = group or self._other_group()
+                if group:
+                    self._apply_memberships({"resourceName": rid, "memberships": [
+                        {"contactGroupMembership": {"contactGroupResourceName": "other"}}]},
+                        {"resourceName": made}, {"other": group})
+            if not token:
+                return
+
+    def _other_group(self) -> str | None:
+        found = self._existing_group(OTHER_GROUP)
+        if found or self.settings.dry_run:
+            return found
+        try:
+            self.limiter.acquire()
+            return self._retry(lambda: self.tgt.contactGroups().create(
+                body={"contactGroup": {"name": OTHER_GROUP}}).execute())["resourceName"]
+        except (PermanentAPIError, RuntimeError, KeyError) as exc:
+            log.warning("[%s] group %r not created: %s", self.source_user, OTHER_GROUP, exc)
+            return None
+
+    def _migrate_contact(self, person: dict, group_map: dict, kind: str = "contact") -> str | None:
+        """Copy one contact; the target contact's resource name when it was created now, else None."""
         rid = person.get("resourceName")
-        existing = self.db.get_target_id(self.source_user, rid, "contact")
+        existing = self.db.get_target_id(self.source_user, rid, kind)
         if existing:
             # A contact already copied used to be skipped outright, so a
             # number changed or an address corrected during the migration
@@ -463,20 +520,20 @@ class ContactsMigrator:
                 self._patch_existing(rid, existing, person)
             else:
                 self.stats["skipped"] += 1
-            return
+            return None
         if self.settings.dry_run:
             self.stats["contacts"] += 1
-            return
+            return None
 
         body, alternate_names = _contact_write_body(person)
         if not body:
             # A contact with no name, address or number is not a contact; it
             # is usually a stub left by an app. Recorded so the count still
             # reconciles rather than quietly differing by a handful.
-            self.db.log_audit(self.source_user, rid, "contact",
+            self.db.log_audit(self.source_user, rid, kind,
                               "SKIPPED_EMPTY", "no writable fields")
             self.stats["skipped"] += 1
-            return
+            return None
         strays = getattr(self, "_strays", {}).get(_identity(person))
         if strays:
             created = {"resourceName": strays.pop()}
@@ -498,20 +555,21 @@ class ContactsMigrator:
                 self.limiter.acquire()
                 created = self._retry(create)
             except (PermanentAPIError, RuntimeError) as exc:
-                self.db.log_audit(self.source_user, rid, "contact", "FAILED",
+                self.db.log_audit(self.source_user, rid, kind, "FAILED",
                                   str(exc))
                 self.stats["failed"] += 1
-                return
+                return None
 
         self.db.record_mapping(self.source_user, rid, created["resourceName"],
-                               "contact")
+                               kind)
         note = (f"{alternate_names} alternate name(s) retained as nicknames; "
                 "People API accepts one name per contact source" if alternate_names else "")
-        self.db.log_audit(self.source_user, rid, "contact", "SUCCESS", note,
+        self.db.log_audit(self.source_user, rid, kind, "SUCCESS", note,
                           modified_time=_update_time(person))
         self.stats["contacts"] += 1
         self._apply_memberships(person, created, group_map)
         self._copy_photo(person, created["resourceName"])
+        return created["resourceName"]
 
     def _copy_photo(self, person: dict, target_rid: str) -> None:
         """The contact's own photo -- not the letter avatar Google draws for every

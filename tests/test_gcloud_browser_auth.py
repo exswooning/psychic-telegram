@@ -291,7 +291,7 @@ class TestLogin:
 
         seen = {}
 
-        def fake_drive(proc, url, email, password, timeout):
+        def fake_drive(proc, url, email, password, timeout, console_terms=True):
             seen["email"] = email
             seen["password"] = password
 

@@ -33,6 +33,7 @@ OPTIONAL = {
     "migrate_comments": "MIGRATE_COMMENTS",
     "migrate_chat": "MIGRATE_CHAT",
     "migrate_contacts": "MIGRATE_CONTACTS",
+    "migrate_other_contacts": "MIGRATE_OTHER_CONTACTS",
     "migrate_tasks": "MIGRATE_TASKS",
     "migrate_keep": "MIGRATE_KEEP",
     "migrate_shared_contacts": "MIGRATE_SHARED_CONTACTS",

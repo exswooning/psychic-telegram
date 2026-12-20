@@ -213,6 +213,8 @@ CHAT_READONLY_SCOPES = ["https://www.googleapis.com/auth/chat.spaces.readonly",
                         "https://www.googleapis.com/auth/chat.messages.readonly"]
 CALENDAR_ACLS_READONLY_SCOPE = "https://www.googleapis.com/auth/calendar.acls.readonly"
 CONTACTS_WRITE_SCOPE = "https://www.googleapis.com/auth/contacts"
+# Gmail's "Other contacts" (people collected from mail): read on the source only, copied as ordinary contacts.
+CONTACTS_OTHER_READONLY_SCOPE = "https://www.googleapis.com/auth/contacts.other.readonly"
 TASKS_READONLY_SCOPE = "https://www.googleapis.com/auth/tasks.readonly"
 TASKS_WRITE_SCOPE = "https://www.googleapis.com/auth/tasks"
 KEEP_READONLY_SCOPE = "https://www.googleapis.com/auth/keep.readonly"
@@ -329,6 +331,8 @@ def source_scopes(settings: "Settings") -> list[str]:
             scopes.append(CHAT_DELETE_SCOPE)
     if settings.migrate_contacts:
         scopes.append(CONTACTS_READONLY_SCOPE)
+        if settings.migrate_other_contacts:
+            scopes.append(CONTACTS_OTHER_READONLY_SCOPE)
     if settings.migrate_tasks:
         scopes.append(TASKS_READONLY_SCOPE)
     if settings.migrate_keep:
@@ -985,6 +989,11 @@ class Settings:
     )
     migrate_contacts: bool = field(
         default_factory=lambda: _env_bool("MIGRATE_CONTACTS", True)
+    )
+    # Gmail's "Other contacts" copied as ordinary contacts (group contacts_engine.OTHER_GROUP): compose suggests
+    # from them. Optional pass: switched off by name where the source has not granted contacts.other.readonly.
+    migrate_other_contacts: bool = field(
+        default_factory=lambda: _env_bool("MIGRATE_OTHER_CONTACTS", True)
     )
     migrate_tasks: bool = field(
         default_factory=lambda: _env_bool("MIGRATE_TASKS", True)

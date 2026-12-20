@@ -94,10 +94,11 @@ class TestTheServicesPageCarriesTheOrphans:
     def test_it_is_routed_and_in_the_nav(self):
         app = open(os.path.join(ROOT, "migration-webui/src/App.tsx"),
                    encoding="utf-8").read()
-        nav = open(os.path.join(ROOT, "migration-webui/src/components/Layout.tsx"),
+        # Since 17 Dec a button on the Migrations page, not a side-menu entry (operator).
+        nav = open(os.path.join(ROOT, "migration-webui/src/pages/Migrations.tsx"),
                    encoding="utf-8").read()
         assert 'path="/services"' in app
-        assert "'/services'" in nav
+        assert "navigate('/services')" in nav
 
     def test_a_missing_action_hides_its_card_rather_than_crashing(self):
         # actions[] is empty until the fetch lands, and an older server may

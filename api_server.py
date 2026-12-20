@@ -1889,7 +1889,7 @@ def _mail_plan(services: list[str], mail_mode: str, rewrite: bool = True) -> tup
 def _adminless_mail_mode(account_id: int, mode: str | None) -> str | None:
     """Adminless: Google's import (DMS) needs the source's admin, so every message goes by the engine."""
     from config import Settings  # noqa: F811
-    return "engine" if Settings(account_id=account_id).source_auth == "user" else mode
+    return "engine" if getattr(Settings(account_id=account_id), "source_auth", "key") == "user" else mode
 
 
 def _default_mail_mode(body: "StartMigration") -> str:
