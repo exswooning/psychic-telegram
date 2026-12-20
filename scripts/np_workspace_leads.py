@@ -236,7 +236,9 @@ def check(domain):
     elif host == domain:
         vendor = "own DNS (ask them)"
     return {"domain": domain, "mail_provider": provider(mx), "mx": " ".join(mx), "dns_host": " ".join(ns),
-            "likely_vendor": vendor, "spf": spf, **site_info(domain)}
+            "likely_vendor": vendor, "spf": spf,
+            # No MX: nobody's mail customer yet (most com.np names are personal sites); skip the slow site read.
+            **(site_info(domain) if mx else {"title": "", "emails": "", "phone": ""})}
 
 
 def main():
