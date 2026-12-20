@@ -60,16 +60,31 @@ def run_teardown(
     omitted (empty string) to do only the other half -- a project without
     a live delegation entry, or vice versa, from a prior partial cleanup."""
 
+    state = {"pct": 0, "label": "", "handoff": None}
+
     def _progress(pct: int, label: str) -> None:
+        state["pct"], state["label"] = pct, label
         if not progress_file:
             return
         try:
             tmp = progress_file + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump({"pct": pct, "label": label}, fh)
+                json.dump(state, fh)
             os.replace(tmp, progress_file)
         except OSError:
             pass
+
+    def _on_handoff(h: dict | None) -> None:
+        """Google's account notice, or a sign-in to finish on the operator's device, shown on the
+        Teardown page (lesson 84); setup_notices.write_decision / the code route answer it."""
+        state["handoff"] = h
+        _progress(state["pct"], ("Needs approval: " + h.get("title", "Google notice"))
+                  if h and h.get("kind") == "review" else state["label"])
+
+    if progress_file:
+        gcloud_browser_auth.HANDOFF = _on_handoff
+        gcloud_browser_auth.CODE_FILE = progress_file + ".code"
+        gcloud_browser_auth.NOTICE_FILE = progress_file + ".notice-response"
 
     phases: list[Phase] = []
     _progress(2, "starting")

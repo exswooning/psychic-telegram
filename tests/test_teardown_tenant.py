@@ -159,7 +159,7 @@ class TestProgressFile:
         import json
         with open(progress_file, encoding="utf-8") as fh:
             final = json.load(fh)
-        assert final == {"pct": 100, "label": "done"}
+        assert final == {"pct": 100, "label": "done", "handoff": None}
 
     def test_a_failed_progress_write_never_fails_the_run(self, monkeypatch):
         """_progress() is best-effort by design -- an unwritable path must
@@ -179,3 +179,55 @@ class TestPasswordNeverLeaks:
                             lambda project, env=None: (True, "deleted"))
         tt.run_teardown("wsmig-src-1", "", "admin@example.com", "super-secret-pw")
         assert "super-secret-pw" not in os.environ.values()
+
+
+def test_the_teardown_publishes_googles_notice_where_the_page_reads_it(tmp_path, monkeypatch):
+    """Lesson 84: the Cloud SDK page stopped the teardown with no way to answer it from the UI."""
+    import json as _json
+    progress = str(tmp_path / "teardown.json.progress")
+    seen = {}
+
+    def login(email, pw, timeout=180, console_terms=True):
+        tt.gcloud_browser_auth.HANDOFF({"kind": "review", "title": "Review Google Cloud SDK access",
+                                        "adminEmail": email, "requestId": "a" * 48, "noticeHash": "b" * 64,
+                                        "expiresAt": 9e9, "text": "Google Cloud SDK wants access"})
+        seen["mid"] = _json.load(open(progress))
+        seen["files"] = (tt.gcloud_browser_auth.NOTICE_FILE, tt.gcloud_browser_auth.CODE_FILE)
+        tt.gcloud_browser_auth.HANDOFF(None)
+        return True, "ok", str(tmp_path)
+    monkeypatch.setattr(tt.gcloud_browser_auth, "login", login)
+    monkeypatch.setattr(tt.gcloud_browser_auth, "cleanup", lambda cfg: None)
+    monkeypatch.setattr(tt.provision_gcp, "delete_project", lambda project, env=None: (True, "deleted"))
+    monkeypatch.setattr(tt.gcloud_browser_auth, "HANDOFF", None)
+    assert tt.run_teardown("p-1", "", "admin@x.com", "pw", 5, progress)["ok"]
+    assert seen["mid"]["handoff"]["kind"] == "review"
+    assert seen["mid"]["label"] == "Needs approval: Review Google Cloud SDK access"
+    assert seen["files"] == (progress + ".notice-response", progress + ".code")
+    assert _json.load(open(progress))["handoff"] is None
+
+
+def test_the_notice_route_records_one_decision_for_a_superadmin_only(tmp_path, monkeypatch):
+    import json as _json, time as _time
+    from fastapi.testclient import TestClient
+    import api_server, api_routes_cloud
+    state = tmp_path / "teardown.json"
+    monkeypatch.setattr(api_server, "_teardown_state_path", lambda aid: str(state))
+    monkeypatch.setattr(api_routes_cloud, "_teardown_running", lambda: True)
+    (tmp_path / "teardown.json.progress").write_text(_json.dumps({"handoff": {
+        "kind": "review", "requestId": "a" * 48, "noticeHash": "b" * 64,
+        "adminEmail": "admin@x.com", "expiresAt": _time.time() + 300}}))
+    body = {"reason": "reviewed it", "request_id": "a" * 48, "notice_hash": "b" * 64, "decision": "approve"}
+    c = TestClient(api_server.app)
+    try:
+        api_server.app.dependency_overrides[api_server.operator] = lambda: api_server.Operator(
+            name="client", role="admin", account_id=7, is_superadmin=False)
+        assert c.post("/api/v2/teardown/notice", json=body).status_code == 403
+        assert not (tmp_path / "teardown.json.progress.notice-response").exists()
+        api_server.app.dependency_overrides[api_server.operator] = lambda: api_server.Operator(
+            name="boss", role="admin", account_id=66, is_superadmin=True)
+        assert c.post("/api/v2/teardown/notice", json=body).json()["ok"] is True
+        reply = _json.loads((tmp_path / "teardown.json.progress.notice-response").read_text())
+        assert reply["decision"] == "approve" and reply["adminEmail"] == "admin@x.com"
+        assert c.post("/api/v2/teardown/notice", json=body).json()["ok"] is False   # single use
+    finally:
+        api_server.app.dependency_overrides.clear()

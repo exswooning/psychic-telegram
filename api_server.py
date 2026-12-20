@@ -4306,6 +4306,17 @@ class StartTeardown(WriteAction):
     admin_password: str = Field(min_length=1, exclude=True)
 
 
+class TeardownNotice(WriteAction):
+    request_id: str = Field(pattern=r"^[a-f0-9]{48}$")
+    notice_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    decision: Literal["approve", "decline"]
+
+
+class TeardownCode(WriteAction):
+    # exclude=True: kept out of the audit log like a password -- it signs gcloud in.
+    code: str = Field(min_length=4, max_length=512, pattern=r"^[A-Za-z0-9/_.~+=-]+$", exclude=True)
+
+
 def _teardown_state_path(account_id: int | None) -> str:
     d = os.path.join(HERE, "logs", str(account_id) if account_id is not None else "legacy")
     os.makedirs(d, exist_ok=True)

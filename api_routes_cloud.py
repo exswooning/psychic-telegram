@@ -655,6 +655,42 @@ async def teardown_start(body: core.StartTeardown, op: core.Operator = core.Depe
                         _launch, extra_check=core.require_superadmin)
 
 
+def _teardown_running() -> bool:
+    return any("teardown_tenant.py" in ln for ln in subprocess.run(
+        ["ps", "-eo", "args="], capture_output=True, text=True).stdout.splitlines())
+
+
+@app.post("/api/v2/teardown/notice")
+async def teardown_notice(body: core.TeardownNotice, op: core.Operator = core.Depends(core.operator)):
+    """The running teardown's Google notice, approved or declined once (lesson 84)."""
+    def _respond() -> tuple[bool, str]:
+        if not _teardown_running():
+            return False, "no teardown is running"
+        import setup_notices
+        try:
+            setup_notices.write_decision(core._teardown_state_path(op.account_id) + ".progress",
+                                         body.request_id, body.notice_hash, body.decision)
+        except (OSError, ValueError, KeyError) as exc:
+            return False, str(exc)
+        return True, "Notice response recorded for this teardown only; Google must still confirm the next step."
+    return await core._gated(op, "teardown.notice", body, body.decision, _respond,
+                             extra_check=core.require_superadmin)
+
+
+@app.post("/api/v2/teardown/code")
+async def teardown_code(body: core.TeardownCode, op: core.Operator = core.Depends(core.operator)):
+    """The code Google showed after the operator finished the teardown's sign-in on their device."""
+    def _hand() -> tuple[bool, str]:
+        if not _teardown_running():
+            return False, "no teardown is running"
+        path = core._teardown_state_path(op.account_id) + ".progress.code"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(body.code.strip())
+        return True, "code handed to the teardown"
+    return await core._gated(op, "teardown.code", body, "code", _hand, extra_check=core.require_superadmin)
+
+
 @app.get("/api/v2/teardown/status")
 async def teardown_status(op: core.Operator = core.Depends(core.operator)):
     # require_admin, not require_login: these keep the documented
@@ -680,7 +716,7 @@ async def teardown_status(op: core.Operator = core.Depends(core.operator)):
             except (OSError, ValueError):
                 continue
 
-        progress_pct = progress_label = challenge = None
+        progress_pct = progress_label = challenge = handoff = None
         if running:
             try:
                 with open(out + ".progress", encoding="utf-8") as fh:
@@ -692,11 +728,12 @@ async def teardown_status(op: core.Operator = core.Depends(core.operator)):
                 # seen -- without it the phase just sits there until it
                 # times out and reports "likely 2FA".
                 challenge = prog.get("challenge") or None
+                handoff = prog.get("handoff") or None
             except (OSError, ValueError):
                 pass
         return {"running": running, "result": result,
                 "progressPct": progress_pct, "progressLabel": progress_label,
-                "challenge": challenge}
+                "challenge": challenge, "handoff": handoff}
     return await core._off_loop(_read)
 
 

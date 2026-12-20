@@ -9,12 +9,19 @@
  */
 import React, { useEffect, useRef, useState } from 'react'
 import { Alert, Box, Button, Checkbox, FormControlLabel, Stack, TextField, Typography } from '@mui/material'
-import { FullSetupStatus, sendFullSetupCode, sendFullSetupNotice } from '@/api/controlPlane'
+import { ActionResult, FullSetupStatus, sendFullSetupCode, sendFullSetupNotice } from '@/api/controlPlane'
 
 export const DeviceHandoff: React.FC<{
-  side: 'source' | 'target'
+  side: 'source' | 'target' | 'teardown'
   handoff: FullSetupStatus['handoff']
-}> = ({ side, handoff }) => {
+  /** Teardown answers through its own routes; setup's are the default. */
+  sendNotice?: (requestId: string, noticeHash: string, decision: 'approve' | 'decline') => Promise<ActionResult>
+  sendCode?: (code: string) => Promise<ActionResult>
+}> = ({ side, handoff, sendNotice, sendCode }) => {
+  const run = side === 'teardown' ? 'teardown' : 'setup'
+  const notice = sendNotice ?? ((r: string, h: string, d: 'approve' | 'decline') =>
+    sendFullSetupNotice(side as 'source' | 'target', r, h, d))
+  const code_ = sendCode ?? ((c: string) => sendFullSetupCode(side as 'source' | 'target', c))
   const [code, setCode] = useState('')
   const [sent, setSent] = useState('')
   const [busy, setBusy] = useState(false)
@@ -40,7 +47,7 @@ export const DeviceHandoff: React.FC<{
     const respond = (decision: 'approve' | 'decline') => {
       setBusy(true)
       const respondingTo = identity
-      sendFullSetupNotice(side, handoff.requestId!, handoff.noticeHash!, decision)
+      notice(handoff.requestId!, handoff.noticeHash!, decision)
         .then(r => {
           if (latestIdentity.current !== respondingTo) return
           setSent(r.detail || (r.ok ? 'Response recorded.' : 'Not submitted')); setSubmitted(r.ok)
@@ -49,19 +56,21 @@ export const DeviceHandoff: React.FC<{
         .finally(() => { if (latestIdentity.current === respondingTo) setBusy(false) })
     }
     return <Alert severity="warning" sx={{ mb: 2 }} data-testid={`handoff-${side}`}>
-      <Typography fontWeight={600}>{handoff.title || 'Google setup needs your review'}</Typography>
-      <Typography variant="body2" sx={{ mt: 1 }}>Account: <strong>{handoff.adminEmail}</strong> · {side} tenant</Typography>
+      <Typography fontWeight={600}>{handoff.title || `Google ${run} needs your review`}</Typography>
+      <Typography variant="body2" sx={{ mt: 1 }}>Account: <strong>{handoff.adminEmail}</strong>{side === 'teardown' ? '' : ` · ${side} tenant`}</Typography>
       <Typography variant="body2" sx={{ mt: 1 }}>
         {handoff.category === 'cloud_sdk_access'
-          ? 'This grants Google Cloud SDK the Cloud access listed below so setup can create the migration project and credentials.'
+          ? (side === 'teardown'
+            ? 'This grants Google Cloud SDK the Cloud access listed below so the teardown can delete the migration project.'
+            : 'This grants Google Cloud SDK the Cloud access listed below so setup can create the migration project and credentials.')
           : handoff.category === 'cloud_console_terms'
             ? 'This accepts the displayed Google Cloud Platform and applicable service terms for this account. Review the selected country and terms below. Email promotions are not selected.'
           : 'This acknowledges Google’s account terms and your organization administrator’s access to account data.'}
-        {' '}Review the notice before continuing. Approval applies once to this account, this screen and this setup run.
+        {' '}Review the notice before continuing. Approval applies once to this account, this screen and this {run} run.
       </Typography>
       <Box component="pre" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 240,
         overflow: 'auto', fontFamily: 'inherit', fontSize: 13, bgcolor: 'action.hover', p: 1.5, borderRadius: 1 }}>
-        {handoff.text || 'Notice unavailable. Restart setup to capture it again.'}
+        {handoff.text || `Notice unavailable. Restart the ${run} to capture it again.`}
       </Box>
       <FormControlLabel control={<Checkbox checked={reviewed} disabled={expired || submitted || busy || !valid}
         onChange={e => setReviewed(e.target.checked)} />}
@@ -73,9 +82,9 @@ export const DeviceHandoff: React.FC<{
           onClick={() => respond('decline')}>Decline this step</Button>
       </Stack>
       <Typography variant="caption" display="block" sx={{ mt: 1 }}>
-        {expired ? 'This request expired. Restart setup to obtain a fresh review.'
+        {expired ? `This request expired. Restart the ${run} to obtain a fresh review.`
           : submitted ? 'Response sent. Waiting for Google to confirm progress.'
-            : 'Setup is waiting for your decision; no approval button is clicked automatically.'}
+            : `The ${run} is waiting for your decision; no approval button is clicked automatically.`}
       </Typography>
       {sent && <Typography variant="body2" sx={{ mt: 1 }}>{sent}</Typography>}
     </Alert>
@@ -106,8 +115,8 @@ export const DeviceHandoff: React.FC<{
                   onClick={() => {
                     setBusy(true)
                     const respondingTo = identity
-                    sendFullSetupCode(side, code)
-                      .then((r) => { if (latestIdentity.current === respondingTo) setSent(r.ok ? 'Sent. Setup continues on its own.' : (r.detail || 'Not sent')) })
+                    code_(code)
+                      .then((r) => { if (latestIdentity.current === respondingTo) setSent(r.ok ? `Sent. The ${run} continues on its own.` : (r.detail || 'Not sent')) })
                       .catch((e) => { if (latestIdentity.current === respondingTo) setSent(String(e)) })
                       .finally(() => { if (latestIdentity.current === respondingTo) setBusy(false) })
                   }}>
@@ -125,7 +134,7 @@ export const DeviceHandoff: React.FC<{
                      value={handoff.scopes ?? ''} sx={{ mt: 1 }} InputProps={{ readOnly: true }} />
         </Box>
       )}
-      {signinExpired && <Typography variant="body2" sx={{ mt: 1 }}>This sign-in expired. Restart setup for a fresh Google link; old codes cannot resume it.</Typography>}
+      {signinExpired && <Typography variant="body2" sx={{ mt: 1 }}>This sign-in expired. Restart the {run} for a fresh Google link; old codes cannot resume it.</Typography>}
       {sent && <Typography variant="body2" sx={{ mt: 1 }}>{sent}</Typography>}
     </Alert>
   )

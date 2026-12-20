@@ -4,7 +4,8 @@ import {
   LinearProgress, Chip, Table, TableBody, TableCell, TableHead, TableRow,
 } from '@mui/material'
 import { DeleteForever as TeardownIcon } from '@mui/icons-material'
-import { startTeardown, fetchTeardownStatus, fetchTeardownKnown, TeardownStatus, KnownTenant } from '@/api/controlPlane'
+import { startTeardown, fetchTeardownStatus, fetchTeardownKnown, TeardownStatus, KnownTenant, sendTeardownNotice, sendTeardownCode } from '@/api/controlPlane'
+import DeviceHandoff from '@/components/DeviceHandoff'
 import ReasonCodeDialog from '@/components/ReasonCodeDialog'
 import LifecycleChip from '@/components/LifecycleChip'
 import GcloudHeld from '@/components/GcloudHeld'
@@ -172,6 +173,13 @@ const GcpTeardown: React.FC = () => {
               {status?.running ? 'Running…' : 'Tear down'}
             </Button>
           </Stack>
+
+          {status?.running && status.handoff && (
+            <Box sx={{ mt: 3, maxWidth: 640 }}>
+              <DeviceHandoff side="teardown" handoff={status.handoff}
+                             sendNotice={sendTeardownNotice} sendCode={sendTeardownCode} />
+            </Box>
+          )}
 
           {status?.running && (
             <Box sx={{ mt: 3, maxWidth: 480 }}>

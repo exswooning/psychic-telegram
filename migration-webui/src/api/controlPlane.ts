@@ -1274,7 +1274,20 @@ export interface TeardownResult {
 export interface TeardownStatus {
   running: boolean; result: TeardownResult | null
   progressPct?: number | null; progressLabel?: string | null
+  /** Google's account notice (or a sign-in to finish here) the running teardown waits on. */
+  handoff?: FullSetupStatus['handoff']
 }
+
+/** The running teardown's Google notice, answered once (superadmin). */
+export const sendTeardownNotice = (requestId: string, noticeHash: string, decision: 'approve' | 'decline') =>
+  cpFetch<ActionResult>('/api/v2/teardown/notice', {
+    method: 'POST', body: JSON.stringify({ request_id: requestId, notice_hash: noticeHash, decision,
+      reason: `Reviewed Google teardown notice: ${decision}` }),
+  })
+export const sendTeardownCode = (code: string) =>
+  cpFetch<ActionResult>('/api/v2/teardown/code', {
+    method: 'POST', body: JSON.stringify({ code, reason: 'teardown sign-in finished on own device' }),
+  })
 
 /** Superadmin-only server-side (require_superadmin) -- deletes a real GCP
  *  project (soft-deleted, 30-day recovery) and/or revokes a real,
