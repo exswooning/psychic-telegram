@@ -91,7 +91,22 @@ def build(db: MigrationDB, settings: Settings, only: list[str] | None = None
     users = [u for u in rows if not only or u in only]
     mig = SSOMigrator(AuthManager(settings), db, settings)
     grants = mig.read_grants_by_user(users)
-    return {u: {"target": rows[u], "apps": grants.get(u, [])} for u in users}
+    # tokens.list needs admin.directory.user.security, which no migration grants (it can also revoke), so it
+    # usually reads nothing and every notice said "no connected apps". Google's audit log, read with the scope a
+    # source already grants, has the same apps -- plus the ones using Google as their login (third_party_scan).
+    try:
+        import third_party_scan
+        logged = third_party_scan.google_apps(third_party_scan._reports_events(settings, "source", 180))
+    except Exception as exc:  # noqa: BLE001 -- the tokens half still stands
+        print(f"audit log not readable ({str(exc)[:120]}); app lists come from tokens only")
+        logged = {}
+    for name, a in logged.items():
+        for u in a["users"]:
+            have = grants.setdefault(u, [])
+            if not any(x["name"] == name for x in have):
+                have.append({"name": name, "client_id": a["client_id"], "scopes": []})
+    return {u: {"target": rows[u], "apps": sorted(grants.get(u, []), key=lambda x: x["name"].lower())}
+            for u in users}
 
 
 def main(argv: list[str] | None = None) -> int:
