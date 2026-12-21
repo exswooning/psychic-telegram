@@ -28,20 +28,26 @@ PAGES = {
     # Security > API controls > Configured apps: the ones the admin trusted, limited or blocked.
     "configured": "https://admin.google.com/ac/owl/list?tab=configuredApps",
     # Google Workspace Marketplace apps installed by the admin.
-    "marketplace": "https://admin.google.com/ac/apps/gmail/marketplace/appslist",
+    "marketplace": "https://admin.google.com/ac/apps/gmail/marketplace/apps",
 }
-_HEADER = {"name", "app name", "select all"}
-_PAGER = re.compile(r"^(rows per page|\d+\s*[-\u2013]\s*\d+\s+of\s+\d+|no (apps|results))", re.I)
+_HEADER = re.compile(r"^(app name|name|service)\b", re.I)
+_EMPTY = re.compile(r"^(rows per page|\d+\s*[-\u2013]\s*\d+\s+of\s+\S+|no\b.*\bfound)", re.I)
+_ICONS = {"check_circle_outline", "verified", "change access", "info", "help_outline"}
 
 
 def rows_from_texts(texts: list[str]) -> list[list[str]]:
-    """Table rows' inner text -> cells. Drops the header, empty rows and the pager line."""
+    """Table rows' inner text -> cells. Cells are tab-separated; a cell's first real line is its value (the console
+    adds icon names and help text on later lines). Header rows, the pager and empty-state rows are dropped.
+    Shapes seen live, source.designzgenius.com 21 Dec 2026: "\\t\\nFacebook\\ncheck_circle_outline\\nVerified\\n\\tAndroid
+    \\tThird-party\\t<client id>\\t2\\tGoogle Sign-in\\tNot configured\\t\\nChange access"."""
     out = []
     for t in texts:
-        cells = [c.strip() for c in t.replace("\t", "\n").split("\n") if c.strip()]
-        if not cells:
-            continue
-        if cells[0].lower() in _HEADER or (len(cells) == 1 and _PAGER.match(cells[0])):
+        cells = []
+        for c in t.split("\t"):
+            lines = [x.strip() for x in c.split("\n") if x.strip() and x.strip().lower() not in _ICONS]
+            if lines:
+                cells.append(lines[0])
+        if not cells or _HEADER.match(cells[0]) or _EMPTY.match(cells[0]) or "Ownership shows" in t:
             continue
         out.append(cells)
     return out
@@ -52,8 +58,18 @@ def _read_page(page, url: str, wait_ms: int = 8000) -> list[list[str]] | dict:
     page.wait_for_timeout(wait_ms)
     if not page.url.startswith("https://admin.google.com/") or "404" in (page.title() or ""):
         return {"error": f"landed on {page.url[:120]}"}
-    texts = page.locator('[role="row"], tr').all_inner_texts()
-    return rows_from_texts(texts)
+    rows: list[list[str]] = []
+    for _ in range(30):                      # the console pages its tables; follow "Next page" to the end
+        for r in rows_from_texts(page.locator('[role="row"], tr').all_inner_texts()):
+            if r not in rows:
+                rows.append(r)
+        nxt = page.locator(':is([aria-label="Go to next page"], [aria-label="Next page"])'
+                           ':not([disabled]):not([aria-disabled="true"])')     # live label: "Go to next page"
+        if not nxt.count():
+            break
+        nxt.first.click()
+        page.wait_for_timeout(3000)
+    return rows
 
 
 def read(settings, side: str, timeout: int = 600, headful: bool = False) -> dict:
