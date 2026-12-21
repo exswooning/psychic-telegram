@@ -1018,7 +1018,7 @@ def recommend(r: SystemResources | None = None,
     Google's own per-user quota binds regardless of what the hardware could
     otherwise sustain -- the actual API limit this is meant to respect).
     """
-    r = r or probe()
+    r = r or cached_probe()   # Settings() asks once per auto field; one /proc read covers all
 
     # Share the machine when more than one migration is running.
     #

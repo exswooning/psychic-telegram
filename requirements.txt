@@ -7,7 +7,6 @@ google-auth-httplib2>=0.2.0
 httplib2>=0.22.0
 
 # CLI / UX
-tqdm>=4.66.0
 
 # NOTE: sqlite3 ships with CPython; no dependency required.
 
