@@ -116,13 +116,15 @@ async function npSearch(q, key, frame, placeFrame) {
       c.querySelector('a[data-value="Website"]').href, phone(c.innerText), l.slice(1, 3).join(' | '), q);
   }
   if (!withSite.length && cards.length) {  // hotel-style lists show prices, not websites: open each place
-    for (const c of cards.slice(0, 120)) {
+    // Top 60 only, one place at a time, 3-6 s apart: three at once with 1-3 s pauses met the CAPTCHA within
+    // ~80 places (21 Dec); one at a time with 0.8-2 s ran ~40 min before the 18 Dec block.
+    for (const c of cards.slice(0, 60)) {
       if (window.__npStop) break;
       const a = c.querySelector('a.hfpxzc'), name = a?.getAttribute('aria-label');
       if (!name) continue;
       const r = await npPlaceSite(placeFrame, name, a.href);
       if (r) { added += npKeep(store, name, r.site, r.tel, r.addr, q); npSet(key, store); }
-      await npSleep(800 + Math.random() * 1200);
+      await npSleep(3000 + Math.random() * 3000);
     }
   }
   npSet(key, store);
