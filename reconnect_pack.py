@@ -73,14 +73,50 @@ IT -- that is a setting on our side, not something you can fix.
 """
 
 
+# Where each common app lets you in WITHOUT Google: a login code or reset sent to your address, which the move does
+# not change. Checked to load on 21 Dec 2026 (designz's 20 apps plus what its people named). Keys match the app
+# name Google logs, lowercased: exact for short names, prefix otherwise.
+APP_LINKS = {
+    "canva": "https://www.canva.com/login (choose \"Continue with email\")",
+    "openai": "https://chatgpt.com/auth/login (enter your email, not Google)",
+    "chatgpt": "https://chatgpt.com/auth/login (enter your email, not Google)",
+    "freepik company": "https://www.magnific.com/log-in (Freepik and Magnific share it; use your email)",
+    "magnific": "https://www.magnific.com/log-in (use your email)",
+    "pixelcut": "https://create.pixelcut.ai/login (use your email)",
+    "unsplash": "https://unsplash.com/users/password/new (password reset)",
+    "pinterest": "https://www.pinterest.com/password/reset/",
+    "facebook": "https://www.facebook.com/login/identify",
+    "spotify": "https://accounts.spotify.com/password-reset",
+    "x": "https://x.com/i/flow/password_reset",
+    "dribbble": "https://dribbble.com/password_resets/new",
+    "claude": "https://claude.ai/login (enter your email for a code)",
+    "chat.deepseek.com": "https://chat.deepseek.com/sign_in (use your email)",
+    "fiverr": "https://www.fiverr.com/login (choose \"Continue with email\")",
+    "behance": "https://account.adobe.com/ (Behance signs in with Adobe; use your email)",
+    "figma": "https://www.figma.com/login (use your email)",
+    "zoom": "https://zoom.us/signin (use your email, or \"Forgot password\")",
+}
+
+
+def app_link(name: str) -> str:
+    n = name.strip().lower()
+    if n in APP_LINKS:
+        return APP_LINKS[n]
+    return next((v for k, v in APP_LINKS.items() if len(k) > 3 and n.startswith(k)), "")
+
+
 def _app_block(apps: list[dict]) -> str:
     if not apps:
         return ("We found no connected apps on your account, so there is\n"
                 "probably nothing to reconnect.\n")
     lines = [f"Your connected apps ({len(apps)}):\n"]
     for a in apps:
-        lines.append(f"  - {a['name']}")
+        link = app_link(a["name"])
+        lines.append(f"  - {a['name']}" + (f"\n      without Google: {link}" if link else ""))
     lines.append("")
+    lines.append("If an app does not recognise you, or opens an empty account, log out of it and use the link\n"
+                 "beside it: the code or reset arrives in your mailbox, which moved with you, and opens your\n"
+                 "existing account. Then connect Google again in that app's settings.\n")
     return "\n".join(lines)
 
 

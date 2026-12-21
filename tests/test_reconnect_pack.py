@@ -103,3 +103,12 @@ def test_apps_come_from_the_audit_log_when_tokens_read_nothing(settings, monkeyp
     pack = reconnect_pack.build(_DB([("a@src.test", "a@tgt.test"), ("b@src.test", "b@tgt.test")]), settings)
     assert [x["name"] for x in pack["a@src.test"]["apps"]] == ["Canva", "OpenAI"]
     assert pack["b@src.test"]["apps"] == []
+
+
+def test_known_apps_get_their_way_in_without_google():
+    block = reconnect_pack._app_block([{"name": "Canva"}, {"name": "OpenAI"}, {"name": "X"},
+                                       {"name": "Xero Accounting"}, {"name": "Some Internal Tool"}])
+    assert "https://www.canva.com/login" in block and "https://chatgpt.com/auth/login" in block
+    assert "x.com/i/flow/password_reset" in block
+    assert block.count("without Google:") == 3          # "Xero" is not X; an unknown app gets no link
+    assert "opens an empty account" in block
