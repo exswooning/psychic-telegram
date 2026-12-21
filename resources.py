@@ -517,11 +517,19 @@ def auto_processes(r: "SystemResources | None" = None, concurrent_jobs: int = 1)
     return max(1, min(cores, fit, MAX_PROCESSES))
 
 
+# A job mostly waits on Google (Drive copies on Google's side, mail by the DMS), so one core
+# carries several; RAM is the real limit. SERVICES_MB is what is always resident beside the jobs,
+# measured on l3novo 22 Dec 2026: API ~500 MB idle, dashboard + fleet ~70, one sign-in Chromium ~330.
+JOBS_PER_CORE = 4
+SERVICES_MB = 900
+
+
 def auto_job_cap(r: "SystemResources | None" = None) -> int:
-    """Jobs the whole box may run at once: one per core, as long as total RAM holds a
-    process and a worker for each (recommend() then splits RAM between them)."""
+    """Jobs the whole box may run at once: what RAM holds after the always-on services, a process
+    and a worker each, at most JOBS_PER_CORE a core (recommend() then splits RAM between them)."""
     r = r or probe()
-    return max(1, min(r.cpu_logical, int(r.ram_total_gb * 1024 // _process_mb())))
+    fit = int((r.ram_total_gb * 1024 - SERVICES_MB) // _process_mb())
+    return max(1, min(r.cpu_logical * JOBS_PER_CORE, fit))
 
 # The seeder gets a higher ceiling than HARD_CAP because the quota that
 # sets HARD_CAP does not apply to it. HARD_CAP is about Google's PER-USER

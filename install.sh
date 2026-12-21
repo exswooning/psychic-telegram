@@ -459,6 +459,14 @@ else
   WEBUI_PORT=$(pick_port 8080)
   [ "$WEBUI_PORT" != 8080 ] && warn "port 8080 is already in use -- Bitport's web UI will use $WEBUI_PORT internally instead"
 fi
+# A small box (under 4 GB) gets a 2 GB swap file if it has none: a sign-in's Chromium beside
+# four jobs can touch 2 GB, and a swapless box OOM-kills the API instead of slowing down.
+if [ "$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 99999)" -lt 4096 ] \
+   && [ "$(awk 'NR>1' /proc/swaps 2>/dev/null | wc -l)" -eq 0 ] && [ ! -e /swapfile ]; then
+  run "fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab"
+  ok "small box: added a 2 GB swap file"
+fi
+
 SVC_SRC="$INSTALL_DIR/systemd"
 UNITS="bitport-webui.service bitport-api.service"
 [ "$ENABLE_BROWSER" = yes ] && UNITS="xvfb.service $UNITS"

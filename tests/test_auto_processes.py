@@ -27,5 +27,7 @@ def test_never_zero():
 
 
 def test_job_cap_follows_the_box():
-    assert auto_job_cap(box(2, 2.67, 3.73)) == 2
-    assert auto_job_cap(box(8, 30, 32)) == 8
+    assert auto_job_cap(box(2, 2.67, 3.73)) == 8          # waits on Google: 4 a core, RAM has room
+    assert auto_job_cap(box(8, 30, 32)) == 32
+    assert auto_job_cap(box(1, 1.0, 1.7)) == 4            # the 1-core, 2 GB VPS: four small jobs
+    assert auto_job_cap(box(1, 0.5, 1.0)) == 1            # RAM binds: 1 GB is all services
