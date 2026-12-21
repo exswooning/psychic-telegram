@@ -20,6 +20,7 @@
 /** Actions Verification renders: the read-only "is this right?" family. */
 export const VERIFICATION_KEYS = [
   'cutover_readiness', 'reconnect_sheet', 'reconnect_notices',
+  'third_party_scan', 'third_party_compare',
   'remove_tenant_setup_dry',
   'verify', 'acl_audit', 'verify_ledger', 'ui_check',
   'verify_scopes_source', 'verify_scopes_target',

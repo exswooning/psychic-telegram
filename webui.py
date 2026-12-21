@@ -529,6 +529,19 @@ ACTIONS: dict[str, dict] = {
                  "one -- so this is the checklist that replaces them.",
         "argv": [PY, "reconnect_pack.py"],
     },
+    "third_party_scan": {
+        "label": "Outside services (before the move)",
+        "blurb": "Which outside services the source is tied to: the ones its DNS names, every app people "
+                 "signed into with Google, and every app that uses Google as its login (from Google's audit "
+                 "log, last 180 days). Read-only.",
+        "argv": [PY, "third_party_scan.py", "--side", "source"],
+    },
+    "third_party_compare": {
+        "label": "Apps not reconnected yet (after the move)",
+        "blurb": "The same scan on the target, compared with the source's: who has not signed back into "
+                 "which app. Run the before-scan first.",
+        "argv": [PY, "third_party_scan.py", "--side", "target", "--compare"],
+    },
     "reconnect_notices": {
         "label": "User notices to send",
         "blurb": "The message for each user: their apps, and the one thing "
