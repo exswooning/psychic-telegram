@@ -536,6 +536,13 @@ ACTIONS: dict[str, dict] = {
                  "log, last 180 days). Read-only.",
         "argv": [PY, "third_party_scan.py", "--side", "source"],
     },
+    "console_apps": {
+        "label": "Admin console app lists",
+        "blurb": "Signs in to the source's Admin console and reads the lists only it shows: apps that use Google "
+                 "as their login, every app people allowed, apps the admin configured, and Marketplace apps. "
+                 "Read-only; Google may ask the admin's phone to approve the sign-in.",
+        "argv": [PY, "admin_console_apps.py", "--side", "source"],
+    },
     "third_party_compare": {
         "label": "Apps not reconnected yet (after the move)",
         "blurb": "The same scan on the target, compared with the source's: who has not signed back into "
