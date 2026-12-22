@@ -173,6 +173,7 @@ class FakeService:
 # DRIVE
 # ======================================================================
 _Q_PARENT = re.compile(r"'([^']+)'\s+in\s+parents")
+_Q_APPPROP = re.compile(r"appProperties has \{ key='([^']+)' and value='([^']*)' \}")
 
 
 class FakeDrive(FakeService):
@@ -496,6 +497,8 @@ class _DriveFiles:
             rows = [f for f in rows if wanted in (f.get("parents") or [])]
         if "trashed = false" in (q or "") or "trashed=false" in (q or ""):
             rows = [f for f in rows if not f.get("trashed")]
+        for k, v in _Q_APPPROP.findall(q or ""):
+            rows = [f for f in rows if (f.get("appProperties") or {}).get(k) == v]
         if "not 'me' in owners" in (q or ""):
             rows = [f for f in rows
                     if not any(o.get("emailAddress") == self.s.owner

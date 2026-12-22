@@ -23,6 +23,7 @@ from __future__ import annotations
 import concurrent.futures as futures
 import contextvars
 import errno
+import shutil
 import json
 import logging
 import os
@@ -541,6 +542,11 @@ _QUOTA_MARKERS = (
 PROJECT_QUOTA_REASONS = frozenset({"rateLimitExceeded", "quotaExceeded"})
 
 
+# Under this much free space on the ledger's disk, no new file is started: Google would make the
+# copy and the ledger could not record it, so the next pass copies it again (a duplicate) or takes
+# the failure for the route's and falls back to download-and-upload (smallbox stress, 22 Dec 2026).
+LEDGER_MIN_FREE_MB = int(os.getenv("LEDGER_MIN_FREE_MB", "200"))
+
 # The audit prefix for a copy that landed in staging but did not move out.
 STRANDED_IN_STAGING = "copied to staging but move to My Drive failed"
 SCRIPT_MIME = "application/vnd.google-apps.script"
@@ -716,7 +722,8 @@ class DriveMigrator:
 
     # -- plumbing -----------------------------------------------------------
     def _retry(self, fn, label=None, write: bool = True,
-               tenant: str = "target", cost: int = 1, max_retries: int | None = None):
+               tenant: str = "target", cost: int = 1, max_retries: int | None = None,
+               before_retry=None):
         """
         Every Drive call goes through here, and every call is paced.
 
@@ -767,6 +774,7 @@ class DriveMigrator:
                 base_delay=self.settings.base_backoff,
                 max_delay=self.settings.max_backoff,
                 label=label or "drive",
+                before_retry=before_retry,
                 # Learn from the FIRST rejection inside this call's own retry ladder, not
                 # only from a ladder that gave up. A single grant's ladder runs ~4 minutes
                 # deaf to its own rejections otherwise, and a concurrent sibling under the
@@ -1634,6 +1642,21 @@ class DriveMigrator:
         # ever going idle between folders.
         self._file_slots = threading.Semaphore(workers * 8)
 
+    def _wait_for_ledger_room(self) -> None:
+        """Pause, not fail, while the ledger's disk is nearly full; go on once there is room or
+        on Stop. Logged once with "disk is full", which opens the disk_full incident."""
+        path = os.path.dirname(os.path.abspath(self.settings.db_path or ".")) or "."
+        warned = False
+        while (shutil.disk_usage(path).free < LEDGER_MIN_FREE_MB << 20
+               and not shutdown_requested()):
+            if not warned:
+                log.warning("[%s] the ledger's disk is full (under %d MB free on %s): pausing until "
+                            "there is room", self.source_user, LEDGER_MIN_FREE_MB, path)
+                warned = True
+            time.sleep(5)
+        if warned:
+            log.warning("[%s] the ledger's disk has room again: going on", self.source_user)
+
     def _run_file_task(self, item: dict, tgt_parent: str) -> None:
         try:
             # Queued before Stop, run after it: skipped, so not in the ledger and
@@ -1658,11 +1681,13 @@ class DriveMigrator:
         one then handed over the files it had already collected."""
         if self._file_pool is None:
             for item in files:
+                self._wait_for_ledger_room()
                 if shutdown_requested():
                     return
                 self._sync_file(item, tgt_parent)
             return
         for item in files:
+            self._wait_for_ledger_room()
             if shutdown_requested():
                 return
             if self._quota_exc is not None:
@@ -2253,6 +2278,24 @@ class DriveMigrator:
             if not token:
                 return
 
+    def _landed_copy(self, item: dict) -> dict | None:
+        """A copy of this item already in the staging drive: asked before a copy is sent again
+        after a timeout or a 5xx, when Google may have made it and only the reply was lost.
+        Found by the source ID every copy carries (appProperties). Without it the retry made a
+        second copy (smallbox stress, 22 Dec 2026: 7 duplicates at a 5% lost-reply rate)."""
+        if not self._staging_drive_id or not item.get("_bitport_source_user"):
+            return None
+        q = ("trashed = false and appProperties has { key='bitportSourceId' and value='"
+             + item["id"] + "' }")
+        files = self._retry(lambda: self.tgt.files().list(       # a read can time out too
+            corpora="drive", driveId=self._staging_drive_id, includeItemsFromAllDrives=True,
+            supportsAllDrives=True, q=q, fields="files(id,md5Checksum)").execute(),
+            write=False, label="drive.files.landed").get("files") or []
+        if files:
+            log.info("[%s] a copy of %s had landed before its reply was lost; adopting it",
+                     self.source_user, item.get("name"))
+        return files[0] if files else None
+
     def _take_staged(self, item: dict) -> dict | None:
         """A stranded staged copy of this item, claimed so no other worker
         takes it -- or None, and the caller copies as before."""
@@ -2351,7 +2394,8 @@ class DriveMigrator:
                         lambda: failpoints.hit("drive.copy.landed", src.files().copy(
                             fileId=item["id"], body=b, supportsAllDrives=True,
                             fields="id,md5Checksum",
-                        ).execute(), user=self.source_user), label="drive.files.copy", tenant="source"), body)
+                        ).execute(), user=self.source_user), label="drive.files.copy", tenant="source",
+                        before_retry=lambda: self._landed_copy(item)), body)
                     break
                 except (PermanentAPIError, RuntimeError) as exc:
                     # Google's own daily cap reads exactly like a rate limit (403

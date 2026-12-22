@@ -475,6 +475,13 @@ def snapshot_superseded(account_id: int, side: str, incoming_domain: str) -> Non
             import shutil
             stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
             backup_abs = f"{key_abs}.superseded-{stamp}"
+            # Two evictions in one second (a link that replaced a domain, then one that replaced
+            # the replacement) wrote one name: the second overwrote the first backup with the
+            # wrong tenant's key. Never overwrite; number the next one.
+            n = 1
+            while os.path.exists(backup_abs):
+                n += 1
+                backup_abs = f"{key_abs}.superseded-{stamp}-{n}"
             try:
                 shutil.copy2(key_abs, backup_abs)
                 backup_rel = (os.path.relpath(backup_abs, HERE)
