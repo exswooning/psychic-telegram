@@ -10,8 +10,8 @@ import React, { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Alert, Box, Button, Checkbox, FormControlLabel, LinearProgress, Paper, Stack, TextField, Typography } from '@mui/material'
 import { CheckCircle, RadioButtonUnchecked } from '@mui/icons-material'
-import { ConsentRequest, fetchConsent, fetchFullSetupStatus, fetchMetrics, fetchStatus, fetchTenantConfigStatus, FullSetupStatus,
-  sendConsent, startFullSetup, startMigration } from '@/api/controlPlane'
+import { ConsentRequest, fetchConsent, fetchFullSetupStatus, fetchMe, fetchMetrics, fetchStatus, fetchTenantConfigStatus, FullSetupStatus,
+  migrationOf, sendConsent, startFullSetup, startMigration } from '@/api/controlPlane'
 import MfaBanner from '@/components/MfaBanner'
 import DeviceHandoff from '@/components/DeviceHandoff'
 import { formatBytes, formatDuration } from '@/utils/formatters'
@@ -240,7 +240,14 @@ const Consent: React.FC<{ accountId: number; request: ConsentRequest | null; onS
 
 export const GetStarted: React.FC = () => {
   const navigate = useNavigate()
-  const aid = useViewedAccount()
+  // useViewedAccount is undefined for "my own" (and for anyone not a superadmin): the page then waited for an
+  // account for ever and showed Loading… (22 Dec 2026). Own = the migration this login is on.
+  const viewed = useViewedAccount()
+  const [own, setOwn] = useState<number>()
+  useEffect(() => {
+    if (viewed === undefined) fetchMe().then((m) => setOwn(migrationOf(m))).catch(() => {})
+  }, [viewed])
+  const aid = viewed ?? own
   const [route, setRoute] = useState<Route | null>(() => (localStorage.getItem(KEY) as Route | null))
   const [oldSide, setOldSide] = useState('')
   const [newSide, setNewSide] = useState('')

@@ -10,7 +10,9 @@ const approved = { id: 1, status: 'approved', decided_by: 'sup', decided_at: '20
 const consent: { request: unknown } = { request: approved }
 const sendConsent = vi.fn().mockResolvedValue({ request: { ...approved, status: 'pending' } })
 const setupStatus = { running: false, result: null as null | { ok: boolean; phases: [] }, resultAt: 0 }
-vi.mock('@/hooks/useViewedAccount', () => ({ useViewedAccount: () => 7 }))
+let viewed: number | undefined = 7
+vi.mock('@/hooks/useViewedAccount', () => ({ useViewedAccount: () => viewed }))
+const fetchConsentSpy = vi.fn(() => Promise.resolve(consent))
 vi.mock('@/components/SigninsPanel', () => ({ default: () => <div data-testid="signins-panel" /> }))
 vi.mock('@/api/controlPlane', () => ({
   fetchTenantConfigStatus: (side: 'source' | 'target') => Promise.resolve(cfg[side]),
@@ -19,7 +21,9 @@ vi.mock('@/api/controlPlane', () => ({
   startMigration: (...a: unknown[]) => startMigration(...a),
   startFullSetup: (...a: unknown[]) => startFullSetup(...a),
   fetchFullSetupStatus: () => Promise.resolve(setupStatus),
-  fetchConsent: () => Promise.resolve(consent),
+  fetchConsent: (...a: unknown[]) => (fetchConsentSpy as (...x: unknown[]) => unknown)(...a),
+  fetchMe: () => Promise.resolve({ id: 9, migration_id: 12 }),
+  migrationOf: (m: { id: number; migration_id?: number }) => m.migration_id ?? m.id,
   sendConsent: (...a: unknown[]) => sendConsent(...a),
 }))
 vi.mock('@/api/signins', () => ({
@@ -38,9 +42,17 @@ const show = () => render(<MemoryRouter><GetStarted /></MemoryRouter>)
 describe('GetStarted', () => {
   beforeEach(() => {
     store.clear(); consent.request = approved; sendConsent.mockClear(); startMigration.mockClear()
+    viewed = 7; fetchConsentSpy.mockClear()
     cfg.source = { hasKey: false, domain: '' }; cfg.target = { hasKey: false, domain: '' }
     signins.adminless = false; signins.signedIn = 0
     startFullSetup.mockClear(); setupStatus.running = false; setupStatus.result = null
+  })
+
+  it('opens on the login\'s own migration when no other account is chosen (it waited for ever)', async () => {
+    viewed = undefined
+    show()
+    await waitFor(() => expect(fetchConsentSpy).toHaveBeenCalledWith(12))
+    expect(screen.queryByText('Loading…')).toBeNull()
   })
 
   it('the checklist must be fully ticked and is sent to a supervisor; the steps wait for approval', async () => {
