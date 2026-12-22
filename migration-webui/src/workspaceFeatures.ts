@@ -24,6 +24,7 @@ export const workspaceFeatures: WorkspaceFeature[] = [
   { path: '/scope', label: 'Scope', description: 'Supported data types, coverage and documented limitations.', group: 'Review', operator: true },
   { path: '/settings', label: 'Settings', description: 'Transfer defaults, performance, connections and preferences.', group: 'Manage' },
   { path: '/help', label: 'Help', description: 'Guides and help with the current migration.', group: 'Manage' },
+  { path: '/map', label: 'User map', description: 'Wire each person on the old Workspace to their account on the new one, by hand.', group: 'Start', operator: true },
   { path: '/deploy', label: 'Deploy', description: 'Deployment configuration and worker installation.', group: 'Manage', operator: true },
   { path: '/nodes', label: 'Nodes', description: 'Join and manage migration workers.', group: 'Manage', operator: true },
   { path: '/logs', label: 'Logs', description: 'Operator logs, job output and diagnostics.', group: 'Manage', operator: true },

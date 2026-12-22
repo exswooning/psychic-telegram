@@ -250,6 +250,66 @@ async def identities_status(account_id: int | None = None, op: core.Operator = c
     return await core._off_loop(_read)
 
 
+class EditIdentityMap(core.WriteAction):
+    """Hand-made changes to one migration's identity map: {"source", "target"} each; an empty
+    target removes that person from the map (they are not migrated)."""
+    account_id: int | None = None
+    pairs: list[dict[str, str]] = []
+
+
+@app.get("/api/v2/identities/map")
+async def identities_map(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
+    """Every source -> target pair of one migration, for the User map page."""
+    core.require_login(op)
+    aid = account_id if account_id is not None else op.account_id
+    core._require_account_access(aid, op)
+
+    def read() -> dict:
+        path = core._ledger_path(aid)
+        if not os.path.isfile(path):
+            return {"rows": []}
+        with cpdb.ro(path) as c:
+            return {"rows": [dict(r) for r in c.execute(
+                "SELECT source_email, target_email, entity_type, status FROM identity_map ORDER BY source_email")]}
+    return await core._off_loop(read)
+
+
+@app.post("/api/v2/identities/map")
+async def identities_map_edit(body: EditIdentityMap, op: core.Operator = core.Depends(core.operator)):
+    """Save hand-drawn pairs. Refused while a job runs on this migration (a pass reads the map as it
+    goes); a person whose target changes goes back to PENDING, so the next run moves them there."""
+    core.require_login(op)
+    aid = core._resolve_account(body, op)
+
+    def _apply() -> tuple[bool, str]:
+        import job_admission
+        if any(r.get("account_id") == aid for r in job_admission.list_active()):
+            return False, "a job is running on this migration; change the map when it is idle"
+        pairs = []
+        for p in body.pairs:
+            src, tgt = (p.get("source") or "").strip().lower(), (p.get("target") or "").strip().lower()
+            if "@" not in src or (tgt and "@" not in tgt):
+                return False, f"not an address: {src or tgt or '(empty)'}"
+            pairs.append((src, tgt))
+        path = core._ledger_path(aid)
+        if not os.path.isfile(path):
+            return False, "this migration has no ledger yet"
+        from db import MigrationDB
+        with MigrationDB(path).write() as conn:
+            for src, tgt in pairs:
+                if not tgt:
+                    conn.execute("DELETE FROM identity_map WHERE source_email=?", (src,))
+                    continue
+                conn.execute(
+                    "INSERT INTO identity_map (source_email, target_email, notes) VALUES (?,?,'mapped by hand') "
+                    "ON CONFLICT(source_email) DO UPDATE SET target_email=excluded.target_email, notes='mapped by hand', "
+                    "status=CASE WHEN identity_map.target_email=excluded.target_email THEN identity_map.status "
+                    "ELSE 'PENDING' END", (src, tgt))
+        return True, f"{len(pairs)} change(s) saved to the identity map"
+
+    return await core._gated(op, "identities.map_edit", body, "identity_map", _apply)
+
+
 @app.get("/api/v2/benchmark/results")
 async def benchmark_results(op: core.Operator = core.Depends(core.operator)):
     # Operator tooling, same rule as the other status reads.

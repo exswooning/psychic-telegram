@@ -55,6 +55,7 @@ import {
   Terminal as LogsIconNav,
   DeleteForever as TeardownIconNav,
   Hub as NodesIconNav,
+  Cable as UserMapIconNav,
   CompareArrows as MigrationsIconNav,
   SyncAlt as MirrorIconNav,
   Speed as MetricsIconNav,
@@ -139,6 +140,7 @@ const NAV_ITEMS = [
 // /admin/accounts already uses below.
 const OPERATOR_NAV_ITEMS = [
   { path: '/deploy', label: 'Deploy', icon: <DeployIcon /> , group: 'Set up' },
+  { path: '/map', label: 'User map', icon: <UserMapIconNav /> , group: 'Set up' },
   // The suite is the only evidence the tool behaves as described, and it
   // used to live entirely in whoever's terminal last ran it.
   // Under Set up, not Admin: a 2-Step seed is something you store BEFORE a
