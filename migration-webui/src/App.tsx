@@ -40,7 +40,6 @@ const ErrorResolution = lazy(() => import('@/pages/ErrorResolution'))
 const HelpSystem = lazy(() => import('@/pages/HelpSystem'))
 const AdminAccounts = lazy(() => import('@/pages/AdminAccounts'))
 const Deploy = lazy(() => import('@/pages/Deploy'))
-const Identities = lazy(() => import('@/pages/Identities'))
 const Services = lazy(() => import('@/pages/Services'))
 const Scope = lazy(() => import('@/pages/Scope'))
 const Logs = lazy(() => import('@/pages/Logs'))
@@ -135,7 +134,7 @@ const App: React.FC = () => {
                  same UX-only-gate precedent as /admin/accounts below, the
                  real boundary is server-side (require_superadmin). */}
               <Route path="/deploy" element={<Deploy />} />
-              <Route path="/identities" element={<Identities />} />
+              <Route path="/identities" element={<Navigate to="/wizard" replace />} />
               <Route path="/services" element={<Services />} />
               <Route path="/scope" element={<Scope />} />
               <Route path="/logs" element={<Logs />} />

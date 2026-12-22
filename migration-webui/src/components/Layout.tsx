@@ -50,7 +50,6 @@ import {
   Bolt as RunningNowIconNav,
   StopCircle as InterruptIcon,
   AdminPanelSettings as AdminIconNav,
-  SwapHoriz as IdentitiesIconNav,
   Build as MaintenanceIconNav,
   Rule as ScopeIconNav,
   Terminal as LogsIconNav,
@@ -142,7 +141,6 @@ const OPERATOR_NAV_ITEMS = [
   { path: '/deploy', label: 'Deploy', icon: <DeployIcon /> , group: 'Set up' },
   // The suite is the only evidence the tool behaves as described, and it
   // used to live entirely in whoever's terminal last ran it.
-  { path: '/identities', label: 'Identities', icon: <IdentitiesIconNav /> , group: 'Set up' },
   // Under Set up, not Admin: a 2-Step seed is something you store BEFORE a
   // run, and it was previously only reachable once a prompt had already
   // appeared mid-setup -- which is the one moment there is no time to go

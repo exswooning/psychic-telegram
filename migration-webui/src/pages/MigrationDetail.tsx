@@ -309,9 +309,9 @@ export const MigrationDetail: React.FC = () => {
             </Stack>
               {!(d.writing ?? d.running) && mapped === 0 ? (
                 <Alert severity="warning" data-testid="no-users-mapped"
-                       action={<Button size="small" onClick={() => navigate(`/identities?account=${accountId}`)}>Open Identities</Button>}>
+                       action={<Button size="small" onClick={() => navigate(`/wizard?account=${accountId}`)}>Open Setup Wizard</Button>}>
                   No users are mapped for this pair yet. Each migration has its own ledger, so users
-                  mapped for another target do not carry over. Build the identity map on Identities first.
+                  mapped for another target do not carry over. Build the identity map in the Setup Wizard first.
                 </Alert>
               ) : (
               <Box data-testid="who">
