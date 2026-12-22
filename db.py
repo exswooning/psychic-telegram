@@ -81,6 +81,14 @@ CREATE TABLE IF NOT EXISTS identity_map (
 );
 CREATE INDEX IF NOT EXISTS ix_identity_target ON identity_map(target_email);
 
+-- A person whose MAIL goes to another account than the rest (User map, 22 Dec 2026). identity_map's target
+-- stays the target for everything else (Drive, sharing, calendar, contacts, tasks); a row here moves mail
+-- only. GmailMigrator refuses to write a split person's mail anywhere else (db.mail_target).
+CREATE TABLE IF NOT EXISTS mail_target_map (
+    source_email   TEXT PRIMARY KEY,
+    target_email   TEXT NOT NULL
+);
+
 -- Adminless only: colleagues who never signed in, paired by the target's directory (same localpart). Read by
 -- resolve_identity alone, so shares with them land on their new address; never migrated, never counted as users.
 CREATE TABLE IF NOT EXISTS colleague_map (
@@ -863,6 +871,23 @@ class MigrationDB:
                 "SELECT source_email, target_email FROM identity_map")})
             self._identity_cache = cache
         return self._identity_cache.get(email)
+
+    def mail_overrides(self) -> dict[str, str]:
+        """source -> mail target, for people whose mail goes to another account than the rest."""
+        try:
+            return {r[0]: r[1] for r in self.conn.execute(
+                "SELECT source_email, target_email FROM mail_target_map")}
+        except sqlite3.OperationalError:      # a ledger opened without the schema (read-only tools)
+            return {}
+
+    def mail_target(self, source_email: str) -> Optional[str]:
+        """Where this person's mail goes: their mail override, else their one target."""
+        email = (source_email or "").strip().lower()
+        over = self.mail_overrides().get(email)
+        if over:
+            return over
+        row = self.conn.execute("SELECT target_email FROM identity_map WHERE source_email=?", (email,)).fetchone()
+        return row[0] if row else None
 
     def all_identities(self, status: Optional[str] = None) -> list[sqlite3.Row]:
         q = "SELECT * FROM identity_map"
@@ -1863,6 +1888,17 @@ def _own_pairs(db: MigrationDB, pairs: list) -> list:
         log.warning("identity map: %d protected user(s) of another account left out, e.g. %s",
                     len(dropped), dropped[0])
     return [p for p in pairs if (p[0], p[1]) in ok]
+
+
+def split_refusal(db: "MigrationDB", sources: Iterable[str], tool: str) -> Optional[str]:
+    """Why a tool that knows one target per person must not act on these people: some have their
+    mail going to its own account (User map). None when nobody here is split."""
+    over = getattr(db, "mail_overrides", dict)()
+    hit = sorted({s.lower() for s in sources if s and s.lower() in over})
+    if not hit:
+        return None
+    return (f"REFUSED: {tool} does not handle a person whose mail goes to its own account yet "
+            f"(User map): {', '.join(hit[:5])}{' ...' if len(hit) > 5 else ''}")
 
 
 def bulk_seed_identities(db: MigrationDB, pairs: Iterable[tuple[str, str]]) -> None:

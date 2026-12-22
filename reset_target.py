@@ -568,6 +568,11 @@ def main(argv: list[str] | None = None) -> int:
         missing = wanted - {r["source_email"].lower() for r in rows}
         if missing:
             sys.exit(f"REFUSING: not in identity_map: {sorted(missing)}")
+    from db import split_refusal
+    why = split_refusal(db, [r["source_email"] for r in rows], "reset_target")
+    if why:
+        print(why)
+        return 2
     users = [r["target_email"] for r in rows]
     if not users:
         print("identity_map is empty — nothing to reset.")

@@ -46,6 +46,11 @@ def wipe(settings, db, sources, apply=False, client=_client, say=print) -> int:
     if bad or not sources or len(sources) > 5:
         say("REFUSED: name 1-5 users of this account" + (f" (not users here: {bad})" if bad else ""))
         return 2
+    from db import split_refusal
+    why = split_refusal(db, sources, "wipe_dms_mail")
+    if why:
+        say(why)
+        return 2
     mapped = {r[0] for r in db.conn.execute(
         "SELECT target_id FROM id_mapping WHERE type IN ('message','draft') AND target_id IS NOT NULL")}
     for source in sources:

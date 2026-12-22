@@ -558,31 +558,34 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
                                f"{service} would keep links to the source tenant. It runs once "
                                f"Drive succeeds.")
 
+    # Mail can go to its own account (User map); everything else goes to target_user.
+    mail_user = db.mail_target(source_user) or target_user
+
     def _gmail():
         _held("mail")
-        stats = GmailMigrator(auth, db, settings, source_user, target_user).run(
+        stats = GmailMigrator(auth, db, settings, source_user, mail_user).run(
             delta=delta, since_epoch_days=delta_days,
             drive_in_scope="drive" in services)
         # A narrow delta intentionally leaves older mail outside its scope;
         # a full migration must cover every live source ID before completion.
         if (checkpoints or settings.mail_only_with_links) and not SHUTDOWN.is_set() and not delta:
             from migration_checks import mailbox_completion
-            check = mailbox_completion(auth, db, settings, source_user, target_user)
+            check = mailbox_completion(auth, db, settings, source_user, mail_user)
             # Mapped messages gone from the target (a mailbox emptied after the ledger was written):
             # the confirmed-gone mappings are forgotten and the mailbox inserted once more, instead
             # of the user failing the coverage check on every run. Same rule as Drive, above.
             if check.get("missingItems"):
                 from migration_checks import reopen_missing_messages
-                reopened = reopen_missing_messages(db, auth.target_gmail(target_user), source_user,
+                reopened = reopen_missing_messages(db, auth.target_gmail(mail_user), source_user,
                                                    check["missingItems"])
                 if reopened:
                     log.warning("[%s] %d mapped message(s) were gone from the target; mappings "
                                 "forgotten, inserting them again", source_user, reopened)
-                    again = GmailMigrator(auth, db, settings, source_user, target_user).run(
+                    again = GmailMigrator(auth, db, settings, source_user, mail_user).run(
                         delta=delta, since_epoch_days=delta_days, drive_in_scope="drive" in services)
                     stats["recopied_missing"] = reopened
                     stats["inserted"] = stats.get("inserted", 0) + again.get("inserted", 0)
-                    check = mailbox_completion(auth, db, settings, source_user, target_user)
+                    check = mailbox_completion(auth, db, settings, source_user, mail_user)
             check.pop("missingItems", None)
             stats["coverage_check"] = check
             stats["awaiting_dms"] = check.get("awaitingDms", 0)
@@ -611,7 +614,7 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
         # Drive logo is rewritten against other users' Drive, which an ordered run has by then.
         ("gmail_settings", "gmail" not in services and bool(services - {"drive"})
          and getattr(settings, "gmail_settings_without_mail", False) and settings.migrate_gmail_settings,
-         lambda: GmailMigrator(auth, db, settings, source_user, target_user).run_settings()),
+         lambda: GmailMigrator(auth, db, settings, source_user, mail_user).run_settings()),
         ("calendar", "calendar" in services, _calendar),
         ("chat", "chat" in services and settings.migrate_chat,
          lambda: ChatMigrator(auth, db, settings, source_user, target_user).run()),

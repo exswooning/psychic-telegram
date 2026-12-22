@@ -547,12 +547,13 @@ export const buildIdentityMap = (reason: string, includeMissing = true) =>
     body: JSON.stringify({ reason, include_missing: includeMissing }),
   })
 
-export interface IdentityPair { source_email: string; target_email: string; entity_type: string; status: string }
+export interface IdentityPair { source_email: string; target_email: string; entity_type: string; status: string; mail_email?: string | null }
 /** One migration's identity map, for the User map page. */
 export const fetchIdentityMap = (accountId?: number) =>
   cpFetch<{ rows: IdentityPair[] }>(`/api/v2/identities/map${accountId ? `?account_id=${accountId}` : ''}`)
-/** Hand-drawn pairs; an empty target takes that person out of the map. */
-export const saveIdentityMap = (reason: string, pairs: { source: string; target: string }[], accountId?: number) =>
+/** Hand-drawn pairs: target = where everything goes ("" leaves the person out); mail = where their mail
+ *  goes if not there ("" = with everything else). */
+export const saveIdentityMap = (reason: string, pairs: { source: string; target?: string; mail?: string }[], accountId?: number) =>
   cpFetch<ActionResult>('/api/v2/identities/map', {
     method: 'POST', body: JSON.stringify({ reason, pairs, account_id: accountId }),
   })

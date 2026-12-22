@@ -236,7 +236,7 @@ def _window(settings) -> dict:
 
 
 def count_side(auth, settings, side: str, user: str, retry=lambda f: f,
-               keep: dict | None = None, ids: dict | None = None) -> dict:
+               keep: dict | None = None, ids: dict | None = None, mail_user: str | None = None) -> dict:
     """Every service's count for one user on one side. A service that errors is
     recorded as an error, not as zero. `keep` collects the Drive items listed; `ids`
     the ids of every other service's items ({service: set}, plus drafts), so each can
@@ -257,13 +257,13 @@ def count_side(auth, settings, side: str, user: str, retry=lambda f: f,
                                                              keep=keep))
     kept = (lambda svc: None) if ids is None else (lambda svc: ids.setdefault(svc, set()))
     window = _window(settings)      # the account's date window: counted on both sides exactly as the run copied
-    go(("mail",), lambda: count_mail(pick("gmail")(user), retry, kept("mail"), window))
+    go(("mail",), lambda: count_mail(pick("gmail")(mail_user or user), retry, kept("mail"), window))
     go(("calendar",), lambda: count_calendar(pick("calendar")(user), retry, kept("calendar"), window))
     go(("contacts",), lambda: count_contacts(pick("people")(user), retry, kept("contacts")))
     go(("tasks",), lambda: count_tasks(pick("tasks")(user), retry, kept("tasks")))
     if ids is not None:
         try:
-            ids["drafts"] = list_drafts(pick("gmail")(user), retry)
+            ids["drafts"] = list_drafts(pick("gmail")(mail_user or user), retry)
         except Exception as exc:      # noqa: BLE001 - drafts then go unchecked, mail still is
             out["errors"]["drafts"] = f"{type(exc).__name__}: {str(exc)[:160]}"
             log.debug("drafts could not be listed", exc_info=True)
@@ -464,6 +464,7 @@ def run(settings, db, auth, *, users: list[str] | None = None, sample_users: int
     skipped = skipped_by_user(db.conn)
     moved = moved_by_user(db.conn)
     dups = source_duplicates(db)
+    mail_to = db.mail_overrides()      # a person whose mail goes to its own account (User map)
     rows, lock, done = [], threading.Lock(), [0]
 
     def one(pair):
@@ -472,7 +473,8 @@ def run(settings, db, auth, *, users: list[str] | None = None, sample_users: int
                "moved": moved.get(src_user, {}),
                "explained": {"mail": dups.get(src_user, 0)},
                "source": count_fn(auth, settings, "source", src_user, retry),
-               "target": count_fn(auth, settings, "target", tgt_user, retry)}
+               "target": count_fn(auth, settings, "target", tgt_user, retry,
+                                  **({"mail_user": mail_to[src_user]} if src_user in mail_to else {}))}
         with lock:
             rows.append(row)
             done[0] += 1

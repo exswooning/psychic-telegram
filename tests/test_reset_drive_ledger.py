@@ -281,6 +281,8 @@ class TestSideTables:
         reset = {t for svc in r.SERVICE_SIDE_TABLES.values() for t, _ in svc}
         exempt = {
             "identity_map",   # the roster itself; services_done is edited in place
+            "mail_target_map",  # User map: where a person's mail goes when not with the rest; a roster
+                                # like identity_map, never consulted for skipping
             "colleague_map",  # adminless: colleagues paired by the target directory for shares only; a
                               # roster like identity_map, never consulted for skipping
             "id_mapping",     # cleared by type, not wholesale

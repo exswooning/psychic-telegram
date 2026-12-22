@@ -542,8 +542,10 @@ def ledger_identities(out_dir: str = os.path.join("logs", "dms")) -> str | None:
     import csv
     from config import Settings
     from db import MigrationDB
-    rows = [(r["source_email"], r["target_email"])
-            for r in MigrationDB(Settings().db_path).all_identities()
+    db = MigrationDB(Settings().db_path)
+    mail = db.mail_overrides()      # a person whose mail goes to its own account (User map)
+    rows = [(r["source_email"], mail.get(r["source_email"], r["target_email"]))
+            for r in db.all_identities()
             if r["entity_type"] == "user"]
     if not rows:
         return None

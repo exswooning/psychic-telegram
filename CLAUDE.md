@@ -235,5 +235,6 @@ anything it names; `grep -n '<words of the title>' docs/CODE_GUIDE.md` finds one
 - A superadmin sees every account
 - The server-side copy safety test
 - Forms are relinked to their responses Sheet
+- A person's mail can go to its own account (User map)
 
 Open work and the handoff to Codex: `docs/CODEX_HANDOFF.md`.

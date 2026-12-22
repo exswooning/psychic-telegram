@@ -321,6 +321,11 @@ def main(argv: list[str] | None = None) -> int:
                   "out.")
 
     db = MigrationDB(settings.db_path)
+    from db import split_refusal
+    why = split_refusal(db, db.mail_overrides(), "wipe_target")
+    if why:
+        print(why)
+        return 2
     try:
         if not args.apply:
             counts = invalidate_ledger(db, dry_run=True)

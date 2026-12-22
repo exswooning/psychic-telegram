@@ -1177,4 +1177,15 @@ the target admin in each Form's Responses tab, the Sheet's URL pasted into the p
 Google then adds an empty "Form Responses" tab to the Sheet, which the check names
 (`drive.form_relinked`).
 
+**A person's mail can go to its own account (User map, 22 Dec 2026).** `identity_map` stays one target per
+person and means "Drive and everything else" (sharing, calendar, contacts, tasks); `mail_target_map` moves
+mail only (`db.mail_target`, `db.mail_overrides`). Taught: the run's mail pass and mail settings
+(`main.migrate_user`), the mailbox completion check, Google's import map (`dms_migrate.ledger_identities`),
+`verify_sample.Verifier`, `verify.py` and tally. Every other mail tool still knows one target, so
+`GmailMigrator` refuses a split person's mail into any other mailbox by name, and reset_target, wipe_target,
+wipe_dms_mail and undo_migration refuse split people (`db.split_refusal`). Read-only mail checks not yet
+taught (parity_gate, dms_user_verify, mail_dead_links) would read the wrong mailbox for a split person.
+The User map refuses to re-point anyone already migrated: the ledger maps their items into the old account,
+so the next run would skip them.
+
 Open work and the handoff to Codex: `docs/CODEX_HANDOFF.md`.

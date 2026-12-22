@@ -251,15 +251,16 @@ async def identities_status(account_id: int | None = None, op: core.Operator = c
 
 
 class EditIdentityMap(core.WriteAction):
-    """Hand-made changes to one migration's identity map: {"source", "target"} each; an empty
-    target removes that person from the map (they are not migrated)."""
+    """Hand-made changes to one migration's identity map. Each pair names a "source" and any of:
+    "target" (where everything goes; "" takes the person out of the map) and "mail" (where their
+    mail goes, if not there; "" sends mail with everything else)."""
     account_id: int | None = None
     pairs: list[dict[str, str]] = []
 
 
 @app.get("/api/v2/identities/map")
 async def identities_map(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
-    """Every source -> target pair of one migration, for the User map page."""
+    """Every source -> target pair of one migration, with any mail override, for the User map page."""
     core.require_login(op)
     aid = account_id if account_id is not None else op.account_id
     core._require_account_access(aid, op)
@@ -268,16 +269,19 @@ async def identities_map(account_id: int | None = None, op: core.Operator = core
         path = core._ledger_path(aid)
         if not os.path.isfile(path):
             return {"rows": []}
-        with cpdb.ro(path) as c:
-            return {"rows": [dict(r) for r in c.execute(
-                "SELECT source_email, target_email, entity_type, status FROM identity_map ORDER BY source_email")]}
+        from db import MigrationDB
+        db = MigrationDB(path)
+        mail = db.mail_overrides()
+        return {"rows": [dict(r) | {"mail_email": mail.get(r["source_email"])} for r in db.conn.execute(
+            "SELECT source_email, target_email, entity_type, status FROM identity_map ORDER BY source_email")]}
     return await core._off_loop(read)
 
 
 @app.post("/api/v2/identities/map")
 async def identities_map_edit(body: EditIdentityMap, op: core.Operator = core.Depends(core.operator)):
     """Save hand-drawn pairs. Refused while a job runs on this migration (a pass reads the map as it
-    goes); a person whose target changes goes back to PENDING, so the next run moves them there."""
+    goes), and for anyone whose items are already migrated: the ledger maps them into the account they
+    went to, so the next run would skip them and nothing would reach the new one. Undo or reset first."""
     core.require_login(op)
     aid = core._resolve_account(body, op)
 
@@ -285,27 +289,48 @@ async def identities_map_edit(body: EditIdentityMap, op: core.Operator = core.De
         import job_admission
         if any(r.get("account_id") == aid for r in job_admission.list_active()):
             return False, "a job is running on this migration; change the map when it is idle"
-        pairs = []
-        for p in body.pairs:
-            src, tgt = (p.get("source") or "").strip().lower(), (p.get("target") or "").strip().lower()
-            if "@" not in src or (tgt and "@" not in tgt):
-                return False, f"not an address: {src or tgt or '(empty)'}"
-            pairs.append((src, tgt))
         path = core._ledger_path(aid)
         if not os.path.isfile(path):
             return False, "this migration has no ledger yet"
         from db import MigrationDB
-        with MigrationDB(path).write() as conn:
-            for src, tgt in pairs:
+        db = MigrationDB(path)
+        current = {r["source_email"]: r["target_email"] for r in db.all_identities()}
+        mail_now = db.mail_overrides()
+        edits, moved = [], []
+        for p in body.pairs:
+            src = (p.get("source") or "").strip().lower()
+            tgt = (p["target"].strip().lower() if "target" in p else current.get(src, ""))
+            mail = (p["mail"].strip().lower() if "mail" in p else mail_now.get(src, ""))
+            for a in (src, tgt, mail):
+                if a and "@" not in a or not src:
+                    return False, f"not an address: {a or '(empty)'}"
+            if not tgt and mail:
+                return False, f"{src}: mail needs the person to be mapped too"
+            mail = "" if mail == tgt else mail
+            target_moves = tgt != current.get(src, "")
+            mail_moves = (mail or tgt) != (mail_now.get(src) or current.get(src, ""))
+            n = db.conn.execute("SELECT COUNT(*) FROM id_mapping WHERE source_user=?"
+                                + ("" if target_moves else " AND type IN ('message','draft')"), (src,)).fetchone()[0]
+            if (target_moves or mail_moves) and n:
+                moved.append(src)
+            edits.append((src, tgt, mail))
+        if moved:
+            return False, (f"already migrated, so a new account would get nothing (the ledger maps their items "
+                           f"into the old one); undo or reset them first: {', '.join(moved[:5])}")
+        with db.write() as conn:
+            for src, tgt, mail in edits:
+                conn.execute("DELETE FROM mail_target_map WHERE source_email=?", (src,))
                 if not tgt:
                     conn.execute("DELETE FROM identity_map WHERE source_email=?", (src,))
                     continue
                 conn.execute(
                     "INSERT INTO identity_map (source_email, target_email, notes) VALUES (?,?,'mapped by hand') "
-                    "ON CONFLICT(source_email) DO UPDATE SET target_email=excluded.target_email, notes='mapped by hand', "
-                    "status=CASE WHEN identity_map.target_email=excluded.target_email THEN identity_map.status "
-                    "ELSE 'PENDING' END", (src, tgt))
-        return True, f"{len(pairs)} change(s) saved to the identity map"
+                    "ON CONFLICT(source_email) DO UPDATE SET target_email=excluded.target_email, notes='mapped by hand'",
+                    (src, tgt))
+                if mail:
+                    conn.execute("INSERT INTO mail_target_map (source_email, target_email) VALUES (?,?)", (src, mail))
+        db._identity_cache = None
+        return True, f"{len(edits)} change(s) saved to the identity map"
 
     return await core._gated(op, "identities.map_edit", body, "identity_map", _apply)
 

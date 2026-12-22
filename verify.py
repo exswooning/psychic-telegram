@@ -206,7 +206,7 @@ def verify_user(auth: AuthManager, db: MigrationDB, settings: Settings,
     # -- 5. Gmail ---------------------------------------------------------
     try:
         src_gmail = auth.source_gmail(source_user)
-        tgt_gmail = auth.target_gmail(target_user)
+        tgt_gmail = auth.target_gmail(db.mail_target(source_user) or target_user)   # mail may have its own account
 
         def _count_messages(svc) -> int:
             """

@@ -694,6 +694,9 @@ class Verifier:
         self._native_lock = threading.Lock()
         self._gmail_budgets = {}
         self.src_user, self.tgt_user = source_user, target_user
+        # A person split on the User map: their mail is checked in their mail account.
+        overrides = getattr(db, 'mail_overrides', dict)()
+        self.mail_user = overrides.get(source_user.lower(), target_user) if isinstance(overrides, dict) else target_user
         self._retry = retry
         self.evidence: list[dict] = []
         # None checks every item the ledger pairs (a sample migration, a small user); a number
@@ -1878,7 +1881,7 @@ class Verifier:
         def read(side, ids, offset):
             _stop_check()
             svc = (self.auth.source_gmail(self.src_user) if side == "source"
-                   else self.auth.target_gmail(self.tgt_user))
+                   else self.auth.target_gmail(self.mail_user))
             return self._raw_many(svc, ids, side, offset, total, fmt=fmt)
         # A bounded read-ahead window of batch pairs, yielded in order. One pair at a
         # time left each mailbox ~10x under Gmail's per-user quota and took 8.7-11.5 h
@@ -2102,7 +2105,7 @@ class Verifier:
 
     def gmail(self) -> dict:
         res = self._blank()
-        src, tgt = self.auth.source_gmail(self.src_user), self.auth.target_gmail(self.tgt_user)
+        src, tgt = self.auth.source_gmail(self.src_user), self.auth.target_gmail(self.mail_user)
         source_inventory = target_inventory = None
         import verification_inventory as vi
         if vi.incremental_enabled():

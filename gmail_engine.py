@@ -146,6 +146,13 @@ class GmailMigrator:
     budget = Budget(None)
 
     def __init__(self, auth, db, settings: Settings, source_user: str, target_user: str):
+        # A person split on the User map: mail goes to its own account. A tool that hands any other
+        # mailbox here (one that knows only the one target per person) is refused by name, never guessed.
+        overrides = getattr(db, "mail_overrides", dict)()
+        mail_to = overrides.get((source_user or "").lower()) if isinstance(overrides, dict) else None
+        if isinstance(mail_to, str) and mail_to.lower() != (target_user or "").lower():
+            raise RuntimeError(f"{source_user}'s mail goes to {mail_to} (User map), not {target_user}; "
+                               "this tool does not handle a person split by service yet")
         self.budget = Budget(getattr(settings, "sample_limit", None))
         self.auth = auth
         self.db = db
