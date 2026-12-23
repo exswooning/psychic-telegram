@@ -410,3 +410,23 @@ def test_users_are_read_in_parallel_and_every_one_is_kept(monkeypatch):
     got = G._read_all(None, None, users, read)
     assert list(got) == users and all(got[u]["files"] == {u: [u, "t"]} for u in users)
     assert len(seen) > 1 and time.time() - t0 < 0.05 * 8
+
+
+def test_stop_account_jobs_escalates_to_sigkill_after_30s(monkeypatch):
+    import api_server
+    import run_watch
+    sent, sleeps = [], []
+    monkeypatch.setattr(api_server, "_account_jobs", lambda aid: [{"pid": 4242, "job_name": "migrate"}])
+    monkeypatch.setattr(api_server.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(api_server.os, "getpgid", lambda pid: 1)
+    monkeypatch.setattr(api_server.subprocess, "run", lambda *a, **k: sent.append(("pkill", a[0][-1])))
+    monkeypatch.setattr(api_server.time, "sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr(api_server.job_admission, "note_stop", lambda pid: None)
+    monkeypatch.setattr(api_server.threading, "Thread",
+                        lambda target, args, daemon: type("T", (), {"start": lambda self: target(*args)})())
+    monkeypatch.setattr(run_watch, "open_incident", lambda **k: (1, True))
+    monkeypatch.setattr(api_server.cpdb, "begin_action", lambda *a, **k: 1)
+    monkeypatch.setattr(api_server.cpdb, "finish_action", lambda *a, **k: None)
+    api_server._stop_account_jobs(5, "test")
+    assert (4242, 2) in sent and (4242, 0) in sent and (4242, 9) in sent and sleeps == [30]
+    assert "source-guard.kill" in run_watch.STOP_ACTIONS
