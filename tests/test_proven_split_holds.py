@@ -50,3 +50,18 @@ def test_a_survey_changes_nothing(db):
     _held(db, "m1", "t1"); _receipt(db, "m1", "t1", proven=True)
     assert repair.clear_proven_split_holds(db, apply=False)["cleared"] == 1
     assert db.get_audit(SRC_USER, "m1", "message")["status"] == "FAILED_SPLIT"
+
+
+def test_the_verify_after_the_dms_clears_proven_holds_before_it_counts_them(db, monkeypatch):
+    """Lesson 9: proven holds would have kept the verify-after-DMS from starting; it clears them itself now."""
+    import api_server
+    _held(db, "m1", "t1")
+    _receipt(db, "m1", "t1")
+    db.log_audit(SRC_USER, "m1", "link_rewrite", "SUCCESS", "1 Drive link(s) repointed")
+    started = []
+    monkeypatch.setattr(api_server, "_account_db_path", lambda aid: db.path)
+    monkeypatch.setattr(api_server, "_run_admitted", lambda argv, aid, job, then=None: started.append(job) or (True, "ok"))
+    import verification_repairs
+    monkeypatch.setattr(verification_repairs, "enable", lambda d, operator=False: None)
+    ok, detail = api_server._start_verify_after_dms(5)
+    assert ok and started == ["verify"], detail

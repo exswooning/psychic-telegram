@@ -850,11 +850,14 @@ class GmailMigrator:
             # Before approx_bytes, which sizes the upload strategy off the
             # encoded length -- a rewrite can change it.
             left: set = set()
+            linked: set = set()
 
             def look(fid):
                 hit = self._drive_link_target(fid)
                 if hit is None:
                     left.add(fid)
+                else:
+                    linked.add(fid)
                 return hit
             raw, rewritten = rewrite_raw(raw, look)
             # A link whose file has no copy yet keeps its source id (safe, never corrupted). Recorded, so
@@ -865,6 +868,8 @@ class GmailMigrator:
                 self.db.log_audit(self.source_user, mid, "link_pending", "LINK_PENDING", json.dumps(sorted(left)))
             elif (row := self.db.get_audit(self.source_user, mid, "link_pending")) and row["status"] == "LINK_PENDING":
                 self.db.log_audit(self.source_user, mid, "link_pending", "LINK_RESOLVED", "")
+            if linked:
+                self.db.record_mail_links(self.source_user, mid, linked)
             if rewritten:
                 self._bump("links_rewritten", rewritten)
                 # Recorded, not only counted. links_rewritten was an

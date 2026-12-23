@@ -84,6 +84,16 @@ CREATE INDEX IF NOT EXISTS ix_identity_target ON identity_map(target_email);
 -- A person whose MAIL goes to another account than the rest (User map, 22 Dec 2026). identity_map's target
 -- stays the target for everything else (Drive, sharing, calendar, contacts, tasks); a row here moves mail
 -- only. GmailMigrator refuses to write a split person's mail anywhere else (db.mail_target).
+-- Which Drive files each rewritten email links (lesson 73): a file copied again gets a new id, and the mail that
+-- links it is queued for the relink (record_mapping), instead of pointing at the trashed old copy for ever.
+CREATE TABLE IF NOT EXISTS mail_link_files (
+    source_user    TEXT NOT NULL,
+    message_id     TEXT NOT NULL,
+    file_id        TEXT NOT NULL,
+    PRIMARY KEY (source_user, message_id, file_id)
+);
+CREATE INDEX IF NOT EXISTS ix_mail_link_files_file ON mail_link_files(file_id);
+
 CREATE TABLE IF NOT EXISTS mail_target_map (
     source_email   TEXT PRIMARY KEY,
     target_email   TEXT NOT NULL
@@ -1537,6 +1547,8 @@ class MigrationDB:
                        item_type: str, parent_target_id: Optional[str] = None,
                        source_name: Optional[str] = None) -> None:
         with self.write() as conn:
+            old = conn.execute("SELECT target_id FROM id_mapping WHERE source_user=? AND source_id=? AND type=?",
+                               (source_user, source_id, item_type)).fetchone() if item_type == "file" else None
             conn.execute(
                 """INSERT INTO id_mapping
                        (source_user, source_id, target_id, type,
@@ -1550,6 +1562,8 @@ class MigrationDB:
                 (source_user, source_id, target_id, item_type,
                  parent_target_id, source_name, utc_now()),
             )
+        if old and old[0] and old[0] != target_id:
+            self.requeue_mail_linking(source_id)
         import failpoints
         failpoints.hit(_MAPPED_FAILPOINT.get(item_type, ""), user=source_user)
         # Write through, after the transaction commits. Ordering matters: a
@@ -1564,6 +1578,34 @@ class MigrationDB:
                 # list rather than let a long-idle preload from earlier
                 # outlive someone genuinely in flight right now.
                 self._mapping_cache.move_to_end(source_user)
+
+    def record_mail_links(self, source_user: str, message_id: str, file_ids) -> None:
+        """The Drive files this email's rewritten links point at (lesson 73)."""
+        rows = [(source_user, message_id, f) for f in sorted(set(file_ids)) if f]
+        if rows:
+            with self.write() as conn:
+                conn.executemany("INSERT OR IGNORE INTO mail_link_files VALUES (?,?,?)", rows)
+
+    def requeue_mail_linking(self, file_id: str) -> int:
+        """A file was copied again (a new target id): every mapped email linking it goes back to the relink
+        (repair.relink_pending_mail), its one-redo mark cleared, so its links follow the new copy (lesson 73)."""
+        import json as _json
+        try:
+            pairs = {tuple(r) for r in self.conn.execute(
+                "SELECT source_user, message_id FROM mail_link_files WHERE file_id=?", (file_id,))}
+        except sqlite3.OperationalError:
+            return 0
+        queued = 0
+        for user, mid in sorted(pairs):
+            if not self.conn.execute("SELECT 1 FROM id_mapping WHERE source_user=? AND source_id=? AND type='message'",
+                                     (user, mid)).fetchone():
+                continue          # not on the target (reset, or never inserted): nothing to repoint
+            with self.write() as conn:
+                conn.execute("DELETE FROM audit_log WHERE source_user=? AND item_id=? AND item_type='link_repair'",
+                             (user, mid))
+            self.log_audit(user, mid, "link_pending", "LINK_PENDING", _json.dumps([file_id]))
+            queued += 1
+        return queued
 
     def adopt_message_mapping(self, user: str, sid: str, tid: str, shares_with: str | None = None) -> None:
         """Adopt a proven identity atomically, preserving existing mappings and collisions. `shares_with`: the one

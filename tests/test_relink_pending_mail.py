@@ -38,3 +38,23 @@ def test_a_link_left_on_the_source_is_repointed_once_its_file_is_copied(auth, db
     assert len(live) == 1 and TFID.encode() in live[0] and FID.encode() not in live[0]
     assert db.get_audit(SRC_USER, sid, "link_pending")["status"] == "LINK_RESOLVED"
     assert repair.relink_pending_mail(auth, db, settings, apply=True)["pending"] == 0
+
+
+def test_mail_follows_a_file_that_is_copied_again(auth, db, settings, identity, monkeypatch):
+    """Lesson 73: a re-copy gives the file a new id; the mail already rewritten to the old copy follows it."""
+    import domain_guard
+    monkeypatch.setattr(domain_guard, "source_domains", lambda: {settings.source_domain})
+    settings.rewrite_drive_links = True
+    settings.mail_only_with_links = False
+    db.record_mapping(SRC_USER, FID, TFID, "file")
+    auth.source_gmail(SRC_USER).add_message(
+        b"Message-ID: <recopy@test>\r\nSubject: plan\r\nContent-Type: text/plain\r\n\r\n"
+        b"https://docs.google.com/document/d/" + FID.encode() + b"/edit", ["INBOX"])
+    G.GmailMigrator(auth, db, settings, SRC_USER, TGT_USER).run()
+    newer = "1NewCopyOfTheSameFile_abcdefghijklmnopqrstuvw"
+    db.record_mapping(SRC_USER, FID, newer, "file")                       # a lossy copy was replaced
+    got = repair.relink_pending_mail(auth, db, settings, apply=True)
+    assert got["relinked"] == 1 and not got["errors"], got
+    tgt = auth.target_gmail(TGT_USER)
+    live = [b for m, b in zip(tgt.messages.values(), _bodies(tgt)) if "TRASH" not in (m.get("labelIds") or [])]
+    assert len(live) == 1 and newer.encode() in live[0] and TFID.encode() not in live[0]

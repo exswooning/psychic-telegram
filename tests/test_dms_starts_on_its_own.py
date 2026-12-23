@@ -238,6 +238,19 @@ class TestTheWaiterRunsItOnlyAfterACleanExit:
     def test_a_failed_or_killed_run_does_not(self, monkeypatch, tmp_path, rc):
         assert self._run(monkeypatch, tmp_path, rc) == []
 
+    @pytest.mark.parametrize("rc,expected", [(2, 1), (1, 1), (-2, 0), (-9, 0), (0, 0)])
+    def test_a_failed_exit_says_its_follow_ons_did_not_start(self, monkeypatch, tmp_path, rc, expected):
+        """Lesson 16: a check-only DMS exited 2 and the verify after it was missed for 3 h; a Stop stays quiet."""
+        import threading
+        import run_watch
+        opened, seen = [], threading.Event()
+        monkeypatch.setattr(run_watch, "open_incident", lambda **k: (opened.append(k), seen.set(), (1, True))[-1])
+        self._run(monkeypatch, tmp_path, rc, then=["verify-after-dms"])
+        seen.wait(1 if expected else 0.3)
+        assert len(opened) == expected
+        if expected:
+            assert opened[0]["kind"] == "follow_on_skipped" and "verify-after-dms" in opened[0]["title"]
+
     def test_a_job_with_no_follow_on_is_unchanged(self, monkeypatch, tmp_path):
         assert self._run(monkeypatch, tmp_path, 0, then=None) == []
 

@@ -1791,6 +1791,20 @@ def _start_admitted(argv: list[str], account_id: int | None, job_name: str,
             threading.Thread(target=_resume_after_memory_pause, name=f"resume-{job_name}-{account_id}",
                              args=(argv, account_id, job_name, env, followups, proc.pid, started),
                              daemon=True).start()
+        if followups and rc not in (0, RESUMABLE_EXIT, -2, -9, -15, None):
+            # A person's Stop and a memory pause are deliberate; any other exit drops the follow-ons, and that used
+            # to be silent: a check-only DMS exited 2 on two late emails and the verify after it was found missing
+            # 3 h later (lesson 16).
+            try:
+                import run_watch
+                run_watch.open_incident(
+                    kind="follow_on_skipped", title=f"{job_name} exited {rc}: {', '.join(map(str, followups))} not started",
+                    summary=f"{job_name} (pid {proc.pid}) exited {rc}, so its follow-ons did not start: "
+                            f"{', '.join(map(str, followups))}. Fix what failed, then start them from the UI.",
+                    account_id=account_id, job_name=job_name,
+                    fingerprint=f"follow_on_skipped:{account_id}:{job_name}", severity="warn")
+            except Exception as exc:      # noqa: BLE001 - never wedge the waiter
+                print(f"could not record the skipped follow-ons of {job_name!r}: {exc}", flush=True)
         if rc == 0 and not verify_repair_first:
             for kind in followups:
                 try:
@@ -2386,6 +2400,10 @@ def _start_verify_after_dms(account_id: int | None) -> tuple[bool, str]:
         # Not while link mail is still owed its delivery or rewrite: on 7 Dec 2026 (a. -> b.) this verify started over
         # 9,234 refused link emails, read stale differences for every held user, and was stopped by hand. The next DMS
         # to finish (after the rerun clears them) starts it.
+        # Holds the ledger itself proves are done (mapped, receipt VERIFIED, links rewritten) are history, not a
+        # debt: cleared first, so they cannot hold this verify (lesson 9: p197's were cleared by hand).
+        import repair
+        repair.clear_proven_split_holds(d, apply=True)
         owed = d.conn.execute("SELECT COUNT(*) FROM audit_log WHERE item_type='message' AND status='FAILED_SPLIT'").fetchone()[0]
         if owed:
             log.info("verify after the DMS (account %s) waits: %d link email(s) still to be delivered or rewritten",
