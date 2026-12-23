@@ -41,192 +41,192 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 
 | method | path | needs | file | what it does |
 |---|---|---|---|---|
-| GET | `/api/v2/actions` |  | api_routes_read.py | get_actions |
-| GET | `/api/v2/active-jobs` |  | api_routes_read.py | get_active_jobs |
-| GET | `/api/v2/admin/accounts` | superadmin | api_routes_admin.py | admin_list_accounts |
+| GET | `/api/v2/actions` | reader | api_routes_read.py | The recent operator actions, from the audit log. |
+| GET | `/api/v2/active-jobs` | reader | api_routes_read.py | Every job_admission.py admission right now, across every account -- the account-scoped views (webui.py's per-account Job, full_setup_status's ps scan… |
+| GET | `/api/v2/admin/accounts` | superadmin | api_routes_admin.py | Every account on this install (superadmin). |
 | POST | `/api/v2/admin/accounts` | admin.create_account | api_routes_admin.py | An account for a new tenant pair. The Setup Wizard always configures the signed-in account, so a second client's pair needs an account of its own -- … |
 | POST | `/api/v2/admin/accounts/{account_id}/delete` | admin.delete_account | api_routes_admin.py | A throwaway account, gone -- done by hand over SSH some twenty times. Only an account that holds nothing: no tenant set up, no job, not a superadmin. |
 | POST | `/api/v2/admin/accounts/{account_id}/pair-limit` | admin.set_pair_limit | api_routes_admin.py | How many migrations a login may hold, its own included. |
-| POST | `/api/v2/admin/accounts/{account_id}/seed` | admin.set_seed_enabled | api_routes_admin.py | admin_set_seed_enabled |
-| POST | `/api/v2/admin/accounts/{account_id}/subscription` | admin.set_subscription | api_routes_admin.py | admin_set_subscription |
-| POST | `/api/v2/ai/analyze` |  | api_routes_checks.py | Read-only, so viewers may run it -- but it does ship log content to a third party, so who ran it is recorded. |
-| POST | `/api/v2/ai/context` |  | api_routes_checks.py | The exact payload analyze would send, without sending it. |
+| POST | `/api/v2/admin/accounts/{account_id}/seed` | admin.set_seed_enabled | api_routes_admin.py | Allow or refuse seeding for an account (superadmin). |
+| POST | `/api/v2/admin/accounts/{account_id}/subscription` | admin.set_subscription | api_routes_admin.py | Turn an account's subscription on or off (superadmin). |
+| POST | `/api/v2/ai/analyze` | login | api_routes_checks.py | Read-only, so viewers may run it -- but it does ship log content to a third party, so who ran it is recorded. |
+| POST | `/api/v2/ai/context` | login | api_routes_checks.py | The exact payload analyze would send, without sending it. |
 | POST | `/api/v2/ai/key` | ai.save_key | api_routes_checks.py | Writes a credential to env.sh, so admin-only and audited like any other write -- but it changes nothing in either tenant. |
-| GET | `/api/v2/ai/status` |  | api_routes_checks.py | ai_status |
+| GET | `/api/v2/ai/status` | reader | api_routes_checks.py | Whether the AI diagnostics key is configured, the model, and the log it would read. |
 | POST | `/api/v2/apis/enable` | apis.enable | api_routes_cloud.py | Turn on any Cloud API that is off, on both tenants. |
-| POST | `/api/v2/auth/login` |  | api_routes_accounts.py | auth_login |
-| POST | `/api/v2/auth/logout` |  | api_routes_accounts.py | auth_logout |
-| GET | `/api/v2/auth/me` |  | api_routes_accounts.py | auth_me |
-| POST | `/api/v2/auth/signup` |  | api_routes_accounts.py | auth_signup |
-| GET | `/api/v2/benchmark/ab` |  | api_routes_nodes.py | benchmark_ab |
-| GET | `/api/v2/benchmark/results` |  | api_routes_nodes.py | benchmark_results |
-| GET | `/api/v2/benchmark/running` |  | api_routes_nodes.py | benchmark_running |
+| POST | `/api/v2/auth/login` |  | api_routes_accounts.py | Sign in with email and password and set the session cookie; one message for every failure, so emails cannot be guessed. |
+| POST | `/api/v2/auth/logout` |  | api_routes_accounts.py | End this session and clear its cookie. |
+| GET | `/api/v2/auth/me` |  | api_routes_accounts.py | Who is signed in: the account, its plan and flags, and the migration this request is about. |
+| POST | `/api/v2/auth/signup` |  | api_routes_accounts.py | Create an account and sign it in (only when this install is open for signup). |
+| GET | `/api/v2/benchmark/ab` | reader | api_routes_nodes.py | Progress and results of the A/B transfer benchmark (server_side against download_upload). |
+| GET | `/api/v2/benchmark/results` | reader | api_routes_nodes.py | Every completed run, newest first, read from benchmarks/*.json. |
+| GET | `/api/v2/benchmark/running` | reader | api_routes_nodes.py | Is a benchmark in flight, and how far along? |
 | POST | `/api/v2/benchmark/start` | benchmark.start | api_server.py | Launch benchmark_run.py detached, so it survives this request, a browser close, and an api_server restart -- the run takes hours and must not be tied… |
-| GET | `/api/v2/cap-schedule` |  | api_routes_adminless.py | The daily-limit schedule of one account: its batches, whether it sleeps or is paused, and what the last 24 h already copied. |
-| POST | `/api/v2/cap-schedule` |  | api_routes_adminless.py | Make, pause, resume or clear the plan. `plan` cuts the users still not DONE into batches sized to the daily budget (largest first, from the source sc… |
-| GET | `/api/v2/claims` |  | api_routes_incidents.py | Who is migrating what, for this account. Operator-facing, so it goes through the session dependency rather than the node token. |
-| POST | `/api/v2/claims/acquire` |  | api_routes_claims.py | claims_acquire |
-| POST | `/api/v2/claims/finish` |  | api_routes_claims.py | claims_finish |
-| POST | `/api/v2/claims/release` |  | api_routes_claims.py | claims_release |
-| POST | `/api/v2/claims/renew` |  | api_routes_claims.py | claims_renew |
-| GET | `/api/v2/consent` |  | api_routes_consent.py | The newest checklist sent for this migration, or null. |
-| POST | `/api/v2/consent` |  | api_routes_consent.py | Send the ticked checklist to a supervisor. Every item must be ticked; a pending one is replaced. |
+| GET | `/api/v2/cap-schedule` | login | api_routes_adminless.py | The daily-limit schedule of one account: its batches, whether it sleeps or is paused, and what the last 24 h already copied. |
+| POST | `/api/v2/cap-schedule` | cap_schedule.{body.action} | api_routes_adminless.py | Make, pause, resume or clear the plan. `plan` cuts the users still not DONE into batches sized to the daily budget (largest first, from the source sc… |
+| GET | `/api/v2/claims` | login | api_routes_incidents.py | Who is migrating what, for this account. Operator-facing, so it goes through the session dependency rather than the node token. |
+| POST | `/api/v2/claims/acquire` | node token | api_routes_claims.py | A node asks to migrate one user (multi-node runs): granted with a lease, or refused with the reason. |
+| POST | `/api/v2/claims/finish` | node token | api_routes_claims.py | A node reports a user done or failed, which ends its claim. |
+| POST | `/api/v2/claims/release` | node token | api_routes_claims.py | A node gives a user back unfinished, so another node may take it. |
+| POST | `/api/v2/claims/renew` | node token | api_routes_claims.py | A node extends its lease on a user it is migrating. |
+| GET | `/api/v2/consent` | login | api_routes_consent.py | The newest checklist sent for this migration, or null. |
+| POST | `/api/v2/consent` | login | api_routes_consent.py | Send the ticked checklist to a supervisor. Every item must be ticked; a pending one is replaced. |
 | GET | `/api/v2/consent/requests` | superadmin | api_routes_consent.py | For a supervisor: the requests to decide (status=pending), or all of them (status empty). |
 | POST | `/api/v2/consent/{request_id}/decide` | superadmin | api_routes_consent.py | Approve or disapprove. Refused for the person who sent it: a supervisor never signs off their own request. |
-| GET | `/api/v2/copy-safety/latest` |  | api_routes_write.py | The newest copy-safety report of this account, or null. |
+| GET | `/api/v2/copy-safety/latest` | login | api_routes_write.py | The newest copy-safety report of this account, or null. |
 | POST | `/api/v2/copy-safety/start` | copy_safety.start | api_routes_write.py | Does a server-side copy by this source user change anything on the source? An admitted job named `copy-safety`; it refuses a government source itself… |
-| POST | `/api/v2/coverage/start` | coverage.start | api_routes_checks.py | coverage_start |
-| GET | `/api/v2/coverage/status` |  | api_routes_checks.py | coverage_status |
+| POST | `/api/v2/coverage/start` | coverage.start | api_routes_checks.py | Start the coverage audit: which supported data types the source actually holds. |
+| GET | `/api/v2/coverage/status` | reader | api_routes_checks.py | The coverage audit: whether it is running, and its newest result. |
 | POST | `/api/v2/deadman/checkin` | superadmin | api_routes_incidents.py | Prove you are alive by typing a current 2-Step code. |
 | GET | `/api/v2/deadman/enrol` | superadmin | api_routes_incidents.py | The QR and setup key for the check-in account. |
 | GET | `/api/v2/deadman/status` | superadmin | api_routes_incidents.py | The countdown, and every signal feeding it. |
 | POST | `/api/v2/deadman/touch` | superadmin | api_routes_incidents.py | I am here. Reset the countdown. |
 | POST | `/api/v2/deadman/wipe` | superadmin | api_routes_incidents.py | Destroy the credentials and tenant data NOW. |
-| GET | `/api/v2/dms/per-user` |  | api_routes_write.py | Each mailbox's message count on the target against the source, for a bar per user while the DMS imports. Read-only on both tenants; counted at most o… |
+| GET | `/api/v2/dms/per-user` | login | api_routes_write.py | Each mailbox's message count on the target against the source, for a bar per user while the DMS imports. Read-only on both tenants; counted at most o… |
 | POST | `/api/v2/dms/start` | dms.start | api_routes_write.py | Run the DMS pipeline again for this migration -- the same job the automatic follow-on starts (dms_pipeline: decide who is ready, import as a delta on… |
 | POST | `/api/v2/domain-guard/restore` | domain_guard.restore | api_routes_incidents.py | Put a domain back under protection. No typed-confirm gate -- this is the SAFE direction, the one that stops something being destroyed rather than the… |
 | POST | `/api/v2/domain-guard/revoke` | domain_guard.revoke | api_routes_incidents.py | Declare a domain a sandbox: the seeder and reset/wipe tooling may empty or overwrite it from here on. |
-| GET | `/api/v2/domain-guard/status` | superadmin | api_routes_incidents.py | Is this domain protected, and if not, who turned that off and why. |
-| GET | `/api/v2/dwd/status` |  | api_routes_checks.py | dwd_status |
+| GET | `/api/v2/domain-guard/status` | login | api_routes_incidents.py | Is this domain protected, and if not, who turned that off and why. |
+| GET | `/api/v2/dwd/status` | reader | api_routes_checks.py | A tenant's domain-wide delegation: its client ID and which scopes are actually authorised. |
 | POST | `/api/v2/emergency/revert-public` | acl.revert_public | api_routes_adminless.py | The kill switch. Revokes every `anyone` grant on the chosen tenant. |
-| GET | `/api/v2/experiments` |  | api_routes_nodes.py | This account's experiments, and with `name` that one's digest page. |
+| GET | `/api/v2/experiments` | login | api_routes_nodes.py | This account's experiments, and with `name` that one's digest page. |
 | POST | `/api/v2/experiments/{name}/digest` | experiment.digest | api_routes_nodes.py | Fold what the experiment appended into digest.md/json, detached: reading a long run's logs takes longer than a request should hold, and it must not t… |
 | POST | `/api/v2/experiments/{name}/start` | experiment.start | api_routes_nodes.py | Bookmark every log and the ledger now (run_digest.py start), so the digest built later reads only what this experiment wrote. Read-only on everything… |
-| GET | `/api/v2/failures` |  | api_routes_read.py | get_failures |
-| POST | `/api/v2/final-checks` |  | api_routes_adminless.py | The checks after a migration as one resumable workflow (final_checks.py): Delta, Google's import catch-up, held link mail cleared, full one-to-one ch… |
-| GET | `/api/v2/fleet` |  | api_routes_read.py | get_fleet |
-| POST | `/api/v2/fleet/heartbeat` |  | api_routes_incidents.py | heartbeat |
-| GET | `/api/v2/forensics/{source_user}/{item_id}` |  | api_routes_read.py | get_forensics |
+| GET | `/api/v2/failures` | reader | api_routes_read.py | Recent failed items from the ledger, newest first, optionally for one user. |
+| POST | `/api/v2/final-checks` | final-checks.start | api_routes_adminless.py | The checks after a migration as one resumable workflow (final_checks.py): Delta, Google's import catch-up, held link mail cleared, full one-to-one ch… |
+| GET | `/api/v2/fleet` | reader | api_routes_read.py | Every migration node and its last heartbeat. |
+| POST | `/api/v2/fleet/heartbeat` | node token | api_routes_incidents.py | A node reports its health and the job it is running; pushed to every open dashboard. |
+| GET | `/api/v2/forensics/{source_user}/{item_id}` | reader | api_routes_read.py | Everything the ledger knows about one item: its attempts, errors and mapping. |
 | POST | `/api/v2/full-setup/code` | full_setup.code | api_routes_cloud.py | The code Google showed the operator after they signed in on their own device, for the setup's gcloud waiting on it (gcloud_browser_auth._await_device… |
 | POST | `/api/v2/full-setup/notice` | full_setup.notice | api_routes_cloud.py | Audited, account/run-specific approval, never a saved blanket acceptance. |
-| POST | `/api/v2/full-setup/redo` |  | api_routes_cloud.py | Run this side's setup again, in one click, with the admin login an earlier setup kept (admin_secrets, root-only) -- refused unless that login is on t… |
+| POST | `/api/v2/full-setup/redo` | admin | api_routes_cloud.py | Run this side's setup again, in one click, with the admin login an earlier setup kept (admin_secrets, root-only) -- refused unless that login is on t… |
 | POST | `/api/v2/full-setup/start` | full_setup.start | api_routes_cloud.py | Runs full_setup.py detached. |
-| GET | `/api/v2/full-setup/status` |  | api_routes_cloud.py | full_setup_status |
+| GET | `/api/v2/full-setup/status` | reader | api_routes_cloud.py | Progress of a one-call tenant setup (project, APIs, key, delegation) for one side, and any Google prompt waiting on a person. |
 | POST | `/api/v2/full-setup/stop` | full_setup.stop | api_routes_cloud.py | Kill this side's setup -- the browser and gcloud with it -- so it can be started again. A sign-in stuck on a challenge the server's browser cannot an… |
 | GET | `/api/v2/gcloud/identities` | superadmin | api_routes_admin.py | Which gcloud sign-ins this box holds -- so a stale one is visible, not found. |
-| POST | `/api/v2/gcp/provision` | gcp.provision | api_routes_cloud.py | gcp_provision |
-| GET | `/api/v2/gcp/status` |  | api_routes_cloud.py | Progress of the most recent provisioning run. |
-| GET | `/api/v2/history` |  | api_routes_write.py | Every run this account has ever had, newest first -- migrate, delta, seed, reset, wipe, full-setup, verify, tally, dms, trim-filler, repair. See _his… |
+| POST | `/api/v2/gcp/provision` | gcp.provision | api_routes_cloud.py | Create the Cloud side of both tenants from nothing (projects, APIs, service accounts, keys) with provision_gcp.py. |
+| GET | `/api/v2/gcp/status` | reader | api_routes_cloud.py | Progress of the most recent provisioning run. |
+| GET | `/api/v2/history` | login | api_routes_write.py | Every run this account has ever had, newest first -- migrate, delta, seed, reset, wipe, full-setup, verify, tally, dms, trim-filler, repair. See _his… |
 | POST | `/api/v2/identities/auto-map` | identities.auto_map | api_routes_nodes.py | Build identity_map by matching localparts across the two tenants. |
-| GET | `/api/v2/identities/map` |  | api_routes_nodes.py | Every source -> target pair of one migration, with any mail override, for the User map page. |
+| GET | `/api/v2/identities/map` | login | api_routes_nodes.py | Every source -> target pair of one migration, with any mail override, for the User map page. |
 | POST | `/api/v2/identities/map` | identities.map_edit | api_routes_nodes.py | Save hand-drawn pairs. Refused while a job runs on this migration (a pass reads the map as it goes), and for anyone whose items are already migrated:… |
-| GET | `/api/v2/identities/status` |  | api_routes_nodes.py | How many users are mapped, and how the last build went. |
-| GET | `/api/v2/incidents` |  | api_routes_incidents.py | Open problems, newest first. An ordinary account sees its own; a superadmin sees everyone's. |
-| GET | `/api/v2/incidents/{incident_id}/brief` |  | api_routes_incidents.py | The hand-off, as plain text: paste it into Claude Code as it is. |
-| POST | `/api/v2/incidents/{incident_id}/status` |  | api_routes_incidents.py | set_run_incident_status |
+| GET | `/api/v2/identities/status` | login | api_routes_nodes.py | How many users are mapped, and how the last build went. |
+| GET | `/api/v2/incidents` | login | api_routes_incidents.py | Open problems, newest first. An ordinary account sees its own; a superadmin sees everyone's. |
+| GET | `/api/v2/incidents/{incident_id}/brief` | login | api_routes_incidents.py | The hand-off, as plain text: paste it into Claude Code as it is. |
+| POST | `/api/v2/incidents/{incident_id}/status` | login | api_routes_incidents.py | Mark an incident open, acknowledged or resolved, with a note. |
 | GET | `/api/v2/j/{code}` |  | api_routes_incidents.py | Spend a join code and return an installer that has everything in it. |
-| GET | `/api/v2/jobs/completed` |  | api_routes_adminless.py | Finished runs. A superadmin sees every account's -- they watch other accounts' jobs run, and what those jobs did must not vanish from the same page w… |
-| GET | `/api/v2/jobs/history` |  | api_routes_adminless.py | One archived run, with its transcript, for the account that ran it. |
-| POST | `/api/v2/jobs/{pid}/stop` |  | api_routes_adminless.py | job_stop |
+| GET | `/api/v2/jobs/completed` | login | api_routes_adminless.py | Finished runs. A superadmin sees every account's -- they watch other accounts' jobs run, and what those jobs did must not vanish from the same page w… |
+| GET | `/api/v2/jobs/history` | login | api_routes_adminless.py | One archived run, with its transcript, for the account that ran it. |
+| POST | `/api/v2/jobs/{pid}/stop` | job.force-stop | api_routes_adminless.py | Stop a running job: the first press asks it to finish the item in hand and stop (SIGINT); a second press forces it. |
 | POST | `/api/v2/keys/restore` | keys.restore | api_routes_cloud.py | Put back the key most recently set aside for this slot. Live: setting up another pair on gorkhatweed's account moved its keys aside, and only a shell… |
-| GET | `/api/v2/known-issues` |  | api_routes_write.py | Every kind of one-to-one finding: why it happens, how it is fixed, whether that fix runs on its own, and how many are open / have been fixed (known_i… |
-| GET | `/api/v2/known-issues/{issue_id}/users` |  | api_routes_write.py | The users one kind of finding affects in this account: open and fixed counts. |
-| GET | `/api/v2/lifecycle` |  | api_routes_admin.py | Where this pair is in its end of life, and exactly what its teardown will do. |
+| GET | `/api/v2/known-issues` | login | api_routes_write.py | Every kind of one-to-one finding: why it happens, how it is fixed, whether that fix runs on its own, and how many are open / have been fixed (known_i… |
+| GET | `/api/v2/known-issues/{issue_id}/users` | login | api_routes_write.py | The users one kind of finding affects in this account: open and fixed counts. |
+| GET | `/api/v2/lifecycle` | reader | api_routes_admin.py | Where this pair is in its end of life, and exactly what its teardown will do. |
 | POST | `/api/v2/lifecycle/undo` | migration.undo_approval | api_routes_admin.py | Take an approval back -- a re-run is wanted -- so no teardown is due. |
-| GET | `/api/v2/mail-links` |  | api_routes_claims.py | Drive links in this account's mail that could not be repointed (no copy on the target), with what the source answers for each file -- the list behind… |
-| GET | `/api/v2/metrics` |  | api_routes_incidents.py | Metrics without having to name an account. |
-| GET | `/api/v2/metrics/{account_id}` |  | api_routes_incidents.py | Per-operation latency, throughput and limiter state for one tenant. |
-| GET | `/api/v2/metrics/{account_id}/runs` |  | api_routes_incidents.py | Each run's kept numbers (run_metric_summary), newest first, labelled with the domains it ran between -- the Metrics page's run cards. |
+| GET | `/api/v2/mail-links` | login | api_routes_claims.py | Drive links in this account's mail that could not be repointed (no copy on the target), with what the source answers for each file -- the list behind… |
+| GET | `/api/v2/metrics` | login | api_routes_incidents.py | Metrics without having to name an account. |
+| GET | `/api/v2/metrics/{account_id}` | login | api_routes_incidents.py | Per-operation latency, throughput and limiter state for one tenant. |
+| GET | `/api/v2/metrics/{account_id}/runs` | login | api_routes_incidents.py | Each run's kept numbers (run_metric_summary), newest first, labelled with the domains it ran between -- the Metrics page's run cards. |
 | GET | `/api/v2/mfa/code` | superadmin | api_routes_incidents.py | The current authenticator code for an account we hold a seed for. |
 | GET | `/api/v2/mfa/qr` | superadmin | api_routes_incidents.py | The QR and setup key to sync a phone with an EXISTING seed. |
 | POST | `/api/v2/mfa/secret` | superadmin | api_routes_incidents.py | Store an account's authenticator seed. |
 | POST | `/api/v2/migrate/delta` | migrate.delta | api_routes_adminless.py | Run the catch-up pass. |
-| GET | `/api/v2/migrate/schedule` |  | api_routes_write.py | schedule_list |
-| POST | `/api/v2/migrate/schedule` |  | api_routes_write.py | Start a migration at a chosen hour. Stores the body the Start dialog would have sent; the loop below sends it through migrate_start when the time com… |
-| DELETE | `/api/v2/migrate/schedule/{run_id}` |  | api_routes_write.py | schedule_cancel |
-| POST | `/api/v2/migrate/start` | migrate.start | api_routes_write.py | migrate_start |
-| GET | `/api/v2/migration-checks` |  | api_routes_write.py | migration_checks_view |
-| GET | `/api/v2/migration-map` |  | api_routes_claims.py | Who is in the move, what each person brings, what is shared and through whom, and what waits on whom (migration_map.py). The ledger and the sign-in f… |
-| GET | `/api/v2/migrations` |  | api_routes_claims.py | Every tenant pair this caller may see, with live progress. |
+| GET | `/api/v2/migrate/schedule` | login | api_routes_write.py | Migration starts scheduled for a later hour. |
+| POST | `/api/v2/migrate/schedule` | admin | api_routes_write.py | Start a migration at a chosen hour. Stores the body the Start dialog would have sent; the loop below sends it through migrate_start when the time com… |
+| DELETE | `/api/v2/migrate/schedule/{run_id}` | admin | api_routes_write.py | Cancel a scheduled migration start that has not begun. |
+| POST | `/api/v2/migrate/start` | migrate.start | api_routes_write.py | Start a migration run for this account (Drive, mail and the rest) with its modes, and the follow-ons it will launch. |
+| GET | `/api/v2/migration-checks` | login | api_routes_write.py | The read-only migration checkpoints: reported storage and mailbox coverage, per user. |
+| GET | `/api/v2/migration-map` | login | api_routes_claims.py | Who is in the move, what each person brings, what is shared and through whom, and what waits on whom (migration_map.py). The ledger and the sign-in f… |
+| GET | `/api/v2/migrations` | login | api_routes_claims.py | Every tenant pair this caller may see, with live progress. |
 | POST | `/api/v2/migrations` | migration.open | api_routes_admin.py | A new, empty migration owned by the signed-in login -- its own keys, ledger and jobs -- so a second pair never displaces the first. Refused at the lo… |
 | POST | `/api/v2/migrations/approve` | migration.approve_complete | api_routes_admin.py | The operator's sign-off that a migration is finished -- and with it every gcloud sign-in on this box revoked (gcloud_signout): a tenant admin's must … |
-| GET | `/api/v2/migrations/{account_id}` |  | api_routes_incidents.py | One tenant pair in full: what moved, what failed, and why. |
-| GET | `/api/v2/mirror` |  | api_routes_write.py | The pair's mirror: its settings, last cycles, lag, held deletions and conflicts. |
-| POST | `/api/v2/mirror/deletions` |  | api_routes_write.py | A person's answer to deletions a cycle held: apply them (each to the target's bin) or keep them. Runs as the job "mirror", so it never lands mid-cycl… |
-| GET | `/api/v2/mirror/migrations` |  | api_routes_write.py | The migrations a mirror can follow: this account's launches that started, newest first, each with the users it chose (none = the whole tenant). |
+| GET | `/api/v2/migrations/{account_id}` | login | api_routes_incidents.py | One tenant pair in full: what moved, what failed, and why. |
+| GET | `/api/v2/mirror` | login | api_routes_write.py | The pair's mirror: its settings, last cycles, lag, held deletions and conflicts. |
+| POST | `/api/v2/mirror/deletions` | mirror.deletions.{body.decision} | api_routes_write.py | A person's answer to deletions a cycle held: apply them (each to the target's bin) or keep them. Runs as the job "mirror", so it never lands mid-cycl… |
+| GET | `/api/v2/mirror/migrations` | login | api_routes_write.py | The migrations a mirror can follow: this account's launches that started, newest first, each with the users it chose (none = the whole tenant). |
 | POST | `/api/v2/mirror/run` | mirror.run | api_routes_write.py | One cycle now, as the job "mirror" -- queued behind other jobs like any other. |
 | PUT | `/api/v2/mirror/settings` | mirror.settings | api_routes_write.py | On/off, interval (at least 5 minutes), deletion mode and cap. |
-| GET | `/api/v2/move-probe` |  | api_routes_write.py | What the last probe of THIS pair found, per route, and whether a move run may be offered: only a direct pass, the one route the engine moves by. |
+| GET | `/api/v2/move-probe` | login | api_routes_write.py | What the last probe of THIS pair found, per route, and whether a move run may be offered: only a direct pass, the one route the engine moves by. |
 | POST | `/api/v2/move-probe/run` | move_probe.run | api_routes_write.py | Try moving a one-byte file between the two tenants through a shared drive, by each route a move could use (move_probe.py). An admitted job named `mov… |
 | POST | `/api/v2/nodes/connect` | superadmin | api_routes_incidents.py | Join THIS machine to another Bitport as a worker node. |
-| GET | `/api/v2/nodes/directive` |  | api_routes_incidents.py | What a node should be doing. Polled BY the node, never pushed to it. |
+| GET | `/api/v2/nodes/directive` | node token | api_routes_incidents.py | What a node should be doing. Polled BY the node, never pushed to it. |
 | POST | `/api/v2/nodes/directive` | superadmin | api_routes_incidents.py | Turn a tenant's node work on or off. |
 | GET | `/api/v2/nodes/join` | superadmin | api_routes_incidents.py | What a worker node needs to reach this coordinator. |
 | POST | `/api/v2/nodes/join-code` | superadmin | api_routes_incidents.py | Mint a short, single-use code for adding a machine. |
 | GET | `/api/v2/nodes/join-code/status` | superadmin | api_routes_incidents.py | Has a machine redeemed this code yet? |
 | POST | `/api/v2/nodes/takes-work` | superadmin | api_routes_incidents.py | Include or exclude one machine from the work. |
 | DELETE | `/api/v2/nodes/{node_id}` | superadmin | api_routes_incidents.py | Forget an offline machine (the Nodes page's Forget button). An online one is refused. |
-| GET | `/api/v2/one-to-one` |  | api_routes_write.py | What the one-to-one verifier last found for each user of this account. It runs on its own as each user finishes; see main.migrate_user. |
-| POST | `/api/v2/one-to-one/run` |  | api_routes_write.py | Compare both tenants, then repair supported target differences per finished user. Runs as a job of its own (`verify`), including repairs and rechecks… |
-| GET | `/api/v2/one-to-one/tenant` |  | api_routes_write.py | The tenant's own one-to-one check, as last run (tenant_verify.py): users, groups, shared drives item by item, rooms, and the per-user verdicts. None … |
-| POST | `/api/v2/one-to-one/tenant/run` |  | api_routes_write.py | Check the whole tenant one to one, now: reads both, writes nothing to either. A job of its own (`verify-tenant`), so it shows on the Jobs page with i… |
-| GET | `/api/v2/owed-grants` |  | api_routes_claims.py | Shares waiting for a colleague's target account, per migration this caller may see -- for the header's notifications. A run for a few users shares th… |
-| GET | `/api/v2/parity-gate` |  | api_routes_write.py | The parity gate's verdict for this migration, computed now from the ledger (read-only): PARITY, NOT_PARITY or UNVERIFIED, what fails it by kind, what… |
+| GET | `/api/v2/one-to-one` | login | api_routes_write.py | What the one-to-one verifier last found for each user of this account. It runs on its own as each user finishes; see main.migrate_user. |
+| POST | `/api/v2/one-to-one/run` | one-to-one.run | api_routes_write.py | Compare both tenants, then repair supported target differences per finished user. Runs as a job of its own (`verify`), including repairs and rechecks… |
+| GET | `/api/v2/one-to-one/tenant` | login | api_routes_write.py | The tenant's own one-to-one check, as last run (tenant_verify.py): users, groups, shared drives item by item, rooms, and the per-user verdicts. None … |
+| POST | `/api/v2/one-to-one/tenant/run` | one-to-one.tenant | api_routes_write.py | Check the whole tenant one to one, now: reads both, writes nothing to either. A job of its own (`verify-tenant`), so it shows on the Jobs page with i… |
+| GET | `/api/v2/owed-grants` | login | api_routes_claims.py | Shares waiting for a colleague's target account, per migration this caller may see -- for the header's notifications. A run for a few users shares th… |
+| GET | `/api/v2/parity-gate` | login | api_routes_write.py | The parity gate's verdict for this migration, computed now from the ledger (read-only): PARITY, NOT_PARITY or UNVERIFIED, what fails it by kind, what… |
 | POST | `/api/v2/project-creation/restore` | project_creation.restore | api_routes_admin.py | Turn a tenant's project creation back off -- setup turned it on for the migration. |
 | POST | `/api/v2/provision/start` | provision.start | api_routes_nodes.py | Launch `main.py provision-users` detached, same as benchmark launches -- it survives the request, and progress is read back from the log rather than … |
-| GET | `/api/v2/provision/status` |  | api_routes_nodes.py | Running state + live progress, parsed from the log the launch wrote. |
-| GET | `/api/v2/public-shares` |  | api_routes_read.py | get_public_shares |
-| GET | `/api/v2/quick/latest` |  | api_routes_write.py | The newest one-to-one verification a quick migration saved for this account, or null. Written by the run itself on the server, so it is here whether … |
-| GET | `/api/v2/quick/latest.md` |  | api_routes_write.py | The same verification as a document to read or hand to Claude Code. |
-| GET | `/api/v2/rate-ceilings/{account_id}` |  | api_routes_admin.py | The per-project rate each tenant side has proven it can take (rate_limiter_ceiling) -- a fresh run starts there instead of the configured guess. |
+| GET | `/api/v2/provision/status` | reader | api_routes_nodes.py | Running state + live progress, parsed from the log the launch wrote. |
+| GET | `/api/v2/public-shares` | reader | api_routes_read.py | Files still shared publicly (anyone with the link) on one tenant. |
+| GET | `/api/v2/quick/latest` | login | api_routes_write.py | The newest one-to-one verification a quick migration saved for this account, or null. Written by the run itself on the server, so it is here whether … |
+| GET | `/api/v2/quick/latest.md` | login | api_routes_write.py | The same verification as a document to read or hand to Claude Code. |
+| GET | `/api/v2/rate-ceilings/{account_id}` | login | api_routes_admin.py | The per-project rate each tenant side has proven it can take (rate_limiter_ceiling) -- a fresh run starts there instead of the configured guess. |
 | POST | `/api/v2/rate-ceilings/{account_id}/forget` | rate_ceiling.forget | api_routes_admin.py | Drop a learned ceiling, so the next run discovers it again from the configured guess. Live, one learned from a per-user 403 (not a project limit) cap… |
-| GET | `/api/v2/repair-policy` |  | api_routes_write.py | Whether this account's findings are repaired on their own when it is idle (verification_repairs; api_server._dispatch_verification_repairs). |
-| POST | `/api/v2/repair-policy` |  | api_routes_write.py | Pause or resume automatic repairs for one account. Pausing stops new repairs from being started; one already running finishes its user. |
-| GET | `/api/v2/repair/{account_id}` |  | api_routes_claims.py | What the failure count is actually made of, and what can be fixed. |
-| POST | `/api/v2/repair/{account_id}` |  | api_routes_claims.py | Fix what can be fixed without guessing. |
-| GET | `/api/v2/reports` |  | api_routes_reports.py | Saved reports, newest first: the account's own, or -- for a superadmin who has not named one -- every account's, each labelled with its accountId. |
-| POST | `/api/v2/reports/generate` |  | api_routes_reports.py | Build, judge and save a report from the ledger as it stands now. |
+| GET | `/api/v2/repair-policy` | login | api_routes_write.py | Whether this account's findings are repaired on their own when it is idle (verification_repairs; api_server._dispatch_verification_repairs). |
+| POST | `/api/v2/repair-policy` | repair-policy. | api_routes_write.py | Pause or resume automatic repairs for one account. Pausing stops new repairs from being started; one already running finishes its user. |
+| GET | `/api/v2/repair/{account_id}` | login | api_routes_claims.py | What the failure count is actually made of, and what can be fixed. |
+| POST | `/api/v2/repair/{account_id}` | login | api_routes_claims.py | Fix what can be fixed without guessing. |
+| GET | `/api/v2/reports` | login | api_routes_reports.py | Saved reports, newest first: the account's own, or -- for a superadmin who has not named one -- every account's, each labelled with its accountId. |
+| POST | `/api/v2/reports/generate` | login | api_routes_reports.py | Build, judge and save a report from the ledger as it stands now. |
 | POST | `/api/v2/reports/tally` | report.tally | api_routes_reports.py | Run the tally as a job. It reads both tenants' APIs for every mapped user, so it takes a slot like a migration does, and queues if the box is full --… |
-| GET | `/api/v2/reports/{run_id}` |  | api_routes_reports.py | run_report_json |
-| GET | `/api/v2/reports/{run_id}/pdf` |  | api_routes_reports.py | The report as a PDF, for a person (`human`) or for Claude Code (`claude`). |
+| GET | `/api/v2/reports/{run_id}` | login | api_routes_reports.py | One saved run report, as JSON. |
+| GET | `/api/v2/reports/{run_id}/pdf` | login | api_routes_reports.py | The report as a PDF, for a person (`human`) or for Claude Code (`claude`). |
 | POST | `/api/v2/retry` | item.retry | api_routes_adminless.py | Retry one item by clearing its FAILED audit row, then running a delta pass scoped to that user. Delta is used rather than migrate because migrate ski… |
-| GET | `/api/v2/runs/{account_id}/phases` |  | api_routes_write.py | The latest migrate run's record: its phases in order, each PENDING / RUNNING / DONE / STOPPED / FAILED with times, and where a start now would resume… |
+| GET | `/api/v2/runs/{account_id}/phases` | login | api_routes_write.py | The latest migrate run's record: its phases in order, each PENDING / RUNNING / DONE / STOPPED / FAILED with times, and where a start now would resume… |
 | POST | `/api/v2/seed/trim-filler` | seed.trim_filler. | api_routes_adminless.py | Delete filler from accounts that are over their share of the pool. |
-| GET | `/api/v2/seed/trim-filler/status` |  | api_routes_adminless.py | How the last trim (preview or delete) went, and whether one is running. |
-| GET | `/api/v2/setup/all-domains` |  | api_routes_incidents.py | Every domain configured on this box, across accounts. |
-| GET | `/api/v2/setup/capacity` |  | api_routes_incidents.py | Users and Drive storage of one side, asked of Google as its admin. A field that could not be read is null with the reason under `errors`. |
-| POST | `/api/v2/setup/credentials` | setup.upload_credentials | api_routes_cloud.py | upload_credentials |
-| GET | `/api/v2/setup/exact-copy` |  | api_routes_admin.py | Whether this migration's government source may be copied server-side (config.government_exact_copy). Not a government source: not applicable. |
+| GET | `/api/v2/seed/trim-filler/status` | login | api_routes_adminless.py | How the last trim (preview or delete) went, and whether one is running. |
+| GET | `/api/v2/setup/all-domains` | login | api_routes_incidents.py | Every domain configured on this box, across accounts. |
+| GET | `/api/v2/setup/capacity` | reader | api_routes_incidents.py | Users and Drive storage of one side, asked of Google as its admin. A field that could not be read is null with the reason under `errors`. |
+| POST | `/api/v2/setup/credentials` | setup.upload_credentials | api_routes_cloud.py | Upload a service-account key for this account's tenant; refused unless it is a service-account key with every field. |
+| GET | `/api/v2/setup/exact-copy` | reader | api_routes_admin.py | Whether this migration's government source may be copied server-side (config.government_exact_copy). Not a government source: not applicable. |
 | POST | `/api/v2/setup/exact-copy` | exact_copy.set | api_routes_admin.py | Switch exact (server-side) copies from a government source on or off. Takes effect on the grant only once the source is set up again: on adds `drive`… |
 | POST | `/api/v2/setup/link-domains` | setup.link_domains | api_routes_incidents.py | Form a migration pair from two ALREADY-configured domains, reusing their existing keys -- no re-running setup. |
-| GET | `/api/v2/setup/readiness` |  | api_routes_incidents.py | Is this side ready for a migration or a seed -- asked of Google as that domain's own admin, per scope and per service (readiness.py), not inferred fr… |
+| GET | `/api/v2/setup/readiness` | reader | api_routes_incidents.py | Is this side ready for a migration or a seed -- asked of Google as that domain's own admin, per scope and per service (readiness.py), not inferred fr… |
 | POST | `/api/v2/setup/reuse-key` | setup.reuse_key | api_routes_incidents.py | Superadmin: give an account's side the key another account already holds on this box. Delegation follows the key's client id, so nothing needs granti… |
-| GET | `/api/v2/setup/scope-options` |  | api_routes_incidents.py | What a scope chooser should offer, and which entries it may not drop. |
-| GET | `/api/v2/setup/tenant-config` |  | api_routes_incidents.py | get_tenant_config_status |
-| GET | `/api/v2/setup/tenant-inventory` |  | api_routes_incidents.py | How many accounts this tenant has, and the data each one holds. |
-| GET | `/api/v2/setup/tenant-inventory/scan` |  | api_routes_incidents.py | The last deep scan's result, or its in-flight state. |
-| POST | `/api/v2/setup/tenant-inventory/scan` |  | api_server.py | Start a deep scan in the background, and return immediately. |
-| GET | `/api/v2/setup/verified-domains` |  | api_routes_incidents.py | Every domain this caller has set up (source and/or target), with its real functional DWD status -- the same token-per-scope check dwd_status runs, ju… |
-| GET | `/api/v2/sharing` |  | api_routes_claims.py | Every sharing grant the migration made for this account: inside the organisation, outside it, or anyone with the link -- totals, the outside people a… |
+| GET | `/api/v2/setup/scope-options` | login | api_routes_incidents.py | What a scope chooser should offer, and which entries it may not drop. |
+| GET | `/api/v2/setup/tenant-config` | login | api_routes_incidents.py | One side's setup as Bitport holds it: domain, admin, whether a key is on file, its client ID and scopes. |
+| GET | `/api/v2/setup/tenant-inventory` | login | api_routes_incidents.py | How many accounts this tenant has, and the data each one holds. |
+| GET | `/api/v2/setup/tenant-inventory/scan` | login | api_routes_incidents.py | The last deep scan's result, or its in-flight state. |
+| POST | `/api/v2/setup/tenant-inventory/scan` | login | api_server.py | Start a deep scan in the background, and return immediately. |
+| GET | `/api/v2/setup/verified-domains` | login | api_routes_incidents.py | Every domain this caller has set up (source and/or target), with its real functional DWD status -- the same token-per-scope check dwd_status runs, ju… |
+| GET | `/api/v2/sharing` | login | api_routes_claims.py | Every sharing grant the migration made for this account: inside the organisation, outside it, or anyone with the link -- totals, the outside people a… |
 | GET | `/api/v2/signin` |  | api_routes_adminless.py | The link each source user opens: straight on to Google's sign-in for this migration's sign-in app. |
-| GET | `/api/v2/signin/callback` |  | api_routes_adminless.py | user_signin_callback |
-| GET | `/api/v2/signins` |  | api_routes_adminless.py | For the operator: whether this migration's source is adminless, the link to send, and who has signed in. `check` also asks Google whether each kept s… |
-| PUT | `/api/v2/signins/client` |  | api_routes_adminless.py | Make this migration adminless: keep the source organisation's own sign-in app (the OAuth client JSON from its Google Cloud project), mode 0600 beside… |
-| GET | `/api/v2/simple` |  | api_routes_read.py | Everything the /simple page shows, from local data only, cached 15 s per account. |
-| GET | `/api/v2/simple/page` |  | api_routes_read.py | Same gate as the JSON it fetches: a signed-in session (the cookie rides a plain navigation). |
-| GET | `/api/v2/source-guard` |  | api_routes_cloud.py | The source's baseline and the latest comparison and audit-log reading. |
-| POST | `/api/v2/source-guard` |  | api_routes_cloud.py | Check now, or (re)take the baseline -- both read the source only, in the background. |
-| GET | `/api/v2/status` |  | api_routes_adminless.py | Where this migration stands, in plain words (status_view.py). Anyone who may see the migration gets the progress; a superadmin also gets `internal` -… |
-| GET | `/api/v2/tally` |  | api_routes_write.py | What the per-user tally last found for each user of this account. It runs on its own as each user finishes; see main.migrate_user and tally.tally_use… |
+| GET | `/api/v2/signin/callback` |  | api_routes_adminless.py | Where Google sends a person back after their one-click sign-in (adminless source): keeps their token and shows a plain done page. |
+| GET | `/api/v2/signins` | login | api_routes_adminless.py | For the operator: whether this migration's source is adminless, the link to send, and who has signed in. `check` also asks Google whether each kept s… |
+| PUT | `/api/v2/signins/client` | login | api_routes_adminless.py | Make this migration adminless: keep the source organisation's own sign-in app (the OAuth client JSON from its Google Cloud project), mode 0600 beside… |
+| GET | `/api/v2/simple` | reader | api_routes_read.py | Everything the /simple page shows, from local data only, cached 15 s per account. |
+| GET | `/api/v2/simple/page` | reader | api_routes_read.py | Same gate as the JSON it fetches: a signed-in session (the cookie rides a plain navigation). |
+| GET | `/api/v2/source-guard` | login | api_routes_cloud.py | The source's baseline and the latest comparison and audit-log reading. |
+| POST | `/api/v2/source-guard` | source_guard.{body.action} | api_routes_cloud.py | Check now, or (re)take the baseline -- both read the source only, in the background. |
+| GET | `/api/v2/status` | login | api_routes_adminless.py | Where this migration stands, in plain words (status_view.py). Anyone who may see the migration gets the progress; a superadmin also gets `internal` -… |
+| GET | `/api/v2/tally` | login | api_routes_write.py | What the per-user tally last found for each user of this account. It runs on its own as each user finishes; see main.migrate_user and tally.tally_use… |
 | POST | `/api/v2/tally/run` | tally.run | api_routes_write.py | Count both tenants for the chosen users (or every user). Use `repair=False` to count without scheduling autofix. Runs as a job named `user-tally` so … |
 | POST | `/api/v2/teardown/code` | teardown.code | api_routes_cloud.py | The code Google showed after the operator finished the teardown's sign-in on their device. |
-| GET | `/api/v2/teardown/known` |  | api_routes_cloud.py | What is actually on file to tear down. |
+| GET | `/api/v2/teardown/known` | reader | api_routes_cloud.py | What is actually on file to tear down. |
 | POST | `/api/v2/teardown/notice` | teardown.notice | api_routes_cloud.py | The running teardown's Google notice, approved or declined once (lesson 84). |
 | POST | `/api/v2/teardown/start` | teardown.start | api_routes_cloud.py | Runs teardown_tenant.py detached -- same shape as full_setup_start, reversed. Only works where this process runs (needs a real browser and Xvfb), sam… |
-| GET | `/api/v2/teardown/status` |  | api_routes_cloud.py | teardown_status |
-| GET | `/api/v2/tests` |  | api_routes_claims.py | The last suite run: totals, per-file breakdown, and what failed. |
-| POST | `/api/v2/tests/run` |  | api_routes_claims.py | Kick off a suite run in the background. |
-| GET | `/api/v2/user-profiles` |  | api_routes_nodes.py | user_profiles_status |
-| GET | `/api/v2/user-profiles/export.csv` |  | api_routes_nodes.py | user_profiles_csv |
-| POST | `/api/v2/user-profiles/start` |  | api_routes_nodes.py | user_profiles_start |
-| GET | `/api/v2/users` |  | api_routes_read.py | get_users |
+| GET | `/api/v2/teardown/status` | reader | api_routes_cloud.py | Progress and result of a tenant teardown (Cloud project deleted, delegation revoked). |
+| GET | `/api/v2/tests` | login | api_routes_claims.py | The last suite run: totals, per-file breakdown, and what failed. |
+| POST | `/api/v2/tests/run` | login | api_routes_claims.py | Kick off a suite run in the background. |
+| GET | `/api/v2/user-profiles` | login | api_routes_nodes.py | Directory profiles compared source against target, per user (newest run). |
+| GET | `/api/v2/user-profiles/export.csv` | login | api_routes_nodes.py | The same profile comparison, as a CSV download. |
+| POST | `/api/v2/user-profiles/start` | user-profiles.sync | api_routes_nodes.py | Copy Directory profiles (title, phone, manager and the like) onto the target, or a dry run that only compares. |
+| GET | `/api/v2/users` | reader | api_routes_read.py | Per-user progress from this account's ledger. |
 | POST | `/api/v2/users/reopen` | user.reopen | api_routes_admin.py | main.py reopen-service for one user -- or, with no services named, the whole user (db.reopen_identity): the next migrate genuinely reattempts what it… |
-| GET | `/api/v2/whatsapp/webhook` |  | api_routes_cap_batches.py | whatsapp_verify |
-| POST | `/api/v2/whatsapp/webhook` |  | api_routes_cap_batches.py | whatsapp_inbound |
-| GET | `/api/v2/whoami` |  | api_routes_read.py | whoami |
-| GET | `/oauth/user-callback` |  | api_routes_adminless.py | user_signin_callback |
-| GET | `/simple` |  | api_routes_read.py | Same gate as the JSON it fetches: a signed-in session (the cookie rides a plain navigation). |
-| WEBSOCKET | `/ws` |  | api_server.py | ws_endpoint |
+| GET | `/api/v2/whatsapp/webhook` |  | api_routes_cap_batches.py | WhatsApp Cloud API webhook handshake: answers Meta's challenge when the verify token matches. |
+| POST | `/api/v2/whatsapp/webhook` |  | api_routes_cap_batches.py | WhatsApp messages in: a signed request asking for STATUS gets that client's migration update sent back. |
+| GET | `/api/v2/whoami` |  | api_routes_read.py | The caller as the API sees them: login, account and role. |
+| GET | `/oauth/user-callback` |  | api_routes_adminless.py | Where Google sends a person back after their one-click sign-in (adminless source): keeps their token and shows a plain done page. |
+| GET | `/simple` | reader | api_routes_read.py | Same gate as the JSON it fetches: a signed-in session (the cookie rides a plain navigation). |
+| WEBSOCKET | `/ws` |  | api_server.py | Live push for the dashboard: a signed-in operator's socket gets a snapshot of their account (user progress, fleet, shares), then each change as it ha… |
 
 ## Command-line tools and their flags
 

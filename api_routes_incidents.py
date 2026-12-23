@@ -50,6 +50,7 @@ async def run_incident_brief(incident_id: int, op: core.Operator = core.Depends(
 @app.post("/api/v2/incidents/{incident_id}/status")
 async def set_run_incident_status(incident_id: int, body: core.IncidentStatusRequest,
                                   op: core.Operator = core.Depends(core.operator)):
+    """Mark an incident open, acknowledged or resolved, with a note."""
     core.require_login(op)
     import run_watch
     core._incident_for(op, incident_id)
@@ -947,6 +948,7 @@ async def reuse_key(body: core.ReuseKey, op: core.Operator = core.Depends(core.o
 @app.get("/api/v2/setup/tenant-config")
 async def get_tenant_config_status(side: str, account_id: int | None = None,
                                    op: core.Operator = core.Depends(core.operator)):
+    """One side's setup as Bitport holds it: domain, admin, whether a key is on file, its client ID and scopes."""
     if side not in ("source", "target"):
         raise core.HTTPException(400, "side must be source or target")
     core.require_login(op)
@@ -1867,6 +1869,7 @@ async def deadman_wipe_now(req: core.WipeNowRequest,
 
 @app.post("/api/v2/fleet/heartbeat")
 async def heartbeat(hb: core.Heartbeat, _: None = core.Depends(core.node_auth)):
+    """A node reports its health and the job it is running; pushed to every open dashboard."""
     await core._off_loop(cpdb.upsert_node, hb.node_id,
                     **hb.model_dump(exclude={"node_id"}))
     await core.HUB.broadcast(core._envelope("NODE_HEARTBEAT", hb.model_dump()))

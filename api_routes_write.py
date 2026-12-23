@@ -23,6 +23,7 @@ async def migrate_start(body: core.StartMigration, op: core.Operator = core.Depe
     # same fix the delta endpoint needed, and for the same reason: a
     # superadmin pressing this on somebody else's page would otherwise
     # migrate into an empty account of their own and report success.
+    """Start a migration run for this account (Drive, mail and the rest) with its modes, and the follow-ons it will launch."""
     account_id = core._resolve_account(body, op)
     body.mail_mode = core._adminless_mail_mode(account_id, body.mail_mode)
 
@@ -262,6 +263,7 @@ async def known_issue_users(issue_id: str, account_id: int | None = None, op: co
 @app.get("/api/v2/migration-checks")
 async def migration_checks_view(account_id: int | None = None, offset: int = core.Query(default=0, ge=0),
                                 op: core.Operator = core.Depends(core.operator)):
+    """The read-only migration checkpoints: reported storage and mailbox coverage, per user."""
     core.require_login(op)
     aid = account_id if account_id is not None else op.account_id
     core._require_account_access(aid, op)
@@ -672,6 +674,7 @@ async def schedule_add(body: core.ScheduleMigration, op: core.Operator = core.De
 
 @app.get("/api/v2/migrate/schedule")
 async def schedule_list(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
+    """Migration starts scheduled for a later hour."""
     core.require_login(op)
     aid = account_id if account_id is not None else op.account_id
     core._require_account_access(aid, op)
@@ -680,6 +683,7 @@ async def schedule_list(account_id: int | None = None, op: core.Operator = core.
 
 @app.delete("/api/v2/migrate/schedule/{run_id}")
 async def schedule_cancel(run_id: int, account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
+    """Cancel a scheduled migration start that has not begun."""
     core.require_admin(op)
     aid = account_id if account_id is not None else op.account_id
     core._require_account_access(aid, op)

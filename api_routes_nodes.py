@@ -35,6 +35,7 @@ async def provision_start(body: core.StartProvision, op: core.Operator = core.De
 
 @app.get("/api/v2/user-profiles")
 async def user_profiles_status(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
+    """Directory profiles compared source against target, per user (newest run)."""
     core.require_login(op)
     aid = account_id if account_id is not None else op.account_id
     core._require_account_access(aid, op)
@@ -51,6 +52,7 @@ async def user_profiles_status(account_id: int | None = None, op: core.Operator 
 
 @app.get("/api/v2/user-profiles/export.csv")
 async def user_profiles_csv(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
+    """The same profile comparison, as a CSV download."""
     core.require_login(op)
     result = await core.user_profiles_status(account_id, op)
     import user_profiles
@@ -61,6 +63,7 @@ async def user_profiles_csv(account_id: int | None = None, op: core.Operator = c
 
 @app.post("/api/v2/user-profiles/start")
 async def user_profiles_start(body: core.SyncUserProfiles, op: core.Operator = core.Depends(core.operator)):
+    """Copy Directory profiles (title, phone, manager and the like) onto the target, or a dry run that only compares."""
     aid = core._resolve_account(body, op)
     argv = [core.PY, "user_profiles.py"] + core._account_argv(aid) + ["--launcher-admitted"]
     if not body.dry_run:
@@ -337,9 +340,9 @@ async def identities_map_edit(body: EditIdentityMap, op: core.Operator = core.De
 
 @app.get("/api/v2/benchmark/results")
 async def benchmark_results(op: core.Operator = core.Depends(core.operator)):
+    """Every completed run, newest first, read from benchmarks/*.json."""
     # Operator tooling, same rule as the other status reads.
     core.require_reader(op)
-    """Every completed run, newest first, read from benchmarks/*.json."""
     def _read() -> list[dict]:
         d = os.path.join(core.HERE, "benchmarks")
         if not os.path.isdir(d):
@@ -391,8 +394,6 @@ async def benchmark_results(op: core.Operator = core.Depends(core.operator)):
 
 @app.get("/api/v2/benchmark/running")
 async def benchmark_running(op: core.Operator = core.Depends(core.operator)):
-    # Operator tooling, same rule as the other status reads.
-    core.require_reader(op)
     """Is a benchmark in flight, and how far along?
 
     Read from the process table rather than a pidfile, which goes stale after
@@ -400,6 +401,8 @@ async def benchmark_running(op: core.Operator = core.Depends(core.operator)):
     stays accurate even when the benchmark's own output was redirected
     somewhere this server cannot see.
     """
+    # Operator tooling, same rule as the other status reads.
+    core.require_reader(op)
     def _check() -> dict:
         ps = subprocess.run(["ps", "-eo", "pid=,etime=,args="],
                             capture_output=True, text=True).stdout
@@ -444,5 +447,6 @@ async def benchmark_running(op: core.Operator = core.Depends(core.operator)):
 
 @app.get("/api/v2/benchmark/ab")
 async def benchmark_ab(op: core.Operator = core.Depends(core.operator)):
+    """Progress and results of the A/B transfer benchmark (server_side against download_upload)."""
     core.require_reader(op)
     return await core._off_loop(core.ab_view, os.path.join(core.HERE, "logs", "ab_progress.json"), core.AB_RESULTS)

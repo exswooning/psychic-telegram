@@ -98,6 +98,7 @@ async def start_tally(body: core.StartTally, op: core.Operator = core.Depends(co
 @app.get("/api/v2/reports/{run_id}")
 async def run_report_json(run_id: str, account_id: int | None = None,
                           op: core.Operator = core.Depends(core.operator)):
+    """One saved run report, as JSON."""
     core.require_login(op)
     aid, rr, _ = core._report_or_404(op, account_id, run_id)
     rep = await core._off_loop(rr.load_report, aid, run_id)

@@ -15,6 +15,7 @@ app = core.app
 
 @app.get("/api/v2/whatsapp/webhook")
 async def whatsapp_verify(request: core.Request):
+    """WhatsApp Cloud API webhook handshake: answers Meta's challenge when the verify token matches."""
     q, env = request.query_params, core._whatsapp_env()
     token = env.get("WHATSAPP_VERIFY_TOKEN", "")
     if q.get("hub.mode") == "subscribe" and token and hmac.compare_digest(q.get("hub.verify_token", ""), token):
@@ -24,6 +25,7 @@ async def whatsapp_verify(request: core.Request):
 
 @app.post("/api/v2/whatsapp/webhook")
 async def whatsapp_inbound(request: core.Request):
+    """WhatsApp messages in: a signed request asking for STATUS gets that client's migration update sent back."""
     import client_update
     body = await request.body()
     if not client_update.verify_signature(body, request.headers.get("x-hub-signature-256"),

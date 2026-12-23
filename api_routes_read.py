@@ -16,18 +16,19 @@ app = core.app
 
 @app.get("/api/v2/fleet")
 async def get_fleet(op: core.Operator = core.Depends(core.operator)):
+    """Every migration node and its last heartbeat."""
     core.require_reader(op)
     return await core._off_loop(cpdb.fleet)
 
 
 @app.get("/api/v2/active-jobs")
 async def get_active_jobs(op: core.Operator = core.Depends(core.operator)):
-    core.require_reader(op)
     """Every job_admission.py admission right now, across every account --
     the account-scoped views (webui.py's per-account Job, full_setup_status's
     ps scan) each only ever show the calling account's own job, so a
     capacity refusal caused by a DIFFERENT account's run was invisible to
     everyone else. This is the one place that actually knows."""
+    core.require_reader(op)
     rows = await core._off_loop(job_admission.list_active)
     # A Repair is a thread in this process, not an admitted job, so it was on no
     # list at all (live, 2026-10-23: "where is the running job?"). Listed with its
@@ -67,6 +68,7 @@ async def simple_status_page(op: core.Operator = core.Depends(core.operator)):
 
 @app.get("/api/v2/users")
 async def get_users(op: core.Operator = core.Depends(core.operator)):
+    """Per-user progress from this account's ledger."""
     core.require_reader(op)
     ledger = core._ledger_for(op)
     if ledger is None:
@@ -77,6 +79,7 @@ async def get_users(op: core.Operator = core.Depends(core.operator)):
 @app.get("/api/v2/failures")
 async def get_failures(limit: int = 200, source_user: str | None = None,
                        op: core.Operator = core.Depends(core.operator)):
+    """Recent failed items from the ledger, newest first, optionally for one user."""
     core.require_reader(op)
     ledger = core._ledger_for(op)
     if ledger is None:
@@ -87,6 +90,7 @@ async def get_failures(limit: int = 200, source_user: str | None = None,
 @app.get("/api/v2/forensics/{source_user}/{item_id}")
 async def get_forensics(source_user: str, item_id: str,
                         op: core.Operator = core.Depends(core.operator)):
+    """Everything the ledger knows about one item: its attempts, errors and mapping."""
     core.require_reader(op)
     ledger = core._ledger_for(op)
     if ledger is None:
@@ -98,6 +102,7 @@ async def get_forensics(source_user: str, item_id: str,
 @app.get("/api/v2/public-shares")
 async def get_public_shares(tenant: str = "target",
                             op: core.Operator = core.Depends(core.operator)):
+    """Files still shared publicly (anyone with the link) on one tenant."""
     core.require_reader(op)
     return await core._off_loop(cpdb.open_public_shares, tenant)
 
@@ -105,10 +110,12 @@ async def get_public_shares(tenant: str = "target",
 @app.get("/api/v2/actions")
 async def get_actions(limit: int = 100,
                       op: core.Operator = core.Depends(core.operator)):
+    """The recent operator actions, from the audit log."""
     core.require_reader(op)
     return await core._off_loop(cpdb.recent_actions, limit)
 
 
 @app.get("/api/v2/whoami")
 async def whoami(op: core.Operator = core.Depends(core.operator)):
+    """The caller as the API sees them: login, account and role."""
     return op

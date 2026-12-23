@@ -14,6 +14,7 @@ app = core.app
 
 @app.post("/api/v2/auth/signup")
 async def auth_signup(body: core.SignupRequest, response: core.Response):
+    """Create an account and sign it in (only when this install is open for signup)."""
     if not await core._off_loop(core._signup_open):
         raise core.HTTPException(
             403, "this Bitport install is not open for signup -- accounts "
@@ -30,6 +31,7 @@ async def auth_signup(body: core.SignupRequest, response: core.Response):
 
 @app.post("/api/v2/auth/login")
 async def auth_login(body: core.LoginRequest, response: core.Response):
+    """Sign in with email and password and set the session cookie; one message for every failure, so emails cannot be guessed."""
     account_id = await core._off_loop(accounts_auth.authenticate, body.email, body.password)
     if account_id is None:
         # Same message for "no such email", "wrong password" AND "locked" --
@@ -55,6 +57,7 @@ async def auth_login(body: core.LoginRequest, response: core.Response):
 
 @app.post("/api/v2/auth/logout")
 async def auth_logout(response: core.Response, bp_session: str = core.Cookie(default="")):
+    """End this session and clear its cookie."""
     if bp_session:
         await core._off_loop(accounts_auth.delete_session, bp_session)
     response.delete_cookie(core.SESSION_COOKIE)
@@ -63,6 +66,7 @@ async def auth_logout(response: core.Response, bp_session: str = core.Cookie(def
 
 @app.get("/api/v2/auth/me")
 async def auth_me(op: core.Operator = core.Depends(core.operator)):
+    """Who is signed in: the account, its plan and flags, and the migration this request is about."""
     if op.login_id is None:
         raise core.HTTPException(401, "not signed in")
     account = await core._off_loop(accounts_auth.get_account, op.login_id)

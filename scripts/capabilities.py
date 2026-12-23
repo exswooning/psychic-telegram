@@ -67,9 +67,10 @@ def api_routes() -> list[str]:
                 if (isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute) and dec.func.attr in METHODS
                         and dec.args and isinstance(dec.args[0], ast.Constant)):
                     body = ast.get_source_segment(src, fn) or ""
-                    gate = re.search(r"_gated\([^\"']*[\"']([a-z_.]+)[\"']", body)
-                    needs = gate.group(1) if gate else ("superadmin" if "_require_superadmin" in body
-                                                       or "require_superadmin" in body else "")
+                    gate = re.search(r"_gated\([^\"']*f?[\"']([a-z_.{}-]+)[\"']", body)
+                    needs = gate.group(1) if gate else next(
+                        (role for role in ("superadmin", "admin", "reader", "login") if f"require_{role}(" in body),
+                        "node token" if "node_auth" in body else "")
                     rows.append((dec.args[0].value, dec.func.attr.upper(), needs, _rel(path),
                                  _first_line(ast.get_docstring(fn)) or fn.name))
     for p, m, needs, f, doc in sorted(rows):

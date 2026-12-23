@@ -19,6 +19,7 @@ app = core.app
 
 @app.post("/api/v2/claims/acquire")
 async def claims_acquire(body: core.ClaimBody, _: None = core.Depends(core.node_auth)):
+    """A node asks to migrate one user (multi-node runs): granted with a lease, or refused with the reason."""
     def _do() -> dict:
         claimed, reason = user_claims_mod._local_acquire(
             body.accountId, body.sourceUser, node=body.nodeId,
@@ -30,6 +31,7 @@ async def claims_acquire(body: core.ClaimBody, _: None = core.Depends(core.node_
 
 @app.post("/api/v2/claims/renew")
 async def claims_renew(body: core.ClaimBody, _: None = core.Depends(core.node_auth)):
+    """A node extends its lease on a user it is migrating."""
     def _do() -> dict:
         return {"renewed": user_claims_mod._local_renew(
             body.accountId, body.sourceUser, node=body.nodeId,
@@ -39,6 +41,7 @@ async def claims_renew(body: core.ClaimBody, _: None = core.Depends(core.node_au
 
 @app.post("/api/v2/claims/finish")
 async def claims_finish(body: core.ClaimBody, _: None = core.Depends(core.node_auth)):
+    """A node reports a user done or failed, which ends its claim."""
     def _do() -> dict:
         user_claims_mod._local_finish(
             body.accountId, body.sourceUser, node=body.nodeId,
@@ -49,6 +52,7 @@ async def claims_finish(body: core.ClaimBody, _: None = core.Depends(core.node_a
 
 @app.post("/api/v2/claims/release")
 async def claims_release(body: core.ClaimBody, _: None = core.Depends(core.node_auth)):
+    """A node gives a user back unfinished, so another node may take it."""
     def _do() -> dict:
         user_claims_mod._local_release(
             body.accountId, body.sourceUser, node=body.nodeId)

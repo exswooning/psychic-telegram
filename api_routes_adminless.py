@@ -55,6 +55,7 @@ async def user_signin_start(request: core.Request, account: int, u: str = ""):
 @app.get("/api/v2/signin/callback")
 @app.get("/oauth/user-callback")
 async def user_signin_callback(state: str = "", code: str = "", error: str = ""):
+    """Where Google sends a person back after their one-click sign-in (adminless source): keeps their token and shows a plain done page."""
     import html as _html
     import user_signin
     got = core._SIGNIN_PENDING.pop(state, None)
@@ -377,6 +378,7 @@ async def job_stop(pid: int, body: core.JobSignal, op: core.Operator = core.Depe
     # The second Stop forces whoever sends it: the first one is remembered on the
     # job's admission row, not in one page's memory -- a reload or another browser
     # used to send a second polite stop to a run that had ignored the first.
+    """Stop a running job: the first press asks it to finish the item in hand and stop (SIGINT); a second press forces it."""
     force = body.force or await core._off_loop(job_admission.stop_asked, pid)
 
     def _stop() -> tuple[bool, str]:

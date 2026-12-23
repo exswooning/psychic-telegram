@@ -1181,6 +1181,7 @@ async def ws_endpoint(ws: WebSocket,
     # progress by the time a dependency runs, so raising here would surface
     # as an opaque failure instead of a policy violation. 1008 is the
     # protocol's own "policy violation".
+    """Live push for the dashboard: a signed-in operator's socket gets a snapshot of their account (user progress, fleet, shares), then each change as it happens."""
     if op.account_id is None:
         await ws.close(code=1008)
         return

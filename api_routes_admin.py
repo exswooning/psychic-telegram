@@ -20,6 +20,7 @@ app = core.app
 
 @app.get("/api/v2/admin/accounts")
 async def admin_list_accounts(op: core.Operator = core.Depends(core.operator)):
+    """Every account on this install (superadmin)."""
     core.require_superadmin(op)
     return await core._off_loop(accounts_auth.list_accounts)
 
@@ -160,6 +161,7 @@ async def lifecycle_undo(body: core.ApproveComplete, op: core.Operator = core.De
 @app.post("/api/v2/admin/accounts/{account_id}/subscription")
 async def admin_set_subscription(account_id: int, body: core.SetSubscription,
                                  op: core.Operator = core.Depends(core.operator)):
+    """Turn an account's subscription on or off (superadmin)."""
     def _set() -> tuple[bool, str]:
         accounts_auth.set_subscription_active(account_id, body.active)
         return True, f"subscription_active={body.active}"
@@ -170,6 +172,7 @@ async def admin_set_subscription(account_id: int, body: core.SetSubscription,
 @app.post("/api/v2/admin/accounts/{account_id}/seed")
 async def admin_set_seed_enabled(account_id: int, body: core.SetSeedEnabled,
                                  op: core.Operator = core.Depends(core.operator)):
+    """Allow or refuse seeding for an account (superadmin)."""
     def _set() -> tuple[bool, str]:
         accounts_auth.set_seed_enabled(account_id, body.enabled)
         return True, f"seed_enabled={body.enabled}"

@@ -20,6 +20,7 @@ app = core.app
 
 @app.post("/api/v2/gcp/provision")
 async def gcp_provision(body: core.StartProvisionGcp, op: core.Operator = core.Depends(core.operator)):
+    """Create the Cloud side of both tenants from nothing (projects, APIs, service accounts, keys) with provision_gcp.py."""
     def _launch() -> tuple[bool, str]:
         out = core._gcp_state_path(op.account_id)
         argv = [core.PY, "provision_gcp.py",
@@ -361,6 +362,7 @@ async def full_setup_status(side: str, account: int | None = None,
     # SaaS account, while still refusing a caller presenting nothing
     # at all -- which is how the OAuth client id and this tenant's
     # granted scopes were readable from the public internet.
+    """Progress of a one-call tenant setup (project, APIs, key, delegation) for one side, and any Google prompt waiting on a person."""
     core.require_reader(op)
     if side not in ("source", "target"):
         raise core.HTTPException(400, "side must be source or target")
@@ -698,6 +700,7 @@ async def teardown_status(op: core.Operator = core.Depends(core.operator)):
     # SaaS account, while still refusing a caller presenting nothing
     # at all -- which is how the OAuth client id and this tenant's
     # granted scopes were readable from the public internet.
+    """Progress and result of a tenant teardown (Cloud project deleted, delegation revoked)."""
     core.require_reader(op)
     def _read() -> dict:
         running = any("teardown_tenant.py" in ln and "grep" not in ln
@@ -739,6 +742,7 @@ async def teardown_status(op: core.Operator = core.Depends(core.operator)):
 
 @app.post("/api/v2/setup/credentials")
 async def upload_credentials(body: core.UploadCredentials, op: core.Operator = core.Depends(core.operator)):
+    """Upload a service-account key for this account's tenant; refused unless it is a service-account key with every field."""
     core.require_login(op)
     key = body.service_account_key
     if key.get("type") != "service_account":

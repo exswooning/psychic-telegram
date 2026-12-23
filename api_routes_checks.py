@@ -19,6 +19,7 @@ app = core.app
 
 @app.get("/api/v2/ai/status")
 async def ai_status(op: core.Operator = core.Depends(core.operator)):
+    """Whether the AI diagnostics key is configured, the model, and the log it would read."""
     core.require_reader(op)
     def _s() -> dict:
         key = core._groq_key()
@@ -83,6 +84,7 @@ async def ai_analyze(body: core.AnalyzeRequest, op: core.Operator = core.Depends
 
 @app.post("/api/v2/coverage/start")
 async def coverage_start(body: core.StartCoverage, op: core.Operator = core.Depends(core.operator)):
+    """Start the coverage audit: which supported data types the source actually holds."""
     aid = core._resolve_account(body, op)
 
     def _launch() -> tuple[bool, str]:
@@ -103,6 +105,7 @@ async def coverage_start(body: core.StartCoverage, op: core.Operator = core.Depe
 @app.get("/api/v2/coverage/status")
 async def coverage_status(op: core.Operator = core.Depends(core.operator)):
     # Operator tooling, same rule as the other status reads.
+    """The coverage audit: whether it is running, and its newest result."""
     core.require_reader(op)
     def _check() -> dict:
         ps = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True,
@@ -154,6 +157,7 @@ async def dwd_status(tenant: str = "source", account_id: int | None = None,
     # SaaS account, while still refusing a caller presenting nothing
     # at all -- which is how the OAuth client id and this tenant's
     # granted scopes were readable from the public internet.
+    """A tenant's domain-wide delegation: its client ID and which scopes are actually authorised."""
     core.require_reader(op)
     if tenant not in ("source", "target"):
         raise core.HTTPException(400, "tenant must be source or target")
