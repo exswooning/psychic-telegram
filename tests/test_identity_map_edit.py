@@ -121,3 +121,26 @@ def test_mail_account_is_the_override_else_the_default_and_safe_on_stand_ins(tmp
     # A stand-in ledger (a test fake, a read-only shim) has no mail map: everyone's mail stays with the rest.
     assert mail_account(object(), "a@old.com", "a@new.com") == "a@new.com"
     assert mail_account(MagicMock(), "a@old.com", "a@new.com") == "a@new.com"
+
+
+def test_mail_repairs_write_a_split_persons_mail_to_their_mail_account(tmp_path, monkeypatch):
+    import json as _json
+    import gmail_engine
+    import repair
+    from types import SimpleNamespace
+    from db import MigrationDB
+    db = MigrationDB(str(tmp_path / "m.db"))
+    db.conn.execute("INSERT INTO identity_map (source_email, target_email, entity_type) VALUES ('a@old.com','a@new.com','user')")
+    db.conn.execute("INSERT INTO mail_target_map VALUES ('a@old.com','inbox@new.com')")
+    db.conn.commit()
+    db.record_mapping("a@old.com", "F", "tF", "file")
+    db.log_audit("a@old.com", "m1", "link_pending", "LINK_PENDING", _json.dumps(["F"]))
+    seen = []
+
+    class GM:
+        def __init__(self, auth, db, st, source, target): seen.append(target); self.stats = {"links_rewritten": 0}
+        def sync_labels(self): pass
+        def _migrate_one_message(self, ref): pass
+    monkeypatch.setattr(gmail_engine, "GmailMigrator", GM)
+    out = repair.relink_pending_mail(None, db, SimpleNamespace(dry_run=False), apply=True)
+    assert seen == ["inbox@new.com"] and not out["errors"], out

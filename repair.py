@@ -294,6 +294,11 @@ def repair_verified_missing_mail(auth, db, settings, report: dict, apply: bool =
     for user, services in (report.get("users") or {}).items():
         ids = sorted({i["id"] for i in (services.get("gmail") or {}).get("notCopied", [])
                       if repairable_mail_item(i) and i.get("id")})
+        drafts = [i for i in (services.get("gmail") or {}).get("notCopied", []) if i.get("type") == "draft"]
+        if drafts:      # never replayed (no safe dedupe for a draft create), but said, not "copied 0, no errors"
+            out["draftsLeft"] = out.get("draftsLeft", 0) + len(drafts)
+            out.setdefault("notes", []).append(f"{user}: {len(drafts)} draft(s) not copied: a draft is left for a "
+                                               "person (no safe way to avoid a second copy)")
         # Split deliberately owes these to DMS. Recovery must not silently
         # replace the chosen transport by copying the entire deferred mailbox.
         # `lost_by_dms`: the DMS has finished and these few are named lost by Message-ID
@@ -308,7 +313,8 @@ def repair_verified_missing_mail(auth, db, settings, report: dict, apply: bool =
             continue
         out["candidates"] += len(ids)
         try:
-            target = db.resolve_identity(user)
+            from db import mail_account
+            target = mail_account(db, user, db.resolve_identity(user))      # a split person's mail account
             if (user.rsplit("@", 1)[-1].lower() != settings.source_domain.lower()
                     or not target or target.rsplit("@", 1)[-1].lower() != settings.target_domain.lower()):
                 raise ValueError("Repair identity does not match the configured source and target domains")
@@ -448,7 +454,8 @@ def repair_verified_gmail_labels(auth, db, settings, report: dict,
             try:
                 gm = migrators.get(source_user)
                 if gm is None:
-                    target_user = db.resolve_identity(source_user)
+                    from db import mail_account
+                    target_user = mail_account(db, source_user, db.resolve_identity(source_user))
                     if not target_user:
                         raise RuntimeError("no target account mapping")
                     gm = GmailMigrator(auth, db, settings, source_user, target_user)
@@ -905,7 +912,8 @@ def recheck_reset_leftovers(auth, db, settings, apply: bool = False) -> dict:
     decode = lambda r: base64.urlsafe_b64decode(r + "=" * (-len(r) % 4))      # noqa: E731
     for user, sid in rows:
         try:
-            target = db.resolve_identity(user)
+            from db import mail_account
+            target = mail_account(db, user, db.resolve_identity(user))      # a split person's mail account
             raw = decode(auth.source_gmail(user).users().messages().get(userId="me", id=sid, format="raw").execute()["raw"])
             mid = (email.message_from_bytes(raw).get("Message-ID") or "").strip().strip("<>")
             tgt = auth.target_gmail(target)
@@ -997,7 +1005,8 @@ def relink_pending_mail(auth, db, settings, apply: bool = False) -> dict:
     st.migrate_gmail_settings = False
     for user, mids in due.items():
         try:
-            target = db.resolve_identity(user)
+            from db import mail_account
+            target = mail_account(db, user, db.resolve_identity(user))      # a split person's mail account
             if not target:
                 raise ValueError("no target account mapped")
             gm = GmailMigrator(auth, db, st, user, target)

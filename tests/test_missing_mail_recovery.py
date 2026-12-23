@@ -312,3 +312,11 @@ def test_mail_owed_to_the_dms_is_copied_only_once_named_lost_by_it(auth, db, set
     got = mail_completion._repair_missing(auth, db, settings, SRC_USER, [sid])
     assert got["mapped"] == 1 and not got["errors"], got
     assert db.get_target_id(SRC_USER, sid, "message")
+
+
+def test_drafts_it_leaves_are_named_not_hidden_behind_copied_0_no_errors(db, settings):
+    """Lesson 87: drafts were skipped silently and the repair read "copied 0, no errors"."""
+    import repair
+    report = {"users": {"u@s.com": {"gmail": {"notCopied": [{"id": "d1", "type": "draft"}, {"id": "d2", "type": "draft"}]}}}}
+    out = repair.repair_verified_missing_mail(None, db, settings, report, apply=False)
+    assert out["draftsLeft"] == 2 and "2 draft(s) not copied" in out["notes"][0] and out["errors"] == []
