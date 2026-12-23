@@ -5,6 +5,10 @@
   first), the campaign's F-family status, Google limits measured here, the watcher script.
 - [docs/CODEMAP.md](docs/CODEMAP.md): every module, script, page and unit with what it does, generated from the code
   (`python3 scripts/codemap.py`; `tests/test_codemap_is_current.py` fails when a module is missing).
+- [docs/CAPABILITIES.md](docs/CAPABILITIES.md): what Bitport can already be told to do, generated from the code:
+  every UI page, all 186 API endpoints (with the permission each needs), every command-line tool's flags, every
+  environment setting and its default (`python3 scripts/capabilities.py`; `tests/test_capabilities_is_current.py`
+  fails when stale). Grep it before building anything: it probably exists.
 - [docs/CODE_GUIDE.md](docs/CODE_GUIDE.md): the why. State and history: the State section of
   [docs/tasks/synthetic-10-plan.md](docs/tasks/synthetic-10-plan.md). Ops tools: `scripts/ops/`.
 
