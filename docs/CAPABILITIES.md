@@ -471,7 +471,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 
 ## Settings (environment variables)
 
-237 settings read from the environment (root modules). An empty default means unset unless the systemd unit or `/etc/bitport/*.env` sets it.
+238 settings read from the environment (root modules). An empty default means unset unless the systemd unit or `/etc/bitport/*.env` sets it.
 
 | setting | default | read in |
 |---|---|---|
@@ -517,6 +517,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 | `BITPORT_SIGNIN_ORIGIN` | '' | api_routes_adminless.py, api_server.py |
 | `BITPORT_SIGNUP_OPEN` | '' | api_server.py |
 | `BITPORT_TEARDOWN_LOGINS` | '/etc/bitport/teardown' | admin_secrets.py |
+| `BITPORT_TUNING_FILE` | '/etc/bitport/tuning.env' | job_admission.py |
 | `BITPORT_UI_ENV` | '/etc/bitport/ui.env' | ui_check.py |
 | `BITPORT_WHATSAPP_ENV` | '/etc/bitport/whatsapp.env' | client_update.py |
 | `BITPORT_XVFB_DISPLAY` | ':99' | scope_guard.py, separate_credentials.py, webui_diagnostics.py |

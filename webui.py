@@ -882,7 +882,7 @@ class Job:
                     # input() against the server's terminal hangs the job with
                     # no output, which reads as a stalled migration.
                     stdin=subprocess.DEVNULL,
-                    env=env,
+                    env=job_admission.with_tuning(env),      # the tuning file, re-read at every launch (lesson 4)
                     cwd=cwd or os.path.dirname(os.path.abspath(__file__)),
                 )
             except Exception as exc:  # noqa: BLE001

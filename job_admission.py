@@ -391,3 +391,20 @@ def release(account_id: int | None, job_name: str) -> None:
             "DELETE FROM active_jobs WHERE job_name=? AND account_id IS ?",
             (job_name, account_id),
         )
+
+
+TUNING_FILE = os.getenv("BITPORT_TUNING_FILE", "/etc/bitport/tuning.env")
+
+
+def with_tuning(env: dict[str, str] | None) -> dict[str, str] | None:
+    """The tuning file, read at EVERY launch and laid over the job's environment (lesson 4: a worker count set in
+    the unit's env took effect only after an API restart, which never happens during a run). KEY=value lines,
+    root-only; its values win, being the operator's latest word. No file: the environment exactly as before."""
+    try:
+        with open(TUNING_FILE, encoding="utf-8") as fh:
+            tuning = dict(line.strip().split("=", 1) for line in fh
+                          if "=" in line and not line.lstrip().startswith("#"))
+    except OSError:
+        return env
+    tuning = {k.strip(): v.strip() for k, v in tuning.items() if k.strip()}
+    return {**(env if env is not None else os.environ), **tuning} if tuning else env

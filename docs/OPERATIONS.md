@@ -114,3 +114,10 @@ gap (lesson 83).
 
 Box work by hand that needs an account's job slot: `scripts/ops/held_slot.held(account_id, name)` holds it under the
 script's own pid and releases it however the script ends (lesson 87).
+
+## Tuning without a restart
+
+`/etc/bitport/tuning.env` (root, `KEY=value` lines) is read at every job launch, by the API and the dashboard alike,
+and laid over that job's environment (lesson 4): set `VERIFY_WORKERS`, `DMS_RECONCILE_WORKERS`,
+`BITPORT_MAX_CONCURRENT_JOBS`-style knobs there and the next job uses them, with no API restart during a run. Its
+values win over the units' own; delete a line to go back.

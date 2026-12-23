@@ -1530,7 +1530,7 @@ def _spawn(argv: list[str], env: dict[str, str] | None = None) -> tuple[bool, st
     try:
         proc = subprocess.Popen(argv, cwd=HERE, stdout=out,
                                 stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, env=env)
+                                stdin=subprocess.DEVNULL, env=job_admission.with_tuning(env))
     finally:
         # The child has its own descriptor now; ours would otherwise leak.
         out.close()
@@ -1730,7 +1730,7 @@ def _start_admitted(argv: list[str], account_id: int | None, job_name: str,
     try:
         proc = subprocess.Popen(argv, cwd=HERE, stdout=out,
                                 stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, env=env)
+                                stdin=subprocess.DEVNULL, env=job_admission.with_tuning(env))
     finally:
         out.close()
     if (job_name == "migrate" and "dms" in followups
