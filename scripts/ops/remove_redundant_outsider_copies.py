@@ -47,6 +47,27 @@ def call(req, tries: int = 5):
             time.sleep(2 ** n)
 
 
+def target_subtree(tgt, folder_id: str) -> set:
+    """Every id under a target folder (lesson 25): deleting the folder deletes them all, including copies whose
+    source item the source listing no longer shows -- their mappings must be forgotten too."""
+    out, todo = set(), [folder_id]
+    while todo:
+        parent, token = todo.pop(), None
+        while True:
+            r = call(tgt.files().list(q=f"'{parent}' in parents and trashed = false", pageToken=token, pageSize=1000,
+                                      fields="nextPageToken, files(id, mimeType)", supportsAllDrives=True,
+                                      includeItemsFromAllDrives=True)) or {}
+            for f in r.get("files", []):
+                if f["id"] not in out:
+                    out.add(f["id"])
+                    if f.get("mimeType") == "application/vnd.google-apps.folder":
+                        todo.append(f["id"])
+            token = r.get("nextPageToken")
+            if not token:
+                break
+    return out
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--account-id", type=int, required=True)
@@ -106,6 +127,8 @@ def main(argv=None) -> int:
             targets = ([mapped[top]] if top in mapped and not any(s in linked for s in under_top)
                        else [mapped[s] for s in under_top if s not in linked
                              and items.get(s, {}).get("mimeType") != "application/vnd.google-apps.folder"])
+            whole = top in mapped and targets == [mapped[top]]
+            inside = target_subtree(tgt, mapped[top]) if whole else set()      # read before the folder goes
             for tid in targets:
                 f = call(tgt.files().get(fileId=tid, fields="id,ownedByMe", supportsAllDrives=True))
                 if f is None:
@@ -115,7 +138,11 @@ def main(argv=None) -> int:
                     continue
                 call(tgt.files().delete(fileId=tid, supportsAllDrives=True))
                 gone += 1
-            under = [s for s in under_top if mapped[s] in targets or (targets == [mapped.get(top)] and top in mapped)]
+            under = [s for s in under_top if mapped[s] in targets or whole]
+            if inside:      # copies under the deleted folder whose source the listing missed (lesson 25)
+                under += [s for s, t in db.conn.execute(
+                    "SELECT source_id, target_id FROM id_mapping WHERE source_user=? AND type IN ('file','folder')", (su,))
+                    if s not in under and t in inside]
             with db.write() as conn:
                 conn.executemany("DELETE FROM id_mapping WHERE source_user=? AND source_id=?", [(su, s) for s in under])
             # One line per forgotten copy, so the lost-mapping check (db.lost_drive_mappings) does not read it as lost

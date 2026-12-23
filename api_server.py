@@ -2270,6 +2270,23 @@ def _start_repair(account_id: int | None, why: str, *,
     return True, "repair started; it checks each grant against the target and takes a few minutes"
 
 
+def _not_waiting_on_the_import(conn, path: str, users: list[str]) -> list[str]:
+    """Lesson 15: the backlog verify started on users whose mail a split run left to Google's import before that
+    import had run, and held the client's import out for 4 hours. A user with mail deferred to the import and no
+    mailbox count yet (the count check runs when the import finishes) waits; their findings keep."""
+    from config import DEFERRED_TO_DMS
+    import run_watch
+    counted = run_watch._latest_mail_verdicts(path)
+    out = []
+    for user in users:
+        owed = conn.execute("SELECT 1 FROM audit_log WHERE source_user=? AND status=? AND item_type='message' LIMIT 1",
+                            (user, DEFERRED_TO_DMS)).fetchone()
+        if owed and user.lower() not in counted:
+            continue
+        out.append(user)
+    return out
+
+
 def _dispatch_verification_repairs():
     from db import MigrationDB
     import verification_repairs
@@ -2302,7 +2319,7 @@ def _dispatch_verification_repairs():
             # More users than workers (VERIFY_MAX_WORKERS): each worker takes the next user the moment it
             # frees up, so one big mailbox no longer holds three finished slots idle for hours (info@'s
             # 40,000 messages kept the batch open 90 minutes after the other three users were done).
-            users = verification_repairs.due_users(d)[:BACKLOG_USERS]
+            users = _not_waiting_on_the_import(d.conn, path, verification_repairs.due_users(d))[:BACKLOG_USERS]
         finally:
             d.close()
         if not users:

@@ -430,3 +430,23 @@ def test_stop_account_jobs_escalates_to_sigkill_after_30s(monkeypatch):
     api_server._stop_account_jobs(5, "test")
     assert (4242, 2) in sent and (4242, 0) in sent and (4242, 9) in sent and sleeps == [30]
     assert "source-guard.kill" in run_watch.STOP_ACTIONS
+
+
+def test_backlog_verify_waits_for_the_import_of_a_user_whose_mail_it_owes(tmp_path):
+    """Lesson 15: a user with mail deferred to Google's import and no mailbox count yet is not verified."""
+    import json
+    import api_server
+    from config import DEFERRED_TO_DMS
+    from db import MigrationDB
+    path = str(tmp_path / "m.db")
+    d = MigrationDB(path)
+    d.log_audit("owed@a.com", "m1", "message", DEFERRED_TO_DMS, "")
+    d.log_audit("counted@a.com", "m2", "message", DEFERRED_TO_DMS, "")
+    d.log_audit("plain@a.com", "f1", "file", "SUCCESS", "")
+    d.conn.execute("CREATE TABLE IF NOT EXISTS mail_count_checks (checked_at TEXT, report TEXT)")
+    d.conn.execute("INSERT INTO mail_count_checks VALUES (?,?)",
+                   ("2026-12-23T00:00:00Z", json.dumps({"users": [{"source": "counted@a.com", "verdict": "COUNTS_MATCH"}]})))
+    d.conn.commit()
+    got = api_server._not_waiting_on_the_import(d.conn, path, ["owed@a.com", "counted@a.com", "plain@a.com"])
+    d.close()
+    assert got == ["counted@a.com", "plain@a.com"]

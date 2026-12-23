@@ -1234,6 +1234,7 @@ class Verifier:
             stray_op = "Drive stray check (target files the ledger does not map)"
             scanned = 0
             for f in extra:
+                _stop_check()      # lesson 15: this loop ignored Stop for 12 minutes (killed by hand)
                 if scanned % 10 == 0:
                     self._report_progress(stray_op, scanned, item=f"file {f.get('id', '?')}")
                 scanned += 1
@@ -1534,6 +1535,7 @@ class Verifier:
         """Every target file the user owns, page by page; a repeated page token stops it (the sweep, 27 Nov)."""
         token, seen_tokens, page, total = None, set(), 0, 0
         while True:
+            _stop_check()
             page += 1
             operation = "Drive target inventory"
             self._report_progress(operation, total, item=f"page {page}")

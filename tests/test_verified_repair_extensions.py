@@ -251,3 +251,17 @@ def test_label_repair_reads_the_label_list_once_per_user_not_per_message(monkeyp
     repair.repair_verified_gmail_labels(None, db, SimpleNamespace(dry_run=False),
                                         {'users': {'u@source': {'gmail': {'differences': items}}}}, apply=True)
     assert len(syncs) == 1
+
+
+def test_label_repair_stops_between_messages_when_stop_is_asked(monkeypatch):
+    """Lessons 15 and 27: the automatic verify's label repair ignored Stop until it was killed."""
+    import resilience
+    from verify_sample import VerificationCancelled
+    monkeypatch.setattr(resilience, 'shutdown_requested', lambda: True)
+    touched = []
+    db = SimpleNamespace(get_target_id=lambda *a: touched.append(a) or 't')
+    items = [{'source': 's1', 'target': 't', 'diffs': ["labels added on the target: ['IMPORTANT']"]}]
+    with pytest.raises(VerificationCancelled):
+        repair.repair_verified_gmail_labels(None, db, SimpleNamespace(dry_run=False),
+                                            {'users': {'u@source': {'gmail': {'differences': items}}}}, apply=True)
+    assert touched == []

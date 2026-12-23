@@ -419,6 +419,7 @@ def repair_verified_gmail_labels(auth, db, settings, report: dict,
     applying or removing them like ordinary labels.
     """
     from gmail_engine import GmailMigrator, SYSTEM_LABELS
+    from verify_sample import _stop_check
 
     out = {"candidates": 0, "inspected": 0, "changed": 0,
            "labelsAdded": 0, "labelsRemoved": 0, "errors": []}
@@ -427,6 +428,7 @@ def repair_verified_gmail_labels(auth, db, settings, report: dict,
     for source_user, services in (report.get("users") or {}).items():
         gmail = services.get("gmail") or {}
         for item in gmail.get("differences") or []:
+            _stop_check()      # an operator's Stop between messages, not after the mailbox (lessons 15, 27)
             diffs = item.get("diffs") or []
             if not diffs or not all(
                     d.startswith("labels missing on the target:")
