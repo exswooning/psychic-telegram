@@ -175,7 +175,7 @@ def main(argv=None) -> int:
     def one(u):
         got = run_one(args.account_id, u, folder)
         print(f"{u}: finished, {'ran' if got.get('ran') else 'did not run'}"
-              f"{'' if got.get('seconds') is None else f' in {got['seconds'] / 60:.0f} min'}"
+              f"{'' if got.get('seconds') is None else ' in %.0f min' % (got['seconds'] / 60)}"
               f", failed={got.get('failed')}, verdicts={got.get('verdicts')}", flush=True)
         return got
 

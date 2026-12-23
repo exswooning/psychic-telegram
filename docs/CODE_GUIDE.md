@@ -1179,12 +1179,12 @@ Google then adds an empty "Form Responses" tab to the Sheet, which the check nam
 
 **A person's mail can go to its own account (User map, 22 Dec 2026).** `identity_map` stays one target per
 person and means "Drive and everything else" (sharing, calendar, contacts, tasks); `mail_target_map` moves
-mail only (`db.mail_target`, `db.mail_overrides`). Taught: the run's mail pass and mail settings
-(`main.migrate_user`), the mailbox completion check, Google's import map (`dms_migrate.ledger_identities`),
-`verify_sample.Verifier`, `verify.py` and tally. Every other mail tool still knows one target, so
-`GmailMigrator` refuses a split person's mail into any other mailbox by name, and reset_target, wipe_target,
-wipe_dms_mail and undo_migration refuse split people (`db.split_refusal`). Read-only mail checks not yet
-taught (parity_gate, dms_user_verify, mail_dead_links) would read the wrong mailbox for a split person.
+mail only. Every mail reader asks `db.mail_account(db, person, default)` (safe on a stand-in ledger): the run's
+mail pass and mail settings (`main.migrate_user`), the mailbox completion check, Google's import map
+(`dms_migrate.ledger_identities`), import progress, `verify_sample.Verifier`, `verify.py`, tally,
+dms_user_verify, mail_dead_links, dms_link_rewrite, dms_label_alignment and trash_duplicates. A tool not on that
+list still knows one target, so `GmailMigrator` refuses a split person's mail into any other mailbox by name, and
+reset_target, wipe_target, wipe_dms_mail and undo_migration refuse split people (`db.split_refusal`).
 The User map refuses to re-point anyone already migrated: the ledger maps their items into the old account,
 so the next run would skip them.
 

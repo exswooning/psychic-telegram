@@ -82,7 +82,8 @@ def purge(auth, db, settings, source_user: str, dups: list[dict], apply: bool = 
         if not row:
             out["errors"].append("user is not in this account's map")
             return out
-        target = row[0]
+        from db import mail_account
+        target = mail_account(db, source_user, row[0])
         if client is None:
             import wipe_dms_mail
             client = wipe_dms_mail._client
@@ -176,8 +177,10 @@ def purge_trashed(auth, db, settings, source_user: str, apply: bool = True, clie
         if client is None:
             import wipe_dms_mail
             client = wipe_dms_mail._client
-        gm = GmailMigrator(auth, db, settings, source_user, row[0])
-        svc = client(settings, row[0])
+        from db import mail_account
+        target = mail_account(db, source_user, row[0])
+        gm = GmailMigrator(auth, db, settings, source_user, target)
+        svc = client(settings, target)
     except Exception as exc:      # noqa: BLE001 - an ungranted scope is an answer, not a crash
         out["errors"].append(str(exc)[:200])
         return out

@@ -98,7 +98,8 @@ def run(auth, db, settings, users=None, progress=print, workers: int = 8) -> dic
     dry = bool(getattr(settings, "dry_run", False))
     todo = candidates(db.conn, users)
     for user, rows in sorted(todo.items()):
-        target = db.resolve_identity(user)
+        from db import mail_account
+        target = mail_account(db, user, db.resolve_identity(user))
         if not target:
             continue
         require_not_source(target.rsplit("@", 1)[-1], settings.source_domain)

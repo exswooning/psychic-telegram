@@ -291,7 +291,9 @@ def main(argv=None) -> int:
     from gmail_engine import GmailMigrator
     st = Settings(account_id=args.account_id)
     db, auth = MigrationDB(st.db_path), AuthManager(st)
-    ledger = {r["source_email"].lower(): r["target_email"] for r in db.all_identities() if r["entity_type"] == "user"}
+    from db import mail_account
+    ledger = {r["source_email"].lower(): mail_account(db, r["source_email"], r["target_email"])
+              for r in db.all_identities() if r["entity_type"] == "user"}
     users = args.user or sorted(ledger)
     bad = [u for u in users if u.lower() not in ledger]
     if bad:

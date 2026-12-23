@@ -1890,6 +1890,16 @@ def _own_pairs(db: MigrationDB, pairs: list) -> list:
     return [p for p in pairs if (p[0], p[1]) in ok]
 
 
+def mail_account(db, source_email: str, default: Optional[str]) -> Optional[str]:
+    """Where this person's MAIL goes: their User map mail override, else `default` (their one target). Safe on any
+    ledger-like object: a stand-in without the mail map has no overrides."""
+    over = getattr(db, "mail_overrides", dict)()
+    if not isinstance(over, dict):
+        return default
+    got = over.get((source_email or "").strip().lower())
+    return got if isinstance(got, str) and got else default
+
+
 def split_refusal(db: "MigrationDB", sources: Iterable[str], tool: str) -> Optional[str]:
     """Why a tool that knows one target per person must not act on these people: some have their
     mail going to its own account (User map). None when nobody here is split."""

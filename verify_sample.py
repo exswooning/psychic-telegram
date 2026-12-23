@@ -683,6 +683,11 @@ def _google_welcome(sender: str) -> bool:
 
 
 class Verifier:
+    @property
+    def mail_user(self) -> str:
+        """The account this person's MAIL is checked in (User map), else their one target."""
+        return getattr(self, "_mail_user", None) or self.tgt_user
+
     def __init__(self, auth, db, settings, source_user: str, target_user: str, retry=lambda f: f,
                  limit: int | None = None, on_api_attempt=None, on_progress=None):
         self.auth, self.db, self.settings = auth, db, settings
@@ -695,8 +700,8 @@ class Verifier:
         self._gmail_budgets = {}
         self.src_user, self.tgt_user = source_user, target_user
         # A person split on the User map: their mail is checked in their mail account.
-        overrides = getattr(db, 'mail_overrides', dict)()
-        self.mail_user = overrides.get(source_user.lower(), target_user) if isinstance(overrides, dict) else target_user
+        from db import mail_account
+        self._mail_user = mail_account(db, source_user, target_user)
         self._retry = retry
         self.evidence: list[dict] = []
         # None checks every item the ledger pairs (a sample migration, a small user); a number

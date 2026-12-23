@@ -146,7 +146,8 @@ def main(argv=None):
     db = MigrationDB(settings.db_path)
     try:
         auth = AuthManager(settings)
-        users = [(r["source_email"], r["target_email"]) for r in db.all_identities()
+        from db import mail_account
+        users = [(r["source_email"], mail_account(db, r["source_email"], r["target_email"])) for r in db.all_identities()
                  if r["entity_type"] == "user"]
         if args.verify_user:
             if args.verify_user not in dict(users):

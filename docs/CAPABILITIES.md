@@ -402,10 +402,6 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
   `--account-id`; `--out`
 - **scan_vs_seed.py** -- scan_vs_seed.py -- is the pre-migration scan right? Checked against what the seeder says it put on the source.
   `--account-id`; `--inventory`; `--manifest`; `--seed-log`; `--json` also write the full result here; `--profile` the seed's profile, to name its department leads (with --plan-users); `--plan-users` profile users in the seed's plan (its 'new profile users'); `--plan-seed`; `--raw` compare the seeder's own counts with no conventions added
-- **scripts/np_crt_sql.py** -- Domains under a big suffix (com.np) from crt.sh's public Postgres, which crt.sh's web search can no longer return whole.
-  `suffixes`; `-o`; `--workers`
-- **scripts/np_workspace_leads.py** -- Leads: Nepali companies' domains, who hosts their mail (Google Workspace or not), and who runs their DNS (the likely vendor).
-  `-o/--out`; `--suffixes`; `--domains` file with extra domains, one per line; `--no-crt` skip crt.sh, use only --domains; `--maps` also take businesses' websites from Google Maps; `--cities`; `--categories`; `--refresh-sites` re-read every lead's site (title, emails, phones); `--workers`
 - **scripts/ops/chaos_run.py** -- chaos_run.py -- break things on purpose while a migration of a DECLARED-SANDBOX pair runs, and log what was done.
   `--account-id`; `--interfere-user` source user whose target copy is tampered with; `--hold-user` source user suspended on the target for F-dms-held
 - **scripts/ops/limit_probe.py** -- Which side owns the daily copy limit? A 200 MB upload and an in-tenant copy, first on the target, then on the source.

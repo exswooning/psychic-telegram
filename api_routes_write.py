@@ -363,7 +363,9 @@ async def dms_per_user(account_id: int | None = None, op: core.Operator = core.D
         def pairs():
             db = MigrationDB(Settings(account_id=aid).db_path)
             try:
-                return [(r["source_email"], r["target_email"], r["status"]) for r in db.all_identities()
+                from db import mail_account
+                return [(r["source_email"], mail_account(db, r["source_email"], r["target_email"]), r["status"])
+                        for r in db.all_identities()
                         if r["entity_type"] == "user" and r["target_email"]]
             finally:
                 db.close()

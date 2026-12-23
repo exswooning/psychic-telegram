@@ -105,3 +105,19 @@ def test_the_run_puts_a_split_persons_mail_and_drive_in_different_accounts(auth,
     assert auth.target_drive(TGT_USER).by_name("a.pdf")
     assert len(auth.target_gmail("inbox@tenantb.com").messages) == 1
     assert not auth.target_gmail(TGT_USER).messages
+
+
+def test_mail_account_is_the_override_else_the_default_and_safe_on_stand_ins(tmp_path):
+    from unittest.mock import MagicMock
+    from db import MigrationDB, mail_account
+    db = MigrationDB(str(tmp_path / "m.db"))
+    db.conn.execute("INSERT INTO identity_map (source_email, target_email, entity_type) VALUES (?,?,?)",
+                    ("a@old.com", "a@new.com", "user"))
+    db.conn.execute("INSERT INTO mail_target_map (source_email, target_email) VALUES (?,?)",
+                    ("a@old.com", "inbox@new.com"))
+    db.conn.commit()
+    assert mail_account(db, "A@old.com", "a@new.com") == "inbox@new.com"
+    assert mail_account(db, "b@old.com", "b@new.com") == "b@new.com"
+    # A stand-in ledger (a test fake, a read-only shim) has no mail map: everyone's mail stays with the rest.
+    assert mail_account(object(), "a@old.com", "a@new.com") == "a@new.com"
+    assert mail_account(MagicMock(), "a@old.com", "a@new.com") == "a@new.com"

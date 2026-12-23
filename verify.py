@@ -43,7 +43,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from auth import AuthManager  # noqa: E402
 from config import FOLDER_MIME, Settings  # noqa: E402
-from db import MigrationDB  # noqa: E402
+from db import MigrationDB, mail_account  # noqa: E402
 from discovery import iter_all_drive_items  # noqa: E402
 from resilience import retry_on_google_error  # noqa: E402
 
@@ -206,7 +206,7 @@ def verify_user(auth: AuthManager, db: MigrationDB, settings: Settings,
     # -- 5. Gmail ---------------------------------------------------------
     try:
         src_gmail = auth.source_gmail(source_user)
-        tgt_gmail = auth.target_gmail(db.mail_target(source_user) or target_user)   # mail may have its own account
+        tgt_gmail = auth.target_gmail(mail_account(db, source_user, target_user))   # mail may have its own account
 
         def _count_messages(svc) -> int:
             """

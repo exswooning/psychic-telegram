@@ -187,7 +187,8 @@ def main(argv=None) -> int:
     st = Settings(account_id=args.account_id)
     domain_guard.require_not_source(st.target_domain, st.source_domain)
     db = MigrationDB(st.db_path)
-    ledger = {r["source_email"].lower(): r["target_email"] for r in db.all_identities()
+    from db import mail_account
+    ledger = {r["source_email"].lower(): mail_account(db, r["source_email"], r["target_email"]) for r in db.all_identities()
               if r["entity_type"] == "user"}
     bad = [u for u in args.user if u.lower() not in ledger]
     if bad:

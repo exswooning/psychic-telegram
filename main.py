@@ -64,7 +64,7 @@ import run_phases
 import user_claims
 import config
 from config import Settings
-from db import MigrationDB
+from db import MigrationDB, mail_account
 from discovery import print_report, scan_user
 from drive_engine import DriveMigrator
 from gmail_engine import GmailMigrator
@@ -559,7 +559,7 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
                                f"Drive succeeds.")
 
     # Mail can go to its own account (User map); everything else goes to target_user.
-    mail_user = db.mail_target(source_user) or target_user
+    mail_user = mail_account(db, source_user, target_user)
 
     def _gmail():
         _held("mail")

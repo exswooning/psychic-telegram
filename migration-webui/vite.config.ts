@@ -23,6 +23,7 @@ export default defineConfig({
     globals: true,
     setupFiles: './src/test/setup.ts',
     include: ['src/**/*.{test,spec}.{ts,tsx}'],
+    testTimeout: 20000,      // above asyncUtilTimeout (setup.ts), so a slow wait fails as itself, not as a timeout
   },
   server: {
     port: 3000,
