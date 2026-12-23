@@ -71,10 +71,14 @@ def _domain(address: str) -> str:
     return (address or "").rsplit("@", 1)[-1].strip().lower()
 
 
-def check_dms_login(source_domain: str, target_domain: str, path: str | None = None) -> dict:
+def check_dms_login(source_domain: str, target_domain: str, path: str | None = None, account_id=None) -> dict:
     """The DMS signs in to the target's Admin console (and approves as the source admin) with the logins in
     one root-only file that serves ONE pair; webui._dms_env ignores the whole file when a login names
-    another domain, so the DMS would start and find no password."""
+    another domain, so the DMS would start and find no password. The account's own file
+    (/etc/bitport/accounts/<id>.env, lesson 8) is the one the DMS reads first, so it is the one judged."""
+    if path is None and account_id is not None:
+        own = os.path.join(os.getenv("BITPORT_ACCOUNT_LOGINS", "/etc/bitport/accounts"), f"{account_id}.env")
+        path = own if os.path.exists(own) else None
     path = path or DWD_ENV
     stored: dict[str, str] = {}
     try:
@@ -100,6 +104,45 @@ def check_dms_login(source_domain: str, target_domain: str, path: str | None = N
     return _row("dms login", True, "both admins' logins are on file, so the approval needs no click")
 
 
+def check_shared_target(settings, accounts=None, ledger_of=None) -> dict:
+    """Lesson 69: a second account migrating into people another account already filled overwrote that account's
+    calendar copies (Google's import replaces an event with the same iCalUID). Refused, naming who overlaps, unless
+    the operator says the overlap is meant (BITPORT_ALLOW_SHARED_TARGET=1, e.g. in /etc/bitport/tuning.env)."""
+    import sqlite3
+    me, domain = getattr(settings, "account_id", None), (getattr(settings, "target_domain", "") or "").lower()
+    if me is None or not domain:
+        return _row("shared target", None, "no account or target domain to compare")
+    try:
+        if accounts is None:
+            import accounts_auth
+            accounts = [a["id"] if isinstance(a, dict) else a for a in accounts_auth.list_accounts()]
+        if ledger_of is None:
+            from config import Settings
+            ledger_of = lambda aid: Settings(account_id=aid).db_path      # noqa: E731
+
+        def targets(aid):
+            path = ledger_of(aid)
+            if not path or not os.path.isfile(path):
+                return set()
+            with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as c:
+                return {r[0].lower() for r in c.execute(
+                    "SELECT target_email FROM identity_map WHERE entity_type='user' AND target_email LIKE ?",
+                    (f"%@{domain}",))}
+        mine = targets(me)
+        clash = {aid: mine & targets(aid) for aid in accounts if aid != me}
+        clash = {aid: people for aid, people in clash.items() if people}
+    except Exception as exc:      # noqa: BLE001 - cannot tell: logged, never a refusal
+        return _row("shared target", None, f"could not compare with other accounts: {exc}")
+    if not clash:
+        return _row("shared target", True, f"no other account maps into these {domain} people")
+    said = "; ".join(f"account {aid}: {', '.join(sorted(p)[:5])}" + (f" and {len(p) - 5} more" if len(p) > 5 else "")
+                     for aid, p in sorted(clash.items()))
+    if os.getenv("BITPORT_ALLOW_SHARED_TARGET") == "1":
+        return _row("shared target", True, f"allowed by BITPORT_ALLOW_SHARED_TARGET: {said}")
+    return _row("shared target", False, f"another account already migrates into these people ({said}); its calendar "
+                                        "copies would be overwritten. Set BITPORT_ALLOW_SHARED_TARGET=1 if that is meant")
+
+
 def check_ready(settings) -> list[dict]:
     """Both tenants, as readiness asks Google (delegation, one real read per service, ownership of the ledger)."""
     import readiness
@@ -123,7 +166,9 @@ def check(settings, *, needs_dms: bool = False, ready=check_ready) -> list[dict]
         return []
     rows = [check_network(), check_disk(getattr(settings, "scratch_dir", "")), check_upgrade()]
     if needs_dms:
-        rows.append(check_dms_login(getattr(settings, "source_domain", ""), getattr(settings, "target_domain", "")))
+        rows.append(check_dms_login(getattr(settings, "source_domain", ""), getattr(settings, "target_domain", ""),
+                                    account_id=getattr(settings, "account_id", None)))
+    rows.append(check_shared_target(settings))
     # Readiness needs the network; with none it only repeats the same cause.
     if rows[0]["ok"] is not False:
         rows += ready(settings)

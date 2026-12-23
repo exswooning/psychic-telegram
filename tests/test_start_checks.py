@@ -86,7 +86,7 @@ class TestTheWholeAsk:
 
     def test_the_dms_login_is_asked_only_when_the_dms_is_used(self, monkeypatch):
         self._env(monkeypatch)
-        monkeypatch.setattr(P, "check_dms_login", lambda s, t: P._row("dms login", False, "no file"))
+        monkeypatch.setattr(P, "check_dms_login", lambda s, t, **kw: P._row("dms login", False, "no file"))
         assert "dms login" not in ok(P.check(self.S(), ready=lambda s: []))
         assert ok(P.check(self.S(), needs_dms=True, ready=lambda s: []))["dms login"] is False
 
