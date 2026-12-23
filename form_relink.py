@@ -37,6 +37,13 @@ log = logging.getLogger("form_relink")
 STATUS = "RELINKED"
 
 
+
+def _dump(name: str) -> str:
+    """A failure's screenshot or page, kept in logs/dwd/ (not /tmp, which a reboot erases)."""
+    from dwd_helper import dump_path
+    return dump_path(name)
+
+
 def pairs(db) -> list[dict]:
     """Every Form/responses-Sheet pair the run recorded, with its target ids or why not."""
     out = []
@@ -94,7 +101,7 @@ def _link_in_browser(admin: str, todo: list[dict], timeout: int = 900) -> list[s
                 done.append(pair["targetForm"])
             return done
         except Exception:
-            page.screenshot(path="/tmp/form-relink-failed.png", full_page=True)
+            page.screenshot(path=_dump("form-relink-failed.png"), full_page=True)
             raise
         finally:
             browser.close()

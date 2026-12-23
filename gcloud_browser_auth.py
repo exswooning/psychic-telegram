@@ -59,6 +59,13 @@ import signin_challenge
 import setup_notices
 
 
+
+def _dump(name: str) -> str:
+    """A failure's screenshot or page, kept in logs/dwd/ (not /tmp, which a reboot erases)."""
+    from dwd_helper import dump_path
+    return dump_path(name)
+
+
 def log(msg: str) -> None:
     # stderr, not stdout -- see dwd_helper.log()'s comment: full_setup.py
     # --json prints its final structured result to stdout, and a caller
@@ -418,7 +425,7 @@ def _drive_browser(proc, url: str, email: str, password: str, timeout: int, cons
             log("  sign-in timed out: " + detail)
             try:
                 for i, pg in enumerate(browser.contexts[0].pages):
-                    pg.screenshot(path=f"/tmp/gcloud-auth-timeout-{i}.png")
+                    pg.screenshot(path=_dump(f"gcloud-auth-timeout-{i}.png"))
             except Exception:      # noqa: BLE001 - diagnostics only
                 logging.getLogger(__name__).debug("ignored an error", exc_info=True)
             browser.close()
@@ -560,8 +567,8 @@ def _try_accept_tos_at(page, url: str, timeout: int) -> str:
         # to be something to look at other than a log line saying
         # "not_needed" -- which is indistinguishable from actually true.
         try:
-            page.screenshot(path=f"/tmp/gcloud-tos-{tag_base}-{tag}.png")
-            with open(f"/tmp/gcloud-tos-{tag_base}-{tag}.txt", "w", encoding="utf-8") as fh:
+            page.screenshot(path=_dump(f"gcloud-tos-{tag_base}-{tag}.png"))
+            with open(_dump(f"gcloud-tos-{tag_base}-{tag}.txt"), "w", encoding="utf-8") as fh:
                 fh.write(f"URL: {page.url}\n\n{page.inner_text('body')[:3000]}")
         except Exception:      # noqa: BLE001 - diagnostics only
             logging.getLogger(__name__).debug("ignored an error", exc_info=True)
@@ -1078,8 +1085,8 @@ def configure_chat_app(email: str, password: str, project: str,
 
 def _save_chat_diagnostics(page, project: str, tag: str) -> None:
     try:
-        page.screenshot(path=f"/tmp/chat-app-config-{project}-{tag}.png")
-        with open(f"/tmp/chat-app-config-{project}-{tag}.txt",
+        page.screenshot(path=_dump(f"chat-app-config-{project}-{tag}.png"))
+        with open(_dump(f"chat-app-config-{project}-{tag}.txt"),
                  "w", encoding="utf-8") as fh:
             fh.write(f"URL: {page.url}\n\n{page.inner_text('body')[:3000]}")
     except Exception:      # noqa: BLE001 - diagnostics only

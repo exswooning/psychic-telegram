@@ -471,7 +471,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 
 ## Settings (environment variables)
 
-239 settings read from the environment (root modules). An empty default means unset unless the systemd unit or `/etc/bitport/*.env` sets it.
+240 settings read from the environment (root modules). An empty default means unset unless the systemd unit or `/etc/bitport/*.env` sets it.
 
 | setting | default | read in |
 |---|---|---|
@@ -561,6 +561,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 | `DRIVE_RELAY_TOKEN_FILE` |  | drive_relay.py |
 | `DRIVE_RELAY_URL` | '' | drive_relay.py |
 | `DRIVE_WRITE_QPS` | '0' | config.py |
+| `DWD_DUMP_DIR` |  | dwd_helper.py |
 | `DWD_EMAIL` | '' | dwd_helper.py, full_setup.py, project_creation.py |
 | `DWD_EMAIL_SOURCE` |  | dms_migrate.py, dwd_helper.py |
 | `DWD_PASSWORD` | '' | dwd_helper.py, full_setup.py, gcloud_browser_auth.py, project_creation.py +2 |

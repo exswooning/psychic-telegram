@@ -108,6 +108,13 @@ STEP1_VERIFY = "Verify authorization"
 log = dwd_helper.log
 
 
+
+def _dump(name: str) -> str:
+    """A failure's screenshot or page, kept in logs/dwd/ (not /tmp, which a reboot erases)."""
+    from dwd_helper import dump_path
+    return dump_path(name)
+
+
 def _find_first(page, selectors: list[str], timeout_ms: int = 8000):
     """The first of several candidate selectors that actually appears.
 
@@ -884,7 +891,7 @@ def start(source_domain: str, source_admin: str, timeout: int,
             result["started"] = read_metrics(page)["status"] == "In progress"
             return result
         if not go.is_enabled():
-            page.screenshot(path="/tmp/dms_step4_disabled.png", full_page=True)
+            page.screenshot(path=_dump("dms-step4-disabled.png"), full_page=True)
             result["ok"] = True
             result["step"], result["detail"] = _start_blocked(page)
             return result
@@ -923,7 +930,7 @@ def _start_blocked(page) -> tuple[str, str]:
         return "step1-pending", ("Steps 2-3 are done; Start import waits on the "
                                  "source super admin approving the connection")
     return "step4-start", (f"{STEP4_BUTTON!r} still disabled after Steps 1-3 -- see "
-                           "/tmp/dms_step4_disabled.png for which field the console "
+                           "logs/dwd/*-dms-step4-disabled.png for which field the console "
                            "is still waiting on.")
 
 
@@ -1064,7 +1071,7 @@ def approve_as_source(timeout: int, headful: bool) -> list[str]:
                 page.goto(direct, wait_until="domcontentloaded", timeout=60000)
                 page.wait_for_timeout(8000)
         pressed = press_approve(page)
-        page.screenshot(path="/tmp/dms_approve.png", full_page=True)
+        page.screenshot(path=_dump("dms-approve.png"), full_page=True)
         if pressed:
             return [f"pressed {pressed!r} as {email}"]
         return [f"no approve button on {page.url.split('?')[0]} (see /tmp/dms_approve.png)"]

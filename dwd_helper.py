@@ -266,14 +266,25 @@ def _sign_in_as_source_admin(st) -> None:
         os.environ.pop("DWD_PASSWORD", None)
 
 
+_RUN_STAMP = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+
+
+def dump_path(name: str) -> str:
+    """Where a failure's screenshot or page goes: logs/dwd/ beside the code, stamped per run (lessons 6 and 7: dumps
+    in /tmp were erased by a reboot before anyone read them). DWD_DUMP_DIR moves it."""
+    d = os.getenv("DWD_DUMP_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs", "dwd")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, f"{_RUN_STAMP}-{name}")
+
+
 def _dump_dialog(page, dialog, tag: str) -> None:
-    """The dialog as it is -- screenshot and HTML under /tmp -- so a failed
+    """The dialog as it is -- screenshot and HTML under logs/dwd/ -- so a failed
     console step leaves evidence instead of a guess. Never raises."""
     try:
-        page.screenshot(path=f"/tmp/dwd-{tag}.png")
-        with open(f"/tmp/dwd-{tag}.html", "w", encoding="utf-8") as fh:
+        page.screenshot(path=dump_path(f"{tag}.png"))
+        with open(dump_path(f"{tag}.html"), "w", encoding="utf-8") as fh:
             fh.write(dialog.first.evaluate("e => e.outerHTML"))
-        log(f"  saved /tmp/dwd-{tag}.png and .html")
+        log(f"  saved {dump_path(tag)}.png and .html")
     except Exception:      # noqa: BLE001 - diagnostics only
         logging.getLogger(__name__).debug("ignored an error", exc_info=True)
 
@@ -787,17 +798,17 @@ def _open_dwd_console(p, headful: bool, timeout: int, url: str = DWD_URL,
             "Manage Domain Wide Delegation")
         try:
             for i, pg in enumerate(browser.contexts[0].pages):
-                shot = f"/tmp/dwd-timeout-{i}.png"
+                shot = dump_path(f"timeout-{i}.png")
                 pg.screenshot(path=shot)
                 log(f"  saved screenshot of tab {i}: {shot}")
                 try:
                     text = pg.inner_text("body")[:1200]
                 except Exception:  # noqa: BLE001
                     text = ""
-                with open(f"/tmp/dwd-timeout-{i}.txt", "w",
+                with open(dump_path(f"timeout-{i}.txt"), "w",
                           encoding="utf-8") as fh:
                     fh.write(f"URL: {pg.url}\n\n{text}")
-                log(f"  saved text of tab {i}: /tmp/dwd-timeout-{i}.txt")
+                log(f"  saved text of tab {i}: {dump_path(f'timeout-{i}.txt')}")
         except Exception:  # noqa: BLE001 - screenshots are diagnostic
             logging.getLogger(__name__).debug("ignored an error", exc_info=True)
         browser.close()
@@ -1039,7 +1050,7 @@ def run(client_id: str, scopes: str, timeout: int, headful: bool,
                     log("REFUSING: could not tick 'Overwrite existing client ID' "
                         "-- nothing was changed")
                     try:
-                        page.screenshot(path="/tmp/dwd-overwrite-unticked.png")
+                        page.screenshot(path=dump_path("overwrite-unticked.png"))
                     except Exception:      # noqa: BLE001 - diagnostics only
                         logging.getLogger(__name__).debug("ignored an error", exc_info=True)
                     browser.close()
@@ -1088,8 +1099,8 @@ def run(client_id: str, scopes: str, timeout: int, headful: bool,
                     log(f"  re-authorize click failed ({str(exc)[:150]}) -- "
                         "checking whether it went through anyway")
                     try:
-                        page.screenshot(path="/tmp/dwd-reauth-failed.png")
-                        log("  saved screenshot: /tmp/dwd-reauth-failed.png")
+                        page.screenshot(path=dump_path("reauth-failed.png"))
+                        log(f"  saved screenshot: {dump_path('reauth-failed.png')}")
                     except Exception:      # noqa: BLE001 - diagnostics only
                         logging.getLogger(__name__).debug("ignored an error", exc_info=True)
 

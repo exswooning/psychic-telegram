@@ -24,6 +24,13 @@ import dwd_helper
 log = dwd_helper.log
 
 
+
+def _dump(name: str) -> str:
+    """A failure's screenshot or page, kept in logs/dwd/ (not /tmp, which a reboot erases)."""
+    from dwd_helper import dump_path
+    return dump_path(name)
+
+
 def main() -> int:
     from playwright.sync_api import sync_playwright
 
@@ -101,9 +108,9 @@ def main() -> int:
         out = {"url": page.url, "nav": items, "interesting": interesting,
                "search_results": results,
                "page_text": page.locator("body").inner_text()[:2500]}
-        with open("/tmp/dms-nav.json", "w", encoding="utf-8") as fh:
+        with open(_dump("dms-nav.json"), "w", encoding="utf-8") as fh:
             json.dump(out, fh, indent=1)
-        page.screenshot(path="/tmp/dms-nav.png", full_page=True)
+        page.screenshot(path=_dump("dms-nav.png"), full_page=True)
 
         print(f"  landed on        : {page.url}")
         print(f"  search results   : {results[:8]}")
