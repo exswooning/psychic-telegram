@@ -459,6 +459,9 @@ class StartDelta(WriteAction):
     # DMS the rest. A delta without it moved every new message by the engine (a. -> b., 8 Dec 2026) and
     # never retried a held link mail.
     mail_mode: Literal["engine", "dms", "split"] | None = None
+    # Then Google's import for the mail the Delta left to it, and the import's count check copies a small gap
+    # (MAIL_GAP_REPAIR_MAX): the client catch-up that took a hand-written box script (lesson 83). Split mail only.
+    catch_up: bool = False
     # Which migration to run against. None means the caller's own account,
     # which is what a tenant self-serving always wants; the console sends the
     # id of the migration on screen, because a superadmin is usually looking
@@ -2006,7 +2009,7 @@ def _start_dms(account_id: int | None, *, require_clean: bool, why: str, fresh: 
         # Say what is missing where an operator looks instead.
         return decline("it needs a human: there is no Admin console login for the target "
                        f"admin ({st.target_admin}). Put DWD_PASSWORD_TARGET (and DWD_EMAIL if "
-                       f"it is not {st.target_admin}) in {webui.DWD_ENV_FILE}, mode 600, then "
+                       f"it is not {st.target_admin}) in /etc/bitport/accounts/{account_id}.env (or {webui.DWD_ENV_FILE}), mode 600, then "
                        "start the DMS from the Services page -- or run the import by hand in "
                        "the target Admin console")
     csv_path, n = _export_identities_csv(account_id)

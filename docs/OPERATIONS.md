@@ -99,3 +99,18 @@ held deletions, latest incidents). Use it for a steward check instead of a dozen
 unit, an incident, a seed failure that is not the daily cap, seed RSS over 13.5 GB, a delta failing or over 30 min,
 a box unreachable 10 minutes. Restart it after handling what it reported. Edit the seed unit name in it when the seed
 is restarted under a new unit.
+
+`scripts/box_heartbeat.py`: from OUTSIDE the box (the Mac via launchd, or any VPS via cron, every 5 min), says once when
+the box has not answered for 15 min and once when it is back (lesson 85: l3novo was gone two days unnoticed). Default
+check: the box's SSH over Tailscale. Set `INCIDENT_NTFY_TOPIC` for a phone push; on a Mac with none, a notification.
+
+## Per-account console logins (Google's import)
+
+The import signs in to the target's Admin console. Each account's own logins go in `/etc/bitport/accounts/<id>.env`
+(root, mode 600; `DWD_EMAIL=`, `DWD_PASSWORD_TARGET=`, and `DWD_EMAIL_SOURCE=`/`DWD_PASSWORD_SOURCE=` when the source
+needs one), read before the shared `/etc/bitport/dwd.env` (lesson 8). With it, a migration page's "Run delta" with
+"then Google's import" ticked runs the whole client catch-up: Delta, then the import, whose count check copies a small
+gap (lesson 83).
+
+Box work by hand that needs an account's job slot: `scripts/ops/held_slot.held(account_id, name)` holds it under the
+script's own pid and releases it however the script ends (lesson 87).

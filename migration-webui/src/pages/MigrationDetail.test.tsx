@@ -288,6 +288,20 @@ describe('MigrationDetail — delta pass', () => {
     expect(startDelta.mock.calls[0][4]).toEqual([])
   })
 
+  it('can start Google\'s import after the delta (the client catch-up, lesson 83)', async () => {
+    startDelta.mockResolvedValue({ ok: true, detail: 'started' })
+    show(detail({ running: false }))
+    await waitFor(() => expect(screen.getByLabelText('then Google import')).toBeTruthy())
+    fireEvent.click(screen.getByLabelText('then Google import'))
+    fireEvent.click(screen.getByTestId('run-delta'))
+    await waitFor(() => expect(screen.getByText(/Google's import starts/)).toBeTruthy())
+    const box = document.querySelector('[role="dialog"] input, [role="dialog"] textarea')
+    fireEvent.change(box!, { target: { value: 'catch up' } })
+    fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+    await waitFor(() => expect(startDelta).toHaveBeenCalled())
+    expect(startDelta.mock.calls[0][5]).toBe(true)
+  })
+
   it('never lets the window fall below one day', async () => {
     /* A zero-day window asks the source what changed in no time at all --
        a pass that is guaranteed to copy nothing while consuming a slot. */

@@ -471,7 +471,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 
 ## Settings (environment variables)
 
-236 settings read from the environment (root modules). An empty default means unset unless the systemd unit or `/etc/bitport/*.env` sets it.
+237 settings read from the environment (root modules). An empty default means unset unless the systemd unit or `/etc/bitport/*.env` sets it.
 
 | setting | default | read in |
 |---|---|---|
@@ -491,6 +491,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 | `BILLING_DISMISS_OK` |  | dwd_helper.py |
 | `BITPORT_ACCOUNT` | '' | node_agent.py |
 | `BITPORT_ACCOUNT_ID` |  | dms_delta_loop.py, dms_user_verify.py |
+| `BITPORT_ACCOUNT_LOGINS` | '/etc/bitport/accounts' | webui_diagnostics.py |
 | `BITPORT_CAMPAIGN_LOG` |  | autopilot.py |
 | `BITPORT_CLIENTS_DIR` | '/etc/bitport/clients' | client_update.py |
 | `BITPORT_COOKIE_SECURE` | '' | api_server.py |

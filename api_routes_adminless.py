@@ -302,8 +302,9 @@ async def migrate_delta(body: core.StartDelta, op: core.Operator = core.Depends(
     for u in body.users:
         argv += ["--user", u]
     target = ",".join(body.users) if body.users else "ALL"
+    then = ["dms"] if body.catch_up and mode == "split" and not body.final else None
     return await core._gated(op, "migrate.delta", body, target,
-                        lambda: core._run_admitted(argv, account_id, "delta", env=env))
+                        lambda: core._run_admitted(argv, account_id, "delta", env=env, then=then))
 
 
 @app.post("/api/v2/seed/trim-filler")

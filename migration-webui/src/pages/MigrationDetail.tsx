@@ -131,6 +131,7 @@ export const MigrationDetail: React.FC = () => {
   const [deltaError, setDeltaError] = useState<string | null>(null)
   const [deltaDays, setDeltaDays] = useState(2)
   const [deltaUsers, setDeltaUsers] = useState('')
+  const [deltaCatchUp, setDeltaCatchUp] = useState(false)
   const [started, setStarted] = useState('')
   const [repair, setRepair] = useState<RepairSurvey | null>(null)
   const [askRepair, setAskRepair] = useState(false)
@@ -199,6 +200,11 @@ export const MigrationDetail: React.FC = () => {
                    placeholder="blank = every user"
                    onChange={(e) => setDeltaUsers(e.target.value)}
                    inputProps={{ 'data-testid': 'delta-users' }} />
+        <FormControlLabel
+          control={<Checkbox size="small" checked={deltaCatchUp} onChange={(e) => setDeltaCatchUp(e.target.checked)}
+                             inputProps={{ 'aria-label': 'then Google import' }} data-testid="delta-catch-up" />}
+          label="then Google's import"
+          title="After the delta, start Google's import for the mail it left to it; the import's count check copies a small gap" />
         <Button size="small" startIcon={<MetricsIcon />}
                 data-testid="open-metrics"
                 onClick={() => navigate(`/migrations/${id}/metrics`)}>
@@ -1312,6 +1318,7 @@ export const MigrationDetail: React.FC = () => {
             cutover, and once more after the cutover window closes. It uses
             the same engine and the same machine-wide capacity slot as a full
             migration.
+            {deltaCatchUp && ' When it finishes cleanly, Google\'s import starts for the mail it left to it, and the import\'s count check copies any small gap.'}
           </>
         }
         onCancel={() => { setAskDelta(false); setDeltaError(null) }}
@@ -1320,7 +1327,7 @@ export const MigrationDetail: React.FC = () => {
           try {
             const scope = deltaUsers.split(',').map((u) => u.trim()).filter(Boolean)
             const r = await startDelta(reason, deltaDays, Number(accountId),
-                                       ['all'], scope)
+                                       ['all'], scope, deltaCatchUp)
             if (!r.ok) throw new Error(r.detail || 'could not start')
             setAskDelta(false)
             setStarted(r.detail || 'delta pass started')

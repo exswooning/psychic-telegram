@@ -3025,6 +3025,23 @@ class TestDeltaTargetsTheMigrationOnScreen:
         body.update(extra)
         return client.post("/api/v2/migrate/delta", json=body)
 
+    @pytest.mark.parametrize("extra,then", [({}, None), ({"catch_up": True}, ["dms"]),
+                                            ({"catch_up": True, "final": True}, None),
+                                            ({"catch_up": True, "mail_mode": "engine"}, None)])
+    def test_a_catch_up_delta_starts_the_import_after_it(self, monkeypatch, extra, then):
+        """Lesson 83: Delta, then Google's import (its count check copies a small gap), was a hand-written box
+        script. A final Delta (after a domain switch) has no import after it; an engine-mail Delta needs none."""
+        import uuid
+        api_server = self._boot(monkeypatch)
+        seen = {}
+        monkeypatch.setattr(api_server, "_run_admitted",
+                            lambda argv, account_id, name, **kw: seen.update(then=kw.get("then")) or (True, "started"))
+        with TestClient(api_server.app) as client:
+            client.post("/api/v2/auth/signup", json={"email": f"cu-{uuid.uuid4().hex[:8]}@example.com",
+                                                     "password": "hunter22222", "name": "Op"})
+            assert self._delta(client, **extra).status_code == 200
+        assert seen["then"] == then
+
     def test_it_launches_against_the_account_asked_for(self, monkeypatch):
         api_server = self._boot(monkeypatch)
         seen = {}

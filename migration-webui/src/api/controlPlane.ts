@@ -996,13 +996,15 @@ export const startDelta = (
   // the only delta reachable from the app was the whole batch -- 200 users
   // here. "Re-check the one user I just changed" was a supported request
   // with no way to make it.
-  users: string[] = []) =>
+  users: string[] = [],
+  // Then Google's import for the mail the Delta left to it; its count check copies a small gap (lesson 83).
+  catchUp = false) =>
   cpFetch<ActionResult>('/api/v2/migrate/delta', {
     method: 'POST',
     // accountId is the migration on screen. Without it the server fell back
     // to the caller's own account, so a superadmin's press ran a delta
     // against an empty account of their own and reported success.
-    body: JSON.stringify({ reason, days, services, users,
+    body: JSON.stringify({ reason, days, services, users, catch_up: catchUp,
                            account_id: accountId ?? null }),
   })
 

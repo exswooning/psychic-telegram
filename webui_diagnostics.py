@@ -316,15 +316,20 @@ def _dms_env(account_id: int | None) -> dict:
     env.setdefault("DISPLAY", os.getenv("BITPORT_XVFB_DISPLAY", ":99"))
     env.setdefault("DWD_EMAIL", env.get("TARGET_ADMIN", ""))
     stored: dict[str, str] = {}
-    try:
-        with open(core.DWD_ENV_FILE, encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    k, v = line.split("=", 1)
-                    stored[k.strip()] = v.strip()
-    except FileNotFoundError:
-        pass
+    # The account's own logins first (lesson 8: dwd.env holds ONE pair's, so any other account's import had to be
+    # started by hand): /etc/bitport/accounts/<id>.env, root-only, the same KEY=value lines. dwd.env is the fallback.
+    own = os.path.join(os.getenv("BITPORT_ACCOUNT_LOGINS", "/etc/bitport/accounts"), f"{account_id}.env")
+    for path in ([own] if account_id is not None else []) + [core.DWD_ENV_FILE]:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if line and not line.startswith("#") and "=" in line:
+                        k, v = line.split("=", 1)
+                        stored[k.strip()] = v.strip()
+            break
+        except FileNotFoundError:
+            continue
     # The file holds ONE pair's admin logins. They are used only for that pair: a login named for another
     # domain means the file is not this account's. Laid over whichever account asked, account 2's DMS got
     # account 3's source admin and typed account 3's target password into gorkhatweed's sign-in (8 Nov 2026).
