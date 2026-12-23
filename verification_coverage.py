@@ -828,10 +828,56 @@ def calendar(v, result):
         )
 
 
+def _settings_view(read) -> dict:
+    """What Bitport carries of one mailbox's settings (gmail_engine._migrate_settings), read for comparison.
+    `read(name)` returns the API response for one settings call; a call the client cannot make reads as None."""
+    out = {}
+    send_as = (read("sendAs") or {}).get("sendAs", [])
+    primary = next((e for e in send_as if e.get("isPrimary")), {})
+    out["signature"] = " ".join((primary.get("signature") or "").split())
+    out["sender name"] = primary.get("displayName") or ""
+    out["filters"] = sorted(json.dumps(f.get("criteria") or {}, sort_keys=True)
+                            for f in (read("filters") or {}).get("filter", []) if any((f.get("action") or {}).values()))
+    out["forwarding addresses"] = sorted((a.get("forwardingEmail") or "").lower()
+                                         for a in (read("forwardingAddresses") or {}).get("forwardingAddresses", []))
+    vac = read("vacation") or {}
+    out["vacation responder"] = [bool(vac.get("enableAutoReply")), vac.get("responseSubject") or ""]
+    out["display language"] = (read("language") or {}).get("displayLanguage") or ""
+    out["IMAP"] = bool((read("imap") or {}).get("enabled"))
+    out["POP"] = (read("pop") or {}).get("accessWindow") or ""
+    out["delegates"] = len((read("delegates") or {}).get("delegates", []))
+    return out
+
+
+def gmail_settings_check(read_source, read_target, unread=None):
+    """The mailbox settings Bitport carries, compared (lesson 38: no check; a client found a blank signature first).
+    Informational (required=False): a setting can differ by the user's own later change, never a verdict change."""
+    try:
+        src, tgt = _settings_view(read_source), _settings_view(read_target)
+    except Exception as exc:      # noqa: BLE001 - an unreadable setting is a check not made
+        from verification_reads import error_detail
+        return check("gmail.settings", "Filters, signature, forwarding and mailbox settings", "INCOMPLETE",
+                     note=error_detail(exc), required=False)
+    skip = {k for n in (unread or ()) for k in _SETTING_OF.get(n, (n,))}
+    keys = [k for k in src if k not in skip]
+    differ = [k for k in keys if src[k] != tgt[k]]
+    notes = (["differs: " + ", ".join(differ)] if differ else []) + (["not read: " + ", ".join(sorted(skip))] if skip else [])
+    status = "DIFFERENCES" if differ else ("INCOMPLETE" if not keys else "MATCHED")
+    return check("gmail.settings", "Filters, signature, forwarding and mailbox settings", status,
+                 checked=len(keys), matched=len(keys) - len(differ), note="; ".join(notes) or None, required=False)
+
+
+_SETTING_OF = {"sendAs": ("signature", "sender name"), "forwardingAddresses": ("forwarding addresses",),
+               "vacation": ("vacation responder",), "language": ("display language",), "imap": ("IMAP",),
+               "pop": ("POP",)}
+
+
 def finish(result, service):
     result["scopeVersion"] = VERSION
     result.setdefault("checks", [])
-    if service == "gmail":
+    if service == "gmail" and result.get("settingsCheck"):
+        result["checks"].append(result.pop("settingsCheck"))
+    elif service == "gmail":
         result["checks"].append(
             check(
                 "gmail.settings",

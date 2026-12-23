@@ -2316,7 +2316,34 @@ class Verifier:
         except Exception as exc:
             res["notes"].append("Receipt cache was not saved; next check will read content again: "+str(exc)[:160])
         res["cache"] = {**cache.stats(),"freshComparisons":len(pending)}
+        res["settingsCheck"] = self._gmail_settings(src, tgt)
         return res
+
+    _SETTINGS_CALLS = {
+        "sendAs": lambda s: s.sendAs().list(userId="me"), "filters": lambda s: s.filters().list(userId="me"),
+        "forwardingAddresses": lambda s: s.forwardingAddresses().list(userId="me"),
+        "vacation": lambda s: s.getVacation(userId="me"), "language": lambda s: s.getLanguage(userId="me"),
+        "imap": lambda s: s.getImap(userId="me"), "pop": lambda s: s.getPop(userId="me"),
+        "delegates": lambda s: s.delegates().list(userId="me")}
+
+    def _gmail_settings(self, src, tgt) -> dict:
+        """Both mailboxes' carried settings, compared (verification_coverage.gmail_settings_check)."""
+        from verification_coverage import gmail_settings_check
+
+        unread: set = set()
+
+        def reader(svc):
+            def read(name):
+                try:
+                    return self._x(lambda: self._SETTINGS_CALLS[name](svc.users().settings()).execute(),
+                                   operation=f"Gmail settings: {name}")
+                except AttributeError:      # a client without that call (an older library, a fake)
+                    unread.add(name)
+                except Exception:      # noqa: BLE001 - one refused setting (a scope not granted) is named, not fatal
+                    unread.add(name)
+                return None
+            return read
+        return gmail_settings_check(reader(src), reader(tgt), unread)
 
     def _source_mail_coverage(self, src, res, inventory=None):
         """A matched mapping is not proof that every source message was mapped."""
