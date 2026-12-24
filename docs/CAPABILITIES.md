@@ -471,7 +471,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 
 ## Settings (environment variables)
 
-240 settings read from the environment (root modules). An empty default means unset unless the systemd unit or `/etc/bitport/*.env` sets it.
+241 settings read from the environment (root modules). An empty default means unset unless the systemd unit or `/etc/bitport/*.env` sets it.
 
 | setting | default | read in |
 |---|---|---|
@@ -669,6 +669,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 | `SOURCE_DOMAIN` | 'tenanta.com' | config.py, dms_migrate.py, domain_guard.py |
 | `SOURCE_GUARD_ACTIVE_SEC` | '120' | api_server.py |
 | `SOURCE_GUARD_FAST_SEC` | '60' | api_server.py |
+| `SOURCE_GUARD_IDLE_SEC` | '86400' | api_server.py |
 | `SOURCE_GUARD_POLL_SEC` | '600' | api_server.py |
 | `SOURCE_SA_EMAIL` | '' | config.py |
 | `SOURCE_SA_KEY` | './keys/source-sa.json' | config.py |

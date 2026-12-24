@@ -450,3 +450,56 @@ def test_backlog_verify_waits_for_the_import_of_a_user_whose_mail_it_owes(tmp_pa
     got = api_server._not_waiting_on_the_import(d.conn, path, ["owed@a.com", "counted@a.com", "plain@a.com"])
     d.close()
     assert got == ["counted@a.com", "plain@a.com"]
+
+
+def test_an_account_with_no_job_since_the_last_look_is_not_read_again(monkeypatch, tmp_path):
+    """Lesson 101: the 300 users of a lapsed sandbox were read every 10 minutes (~25 min a look) with no job for days."""
+    import json
+    from datetime import datetime, timedelta, timezone
+    import api_server
+    import lifecycle
+    import source_guard
+    ledger = tmp_path / "m.db"
+    ledger.write_text("")
+    key = tmp_path / "k.json"
+    key.write_text(json.dumps({"client_id": "42"}))
+    monkeypatch.setattr(api_server, "_account_db_path", lambda aid: str(ledger))
+
+    class St:
+        source_domain, source_sa_key = "a.example", str(key)
+    monkeypatch.setattr("config.Settings", lambda account_id=None: St())
+
+    class D:
+        def __init__(self, path): pass
+        def close(self): pass
+    monkeypatch.setattr("db.MigrationDB", D)
+    monkeypatch.setattr("auth.AuthManager", lambda st: None)
+    monkeypatch.setattr(lifecycle, "state", lambda aid: {})
+    monkeypatch.setattr(api_server, "_source_writer_running", lambda aid: False)
+    monkeypatch.setattr(source_guard, "snapshot_taken", lambda d: "2026-11-28")
+    monkeypatch.setattr(source_guard, "writer_window", lambda dom: None)
+    monkeypatch.setattr(source_guard, "writer_was_last", lambda d: False)
+    did = []
+    monkeypatch.setattr(source_guard, "check", lambda *a, **k: did.append("check") or {"verdict": "CLEAN"})
+    iso = lambda dt: dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    now = datetime.now(timezone.utc)
+    last = [iso(now - timedelta(hours=1))]
+    monkeypatch.setattr(source_guard, "last_checked", lambda d: last[0])
+    events = []
+    monkeypatch.setattr(api_server, "_account_jobs", lambda aid: [])
+
+    class C:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def execute(self, sql, args): return type("R", (), {"fetchall": lambda s: [(e,) for e in events]})()
+    monkeypatch.setattr("control_plane_db.ro", lambda: C())
+
+    assert api_server._source_guard_one(5) is None and did == []                   # nothing ran: not read again
+    events.append(iso(now - timedelta(minutes=5)))
+    assert api_server._source_guard_one(5)["verdict"] == "CLEAN" and did == ["check"]   # a job since: read
+    events.clear(); last[0] = iso(now - timedelta(days=2))
+    api_server._source_guard_one(5)
+    assert did == ["check", "check"]                                                # a day without a look: read
+    last[0] = iso(now - timedelta(hours=1))
+    api_server._source_guard_one(5, force=True)
+    assert did[-1] == "check" and len(did) == 3                                     # forced (Check now): read

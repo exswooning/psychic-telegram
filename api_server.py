@@ -3896,6 +3896,32 @@ def _grant_owed_everywhere() -> list[str]:
 
 
 SOURCE_GUARD_POLL_SEC = int(os.getenv("SOURCE_GUARD_POLL_SEC", "600"))
+# With no job of the account run since the last look, nothing of Bitport's can have changed its source, so the
+# full read of every source user waits; one a day still runs. The 300 users of a. (lapsed 16 Dec) were read every
+# 10 minutes, ~25 minutes a look, holding every user's credentials and clients, while no job had run for days
+# (24 Dec 2026, lesson 101). The approved/teardown rules above still decide whether an account is watched at all.
+SOURCE_GUARD_IDLE_SEC = int(os.getenv("SOURCE_GUARD_IDLE_SEC", "86400"))
+
+
+def _ran_since(aid, since: str) -> bool:
+    """A job of this account is running, or started or finished after `since` (run_events)."""
+    if _account_jobs(aid):
+        return True
+    import control_plane_db as cpdb
+    try:
+        with cpdb.ro() as c:
+            rows = c.execute("SELECT at FROM run_events WHERE account_id=? ORDER BY id DESC LIMIT 20", (aid,)).fetchall()
+    except Exception:      # noqa: BLE001 - unreadable: look, as before
+        return True
+    t = _audit_instant(since)
+    return any(_audit_instant(r[0]) > t for r in rows)
+
+
+def _guard_idle(aid, last: str | None) -> bool:
+    if not last:
+        return False
+    age = (_dt.datetime.now(_dt.timezone.utc) - _audit_instant(last)).total_seconds()
+    return age < SOURCE_GUARD_IDLE_SEC and not _ran_since(aid, last)
 
 
 def _source_guard_one(aid, force: bool = False) -> dict | None:
@@ -3938,6 +3964,8 @@ def _source_guard_one(aid, force: bool = False) -> dict | None:
             # A seed or wipe has just ended: the source's counts moved on purpose, so compare from a fresh count.
             source_guard.snapshot(AuthManager(st), st, d)
             return {"verdict": "REBASELINED", "why": "a source writer (seed or wipe) ended; baseline retaken"}
+        if not force and _guard_idle(aid, last):
+            return None
         with open(st.source_sa_key, encoding="utf-8") as fh:
             client_id = json.load(fh).get("client_id")
         rep = source_guard.check(AuthManager(st), st, d, client_id)
