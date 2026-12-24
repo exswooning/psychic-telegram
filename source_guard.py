@@ -132,21 +132,51 @@ def _read_all(auth, settings, users: list[str], read) -> dict:
     return {**got, **many(rest)} if rest else got
 
 
+BASELINE = "BASELINE"
+
+
+def _keep_unread(prev: dict, now: dict) -> dict:
+    """A service that could not be read now keeps what the earlier baseline held for it (and its error, if it had
+    one): an unreadable look must never become the baseline -- a. after it lapsed would have been remembered as 300
+    empty users, and its next readable look as 300 users' worth of files created."""
+    errs = now.get("errors") or {}
+    if not errs:
+        return now
+    out = {"files": dict(now.get("files") or {}), "counts": dict(now.get("counts") or {}), "errors": {}}
+    for svc, err in errs.items():
+        if svc == "drive" and "drive" not in (prev.get("errors") or {}):
+            out["files"] = dict(prev.get("files") or {})
+        elif svc != "drive" and svc in (prev.get("counts") or {}):
+            out["counts"][svc] = prev["counts"][svc]
+        else:                     # nothing known before either: still unread
+            out["errors"][svc] = err
+    return out
+
+
 def snapshot(auth, settings, db, read=read_user) -> dict:
-    """Counts of everything, before. Replaces any earlier snapshot."""
+    """Counts of everything, before. Replaces any earlier snapshot, except what cannot be read now (kept from it).
+    Recorded as a BASELINE row, so the next look compares from here: with no row, a writer's mark stayed the newest
+    and every look retook the whole baseline -- a.'s 300 users from 15 to 25 Dec, never once compared (lesson 105)."""
     ensure_tables(db)
-    taken, n_files = _now(), 0
+    taken, n_files, kept = _now(), 0, 0
     rows = []
     users = _users(db)
+    old = {r["source_user"]: json.loads(r["state"]) for r in db.conn.execute("SELECT * FROM source_guard_snapshot")}
     states = _read_all(auth, settings, users, read)
     for u in users:
         st = states[u]
+        if st.get("errors") and u in old:
+            st, kept = _keep_unread(old[u], st), kept + 1
         n_files += len(st["files"])
         rows.append((u, taken, json.dumps(st)))
+    report = {"checkedAt": taken, "since": taken, "verdict": BASELINE, "users": len(rows), "files": n_files,
+              "keptFromBefore": kept}
     with db.write() as c:
         c.execute("DELETE FROM source_guard_snapshot")
         c.executemany("INSERT INTO source_guard_snapshot VALUES (?,?,?)", rows)
-    return {"takenAt": taken, "users": len(rows), "files": n_files}
+        c.execute("INSERT INTO source_guard_checks(checked_at, since, verdict, report) VALUES (?,?,?,?)",
+                  (taken, taken, BASELINE, json.dumps(report)))
+    return {"takenAt": taken, "users": len(rows), "files": n_files, "keptFromBefore": kept}
 
 
 def snapshot_taken(db) -> str | None:

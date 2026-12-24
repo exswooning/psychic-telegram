@@ -524,3 +524,35 @@ def test_a_tenant_that_refuses_every_read_is_not_read_to_the_end(monkeypatch):
         read_.append(u)
         return {"files": {}, "counts": {"mail": 1}, "errors": {} if u != users[0] else {"drive": "500"}}
     assert set(G._read_all(None, None, users, alive)) == set(users) and len(read_) == 40       # one good user: all read
+
+
+class _LedgerDB:
+    """The two tables the guard keeps, on a real SQLite file."""
+    def __init__(self, path):
+        import sqlite3
+        self.conn = sqlite3.connect(path)
+        self.conn.row_factory = sqlite3.Row
+
+    def write(self):
+        return self.conn
+
+    def all_identities(self):
+        return [{"source_email": u, "entity_type": "user"} for u in ("a@s.example", "b@s.example")]
+
+
+def test_a_baseline_is_recorded_and_never_forgets_what_it_could_not_read(tmp_path):
+    """Lesson 105: a writer's mark stayed the newest row, so a. retook its 300-user baseline every look for ten days;
+    and a retake while the tenant was unreadable would have remembered every user as empty."""
+    db = _LedgerDB(str(tmp_path / "m.db"))
+    good = {"a@s.example": {"files": {"f1": ["doc", "t1"]}, "counts": {"mail": 7}, "errors": {}},
+            "b@s.example": {"files": {"f2": ["pdf", "t2"]}, "counts": {"mail": 3}, "errors": {}}}
+    G.snapshot(None, None, db, read=lambda auth, st, u: good[u])
+    G.note_writer(db, "a seed ran")
+    assert G.writer_was_last(db)
+    dead = {"files": {}, "counts": {}, "errors": {s: "401" for s in G.SERVICES}}
+    out = G.snapshot(None, None, db, read=lambda auth, st, u: dead if u == "a@s.example" else good[u])
+    assert not G.writer_was_last(db) and out["keptFromBefore"] == 1           # recorded: the next look compares
+    import json
+    snap = {r["source_user"]: json.loads(r["state"]) for r in db.conn.execute("SELECT * FROM source_guard_snapshot")}
+    assert snap["a@s.example"]["files"] == {"f1": ["doc", "t1"]} and snap["a@s.example"]["counts"] == {"mail": 7}
+    assert snap["a@s.example"]["errors"] == {"calendar": "401", "contacts": "401"}   # never known: still unread
