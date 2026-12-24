@@ -81,6 +81,38 @@ def _no_regional_access_boundary_lookups() -> None:
 
 
 _no_regional_access_boundary_lookups()
+
+
+def _cache_parsed_keys() -> None:
+    """Parse each service-account private key once per process. google-auth turns the PEM into an RSA signer on
+    every Credentials.from_service_account_file (37.5 ms on l3novo, measured 25 Dec 2026), and Bitport builds one per
+    person per AuthManager -- under its lock, so eight source-guard readers waited on each other -- and a
+    300-person run builds ~600. A signer holds only the key and is safe to share between threads; reusing it costs
+    0.003 ms. Keyed by the PEM text and key id, so a rotated key is parsed again."""
+    try:
+        from google.auth.crypt import rsa as _rsa
+    except Exception:          # noqa: BLE001 - no google-auth: nothing to cache
+        return
+    cls = _rsa.RSASigner
+    if getattr(cls.from_string, "_bitport_cached", False):
+        return
+    orig = cls.from_string.__func__
+    cache: dict = {}
+    lock = threading.Lock()
+
+    def from_string(klass, key, key_id=None):
+        k = (klass, key if isinstance(key, (str, bytes)) else repr(key), key_id)
+        signer = cache.get(k)
+        if signer is None:
+            signer = orig(klass, key, key_id=key_id)
+            with lock:
+                signer = cache.setdefault(k, signer)
+        return signer
+    from_string._bitport_cached = True
+    cls.from_string = classmethod(from_string)
+
+
+_cache_parsed_keys()
 _DISCOVERY_LOCK = threading.Lock()
 
 
