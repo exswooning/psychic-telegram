@@ -2030,16 +2030,24 @@ class FakeAuth:
         """
         Point every source Drive at a target Drive and vice versa, so the
         fake's server-side copy can cross the tenant boundary the way the
-        real API does. Tests only ever exercise one user pair at a time, so
-        a single peer link each way is enough.
+        real API does. Each source is paired with the target of the same
+        local part (u3@a <-> u3@b) when there is one: with many users at once
+        (smallbox_sim, 41 workers) a single shared link sent every copy into
+        the last target made, whose staging drive had the same fake id, and
+        read as thousands of duplicates (24 Dec 2026). One pair, or names that
+        do not match, still link to the last target, as before.
         """
         drives = {k: v for k, v in self._svcs.items() if k[1] == "drive"}
         sources = [v for k, v in drives.items() if k[0] == "source"]
         targets = [v for k, v in drives.items() if k[0] == "target"]
+        local = lambda d: (d.owner or "").split("@")[0].lower()
+        by_local = {local(t): t for t in targets}
         for s in sources:
-            for t in targets:
-                s.peer = t          # type: ignore[attr-defined]
-                t.peer = s          # type: ignore[attr-defined]
+            t = by_local.get(local(s)) or (targets[-1] if targets else None)
+            if t is None:
+                continue
+            s.peer = t              # type: ignore[attr-defined]
+            t.peer = s              # type: ignore[attr-defined]
 
     # Explicit accessors mirroring AuthManager's shorthands.
     def source_drive(self, user: str, writable: bool = False) -> FakeDrive:
