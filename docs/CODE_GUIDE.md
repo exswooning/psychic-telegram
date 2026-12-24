@@ -383,7 +383,8 @@ box and one Google quota, so they rank errors, not speed. `--sequential` is the 
 download_upload + engine is skipped (`--include-slow`); Chat is left out (`ALL_SERVICES`,
 `VERIFY_SERVICES`). `arm_errors` scores failed items + every counted difference, and an arm whose own
 1:1 check did not run (UNVERIFIED) or whose mail import was skipped is never ranked. The winner is
-the default for a new run that names no transfer/mail mode (`api_server.ab_default`). Each arm
+shown on the Benchmarks page only: since 17 Nov (e0f81d0) a new run that names no mode is split mail and
+server_side Drive whatever the benchmark won (`_default_mail_mode`). Each arm
 clears its user's `user_verification` first: `verify_sample --services all` was once dropped as an
 unknown name, so every arm read stray rows from other verify jobs.
 

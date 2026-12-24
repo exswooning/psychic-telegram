@@ -665,21 +665,6 @@ def analyze(account_id: int, *, run_id: int | None = None, ledger: str | None = 
         conn.close()
 
 
-def historical_baselines() -> dict:
-    """The old 45-user plan figures, kept as rates without invented limit data."""
-    data = {
-        "drive": (38_513, 103 * 60, "files"),
-        "mail": (None, 34 * 60, "messages; baseline did not publish a count"),
-        "dms_import": (141_977, 23 * 60 * 60, "messages (23 h approximate)"),
-        "dms_check": (830, 60, "messages (reported 830/min)"),
-    }
-    return {phase: {"items": n, "elapsedSeconds": seconds, "itemUnit": unit,
-                    "itemsPerMinute": n / (seconds / 60) if n is not None else None,
-                    "verdict": UNKNOWN,
-                    "reason": "Historical baseline has no phase-local CPU, network, limiter, or worker-occupancy series."}
-            for phase, (n, seconds, unit) in data.items()}
-
-
 def render(report: dict) -> str:
     lines = [f"Account {report['accountId']} — run {report['run'].get('id') or '(no run record)'}",
              "Phase        items/min  limiter rate/ceiling/s  rejects  CPU%  TX B/s  idle%  verdict"]

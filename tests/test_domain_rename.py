@@ -367,7 +367,6 @@ def test_auto_applies_rebaselines_and_owes_one_final_delta(cp, incidents, monkey
     assert [i["fingerprint"].rsplit(":", 1)[1] for i in incidents] == ["detected", "applied"]
     with sqlite3.connect(cp.ledger) as c:
         c.execute(f"UPDATE identity_map SET status='INTERRUPTED' WHERE source_email='ward1@{SRC_TO}'")
-    assert domain_rename.needs_migrate(cp.ledger)
     assert domain_rename.accounts_pending() == []
 
 

@@ -414,16 +414,6 @@ def _reads_only(scope: str) -> bool:
     return scope.endswith(".readonly") or scope in SOURCE_READ_EXTRAS
 
 
-def _seed_scopes() -> set:
-    """The seeder's own write scopes, or an empty set if it is unavailable."""
-    try:
-        from seed_loader import load_seed_sandbox
-
-        return set(load_seed_sandbox().SEED_SCOPES)
-    except Exception:      # noqa: BLE001 - seeding is optional
-        return set()
-
-
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[3])
     ap.add_argument("--tenant", choices=["source", "target"], required=True)

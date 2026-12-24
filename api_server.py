@@ -3551,13 +3551,6 @@ def _ab_rank_key(r: dict) -> tuple:
 AB_RESULTS = os.path.join(HERE, "logs", "ab_results.md.json")
 
 
-def ab_default(results_path: str = AB_RESULTS) -> dict | None:
-    """The benchmark's winner -- fewest errors, then fastest, among arms whose own check ran --
-    which new runs use when they name no transfer or mail mode (operator, 2026-10-31: "set the
-    default now"). None while no arm qualifies, and runs keep the configured defaults."""
-    return ab_view(os.devnull, results_path).get("best")
-
-
 import api_routes_nodes  # noqa: E402,F401 -- registers its routes here, in the original order
 from api_routes_nodes import (
     provision_start,  # noqa: F401

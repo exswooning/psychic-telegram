@@ -1,5 +1,6 @@
 """ab_transfer.py's arms and api_server.ab_view: what each arm runs, and what the page may claim."""
 import json
+import os
 
 import pytest
 
@@ -223,8 +224,7 @@ def test_a_full_run_is_split_whatever_the_benchmark_won(tmp_path, monkeypatch):
     import types
     body = types.SimpleNamespace(services=["all"], sample=None)
     monkeypatch.setattr(api_server, "AB_RESULTS", _arms(tmp_path, ARMS))
-    monkeypatch.setattr(api_server.ab_default, "__defaults__", (api_server.AB_RESULTS,))
-    assert api_server.ab_default()["mailMode"] == "engine"
+    assert api_server.ab_view(os.devnull, api_server.AB_RESULTS)["best"]["mailMode"] == "engine"
     assert api_server._default_mail_mode(body) == "split"
     assert api_server._default_mail_mode(types.SimpleNamespace(services=["all"], sample=25)) == "engine"
 

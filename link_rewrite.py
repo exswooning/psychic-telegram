@@ -191,37 +191,6 @@ def rewrite_text(text: str, lookup: Callable[[str], str | None]) -> tuple[str, i
     return out.decode("utf-8", "replace"), n
 
 
-def has_drive_link(raw_b64: str) -> bool:
-    """Whether a message really contains a Drive link.
-
-    Decodes each text part first, for the same reason rewrite_raw does: a
-    quoted-printable fold at 76 columns lands between the host and the id, so
-    the raw bytes show "drive.google.com/uc=\r\n?export=..." and no pattern
-    that forbids whitespace can span it. Checking raw bytes therefore misses
-    exactly the HTML mail most likely to carry links.
-
-    Used by the split transport to decide whether a message is worth an
-    insert, so a false negative here sends a link-bearing message to DMS
-    unrewritten -- the failure the whole mode exists to prevent.
-    """
-    try:
-        msg = email.message_from_bytes(base64.urlsafe_b64decode(raw_b64 + "==="))
-    except Exception:                                  # noqa: BLE001
-        logging.getLogger(__name__).debug("ignored an error", exc_info=True)
-        return False
-    for part in msg.walk():
-        if part.get_content_maintype() != "text" or part.is_multipart():
-            continue
-        try:
-            payload = part.get_payload(decode=True)
-        except Exception:                              # noqa: BLE001
-            logging.getLogger(__name__).debug("ignored an error", exc_info=True)
-            continue
-        if payload and DRIVE_ID.search(payload):
-            return True
-    return False
-
-
 def rewrite_raw(raw_b64: str, lookup: Callable[[str], str | None]) -> tuple[str, int]:
     """
     Rewrite the Drive links in a base64url RFC822 message.

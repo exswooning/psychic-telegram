@@ -109,15 +109,6 @@ def test_unbased_cumulative_rejections_cannot_be_misattributed_to_phase(tmp_path
     assert drive["verdict"] == P.UNKNOWN
 
 
-def test_historical_plan_baselines_are_rates_not_binding_verdicts():
-    baselines = P.historical_baselines()
-    assert baselines["drive"]["itemsPerMinute"] == pytest.approx(38_513 / 103)
-    assert baselines["mail"]["itemsPerMinute"] is None
-    assert baselines["dms_import"]["itemsPerMinute"] == pytest.approx(141_977 / (23 * 60))
-    assert baselines["dms_check"]["itemsPerMinute"] == 830
-    assert all(row["verdict"] == P.UNKNOWN for row in baselines.values())
-
-
 def test_seed_analysis_selects_one_saved_seed_summary(tmp_path):
     path = tmp_path / "seed.db"
     db = MigrationDB(str(path))

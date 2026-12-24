@@ -934,67 +934,6 @@ def _make_form_valid(page) -> None:
     page.wait_for_timeout(800)
 
 
-def _clear_workspace_addon_checkbox(page) -> bool:
-    """Uncheck the add-on option so the classic Chat app fields render.
-
-    Returns True if it cleared one. Best-effort: a console that no longer
-    shows this is fine, and so is one where it is already clear.
-    """
-    try:
-        box = page.locator(
-            f'label:has-text("{_CHAT_ADDON_LABEL}") input[type="checkbox"], '
-            f'input[type="checkbox"][aria-label*="add-on" i], '
-            f'mat-checkbox:has-text("{_CHAT_ADDON_LABEL}") input')
-        if box.count() == 0 or not box.first.is_visible():
-            return False
-        if not box.first.is_checked():
-            return False
-        log("  clearing 'build as a Workspace add-on' -- this is IRREVERSIBLE "
-            "for this project, and the classic Chat app fields do not render "
-            "while it is set")
-        # The console renders this with Angular Material: the real <input>
-        # is visually hidden behind a styled overlay, so Playwright's
-        # uncheck() waits for an element that will never be actionable and
-        # times out after 30s. Confirmed live.
-        #
-        # force=True drives the hidden input directly; clicking the visible
-        # label is the fallback, since that is what a person actually hits.
-        try:
-            box.first.uncheck(force=True, timeout=5000)
-        except Exception:      # noqa: BLE001
-            try:
-                page.locator(
-                    f'label:has-text("{_CHAT_ADDON_LABEL}")').first.click(
-                        timeout=5000)
-            except Exception:      # noqa: BLE001
-                # Straight at the native control.
-                #
-                # The DOM says this element is checked, NOT disabled, with
-                # no aria-disabled -- an ordinary
-                # mdc-checkbox__native-control. So nothing about the
-                # checkbox refuses; a pointer event simply never reaches it
-                # past whatever is painted over the page. el.click()
-                # dispatches on the element itself and fires the change
-                # event Angular is listening for.
-                box.first.evaluate("el => el.click()")
-        page.wait_for_timeout(2500)
-        # Clearing it raises a "this cannot be undone" modal, and its
-        # backdrop blocks everything until it is answered.
-        _confirm_open_dialog(page)
-        page.wait_for_timeout(1500)
-        # Report what actually happened, not what was attempted.
-        try:
-            still = box.first.is_checked()
-        except Exception:      # noqa: BLE001
-            still = False
-        if still:
-            log("  the add-on checkbox is still set -- the app fields will "
-                "not render, and this step will report the field missing")
-            return False
-        return True
-    except Exception as exc:      # noqa: BLE001 - the page may not have it
-        log(f"  (add-on checkbox: {str(exc)[:90]})")
-        return False
 _CHAT_STATUS_LABELS = ("LIVE", "Live", "ON", "On")
 # Google's own default Chat app avatar. The form requires an HTTPS URL to a
 # square PNG and rejects the save without one; hosting our own to satisfy a

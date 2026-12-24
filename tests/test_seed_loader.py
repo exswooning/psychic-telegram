@@ -49,7 +49,6 @@ def test_scope_and_campaign_seed_imports_do_not_add_generator_path(monkeypatch):
     gen_before = _generator_paths()
     separate_credentials.seed_scopes()
     verify_scopes.required_scopes(__import__("config").Settings(), "source", include_seed=True)
-    verify_scopes._seed_scopes()
 
     class SeederStub:
         @staticmethod

@@ -540,21 +540,6 @@ def _commit(account_id: int, path: str, todo: list[dict], cfg: dict) -> dict:
 
 
 # -- the automatic path ------------------------------------------------------------------
-def needs_migrate(path: str) -> bool:
-    """A user not finished: anything but DONE, or FAILED for something other than the
-    one-to-one acceptance alone (a re-run would not change that; the checks would)."""
-    with cpdb.ro(path) as c:
-        rows = c.execute("SELECT status, notes FROM identity_map WHERE entity_type='user'").fetchall()
-    for status, notes in rows:
-        if status == "DONE":
-            continue
-        parts = [x.strip() for x in (notes or "").split(";") if x.strip()]
-        if status == "FAILED" and parts and all(x.startswith("acceptance:") for x in parts):
-            continue
-        return True
-    return False
-
-
 def _incident(account_id, step: str, title: str, summary: str, severity: str = "warn") -> None:
     import run_watch
     run_watch.open_incident(kind="domain_rename", title=title, summary=summary, account_id=account_id,
