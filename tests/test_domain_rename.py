@@ -539,3 +539,11 @@ def test_the_sweep_starts_each_owed_final_delta_once(monkeypatch):
     monkeypatch.setattr(api_server, "migrate_delta", fake_delta)
     asyncio.run(api_server._domain_rename_sweep())
     assert asked == [(11, 9, ["all"], 11, True)] and said == [(11, True)]
+
+
+def test_an_approved_account_is_not_watched_for_renames(cp):
+    """Account 2 (gorkhatweed), finished and switched: the watch reran rename jobs that could not apply."""
+    import lifecycle
+    assert domain_rename.watched_accounts() == [7, 8]
+    lifecycle.approve(8, "operator")
+    assert domain_rename.watched_accounts() == [7]

@@ -196,10 +196,14 @@ def _gone(exc: BaseException) -> bool:
 
 
 def watched_accounts() -> list[int]:
+    """Accounts with an admin and a key on a side, except those the operator approved as finished: a signed-off
+    migration's ledger is never rewritten, and watching it only reran rename jobs that could not apply (account 2,
+    gorkhatweed, after its domain switch: three times in a week, each followed by two not-ready errors)."""
     with cpdb.ro() as c:
         return [r[0] for r in c.execute(
-            "SELECT DISTINCT account_id FROM tenant_configs WHERE COALESCE(admin_email,'')<>'' "
-            "AND COALESCE(sa_key_path,'')<>'' AND COALESCE(domain,'')<>''")]
+            "SELECT DISTINCT t.account_id FROM tenant_configs t LEFT JOIN migration_lifecycle l "
+            "ON l.account_id = t.account_id WHERE COALESCE(t.admin_email,'')<>'' "
+            "AND COALESCE(t.sa_key_path,'')<>'' AND COALESCE(t.domain,'')<>'' AND l.approved_at IS NULL")]
 
 
 def _watch_side(side: str, cfg: dict, seen: dict, lookup) -> tuple[str, str | None, str, str | None]:

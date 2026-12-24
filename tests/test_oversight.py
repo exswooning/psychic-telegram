@@ -462,3 +462,12 @@ def test_paused_repairs_are_not_a_loop(db, tmp_path):
         with db.write() as c:
             c.execute("INSERT OR REPLACE INTO verification_repair_policy VALUES(1,?)", (enabled,))
         assert len(O.watch_repair_loop(ctx(db, tmp_path))) == found
+
+
+def test_an_approved_account_is_not_asked_whether_it_is_ready(db, tmp_path):
+    """A finished, signed-off pair stops answering on purpose (gorkhatweed after its domain switch)."""
+    kw = dict(readiness=lambda aid, side: {"ready": False, "checks": [{"name": "delegation", "ok": False, "detail": "gone"}]},
+              state={}, active_jobs=lambda: [{"account_id": 3}])
+    assert len(O.watch_tenant_ready(ctx(db, tmp_path, accounts=[{"id": 3, "source_domain": "s.example"}], **kw))) == 1
+    assert O.watch_tenant_ready(ctx(db, tmp_path, accounts=[{"id": 3, "source_domain": "s.example",
+                                                            "approved_at": "2026-12-25T00:00:00Z"}], **kw)) == []

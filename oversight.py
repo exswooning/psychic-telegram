@@ -395,7 +395,7 @@ def watch_tenant_ready(ctx: Context) -> list[dict]:
     out = []
     for a in ctx.accounts:
         aid = a["id"]
-        if aid not in recent:
+        if aid not in recent or a.get("approved_at"):      # approved: finished, nothing more runs on it
             continue
         for side in ("source", "target"):
             if not a.get(f"{side}_domain"):
@@ -747,7 +747,11 @@ def box_context(state: dict) -> Context:
         from config import Settings
         return rd.check(Settings(account_id=aid), side, "migrate")
 
-    return Context(accounts=accounts_auth.list_accounts(), ledger_path=account_context.db_path,
+    with cpdb.ro() as c:
+        approved = {r[0]: r[1] for r in c.execute(
+            "SELECT account_id, approved_at FROM migration_lifecycle WHERE approved_at IS NOT NULL")}
+    accounts = [dict(a, approved_at=approved.get(a.get("id"))) for a in accounts_auth.list_accounts()]
+    return Context(accounts=accounts, ledger_path=account_context.db_path,
                    active_jobs=job_admission.list_active, run_events=run_events, readiness=readiness,
                    fetch_status=fetch_google_status, state=state)
 
