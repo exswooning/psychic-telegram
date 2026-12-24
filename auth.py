@@ -62,6 +62,25 @@ _API_VERSIONS = {"drive": "v3", "gmail": "v1", "calendar": "v3", "cloudidentity"
 # after that, building another client only overwrites existing keys with equal
 # values, which never resizes a dict (tests/test_shared_discovery.py pins it).
 _DISCOVERY: dict[tuple[str, str], dict] = {}
+
+
+def _no_regional_access_boundary_lookups() -> None:
+    """google-auth starts a background thread on a credential's first token to look up a Google Cloud
+    "Regional Access Boundary" (a Cloud data-residency header no Workspace API reads). Each thread keeps
+    a deep copy of the credential's HTTP connection and sits with the credential in a cycle the collector
+    never frees: the idle API held 265 of them, two hours after a restart, and grew ~1 MB a minute
+    (l3novo, 24 Dec 2026). Every new credential (each source-guard look, each user of a run) adds one.
+    Off for every process that imports auth; a google-auth without the hook is left alone."""
+    try:
+        from google.auth import credentials as _gcreds
+    except Exception:          # noqa: BLE001 - no google-auth: nothing to switch off
+        return
+    cls = getattr(_gcreds, "CredentialsWithRegionalAccessBoundary", None)
+    if cls is not None and hasattr(cls, "_is_regional_access_boundary_lookup_required"):
+        cls._is_regional_access_boundary_lookup_required = lambda self: False
+
+
+_no_regional_access_boundary_lookups()
 _DISCOVERY_LOCK = threading.Lock()
 
 
