@@ -503,3 +503,24 @@ def test_an_account_with_no_job_since_the_last_look_is_not_read_again(monkeypatc
     last[0] = iso(now - timedelta(hours=1))
     api_server._source_guard_one(5, force=True)
     assert did[-1] == "check" and len(did) == 3                                     # forced (Check now): read
+
+
+def test_a_tenant_that_refuses_every_read_is_not_read_to_the_end(monkeypatch):
+    """a. after it lapsed: 300 users, each retried five times on every service, ~25 minutes a look (24 Dec 2026)."""
+    monkeypatch.setattr(G, "GUARD_READERS", 4)
+    users = [f"u{i}@s.example" for i in range(40)]
+    read_ = []
+
+    def dead(auth, settings, u):
+        read_.append(u)
+        return {"files": {}, "counts": {}, "errors": {s: "401 unauthorized_client" for s in G.SERVICES}}
+    out = G._read_all(None, None, users, dead)
+    assert len(read_) == 4 and set(out) == set(users)
+    assert all(G._refused_everything(v) for v in out.values())
+    assert G.compare({"files": {"f": ["a", "t"]}, "counts": {"mail": 5}}, out[users[-1]]) == []   # never a deletion
+    read_.clear()
+
+    def alive(auth, settings, u):
+        read_.append(u)
+        return {"files": {}, "counts": {"mail": 1}, "errors": {} if u != users[0] else {"drive": "500"}}
+    assert set(G._read_all(None, None, users, alive)) == set(users) and len(read_) == 40       # one good user: all read

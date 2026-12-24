@@ -101,13 +101,35 @@ def _hidden_here(settings, user) -> bool:
 GUARD_READERS = int(os.getenv("GUARD_READERS", "8"))
 
 
+SERVICES = ("drive", "mail", "calendar", "contacts")
+
+
+def _refused_everything(state: dict) -> bool:
+    return set(SERVICES) <= set(state.get("errors") or {})
+
+
 def _read_all(auth, settings, users: list[str], read) -> dict:
-    """{user: state}, read in parallel; each worker builds its own clients (AuthManager keeps them per thread)."""
+    """{user: state}, read in parallel; each worker builds its own clients (AuthManager keeps them per thread).
+    The first batch is read alone: when every one of its users refused every read (a lapsed subscription, a revoked
+    delegation), the rest are named unread rather than read -- a. after it lapsed took ~25 minutes a look, each of
+    300 users retried five times on every service (24 Dec 2026). Unread is compared as nothing (compare skips a
+    service in errors) and the look reads INCOMPLETE, never CLEAN."""
     from concurrent.futures import ThreadPoolExecutor
-    if len(users) < 2 or GUARD_READERS < 2:
-        return {u: read(auth, settings, u) for u in users}
-    with ThreadPoolExecutor(max_workers=GUARD_READERS, thread_name_prefix="guard") as pool:
-        return dict(zip(users, pool.map(lambda u: read(auth, settings, u), users)))
+
+    def many(us):
+        if len(us) < 2 or GUARD_READERS < 2:
+            return {u: read(auth, settings, u) for u in us}
+        with ThreadPoolExecutor(max_workers=GUARD_READERS, thread_name_prefix="guard") as pool:
+            return dict(zip(us, pool.map(lambda u: read(auth, settings, u), us)))
+    first = users[:max(GUARD_READERS, 3)]
+    got = many(first)
+    rest = users[len(first):]
+    if rest and all(_refused_everything(got[u]) for u in first):
+        sample = next(iter(got[first[0]]["errors"].values()), "")
+        why = f"not read: the first {len(first)} users refused every read ({sample})"[:200]
+        log.warning("source guard: %s; %d more left unread", why, len(rest))
+        return {**got, **{u: {"files": {}, "counts": {}, "errors": {s: why for s in SERVICES}} for u in rest}}
+    return {**got, **many(rest)} if rest else got
 
 
 def snapshot(auth, settings, db, read=read_user) -> dict:
