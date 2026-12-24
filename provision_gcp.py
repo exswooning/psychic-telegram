@@ -43,6 +43,7 @@ import argparse
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -273,9 +274,33 @@ def ensure_project(project: str, org: str, steps: list[Step],
     return True
 
 
+TERMS_REFUSED = "UREQ_TOS_NOT_ACCEPTED"
+
+
+def terms_refused(out: str) -> str:
+    """The terms Google wants accepted before it enables an API ('' when that is not the refusal).
+
+    Since 20 Oct 2026 Google answers `services enable` for the Workspace APIs with UREQ_TOS_NOT_ACCEPTED
+    and a tos_id (workspace-api-billing-terms for Drive/Gmail/Calendar, appsadmin for the admin APIs) until
+    the signed-in admin accepts them in the Cloud console (designzgenius, 20 Dec 2026, lesson 88)."""
+    if TERMS_REFUSED not in out:
+        return ""
+    m = re.search(r"tos_id:\s*([\w.-]+)", out)
+    return m.group(1) if m else "terms"
+
+
+def terms_message(admin: str, tos_ids: list[str]) -> str:
+    who = admin or "the admin"
+    return (f"Google will not switch on the Workspace APIs until {who} accepts its terms "
+            f"({', '.join(sorted(set(tos_ids)))}) at console.cloud.google.com, and Google blocks that console "
+            f"for an account without 2-Step Verification. The client turns on 2-Step Verification for {who}, "
+            f"signs in to console.cloud.google.com once to accept, then setup is run again.")
+
+
 def enable_apis(project: str, apis: list[str], steps: list[Step],
                 dry_run: bool, env: dict | None = None,
-                on_step: Callable[[Step], None] | None = None) -> bool:
+                on_step: Callable[[Step], None] | None = None,
+                refused: list[str] | None = None) -> bool:
     """One API per call, deliberately.
 
     `gcloud services enable a b c ...` fails on a freshly created project
@@ -297,8 +322,14 @@ def enable_apis(project: str, apis: list[str], steps: list[Step],
         else:
             rc, out = run(["gcloud", "services", "enable", api,
                            f"--project={project}"], timeout=300, env=env)
+            tos = terms_refused(out) if rc else ""
             if rc == 0:
                 s.status = "ok"
+            elif tos:
+                s.status, s.detail = "failed", f"{TERMS_REFUSED}: terms {tos} not accepted"
+                ok = False
+                if refused is not None:
+                    refused.append(tos)
             else:
                 s.status, s.detail = "failed", out.strip()[-200:]
                 ok = False
@@ -708,8 +739,15 @@ def provision_side(side: str, project: str, org: str, key_dest: str,
                 "steps": [s.as_dict() for s in steps], "clientId": ""}
     _tick()
 
+    refused: list[str] = []
     enable_apis(project, SUPPORT_APIS + APIS, steps, dry_run, env=env,
-               on_step=lambda s: on_step and on_step(len(steps), total, s.name))
+               on_step=lambda s: on_step and on_step(len(steps), total, s.name), refused=refused)
+    if refused:
+        # A service account and key on a project whose Workspace APIs Google will not switch on is a live
+        # credential nothing can use. Stop here; a re-run after the terms reuses this project (ensure_project).
+        return {"side": side, "project": project, "ok": False, "clientId": "",
+                "termsNeeded": sorted(set(refused)), "blocked": terms_message(admin_email, refused),
+                "steps": [s.as_dict() for s in steps]}
     sa_email = ensure_service_account(project, sa, steps, dry_run, env=env)
     _tick()
     grant_service_usage(project, sa_email, steps, dry_run, env=env)

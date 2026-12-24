@@ -40,3 +40,11 @@ def test_finish_uses_the_real_check_and_keeps_the_placeholder_otherwise():
     r = dict(base)
     vc.finish(r, "gmail")
     assert [c["status"] for c in r["checks"] if c["key"] == "gmail.settings"] == ["NOT_VERIFIED"]
+
+
+def test_no_source_signature_warns_of_a_named_one():
+    """Lesson 92: a named signature with the defaults on "No signature" reads empty to the API."""
+    blank = {**SRC, "sendAs": {"sendAs": [{"isPrimary": True, "signature": "", "displayName": "Genius"}]}}
+    c = vc.gmail_settings_check(_read(blank), _read(blank))
+    assert c["status"] == "MATCHED" and "named signature" in c["note"]
+    assert "named signature" not in (vc.gmail_settings_check(_read(SRC), _read(SRC))["note"] or "")

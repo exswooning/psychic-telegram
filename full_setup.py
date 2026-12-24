@@ -712,8 +712,8 @@ def run_full_setup(
 
         if not result.get("ok"):
             p.status = "failed"
-            p.detail = "; ".join(s["detail"] for s in result["steps"]
-                                 if s["status"] == "failed") or "see steps"
+            p.detail = result.get("blocked") or "; ".join(s["detail"] for s in result["steps"]
+                                                         if s["status"] == "failed") or "see steps"
             return {"side": side, "ok": False, "phases": [x.as_dict() for x in phases],
                     "gcpSteps": result["steps"]}
         p.status, p.detail = "ok", f"project {project}"

@@ -21,3 +21,10 @@ def test_only_open_lessons_are_listed():
 
 def test_the_real_file_parses():
     assert lb.open_lessons(lb.PATH.read_text(encoding="utf-8"))
+
+
+def test_a_yes_with_a_note_is_done():
+    """34 fixed-and-deployed rows read open because their cell said 'Y (how)' (24 Dec 2026)."""
+    rows = lb.open_lessons(TABLE.replace("| 1 | done | Y | Y |", "| 1 | done | Y (the retry skips it) | yes, 24 Dec |")
+                           .replace("| 2 | half | N |", "| 2 | half | No (later) |"))
+    assert [r[:2] for r in rows] == ["#2", "#3"]

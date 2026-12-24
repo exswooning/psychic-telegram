@@ -862,6 +862,11 @@ def gmail_settings_check(read_source, read_target, unread=None):
     keys = [k for k in src if k not in skip]
     differ = [k for k in keys if src[k] != tgt[k]]
     notes = (["differs: " + ", ".join(differ)] if differ else []) + (["not read: " + ", ".join(sorted(skip))] if skip else [])
+    if "signature" in keys and not src["signature"]:
+        # Gmail's API returns only the signature set as an address's default; a named signature with the
+        # defaults on "No signature" is invisible to it, and so was never carried (designzgenius, lesson 92).
+        notes.append("no default signature on the source: a named signature (Gmail settings page) is invisible "
+                     "to the API and was not carried; ask the person")
     status = "DIFFERENCES" if differ else ("INCOMPLETE" if not keys else "MATCHED")
     return check("gmail.settings", "Filters, signature, forwarding and mailbox settings", status,
                  checked=len(keys), matched=len(keys) - len(differ), note="; ".join(notes) or None, required=False)
