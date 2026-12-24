@@ -793,9 +793,16 @@ class MigrationDB:
             }
             for name, decl in cols:
                 if name not in existing:
-                    self.conn.execute(
-                        f"ALTER TABLE {table} ADD COLUMN {name} {decl}"
-                    )
+                    try:
+                        self.conn.execute(
+                            f"ALTER TABLE {table} ADD COLUMN {name} {decl}"
+                        )
+                    except sqlite3.OperationalError as exc:
+                        # Two openings of one ledger after an upgrade (the API and a starting run) can both read the
+                        # column as missing; the second ALTER then fails though the column is there. Not an error.
+                        if "duplicate column name" not in str(exc).lower():
+                            raise
+                        continue
                     log.info("schema upgrade: added %s.%s", table, name)
 
     def close(self) -> None:

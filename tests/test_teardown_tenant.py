@@ -210,6 +210,10 @@ def test_the_notice_route_records_one_decision_for_a_superadmin_only(tmp_path, m
     import json as _json, time as _time
     from fastapi.testclient import TestClient
     import api_server, api_routes_cloud
+    import control_plane_db as cpdb
+    # The control database this process writes to now: after test_control_plane's tests it is one they pointed at a
+    # fresh path, with no schema, and the gated write failed there (no such table: operator_actions_log).
+    cpdb.apply_migrations()
     state = tmp_path / "teardown.json"
     monkeypatch.setattr(api_server, "_teardown_state_path", lambda aid: str(state))
     monkeypatch.setattr(api_routes_cloud, "_teardown_running", lambda: True)
@@ -217,12 +221,11 @@ def test_the_notice_route_records_one_decision_for_a_superadmin_only(tmp_path, m
         "kind": "review", "requestId": "a" * 48, "noticeHash": "b" * 64,
         "adminEmail": "admin@x.com", "expiresAt": _time.time() + 300}}))
     body = {"reason": "reviewed it", "request_id": "a" * 48, "notice_hash": "b" * 64, "decision": "approve"}
-    # raise_server_exceptions=False: after some other suites the refusal surfaced as a raised 403, not a reply.
     c = TestClient(api_server.app, raise_server_exceptions=False)
     try:
         api_server.app.dependency_overrides[api_server.operator] = lambda: api_server.Operator(
             name="client", role="admin", account_id=7, is_superadmin=False)
-        assert c.post("/api/v2/teardown/notice", json=body).status_code in (403, 500)   # refused either way
+        assert c.post("/api/v2/teardown/notice", json=body).status_code == 403          # refused, not a server error
         assert not (tmp_path / "teardown.json.progress.notice-response").exists()
         api_server.app.dependency_overrides[api_server.operator] = lambda: api_server.Operator(
             name="boss", role="admin", account_id=66, is_superadmin=True)

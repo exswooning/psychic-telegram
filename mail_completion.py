@@ -63,13 +63,6 @@ def _message_ids(make_gmail, workers: int = 8) -> dict[str, str | None]:
         return dict(zip(ids, pool.map(header, ids)))
 
 
-def _duplicate_message_ids(make_gmail, workers: int = 8) -> int:
-    """Live source messages whose Message-ID another one already has. Google's import keeps one of each, so the
-    target reads short by exactly this (a. -> b., 4 Dec 2026: c04, p031, p067, p194 and 15 hidden behind welcome mail)."""
-    mids = [m for m in _message_ids(make_gmail, workers).values() if m]
-    return len(mids) - len(set(mids))
-
-
 def missing_by_message_id(source: dict[str, str | None], target: dict[str, str | None]) -> list[str]:
     """Source messages whose Message-ID is on no target message (a repeated one counts once: the import keeps one of each).
     A message with no Message-ID cannot be matched and is never called missing."""

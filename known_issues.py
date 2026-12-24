@@ -125,6 +125,13 @@ ISSUES = [
      "be removed without changing the source.",
      "Remove target-only protected-range editors after comparing source and target structure; unsupported structure "
      "differences remain listed for a person.", True),
+    ("calendar.guest_cancelled_on_target", "calendar", lambda t: "status: 'confirmed' -> 'cancelled'" in t,
+     "A guest's copy is cancelled on the target while the meeting is live on the source",
+     "The guest's copy was deleted on the target (a reset, or the person) and Google recorded a decline on the "
+     "organiser's copy; the guest's re-migrated copy then lands cancelled, and accepting or patching it does not "
+     "undo it (a. -> b., F-disk, 13 Dec 2026: t10's copy of p030's meeting; lessons 46, 67).",
+     "Repair removes the guest from the organiser's copy and adds them back with their source reply, telling nobody "
+     "(finding_repairs.readd_cancelled_guests); only for an organiser on the target.", True),
     ("calendar.cancelled_on_source", "calendar", lambda t: "status: 'cancelled' -> 'confirmed'" in t
                                                       or 'status: \'cancelled\' -> \'confirmed\'' in t,
      "An event cancelled on the source is still on the target",

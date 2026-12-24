@@ -1293,6 +1293,53 @@ def _native_duplicate_equal(auth, user, extra, canonical, mime):
     return read(extra) == read(canonical)
 
 
+GUEST_CANCELLED = "status: 'confirmed' -> 'cancelled'"
+
+
+def readd_cancelled_guests(auth, db, settings, user, result, apply=False) -> dict:
+    """A guest's copy that is live on the source and cancelled on the target (lessons 46, 67: a twin reset deleted
+    the guest's copy, Google recorded a decline on the organiser's copy, and the re-migrated copy landed cancelled;
+    re-accepting or patching it did nothing). Removing the guest from the ORGANISER's copy and adding them back with
+    the reply they gave on the source restores it. sendUpdates none: nobody is emailed. Only for an organiser on the
+    target; the person's own events are left alone."""
+    from verify_sample import _stop_check
+    out = {"candidates": 0, "readded": 0, "errors": []}
+    items = [i for i in result.get("differences", []) if GUEST_CANCELLED in (i.get("diffs") or [])]
+    out["candidates"] = len(items)
+    if not items or not apply or settings.dry_run:
+        return out
+    target = _target(db, settings, user)
+    mine, src = auth.target_calendar(target), auth.source_calendar(user)
+    domain = settings.target_domain.lower()
+    for item in items:
+        _stop_check()
+        try:
+            copy = mine.events().get(calendarId="primary", eventId=item["target"]).execute()
+            organiser = ((copy.get("organizer") or {}).get("email") or "").lower()
+            if not organiser or organiser == target.lower() or organiser.rsplit("@", 1)[-1] != domain:
+                raise ValueError(f"its organiser ({organiser or 'unknown'}) is not another person on the target")
+            source = src.events().get(calendarId="primary", eventId=item["source"]).execute()
+            reply = next((a.get("responseStatus") for a in source.get("attendees") or []
+                          if a.get("self") or (a.get("email") or "").lower() == user.lower()), "needsAction")
+            theirs = auth.target_calendar(organiser).events()
+            found = theirs.list(calendarId="primary", iCalUID=copy["iCalUID"], showDeleted=False).execute().get("items", [])
+            if not found:
+                raise ValueError("the organiser's copy is not on the target")
+            event = found[0]
+            others = [a for a in event.get("attendees") or [] if (a.get("email") or "").lower() != target.lower()]
+            theirs.patch(calendarId="primary", eventId=event["id"], sendUpdates="none",
+                         body={"attendees": others}).execute()
+            theirs.patch(calendarId="primary", eventId=event["id"], sendUpdates="none",
+                         body={"attendees": others + [{"email": target, "responseStatus": reply}]}).execute()
+            if mine.events().get(calendarId="primary", eventId=item["target"]).execute().get("status") != "cancelled":
+                out["readded"] += 1
+            else:
+                out["errors"].append(f"{item.get('item') or item['target']}: still cancelled after the re-add")
+        except Exception as exc:      # noqa: BLE001 - one event's failure is reported, the rest go on
+            out["errors"].append(f"{item.get('item') or item.get('target')}: {str(exc)[:160]}")
+    return out
+
+
 def repair_calendar(auth, db, settings, user, result, apply=False):
     """Repair exact calendar mappings, subscriptions, settings and missing ACLs."""
     from calendar_engine import CalendarMigrator, list_settings
@@ -1311,6 +1358,11 @@ def repair_calendar(auth, db, settings, user, result, apply=False):
         i for i in result.get("notCopied", []) if i.get("type") in ("calendar", "event")
     ]
     out["candidates"] = len(work) + len(missing)
+    guests = readd_cancelled_guests(auth, db, settings, user, result, apply)
+    if guests["candidates"]:
+        out["guests"] = guests
+        out["changed"] += guests["readded"]
+        out["errors"] += guests["errors"]
     if not out["candidates"] or not apply or settings.dry_run:
         return out
     gm = CalendarMigrator(auth, db, settings, user, target)

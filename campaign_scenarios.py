@@ -72,7 +72,8 @@ _ERRORS = {
     "failpoint": ({"drive.duplicate": "drive.copy.landed lost",
                    "run.comment_prior_attempt": "drive.comment.created lost",
                    "run.reply_lost": "drive.comment.created lost"}, "through a failpoint"),
-    "failure": ({"run.disk_full": "F-disk", "run.db_rollback": "F-disk", "run.dns": "F-net-12"}, "through a failure scenario"),
+    "failure": ({"run.disk_full": "F-disk", "run.db_rollback": "F-disk", "run.dns": "F-net-12",
+                 "calendar.guest_cancelled_on_target": "F-disk"}, "through a failure scenario"),
     "protected_source": ({"drive.source_changed": "lift a.'s sandbox declaration, edit a file mid-run"},
                          "needs a protected source"),
     # A full verify beside a delta of the same user (c03: the 20,000 x 120 Sheet; c10: 5,000 messages), three tries.
@@ -297,7 +298,8 @@ _CHANGED_AFTER_ACTS = {
     "drive.content_changed", "contacts.unmapped_source",
 }
 # Kinds a failure scenario causes: this one reads what that one left on its twin (so that one runs first).
-_VIA_FAILURE = {"run.disk_full": "fail:F-disk", "run.db_rollback": "fail:F-disk", "run.dns": "fail:F-net-12"}
+_VIA_FAILURE = {"run.disk_full": "fail:F-disk", "run.db_rollback": "fail:F-disk", "run.dns": "fail:F-net-12",
+                "calendar.guest_cancelled_on_target": "fail:F-disk"}
 
 
 # Fired live on fresh twins (fp2-live, 24 Nov 2026) and settled without a finding: a lost copy reply is adopted
