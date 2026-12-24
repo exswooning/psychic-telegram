@@ -122,8 +122,15 @@ def watch_repair_loop(ctx: Context) -> list[dict]:
     out = []
     for aid, path in ctx.ledgers():
         with _ro(path) as c:
-            if not {"verification_repair_queue", "verification_repairs"} <= _tables(c):
+            tables = _tables(c)
+            if not {"verification_repair_queue", "verification_repairs"} <= tables:
                 continue
+            # Paused repairs start no runs, so there is no loop to report: the operator stopped them on purpose
+            # (designz, 24 Dec 2026: migration finished, Drive access removed, and the watch reopened 951/952).
+            if "verification_repair_policy" in tables:
+                row = c.execute("SELECT enabled FROM verification_repair_policy WHERE id=1").fetchone()
+                if row is not None and not row[0]:
+                    continue
             cols = {r[1] for r in c.execute("PRAGMA table_info(verification_repair_queue)")}
             if "issue" not in cols:
                 continue

@@ -453,3 +453,12 @@ def test_a_compact_deploy_time_counts(tmp_path):
     log = tmp_path / "deploys.jsonl"
     log.write_text(json.dumps({"at": "20261214T040637Z", "commit": "d995e3a"}) + "\n")
     assert oversight._deploy_between("2026-12-14T04:00:00Z", "2026-12-14T05:00:00Z", str(log))
+
+
+def test_paused_repairs_are_not_a_loop(db, tmp_path):
+    """designz, 24 Dec 2026: repairs paused after the migration finished; the watch still reopened 951/952."""
+    test_repair_loop_found_after_three_runs_not_before(db, tmp_path)
+    for enabled, found in ((0, 0), (1, 1)):     # the row pause()/enable() write, without ensure()'s re-classifying
+        with db.write() as c:
+            c.execute("INSERT OR REPLACE INTO verification_repair_policy VALUES(1,?)", (enabled,))
+        assert len(O.watch_repair_loop(ctx(db, tmp_path))) == found
