@@ -288,6 +288,15 @@ def dispatch_rechecks(api):
     if not E.globally_idle(api.HERE):
         return
     with api.cpdb.ro() as db:
+        # A row is done once its case resolved, or its recheck ran and was judged: deleted here, or the 20 oldest
+        # would fill with done rows and no new recheck would ever start.
+        done = [r[0] for r in db.execute(
+            "SELECT r.case_id FROM error_rechecks r JOIN error_cases c ON c.id=r.case_id WHERE c.state='RESOLVED' "
+            "OR (r.started_at IS NOT NULL AND c.state!='RECHECKING')")]
+    if done:
+        with api.cpdb.rw() as db:
+            db.executemany("DELETE FROM error_rechecks WHERE case_id=?", [(c,) for c in done])
+    with api.cpdb.ro() as db:
         rows = db.execute(
             "SELECT r.*,c.account_id,c.service,c.state FROM error_rechecks r JOIN error_cases c ON c.id=r.case_id ORDER BY requested_at LIMIT 20"
         ).fetchall()

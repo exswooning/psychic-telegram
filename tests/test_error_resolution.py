@@ -381,3 +381,27 @@ def test_an_open_case_older_than_the_newest_200_is_still_swept(cp):
                      json.dumps({"scopeVersion": 2, "coverageComplete": True})))
     db.conn.commit()
     assert E.sweep_verified(lambda aid: str(cp / "ledger.db")) == [cid]
+
+
+def test_done_rechecks_never_block_a_new_one(cp, monkeypatch):
+    import types
+    import error_resolution_api as EA
+    record(cp, line())
+    live = E.list_cases(3)[0]["id"]
+    with cpdb.rw() as c:   # 25 older rechecks of resolved cases, ahead of the live one
+        cols = [r[1] for r in c.execute("PRAGMA table_info(error_cases)") if r[1] != "id"]
+        for i in range(25):
+            sel = ", ".join("?" if k in ("fingerprint", "state") else k for k in cols)
+            cid = c.execute(f"INSERT INTO error_cases({', '.join(cols)}) SELECT {sel} FROM error_cases WHERE id=?",
+                            tuple({"fingerprint": f"d{i}", "state": "RESOLVED"}[k] for k in cols
+                                  if k in ("fingerprint", "state")) + (live,)).lastrowid
+            c.execute("INSERT INTO error_rechecks(case_id, requested_at) VALUES (?, ?)", (cid, f"2000-01-01T00:00:{i:02d}Z"))
+        c.execute("INSERT INTO error_rechecks(case_id, requested_at) VALUES (?, '2099-01-01T00:00:00Z')", (live,))
+    monkeypatch.setattr(E, "globally_idle", lambda root: True)
+    ran = []
+    api = types.SimpleNamespace(cpdb=cpdb, HERE=str(cp), PY="python", _account_argv=lambda aid: ["--account-id", str(aid)],
+                                _run_admitted=lambda argv, aid, job: ran.append(argv) or (True, "admitted"))
+    EA.dispatch_rechecks(api)
+    assert ran and "verify_sample.py" in ran[0]
+    with cpdb.ro() as c:
+        assert c.execute("SELECT COUNT(*) FROM error_rechecks").fetchone()[0] == 1     # the done ones are gone
