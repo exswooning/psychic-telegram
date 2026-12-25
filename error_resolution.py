@@ -1049,21 +1049,27 @@ def heartbeat(runner, attempt, lease, detail=""):
 
 
 def sweep_verified(ledger_path_for):
+    """Close every open case whose affected users verified clean since it was last seen.
+    Reads all open cases itself (list_cases stops at the newest 200, resolved ones
+    included) and resolves each account's ledger once per sweep, not once per case."""
     closed = []
-    for case in list_cases():
-        if case["state"] == "RESOLVED" or case["service"] == "unknown":
-            continue
-        path = ledger_path_for(case["account_id"])
+    open_q = "FROM error_cases WHERE state!='RESOLVED' AND service!='unknown'"
+    with cpdb.ro() as db:
+        cases = [dict(r) for r in db.execute("SELECT id, account_id, service, last_seen " + open_q)]
+        users_of = {}
+        for r in db.execute(
+            "SELECT DISTINCT case_id, source_user FROM error_affected_items "
+            "WHERE case_id IN (SELECT id " + open_q + ")"
+        ):
+            users_of.setdefault(r[0], []).append(r[1])
+    paths = {}
+    for case in cases:
+        if case["account_id"] not in paths:
+            paths[case["account_id"]] = ledger_path_for(case["account_id"])
+        path = paths[case["account_id"]]
         if not path or not os.path.isfile(path):
             continue
-        with cpdb.ro() as db:
-            affected = [
-                r[0]
-                for r in db.execute(
-                    "SELECT DISTINCT source_user FROM error_affected_items WHERE case_id=?",
-                    (case["id"],),
-                )
-            ]
+        affected = users_of.get(case["id"], [])
         if not affected or any(not u for u in affected):
             continue
         try:

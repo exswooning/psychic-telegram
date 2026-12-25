@@ -362,3 +362,22 @@ def test_open_runs_pairs_by_an_index(cp):
             "EXPLAIN QUERY PLAN SELECT 1 FROM run_events f WHERE f.event='finished' "
             "AND f.job_name='x' AND f.id > 0"))
     assert "idx_run_events_job" in plan
+
+
+def test_an_open_case_older_than_the_newest_200_is_still_swept(cp):
+    record(cp, line())
+    cid = E.list_cases(3)[0]["id"]
+    with cpdb.rw() as c:   # 200 newer resolved cases push it out of list_cases' first page
+        cols = [r[1] for r in c.execute("PRAGMA table_info(error_cases)") if r[1] != "id"]
+        for i in range(200):
+            vals = ", ".join("?" if k in ("fingerprint", "state", "last_seen") else k for k in cols)
+            c.execute(f"INSERT INTO error_cases({', '.join(cols)}) SELECT {vals} FROM error_cases WHERE id=?",
+                      tuple({"fingerprint": f"f{i}", "state": "RESOLVED", "last_seen": "2100-01-01T00:00:00Z"}[k]
+                            for k in cols if k in ("fingerprint", "state", "last_seen")) + (cid,))
+    assert cid not in [c["id"] for c in E.list_cases()]
+    db = MigrationDB(str(cp / "ledger.db"))
+    db.conn.execute("INSERT OR REPLACE INTO user_verification VALUES(?,?,?,?,?,?,?,?)",
+                    ("alice@source.example", "gmail", "2099-01-01T00:00:00Z", "IDENTICAL", 10, 10, None,
+                     json.dumps({"scopeVersion": 2, "coverageComplete": True})))
+    db.conn.commit()
+    assert E.sweep_verified(lambda aid: str(cp / "ledger.db")) == [cid]
