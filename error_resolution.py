@@ -8,6 +8,7 @@ closes a case; a fresh, complete source/target verification must establish that.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import contextlib
 import hashlib
 import json
 import math
@@ -1063,17 +1064,21 @@ def sweep_verified(ledger_path_for):
         ):
             users_of.setdefault(r[0], []).append(r[1])
     paths = {}
-    for case in cases:
-        if case["account_id"] not in paths:
-            paths[case["account_id"]] = ledger_path_for(case["account_id"])
-        path = paths[case["account_id"]]
-        if not path or not os.path.isfile(path):
-            continue
-        affected = users_of.get(case["id"], [])
-        if not affected or any(not u for u in affected):
-            continue
-        try:
-            with cpdb.ro(path) as ledger:
+    ledgers = {}
+    with contextlib.ExitStack() as stack:   # one connection per ledger: a new one re-reads its schema
+        for case in cases:
+            if case["account_id"] not in paths:
+                paths[case["account_id"]] = ledger_path_for(case["account_id"])
+            path = paths[case["account_id"]]
+            if not path or not os.path.isfile(path):
+                continue
+            affected = users_of.get(case["id"], [])
+            if not affected or any(not u for u in affected):
+                continue
+            try:
+                ledger = ledgers.get(path)
+                if ledger is None:
+                    ledger = ledgers[path] = stack.enter_context(cpdb.ro(path))
                 valid = True
                 for user in affected:
                     row = ledger.execute(
@@ -1109,22 +1114,22 @@ def sweep_verified(ledger_path_for):
                     if not row["checked"] and not p.get("emptySource"):
                         valid = False
                         break
-            if valid:
-                with cpdb.rw() as db:
-                    # A fresh error arriving during the read invalidates this evidence.
-                    current = db.execute(
-                        "SELECT last_seen FROM error_cases WHERE id=?", (case["id"],)
-                    ).fetchone()
-                    if current and current["last_seen"] == case["last_seen"]:
-                        _move(
-                            db,
-                            case["id"],
-                            "RESOLVED",
-                            "Fresh complete source/target verification passed for every affected user/service.",
-                        )
-                        closed.append(case["id"])
-        except (OSError, ValueError, sqlite3.Error):
-            continue
+                if valid:
+                    with cpdb.rw() as db:
+                        # A fresh error arriving during the read invalidates this evidence.
+                        current = db.execute(
+                            "SELECT last_seen FROM error_cases WHERE id=?", (case["id"],)
+                        ).fetchone()
+                        if current and current["last_seen"] == case["last_seen"]:
+                            _move(
+                                db,
+                                case["id"],
+                                "RESOLVED",
+                                "Fresh complete source/target verification passed for every affected user/service.",
+                            )
+                            closed.append(case["id"])
+            except (OSError, ValueError, sqlite3.Error):
+                continue
     return closed
 
 
