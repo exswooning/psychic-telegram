@@ -162,3 +162,11 @@ class TestOneJobOfANamePerAccount:
         ok, why = job_admission.try_admit(5, "dms")
         assert not ok and why.startswith(job_admission.ALREADY_RUNNING)
         assert job_admission.try_admit(6, "dms")[0]      # another account is not held back
+
+
+def test_nothing_to_reap_takes_no_write_lock(table, monkeypatch):
+    # It runs every second: an idle API must not lock the control plane to find nothing.
+    job_admission.try_admit(7, "delta")
+    job_admission.record_pid(7, "delta", os.getpid())
+    monkeypatch.setattr(job_admission.cpdb, "rw", lambda *a, **k: pytest.fail("write lock taken"))
+    assert job_admission.reap_dead() == 0

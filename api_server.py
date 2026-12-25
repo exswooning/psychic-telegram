@@ -1139,14 +1139,15 @@ async def _tailer() -> None:
             # that guards that.
             await _off_loop(job_queue.dispatch_one, _queue_starter,
                             job_queue.RUNNER_API)
-            nodes = await _off_loop(cpdb.fleet)
-            public = await _off_loop(cpdb.open_public_shares, "target")
-
             # One payload per watching tenant. Built from that account's own
             # ledger and delivered only to its own sockets -- the previous
             # single frame carried one account's per-user progress to every
-            # browser connected to this control plane.
-            for account_id in await HUB.accounts():
+            # browser connected to this control plane. Nobody watching: nothing to build.
+            watching = await HUB.accounts()
+            if watching:
+                nodes = await _off_loop(cpdb.fleet)
+                public = await _off_loop(cpdb.open_public_shares, "target")
+            for account_id in watching:
                 progress = await _tail_progress(account_id)
                 if progress is None:
                     continue          # nothing migrated yet for this tenant

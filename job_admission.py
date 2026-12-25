@@ -148,18 +148,26 @@ def reap_dead(grace_seconds: int = 120) -> int:
     cutoff = (datetime.now(timezone.utc)
               - timedelta(seconds=grace_seconds)).strftime(
                   "%Y-%m-%dT%H:%M:%S.000Z")
-    removed = 0
-    with cpdb.rw() as conn:
-        for r in conn.execute(
-                "SELECT id, pid, started_at FROM active_jobs").fetchall():
-            if r["pid"] is None:
-                # Still inside the launch window: leave it alone.
-                if (r["started_at"] or "") >= cutoff:
-                    continue
-            elif _alive(r["pid"]):
+    # Read first: this runs every second, and a write lock taken to find nothing
+    # to reap is most of an idle API's database work. A row is deleted only if
+    # its pid is still the one judged dead, so one that just recorded its pid stays.
+    with cpdb.ro() as conn:
+        rows = conn.execute("SELECT id, pid, started_at FROM active_jobs").fetchall()
+    dead = []
+    for r in rows:
+        if r["pid"] is None:
+            # Still inside the launch window: leave it alone.
+            if (r["started_at"] or "") >= cutoff:
                 continue
-            conn.execute("DELETE FROM active_jobs WHERE id=?", (r["id"],))
-            removed += 1
+        elif _alive(r["pid"]):
+            continue
+        dead.append((r["id"], r["pid"]))
+    removed = 0
+    if dead:
+        with cpdb.rw() as conn:
+            for rid, pid in dead:
+                removed += conn.execute(
+                    "DELETE FROM active_jobs WHERE id=? AND pid IS ?", (rid, pid)).rowcount
     if removed:
         log.warning("reaped %d stale job slot(s) whose process was gone",
                     removed)
