@@ -340,3 +340,25 @@ def test_hooks_never_come_from_a_log_or_use_a_shell():
         "deployCommand",
         {"commit": "a" * 40},
     ) == ["release", "a" * 40]
+
+
+def test_a_backlog_past_the_first_hundred_sources_is_drained(cp):
+    # 120 unchanged sources sort ahead of the one that grew: it is still read.
+    for i in range(120):
+        f = cp / f"quiet{i}.log"
+        f.write_text(line(f"TypeError: quiet{i}"))
+        E.ingest_file(f, 3, f"q{i}")
+    late = cp / "late.log"
+    late.write_text("")
+    E.ingest_file(late, 3, "late")
+    late.write_text(line("TypeError: late backlog"))
+    assert E.drain_sources() == 1
+
+
+def test_open_runs_pairs_by_an_index(cp):
+    import control_plane_db as cpdb
+    with cpdb.ro() as db:
+        plan = " ".join(r[3] for r in db.execute(
+            "EXPLAIN QUERY PLAN SELECT 1 FROM run_events f WHERE f.event='finished' "
+            "AND f.job_name='x' AND f.id > 0"))
+    assert "idx_run_events_job" in plan

@@ -499,24 +499,23 @@ def ingest_file(path, account_id, job, version="", max_bytes=512_000):
 
 
 def drain_sources(version="", limit=4):
-    """Continue terminal log backlogs too; no memory-only cursor is required."""
+    """Continue terminal log backlogs too; no memory-only cursor is required.
+    One read covers every source and its cursor: a file unchanged since its
+    cursor is skipped on a stat, so only grown or replaced files are opened."""
     with cpdb.ro() as db:
         rows = db.execute(
-            "SELECT s.* FROM error_log_sources s LEFT JOIN error_log_cursors c USING(source_key) ORDER BY c.updated_at LIMIT 100"
+            "SELECT s.*, c.offset AS cur_offset, c.identity AS cur_identity "
+            "FROM error_log_sources s LEFT JOIN error_log_cursors c USING(source_key) "
+            "ORDER BY c.updated_at"
         ).fetchall()
     count = 0
     for row in rows:
         try:
-            with cpdb.ro() as db:
-                old = db.execute(
-                    "SELECT * FROM error_log_cursors WHERE source_key=?",
-                    (row["source_key"],),
-                ).fetchone()
             st = os.stat(row["path"])
             if (
-                old
-                and st.st_size == old["offset"]
-                and f"{st.st_dev}:{st.st_ino}" == old["identity"]
+                row["cur_offset"] is not None
+                and st.st_size == row["cur_offset"]
+                and f"{st.st_dev}:{st.st_ino}" == row["cur_identity"]
             ):
                 continue
             ingest_file(row["path"], row["account_id"], row["job"], version)
