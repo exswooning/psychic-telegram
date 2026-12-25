@@ -61,10 +61,13 @@ def plans(account_id: int, pending_only: bool = False) -> list[dict]:
 
 
 def accounts_pending() -> list[int]:
+    """Accounts with a rename planned and not applied -- except approved ones (see watched_accounts): account 2's
+    rename, planned by the watch before its approval, kept being retried and failing after it (25 Dec 2026)."""
     try:
         with cpdb.ro() as c:
             return [r[0] for r in c.execute(
-                "SELECT DISTINCT account_id FROM domain_renames WHERE applied_at IS NULL")]
+                "SELECT DISTINCT r.account_id FROM domain_renames r LEFT JOIN migration_lifecycle l "
+                "ON l.account_id = r.account_id WHERE r.applied_at IS NULL AND l.approved_at IS NULL")]
     except sqlite3.OperationalError:      # an install before migration 018
         return []
 
@@ -462,8 +465,9 @@ def final_run_days(db_path: str, now: datetime | None = None) -> int:
 
 def final_runs_owed() -> list[dict]:
     out = []
-    with cpdb.ro() as c:
-        rows = c.execute("SELECT DISTINCT account_id, db_path FROM tenant_configs WHERE COALESCE(db_path,'')<>''").fetchall()
+    with cpdb.ro() as c:      # an approved migration is closed: no final Delta into it
+        rows = c.execute("SELECT DISTINCT t.account_id, t.db_path FROM tenant_configs t LEFT JOIN migration_lifecycle l "
+                         "ON l.account_id = t.account_id WHERE COALESCE(t.db_path,'')<>'' AND l.approved_at IS NULL").fetchall()
     for aid, path in rows:
         f = _final_path(path, aid)
         if os.path.exists(f):

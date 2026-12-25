@@ -547,3 +547,18 @@ def test_an_approved_account_is_not_watched_for_renames(cp):
     assert domain_rename.watched_accounts() == [7, 8]
     lifecycle.approve(8, "operator")
     assert domain_rename.watched_accounts() == [7]
+
+
+def test_an_approved_account_has_no_pending_rename_stepped_and_no_final_delta_owed(cp, incidents):
+    """Account 2: its rename, planned before the approval, was retried and failed after it (25 Dec 2026)."""
+    import lifecycle
+    _ledger(cp.ledger)
+    _plan()
+    assert domain_rename.accounts_pending() == [7]
+    lifecycle.approve(7, "operator")
+    assert domain_rename.accounts_pending() == []
+    lifecycle.undo(7)
+    domain_rename.detect(7, BEFORE)
+    assert domain_rename.apply(7, by="operator")["ok"] and domain_rename.final_runs_owed()
+    lifecycle.approve(7, "operator")
+    assert domain_rename.final_runs_owed() == []                 # a closed migration gets no Delta
