@@ -372,6 +372,8 @@ def check(auth, settings, db, client_id: str, read=read_user, audit_fn=audit, ex
     if not snap:
         return {"verdict": "NO_SNAPSHOT"}
     last = db.conn.execute("SELECT MAX(checked_at) FROM source_guard_checks").fetchone()[0]
+    prev = db.conn.execute("SELECT report FROM source_guard_checks ORDER BY id DESC LIMIT 1").fetchone()
+    was_unreadable = bool(prev and json.loads(prev[0] or "{}").get("sourceUnreadable"))
     taken = min(r[0] for r in db.conn.execute("SELECT taken_at FROM source_guard_snapshot"))
     # Never before the baseline: a check from before a re-taken baseline would replay what the baseline holds.
     floor = audit_floor(taken)
@@ -402,7 +404,10 @@ def check(auth, settings, db, client_id: str, read=read_user, audit_fn=audit, ex
                else "INCOMPLETE" if unread or log_part.get("error") else "CLEAN")
     report = {"checkedAt": _now(), "since": since, "verdict": verdict, "changes": changes[:500],
               "changeCount": len(changes), "changedByTool": len(by_tool), "unread": unread,
-              "auditLog": log_part}
+              "auditLog": log_part,
+              # Every user refused every read: a lapsed or suspended subscription, or delegation removed (lesson 91).
+              "sourceUnreadable": bool(looked) and all(_refused_everything(afters[u]) for u in looked),
+              "wasUnreadable": was_unreadable}
     with db.write() as c:
         c.execute("INSERT INTO source_guard_checks(checked_at, since, verdict, report) VALUES (?,?,?,?)",
                   (report["checkedAt"], since, verdict, json.dumps(report)))

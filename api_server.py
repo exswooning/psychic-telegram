@@ -3972,6 +3972,19 @@ def _source_guard_one(aid, force: bool = False) -> dict | None:
         rep = source_guard.check(AuthManager(st), st, d, client_id)
     finally:
         d.close()
+    if rep.get("sourceUnreadable") and not rep.get("wasUnreadable"):     # once, when it lapses; open until read again
+        # Lesson 91: designz's old Workspace was suspended for a failed payment, its data due for deletion, with
+        # contacts and signatures still on it, and nothing in Bitport said so. This guard only looks at a migration
+        # nobody has approved, so whatever is still owed may be on that source.
+        import run_watch
+        why = next(iter((rep["unread"][0].get("errors") or {}).values()), "") if rep.get("unread") else ""
+        run_watch.open_incident(
+            kind="source_unreadable", title=f"{st.source_domain} refuses every read",
+            summary=f"Every user on {st.source_domain} refused every read ({str(why)[:160]}). Its subscription may "
+                    "have lapsed or been suspended, or Bitport's delegation was removed. This migration is not "
+                    "approved: anything not yet moved could be lost if Google deletes the data. Check the old "
+                    "Workspace's billing in its admin console.",
+            account_id=aid, job_name="source-guard", fingerprint=f"source-unreadable:{aid}")
     # Admin-console changes from this tool's addresses are setup's own (a delegation
     # grant, a setting it records and turns back off): listed, but only a change to the
     # source's DATA opens an incident.

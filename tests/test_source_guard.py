@@ -94,6 +94,15 @@ def test_the_loop_guards_an_open_migration_and_stops_it_on_a_bitport_change(monk
     assert api_server._source_guard_one(5)["verdict"] == "CHANGED"
     assert opened and opened[0]["kind"] == "source_changed" and "Copy of Form" in opened[0]["summary"]
     assert stops and stops[0][0] == 5 and "Copy of Form" in stops[0][1]      # and the run is stopped
+    opened.clear(); stops.clear()      # a whole source refusing: named for the operator, nothing stopped
+    saved = (source_guard.check, api_server._guard_idle, source_guard.writer_was_last)
+    monkeypatch.setattr(source_guard, "check", lambda *a, **k: {"verdict": "INCOMPLETE", "sourceUnreadable": True,
+                        "unread": [{"user": "u@a.gov.np", "errors": {"drive": "401 unauthorized_client"}}]})
+    monkeypatch.setattr(api_server, "_guard_idle", lambda aid, last: False)
+    monkeypatch.setattr(source_guard, "writer_was_last", lambda d: False)
+    api_server._source_guard_one(5)
+    assert [o["kind"] for o in opened] == ["source_unreadable"] and "401" in opened[0]["summary"] and not stops
+    source_guard.check, api_server._guard_idle, source_guard.writer_was_last = saved
     monkeypatch.setattr(lifecycle, "state", lambda aid: {"approved_at": "2026-10-20"})
     assert api_server._source_guard_one(5) is None                     # approved: no longer guarded
     monkeypatch.setattr(domain_guard, "is_protected", lambda d: False)
@@ -556,3 +565,17 @@ def test_a_baseline_is_recorded_and_never_forgets_what_it_could_not_read(tmp_pat
     snap = {r["source_user"]: json.loads(r["state"]) for r in db.conn.execute("SELECT * FROM source_guard_snapshot")}
     assert snap["a@s.example"]["files"] == {"f1": ["doc", "t1"]} and snap["a@s.example"]["counts"] == {"mail": 7}
     assert snap["a@s.example"]["errors"] == {"calendar": "401", "contacts": "401"}   # never known: still unread
+
+
+def test_a_source_that_refuses_every_read_is_named_unreadable(tmp_path):
+    """Lesson 91: designz's old Workspace was suspended with data still owed, and nothing said so."""
+    db = _LedgerDB(str(tmp_path / "m.db"))
+    good = {"files": {"f1": ["doc", "t1"]}, "counts": {"mail": 7}, "errors": {}}
+    dead = {"files": {}, "counts": {}, "errors": {s: "401 unauthorized_client" for s in G.SERVICES}}
+    G.snapshot(None, None, db, read=lambda auth, st, u: good)
+    audit = lambda *a: {}
+    first = G.check(None, None, db, "cid", read=lambda a, s, u: dead, audit_fn=audit)
+    assert first["sourceUnreadable"] and not first["wasUnreadable"]
+    assert G.check(None, None, db, "cid", read=lambda a, s, u: dead, audit_fn=audit)["wasUnreadable"]   # said once
+    one_alive = lambda a, s, u: good if u == "a@s.example" else dead
+    assert not G.check(None, None, db, "cid", read=one_alive, audit_fn=audit)["sourceUnreadable"]

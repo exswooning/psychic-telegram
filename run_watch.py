@@ -441,6 +441,15 @@ def _cleared(inc: dict, ledger_path_for) -> str | None:
     path = ledger_path_for(aid)
     if not path or not os.path.isfile(path):
         return None
+    if kind == "source_unreadable":
+        import lifecycle
+        if lifecycle.state(aid).get("approved_at"):
+            return "the migration was approved: nothing is owed from that source"
+        with cpdb.ro(path) as c:
+            last = c.execute("SELECT checked_at, report FROM source_guard_checks ORDER BY id DESC LIMIT 1").fetchone()
+        if last and last["checked_at"] > inc["last_seen_at"] and not json.loads(last["report"] or "{}").get("sourceUnreadable"):
+            return f"the source guard read the source again at {last['checked_at']}"
+        return None
     if kind == "source_changed" and str(inc["fingerprint"] or "").startswith("source-guard"):
         with cpdb.ro(path) as c:
             last = c.execute("SELECT checked_at, verdict FROM source_guard_checks ORDER BY id DESC LIMIT 1").fetchone()

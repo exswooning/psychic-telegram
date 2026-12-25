@@ -117,3 +117,24 @@ def test_different_conditions_are_never_superseded_by_each_other(cp, ledger):
     a = _open("dms_user_held", "x@a.test held back from the DMS", fp="dms_user_held:2:x@a.test")
     b = _open("dms_user_held", "y@a.test held back from the DMS", fp="dms_user_held:2:y@a.test")
     assert _sweep(ledger) == {} and a != b
+
+
+def test_an_unreadable_source_closes_when_it_is_read_again_or_the_migration_is_approved(cp, ledger):
+    import source_guard
+    d = MigrationDB(ledger)
+    source_guard.ensure_tables(d)
+
+    def look(at, unreadable):
+        d.conn.execute("INSERT INTO source_guard_checks(checked_at, since, verdict, report) VALUES (?,?,?,?)",
+                       (at, at, "INCOMPLETE", json.dumps({"sourceUnreadable": unreadable})))
+        d.conn.commit()
+    iid = _open("source_unreadable", job="source-guard", fp="source-unreadable:2")
+    look("2099-01-01T00:00:00Z", True)
+    assert iid not in _sweep(ledger)                     # still refusing: stays open
+    look("2099-01-02T00:00:00Z", False)
+    assert iid in _sweep(ledger)                         # read again: closed
+    iid = _open("source_unreadable", job="source-guard", fp="source-unreadable:2:b")
+    look("2099-01-03T00:00:00Z", True)
+    with cpdb.rw() as c:
+        c.execute("INSERT INTO migration_lifecycle(account_id, first_seen_at, approved_at) VALUES (2, '2099-01-01T00:00:00Z', '2099-01-03T00:00:00Z')")
+    assert iid in _sweep(ledger)                         # approved: nothing is owed from it
