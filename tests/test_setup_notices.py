@@ -137,7 +137,7 @@ class CloudPage:
             assert name == 'Google Cloud' and exact
             return self
         if role == 'checkbox':
-            assert name.search('I agree to the Google Cloud Platform Terms of Service')
+            assert name.search(self.body.split('\n')[6])
             return self
         assert role == 'button' and name == 'Agree and continue' and exact
         return self
@@ -177,3 +177,13 @@ def test_cloud_terms_never_check_or_accept_before_separate_review(tmp_path, resp
     assert result == expected
     assert page.checked == (response == 'approve')
     assert page.clicks == (1 if response == 'approve' else 0)
+
+
+def test_the_renamed_cloud_terms_are_recognised_and_checked():
+    """Google's first-use page now reads "Google Cloud Terms of Service" (infinexcreation.com, 26 Dec 2026):
+    setup must still find it and tick its box (lesson 112)."""
+    page = CloudPage()
+    page.body = CLOUD_BODY.replace('Google Cloud Platform Terms', 'Google Cloud Terms')
+    found = notices.current_notice(page, EMAIL)
+    assert found and found['category'] == 'cloud_console_terms'
+    assert 'I agree to the Google Cloud Terms of Service' in found['text']

@@ -18,6 +18,11 @@ from urllib.parse import parse_qs, urlsplit
 SDK_CLIENT = "32555940559.apps.googleusercontent.com"
 
 
+# Google renamed "Google Cloud Platform Terms of Service" to "Google Cloud Terms of Service" by Dec 2026
+# (infinexcreation.com's first-use page, 26 Dec: setup stopped, lesson 112). Both are the same agreement.
+_CLOUD_TERMS = re.compile(r"I agree to the Google Cloud (?:Platform )?Terms of Service", re.I)
+
+
 def detect(url: str, body: str, email: str) -> dict | None:
     try:
         location = urlsplit(url)
@@ -47,9 +52,9 @@ def detect(url: str, body: str, email: str) -> dict | None:
           and location.path in ("/projectcreate", "/welcome/new", "/")
           and "create and manage your google cloud" in low
           and "country" in low and "terms of service" in low
-          and "i agree to the google cloud platform terms of service" in low
+          and _CLOUD_TERMS.search(body)
           and "agree and continue" in low):
-        category, title, button = ("cloud_console_terms", "Review Google Cloud Platform terms", "Agree and continue")
+        category, title, button = ("cloud_console_terms", "Review Google Cloud terms", "Agree and continue")
         content = body
     else:
         return None
@@ -139,7 +144,7 @@ def await_review(page, email, proc, publish, response_path, timeout, log,
                     if notice["category"] == "cloud_console_terms":
                         scope = page.get_by_role("dialog", name="Google Cloud", exact=True)
                         checkbox = scope.get_by_role("checkbox", name=re.compile(
-                            r"^I agree to the Google Cloud Platform Terms of Service"))
+                            "^" + _CLOUD_TERMS.pattern, re.I))
                         if checkbox.count() != 1 or not checkbox.is_visible() or not checkbox.is_enabled():
                             return "changed"
                         checkbox.check()

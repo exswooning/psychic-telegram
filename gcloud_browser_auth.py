@@ -476,9 +476,13 @@ def _review_cloud_console_terms(page, email: str, timeout: float, password: str 
         if not notice:
             summary = _signin_screen_summary([page])
             log("  Cloud first-use review unavailable: " + summary)
+            try:  # the evidence for the next wording change (lesson 112)
+                page.screenshot(path=_dump("cloud-terms-unrecognised.png"), full_page=True)
+            except Exception:      # noqa: BLE001 - diagnostics only
+                logging.getLogger(__name__).debug("ignored an error", exc_info=True)
             return "Google Cloud first-use review could not be confirmed. Visible screen: " + summary
         if HANDOFF is None or not NOTICE_FILE:
-            return "Google Cloud Platform terms require account-specific review in the setup UI."
+            return "Google Cloud terms require account-specific review in the setup UI."
         result = setup_notices.await_review(page, email, None, HANDOFF, NOTICE_FILE, timeout, log)
         if result == "approved":
             page.wait_for_timeout(2000)
