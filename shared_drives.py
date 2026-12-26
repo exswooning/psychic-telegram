@@ -419,6 +419,11 @@ class SharedDriveMigrator:
                               "FAILED", f"could not list members: {exc}")
             self._bump("failed", 1)
             return
+        # Listed this time: an earlier run's "could not list members" sat under the drive's id, a key no member
+        # row ever writes, and read as a failure for good (lesson 121). Same key, so this row replaces it.
+        earlier = self.db.get_audit(self.admin_user, src_id, "shared_drive_member")
+        if earlier is not None and earlier["status"] == "FAILED" and not self.settings.dry_run:
+            self.db.log_audit(self.admin_user, src_id, "shared_drive_member", "SUCCESS", f"members of {name} listed")
 
         members.sort(key=lambda p: ROLE_ORDER.index(p.get("role"))
                      if p.get("role") in ROLE_ORDER else len(ROLE_ORDER))

@@ -87,6 +87,18 @@ class TestMembership:
         assert db.conn.execute("SELECT status FROM audit_log WHERE item_id='late@tenanta.com'").fetchone()[0] == "SUCCESS"
         assert not db.conn.execute("SELECT 1 FROM audit_log WHERE status='SKIPPED_UNMAPPED_IDENTITY'").fetchone()
 
+    def test_a_member_list_that_reads_fine_later_replaces_its_failure(self, sd, db, auth):
+        """Lesson 121: "could not list members" is keyed by the drive, which no member row writes, so a later run
+        that listed them fine left it FAILED for good."""
+        def broken(drive_id, *a):
+            raise RuntimeError("HTTP 503 backendError")
+        sd._members = broken
+        sd._sync_members("drv-1", "drv-2", "Finance")
+        assert db.get_audit(SRC_USER, "drv-1", "shared_drive_member")["status"] == "FAILED"
+        sd._members = lambda drive_id, *a: []
+        sd._sync_members("drv-1", "drv-2", "Finance")
+        assert db.get_audit(SRC_USER, "drv-1", "shared_drive_member")["status"] == "SUCCESS"
+
     def test_a_group_grant_is_recorded_not_guessed_at(self, sd, db):
         """It needs the group to exist on the target first, which is a
         separate provisioning job."""

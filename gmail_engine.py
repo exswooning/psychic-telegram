@@ -1842,6 +1842,11 @@ class GmailMigrator:
             self.db.log_audit(self.source_user, "sendas:*", "signature", "FAILED",
                               f"target send-as settings unreadable: {exc}"[:300])
             return
+        # Both read this time: an earlier run's "send-as settings unreadable" sat under sendas:*, a key no alias row
+        # ever writes, and read as a failure for good (lesson 121). Same key, so this row replaces it.
+        earlier = self.db.get_audit(self.source_user, "sendas:*", "signature")
+        if earlier is not None and earlier["status"] == "FAILED" and not self.settings.dry_run:
+            self.db.log_audit(self.source_user, "sendas:*", "signature", "SUCCESS", "send-as settings read on both tenants")
 
         tgt_by_email = {(e.get("sendAsEmail") or "").lower(): e for e in tgt_entries}
 

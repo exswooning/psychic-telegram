@@ -34,6 +34,16 @@ def test_a_small_signature_is_set_whole(auth, db, gmail_migrator):
     assert db.get_audit(SRC_USER, f"sendas:{SRC_USER}", "signature")["status"] == "SUCCESS"
 
 
+def test_send_as_settings_read_fine_later_replace_their_failure(auth, db, gmail_migrator):
+    """Lesson 121: "send-as settings unreadable" is keyed sendas:*, which no alias row writes, so a later run that
+    read them fine left the failure for good."""
+    db.log_audit(SRC_USER, "sendas:*", "signature", "FAILED", "source send-as settings unreadable: HTTP 403")
+    auth.source_gmail(SRC_USER).set_signature("<b>Alice</b>")
+    gmail_migrator.run_settings()
+    assert db.get_audit(SRC_USER, "sendas:*", "signature")["status"] == "SUCCESS"
+    assert db.get_audit(SRC_USER, f"sendas:{SRC_USER}", "signature")["status"] == "SUCCESS"
+
+
 def test_a_forwarding_filter_follows_the_colleague_and_an_outsider_is_listed(auth, db, gmail_migrator):
     from db import bulk_seed_identities
     bulk_seed_identities(db, [("bob@tenanta.com", "bob@tenantb.com")])
