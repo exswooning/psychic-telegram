@@ -170,6 +170,13 @@ def test_a_line_break_in_displayed_text_becomes_a_space_and_is_counted():
     assert "2 title(s) or choice(s) had a line break" in note
 
 
+def test_a_heading_without_a_line_break_is_copied_as_it_is():
+    """infinexcreation.com, 26 Dec 2026: the heading's trailing space was cut by the line-break rule (lesson 132)."""
+    tgt = FakeForms()
+    native_api.copy_form(FakeForms({"info": {"title": "Content On boarding Brief "}, "items": []}), tgt, "S", "Form ")
+    assert tgt.calls[0] == ("create", {"info": {"title": "Content On boarding Brief ", "documentTitle": "Form "}})
+
+
 def test_a_form_whose_images_cannot_be_fetched_still_lands_without_them():
     """Live, dharan -> s.: 'Failed to fetch image from source_uri' -- the batch is
     all-or-nothing, so the whole Form never landed."""

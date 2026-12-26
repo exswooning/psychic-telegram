@@ -54,3 +54,15 @@ def test_an_accepted_known_difference_is_not_a_failure():
     img = {"itemId": "a", "title": "Logo", "imageItem": {"image": {"sourceUri": "x"}}}
     assert F.compare_items([img, q("Name", "textQuestion")], [q("Name", "textQuestion")], {"Logo"})["missing"] == []
     assert F.compare_items([img, q("Name", "textQuestion")], [q("Name", "textQuestion")])["missing"] != []
+
+
+def test_a_responses_link_repointed_to_its_copy_is_not_a_differing_cell(db):
+    """infinexcreation.com, 26 Dec 2026: a respondent's uploaded logo is linked from the responses Sheet; the run
+    repointed the link to the logo's copy, and the check read it as 1 cell differing (lesson 132)."""
+    import form_deep_check as F
+    db.record_mapping("rohan@src", "15L3cTLYlXwsDPAWQqgyew_LTv8q6xbIq", "1F8an3a4Ty-dKC0FFtYG6ly4qd4y8l--h", "file")
+    got = F._as_copied(db, {"Form Responses 1": [["Upload", "x"],
+                                                 ["https://drive.google.com/open?id=15L3cTLYlXwsDPAWQqgyew_LTv8q6xbIq", "7"]]})
+    assert got["Form Responses 1"][1] == ["https://drive.google.com/open?id=1F8an3a4Ty-dKC0FFtYG6ly4qd4y8l--h", "7"]
+    assert F._as_copied(db, {"t": [["https://drive.google.com/open?id=notmigratedfileid0000000"]]})["t"][0][0].endswith(
+        "notmigratedfileid0000000")

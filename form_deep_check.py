@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
+import re
 import sys
 
 FORM = "application/vnd.google-apps.form"
@@ -120,6 +121,19 @@ def _sheet_values(sheets, sid: str) -> dict:
     return out
 
 
+_DRIVE_ID = re.compile(r"(?<=[?&]id=)[-\w]{20,}|(?<=/d/)[-\w]{20,}")
+
+
+def _as_copied(db, values: dict) -> dict:
+    """Source cells with each Drive link pointing at its migrated copy, as the copy holds them: a file a respondent
+    uploaded is linked from the responses Sheet, and the run repoints that link, so the old address read as a
+    differing cell (infinexcreation.com, 26 Dec 2026, lesson 132)."""
+    def fix(v):
+        return _DRIVE_ID.sub(lambda m: db.target_for_source_id(m.group(0)) or m.group(0), v) \
+            if isinstance(v, str) and "google.com" in v else v
+    return {tab: [[fix(c) for c in row] for row in rows] for tab, rows in values.items()}
+
+
 def check_form(auth, db, source_user: str, target_user: str, sid: str, tid: str) -> dict:
     rep: dict = {"source": sid, "target": tid}
     sf, tf = auth.api("source", "forms", source_user), auth.api("target", "forms", target_user)
@@ -152,7 +166,7 @@ def check_form(auth, db, source_user: str, target_user: str, sid: str, tid: str)
         sheet["targetFormLinkedToCopy"] = bool(copy) and t.get("linkedSheetId") == copy
         if copy:
             try:
-                a = _sheet_values(auth.api("source", "sheets", source_user), linked)
+                a = _as_copied(db, _sheet_values(auth.api("source", "sheets", source_user), linked))
                 b = _sheet_values(auth.api("target", "sheets", target_user), copy)
                 tabs = {}
                 for tab in sorted(set(a) | set(b)):
