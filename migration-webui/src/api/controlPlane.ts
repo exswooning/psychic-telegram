@@ -449,6 +449,17 @@ export const experimentAction = (name: string, action: 'start' | 'digest', accou
   cpFetch<ActionResult>(`/api/v2/experiments/${encodeURIComponent(name)}/${action}`,
     { method: 'POST', body: JSON.stringify({ reason, account_id: accountId }) })
 
+/** A migration's catch-up every N hours (catch_up.py): 0 = off; `stopped` says why it no longer runs. */
+export interface CatchUpSchedule {
+  accountId: number; everyHours: number; setBy?: string; setAt?: string; lastCatchUpAt?: string | null
+  nextAt?: string; lastResult?: string | null; stopped?: string | null
+}
+export const fetchCatchUp = (accountId: number) =>
+  cpFetch<CatchUpSchedule>(`/api/v2/catch-up?account_id=${accountId}`)
+export const setCatchUp = (accountId: number, everyHours: number, reason: string) =>
+  cpFetch<ActionResult>('/api/v2/catch-up', {
+    method: 'PUT', body: JSON.stringify({ reason, every_hours: everyHours, account_id: accountId }) })
+
 export const fetchScheduledRuns = (accountId?: number) =>
   cpFetch<{ runs: ScheduledRun[] }>(`/api/v2/migrate/schedule${accountId ? `?account_id=${accountId}` : ''}`)
 export const cancelScheduledRun = (id: number, accountId?: number) =>

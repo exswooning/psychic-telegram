@@ -655,6 +655,31 @@ async def quick_latest_markdown(account_id: int | None = None, op: core.Operator
                         content_disposition_type="attachment")
 
 
+@app.get("/api/v2/catch-up")
+async def catch_up_view(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
+    """This migration's catch-up schedule: every N hours (0 = off), the last and next catch-up, and why it stopped."""
+    core.require_login(op)
+    aid = account_id if account_id is not None else op.account_id
+    core._require_account_access(aid, op)
+    import catch_up
+    return {"accountId": aid, **(await core._off_loop(catch_up.state, aid))}
+
+
+@app.put("/api/v2/catch-up")
+async def catch_up_set(body: core.CatchUpSettings, op: core.Operator = core.Depends(core.operator)):
+    """Catch up every N hours (1-168; 0 turns it off): a Delta with split mail, then Google's import, until the
+    migration is approved or a domain switch is recorded (catch_up.py)."""
+    core.require_admin(op)
+    aid = core._resolve_account(body, op)
+    import catch_up
+
+    def _set() -> tuple[bool, str]:
+        catch_up.set_every(aid, body.every_hours, op.name)
+        return True, (f"catch-up every {body.every_hours} h for account {aid}" if body.every_hours
+                      else f"catch-up schedule off for account {aid}")
+    return await core._gated(op, "catch_up.settings", body, f"account:{aid}", _set)
+
+
 @app.post("/api/v2/migrate/schedule")
 async def schedule_add(body: core.ScheduleMigration, op: core.Operator = core.Depends(core.operator)):
     """Start a migration at a chosen hour. Stores the body the Start dialog would have sent;

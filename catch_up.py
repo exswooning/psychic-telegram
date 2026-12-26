@@ -1,0 +1,93 @@
+"""
+catch_up.py -- a migration's catch-up every N hours, until it is approved or a domain switch is recorded.
+
+Between the bulk copy and the cutover the client still works in the old Workspace, so new mail and files keep
+arriving there. A Delta every N hours (split mail, then Google's import for the rest) keeps the new Workspace close,
+so the run after the switch is short. Set on the Migration page; the API's scheduled-runs loop starts each one
+through the Delta endpoint, gated and audited like a click (api_server._start_due_catch_ups). infinexcreation.com
+ran on a box timer first (lesson 135).
+
+The next one is due N hours after the account's last Delta, however that started (a click, a box timer, this
+schedule), so two of them never double up; a due one waits while any job of the account runs or waits.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import control_plane_db as cpdb
+
+_FMT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def _now(now: datetime | None = None) -> datetime:
+    return now or datetime.now(timezone.utc)
+
+
+def _parse(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
+
+
+def set_every(account_id: int, hours: int, by: str, now: datetime | None = None) -> None:
+    """Every `hours` hours (1-168); 0 turns the schedule off."""
+    with cpdb.rw() as c:
+        if not hours:
+            c.execute("DELETE FROM catch_up_schedules WHERE account_id=?", (account_id,))
+            return
+        c.execute("INSERT INTO catch_up_schedules(account_id, every_hours, set_by, set_at) VALUES (?,?,?,?) "
+                  "ON CONFLICT(account_id) DO UPDATE SET every_hours=excluded.every_hours, set_by=excluded.set_by, "
+                  "set_at=excluded.set_at", (account_id, hours, by, _now(now).strftime(_FMT)))
+
+
+def _stopped(c, account_id: int, set_at: datetime) -> str | None:
+    import lifecycle
+    if lifecycle.state(account_id).get("approved_at"):
+        return "the migration is approved"
+    switch = _parse(c.execute("SELECT MAX(recorded_at) FROM domain_renames WHERE account_id=?",
+                              (account_id,)).fetchone()[0])
+    if switch and switch >= set_at:
+        return "a domain switch was recorded: its final Delta covers the rest"
+    return None
+
+
+def state(account_id: int) -> dict:
+    """The schedule as the Migration page shows it: every N hours (0 = off), the last and next catch-up, and why it
+    stopped, if it did."""
+    with cpdb.ro() as c:
+        row = c.execute("SELECT * FROM catch_up_schedules WHERE account_id=?", (account_id,)).fetchone()
+        if not row:
+            return {"everyHours": 0}
+        last_delta = c.execute("SELECT MAX(started_at) FROM run_events WHERE account_id=? AND job_name='delta' "
+                               "AND event='started'", (account_id,)).fetchone()[0]
+        last = max(filter(None, (_parse(row["last_started_at"]), _parse(last_delta))), default=None)
+        set_at = _parse(row["set_at"])
+        stopped = _stopped(c, account_id, set_at)
+    nxt = last + timedelta(hours=row["every_hours"]) if last else set_at
+    return {"everyHours": row["every_hours"], "setBy": row["set_by"], "setAt": row["set_at"],
+            "lastCatchUpAt": last.strftime(_FMT) if last else None, "nextAt": nxt.strftime(_FMT),
+            "lastResult": row["last_result"], "stopped": stopped}
+
+
+def due(now: datetime | None = None) -> list[int]:
+    """Accounts whose next catch-up is now or past and whose schedule has not stopped."""
+    with cpdb.ro() as c:
+        ids = [r[0] for r in c.execute("SELECT account_id FROM catch_up_schedules")]
+    out = []
+    for aid in ids:
+        s = state(aid)
+        if not s["stopped"] and _parse(s["nextAt"]) <= _now(now):
+            out.append(aid)
+    return out
+
+
+def note(account_id: int, result: str, started: bool = False, now: datetime | None = None) -> None:
+    with cpdb.rw() as c:
+        if started:
+            c.execute("UPDATE catch_up_schedules SET last_result=?, last_started_at=? WHERE account_id=?",
+                      (result[:300], _now(now).strftime(_FMT), account_id))
+        else:
+            c.execute("UPDATE catch_up_schedules SET last_result=? WHERE account_id=?", (result[:300], account_id))
+
+
+def window_days(every_hours: int) -> int:
+    """The Delta's look-back: the gap since the last catch-up and a day to spare."""
+    return max(2, -(-every_hours // 24) + 1)

@@ -2903,6 +2903,12 @@ def _note_phase(account_id: int | None, name: str, state: str, note: str = "") -
 _PHASE_OF_JOB = {"dms": "dms", "user-tally": "tally"}
 
 
+class CatchUpSettings(WriteAction):
+    """Catch up every N hours (catch_up.py): 1-168, 0 turns it off."""
+    every_hours: int = Field(ge=0, le=168)
+    account_id: int | None = None
+
+
 class ScheduleMigration(StartMigration):
     # ISO time with an offset or Z ("2026-11-03T02:00:00+05:45"); never a bare local time.
     run_at: str
@@ -2930,11 +2936,40 @@ async def _start_due_runs() -> None:
             await _off_loop(scheduled_runs.finish, run["id"], False, repr(exc))
 
 
+async def _start_due_catch_ups() -> None:
+    """Each migration's catch-up when it is due (catch_up.py): through the Delta endpoint as the person who set the
+    schedule, so it is gated, audited and queued like a click. A due one waits while a job of its account runs."""
+    import catch_up
+    from api_routes_adminless import migrate_delta
+    for aid in await _off_loop(catch_up.due):
+        busy = ([j for j in job_admission.list_active() if j.get("account_id") == aid]
+                or await _off_loop(job_queue.waiting, aid))
+        if busy:
+            await _off_loop(catch_up.note, aid, "waiting: a job of this account is running")
+            continue
+        s = await _off_loop(catch_up.state, aid)
+        op = Operator(name=f"catch-up schedule set by {s['setBy']}", role="admin",
+                      account_id=aid, login_id=aid, is_superadmin=True)
+        body = StartDelta(reason=f"scheduled catch-up, every {s['everyHours']} h", services=["all"],
+                          days=catch_up.window_days(s["everyHours"]), mail_mode="split", catch_up=True,
+                          account_id=aid)
+        try:
+            res = await migrate_delta(body, op)
+            got = json.loads(res.body)
+            await _off_loop(catch_up.note, aid, ("started: " if got.get("ok") else "not started: ")
+                            + str(got.get("detail") or ""), bool(got.get("ok")))
+        except HTTPException as exc:
+            await _off_loop(catch_up.note, aid, f"not started: {exc.status_code}: {exc.detail}")
+        except Exception as exc:      # noqa: BLE001 - one account's failure must not stop the next
+            await _off_loop(catch_up.note, aid, f"not started: {exc!r}")
+
+
 async def _scheduled_runs_loop() -> None:
     while True:
         try:
             await asyncio.sleep(SCHEDULE_POLL_SEC)
             await _start_due_runs()
+            await _start_due_catch_ups()
         except asyncio.CancelledError:
             raise
         except Exception as exc:      # noqa: BLE001 - the loop must outlive a bad pass
@@ -2972,6 +3007,8 @@ from api_routes_write import (
     quick_latest,  # noqa: F401
     quick_latest_markdown,  # noqa: F401
     schedule_add,  # noqa: F401
+    catch_up_view,  # noqa: F401
+    catch_up_set,  # noqa: F401
     schedule_list,  # noqa: F401
     schedule_cancel,  # noqa: F401
 )  # noqa: E402

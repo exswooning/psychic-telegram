@@ -26,6 +26,7 @@ import MigrationMapPanel from '@/components/MigrationMapPanel'
 import UserProfilesPanel from '@/components/UserProfilesPanel'
 import ReasonCodeDialog from '@/components/ReasonCodeDialog'
 import ScheduledRuns from '@/components/ScheduledRuns'
+import CatchUpSchedule from '@/components/CatchUpSchedule'
 import ExperimentPanel from '@/components/ExperimentPanel'
 import RunReports from '@/components/RunReports'
 import QuickVerification from '@/components/QuickVerification'
@@ -408,6 +409,7 @@ export const MigrationDetail: React.FC = () => {
           <CopySafetyCard accountId={Number(accountId)} users={(d?.users ?? []).map((u) => u.sourceUser)} />
 
           <ScheduledRuns accountId={Number(accountId)} />
+          {Number.isFinite(id) && id > 0 && <CatchUpSchedule accountId={id} />}
           <ExperimentPanel accountId={Number(accountId)} />
           {p && (
             <Paper variant="outlined" sx={{ p: 2, mb: 3 }}>

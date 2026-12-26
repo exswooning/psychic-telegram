@@ -1,0 +1,106 @@
+"""A migration's catch-up schedule (catch_up.py, lesson 135): a Delta with split mail and Google's import every N
+hours, counted from the account's last Delta however it started, waiting while a job of the account runs, and
+stopping at approval or a recorded domain switch. infinexcreation.com ran on a box timer first (26 Dec 2026)."""
+import asyncio
+import json
+from datetime import datetime, timedelta, timezone
+
+
+import catch_up
+import control_plane_db as cpdb
+import lifecycle
+from tests.test_control_plane import cp  # noqa: F401 - the fixture
+from tests.test_ui_for_ssh_ops import _signed_in
+
+T0 = datetime(2026, 12, 26, 16, 30, tzinfo=timezone.utc)
+
+
+def _delta_started(aid, at):
+    with cpdb.rw() as c:
+        c.execute("INSERT INTO run_events(account_id, job_name, event, pid, started_at) VALUES (?,?,?,?,?)",
+                  (aid, "delta", "started", 1, at.strftime("%Y-%m-%dT%H:%M:%S.000Z")))
+
+
+def test_a_new_schedule_is_due_at_once_then_every_n_hours():
+    catch_up.set_every(9301, 4, "boss", now=T0)
+    assert 9301 in catch_up.due(now=T0)
+    catch_up.note(9301, "started: pid 1", started=True, now=T0)
+    assert 9301 not in catch_up.due(now=T0 + timedelta(hours=3, minutes=59))
+    assert 9301 in catch_up.due(now=T0 + timedelta(hours=4))
+    assert catch_up.state(9301)["nextAt"] == "2026-12-26T20:30:00Z"
+
+
+def test_any_delta_counts_so_a_click_or_a_timer_never_doubles_it():
+    catch_up.set_every(9302, 4, "boss", now=T0)
+    _delta_started(9302, T0 + timedelta(hours=1))         # a click, or the box timer
+    s = catch_up.state(9302)
+    assert s["lastCatchUpAt"] == "2026-12-26T17:30:00Z" and s["nextAt"] == "2026-12-26T21:30:00Z"
+    assert 9302 not in catch_up.due(now=T0 + timedelta(hours=4))
+
+
+def test_it_stops_at_approval_and_at_a_recorded_domain_switch():
+    catch_up.set_every(9303, 2, "boss", now=T0)
+    lifecycle.approve(9303, "boss")
+    try:
+        assert catch_up.state(9303)["stopped"] == "the migration is approved"
+        assert 9303 not in catch_up.due(now=T0 + timedelta(days=1))
+    finally:
+        lifecycle.undo(9303)
+    catch_up.set_every(9304, 2, "boss", now=T0)
+    with cpdb.rw() as c:
+        c.execute("INSERT INTO domain_renames(account_id, side, from_domain, to_domain, admin_local, recorded_by, "
+                  "recorded_at) VALUES (9304,'source','a.example','old.a.example','admin','boss',?)",
+                  ((T0 + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z"),))
+    assert "domain switch" in catch_up.state(9304)["stopped"]
+    assert 9304 not in catch_up.due(now=T0 + timedelta(days=1))
+
+
+def test_zero_turns_it_off():
+    catch_up.set_every(9305, 6, "boss", now=T0)
+    catch_up.set_every(9305, 0, "boss")
+    assert catch_up.state(9305) == {"everyHours": 0}
+
+
+def test_the_look_back_covers_the_gap():
+    assert catch_up.window_days(4) == 2 and catch_up.window_days(24) == 2 and catch_up.window_days(72) == 4
+
+
+class _Response:
+    def __init__(self, payload):
+        self.body = json.dumps(payload).encode()
+
+
+def test_a_due_catch_up_starts_a_split_delta_with_the_import_unless_the_account_is_busy(monkeypatch):
+    import api_server as api
+    import api_routes_adminless
+    catch_up.set_every(9306, 4, "boss", now=T0)
+    monkeypatch.setattr(catch_up, "due", lambda now=None: [9306])
+    sent = []
+
+    async def migrate_delta(body, op):
+        sent.append((body, op))
+        return _Response({"ok": True, "detail": "started pid 7"})
+    monkeypatch.setattr(api_routes_adminless, "migrate_delta", migrate_delta)
+    monkeypatch.setattr(api.job_admission, "list_active", lambda: [{"account_id": 9306, "job_name": "verify"}])
+    asyncio.run(api._start_due_catch_ups())
+    assert sent == [] and catch_up.state(9306)["lastResult"] == "waiting: a job of this account is running"
+    monkeypatch.setattr(api.job_admission, "list_active", lambda: [])
+    monkeypatch.setattr(api.job_queue, "waiting", lambda account_id=None: [])
+    asyncio.run(api._start_due_catch_ups())
+    body, op = sent[0]
+    assert (body.account_id, body.mail_mode, body.catch_up, body.services) == (9306, "split", True, ["all"])
+    assert op.name == "catch-up schedule set by boss"
+    assert catch_up.state(9306)["lastResult"] == "started: started pid 7"
+
+
+def test_the_setting_is_read_and_written_through_the_api(cp):
+    me = _signed_in(cp, "boss11@example.com", superadmin=True)
+    r = cp.put("/api/v2/catch-up", json={"reason": "client still on the old Workspace", "every_hours": 4,
+                                         "account_id": me})
+    assert r.json()["ok"], r.text
+    v = cp.get(f"/api/v2/catch-up?account_id={me}").json()
+    assert v["everyHours"] == 4 and v["setBy"] and v["stopped"] is None
+    assert cp.put("/api/v2/catch-up", json={"reason": "x", "every_hours": 4}).status_code == 422   # reason too short
+    assert cp.put("/api/v2/catch-up", json={"reason": "off now", "every_hours": 0, "account_id": me}).json()["ok"]
+    assert cp.get(f"/api/v2/catch-up?account_id={me}").json()["everyHours"] == 0
+
