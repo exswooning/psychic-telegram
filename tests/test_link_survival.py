@@ -496,27 +496,27 @@ class TestTheDetectorDoesNotInventLinks:
         """Split mode's whole economy depends on this: the big messages are
         the expensive inserts, and they are exactly what the false positive
         would have claimed."""
-        from link_rewrite import has_drive_link
+        from link_rewrite import rewrite_raw
         raw = (b"From: a@x.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
                b"Content-Type: multipart/mixed; boundary=b\r\n\r\n"
                b"--b\r\nContent-Type: text/plain\r\n\r\nno links here\r\n"
                b"--b\r\nContent-Type: application/octet-stream\r\n"
                b"Content-Transfer-Encoding: base64\r\n\r\n"
                + self.BASE64_NOISE + b"\r\n--b--\r\n")
-        assert has_drive_link(base64.urlsafe_b64encode(raw).decode()) is False
+        assert rewrite_raw(base64.urlsafe_b64encode(raw).decode(), lambda fid: "T" * 33)[1] == 0
 
     def test_a_quoted_printable_html_link_is_still_caught(self):
         """The raw bytes cannot be scanned for this: a 76-column fold lands
         between the host and the id, so nothing that forbids whitespace can
-        span it. has_drive_link decodes each part first."""
-        from link_rewrite import has_drive_link, DRIVE_ID
+        span it. rewrite_raw decodes each part first."""
+        from link_rewrite import rewrite_raw, DRIVE_ID
         raw = (b"From: a@x.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
                b"Content-Type: text/html; charset=UTF-8\r\n"
                b"Content-Transfer-Encoding: quoted-printable\r\n\r\n"
                b"<a href=3D\"https://drive.google.com/uc=\r\n"
                b"?export=3Dview&amp;id=3D1FFFFFFFFFFFFFFFFFFFFFFF\">x</a>\r\n")
         assert DRIVE_ID.search(raw) is None, "raw scan cannot span the fold"
-        assert has_drive_link(base64.urlsafe_b64encode(raw).decode()) is True
+        assert rewrite_raw(base64.urlsafe_b64encode(raw).decode(), lambda fid: "T" * 33)[1] == 1
 
 
 class TestSeededLinkMailIsNotSelfDuplicating:

@@ -15,36 +15,36 @@ import { fetchMe, Account } from '@/api/controlPlane'
 // Every page past sign-in is its own file, fetched the first time it is opened: the whole
 // app was one 1.6 MB file that every visitor downloaded before the sign-in page drew.
 const Wizard = lazy(() => import('@/pages/Wizard'))
+const UserMap = lazy(() => import('@/pages/UserMap'))
+const GetStarted = lazy(() => import('@/pages/GetStarted'))
+const Approvals = lazy(() => import('@/pages/Approvals'))
 const Jobs = lazy(() => import('@/pages/Jobs'))
-const Pipeline = lazy(() => import('@/pages/Pipeline'))
 const Nodes = lazy(() => import('@/pages/Nodes'))
 const Migrations = lazy(() => import('@/pages/Migrations'))
 const Mirror = lazy(() => import('@/pages/Mirror'))
 const MigrationDetail = lazy(() => import('@/pages/MigrationDetail'))
 const Metrics = lazy(() => import('@/pages/Metrics'))
-const TestReport = lazy(() => import('@/pages/TestReport'))
-const MissionControl = lazy(() => import('@/pages/MissionControl'))
+const Benchmarks = lazy(() => import('@/pages/Benchmarks'))
 const Users = lazy(() => import('@/pages/Users'))
 const UserDetail = lazy(() => import('@/pages/UserDetail'))
-const SystemHealth = lazy(() => import('@/pages/SystemHealth'))
 const Verification = lazy(() => import('@/pages/Verification'))
 const OneToOne = lazy(() => import('@/pages/OneToOne'))
 const Tally = lazy(() => import('@/pages/Tally'))
 const History = lazy(() => import('@/pages/History'))
+const Status = lazy(() => import('@/pages/Status'))
+const Simple = lazy(() => import('@/pages/Simple'))
 const FinalReport = lazy(() => import('@/pages/FinalReport'))
 const Settings = lazy(() => import('@/pages/Settings'))
 const ActivityFeed = lazy(() => import('@/pages/ActivityFeed'))
 const ErrorHandling = lazy(() => import('@/pages/ErrorHandling'))
+const ErrorResolution = lazy(() => import('@/pages/ErrorResolution'))
 const HelpSystem = lazy(() => import('@/pages/HelpSystem'))
 const AdminAccounts = lazy(() => import('@/pages/AdminAccounts'))
 const Deploy = lazy(() => import('@/pages/Deploy'))
-const Identities = lazy(() => import('@/pages/Identities'))
-const Maintenance = lazy(() => import('@/pages/Maintenance'))
 const Services = lazy(() => import('@/pages/Services'))
 const Scope = lazy(() => import('@/pages/Scope'))
 const Logs = lazy(() => import('@/pages/Logs'))
 const GcpTeardown = lazy(() => import('@/pages/GcpTeardown'))
-const Deadman = lazy(() => import('@/pages/Deadman'))
 
 // Routes reachable with no session at all -- a real signed-in account
 // still lands on /login or /signup only via an explicit Navigate below,
@@ -89,19 +89,18 @@ const App: React.FC = () => {
 
   return (
     <Routes>
-      <Route path="/login" element={account ? <Navigate to={workspaceUI ? "/overview" : "/mission-control"} replace /> : <Login />} />
-      <Route path="/signup" element={account ? <Navigate to={workspaceUI ? "/overview" : "/mission-control"} replace /> : <Signup />} />
+      <Route path="/login" element={account ? <Navigate to={workspaceUI ? "/overview" : "/status"} replace /> : <Login />} />
+      <Route path="/signup" element={account ? <Navigate to={workspaceUI ? "/overview" : "/status"} replace /> : <Signup />} />
       <Route path="/pricing" element={<Pricing />} />
+      <Route path="/simple" element={<Suspense fallback={<LinearProgress />}><Simple /></Suspense>} />
       <Route path="/*" element={
         <Layout>
           <WorkspacePageBoundary key={location.pathname}><Suspense fallback={<LinearProgress />}>
             <Routes>
-              <Route path="/" element={<Navigate to={workspaceUI ? "/overview" : "/mission-control"} replace />} />
+              <Route path="/" element={<Navigate to={workspaceUI ? "/overview" : "/status"} replace />} />
               <Route path="/overview" element={<WorkspaceOverview />} />
               <Route path="/tools" element={<WorkspaceTools />} />
-              <Route path="/mission-control" element={<MissionControl />} />
               <Route path="/jobs" element={<Jobs />} />
-              <Route path="/pipeline" element={<Pipeline />} />
               {/* Running Now is a label on the Jobs cards now, not a
                   destination. Redirected rather than removed so an old link,
                   a bookmark or a stale tab still lands somewhere useful. */}
@@ -111,22 +110,25 @@ const App: React.FC = () => {
               <Route path="/migrations/:accountId" element={<MigrationDetail />} />
               <Route path="/mirror" element={<Mirror />} />
               <Route path="/metrics" element={<Metrics />} />
+              <Route path="/benchmarks" element={<Benchmarks />} />
               <Route path="/migrations/:accountId/metrics" element={<Metrics />} />
-              <Route path="/tests" element={<TestReport />} />
+              <Route path="/start" element={<GetStarted />} />
               <Route path="/wizard" element={<Wizard />} />
+              <Route path="/map" element={<UserMap />} />
               {/* Setup Wizard and Seed Wizard merged into one doorway --
                  old bookmarks/links still land on the Seed path directly. */}
               <Route path="/seed-wizard" element={<Navigate to="/wizard?mode=seed" replace />} />
               <Route path="/users" element={<Users />} />
               <Route path="/users/:email" element={<UserDetail />} />
-              <Route path="/system-health" element={<SystemHealth />} />
               <Route path="/verification" element={<Verification />} />
               <Route path="/one-to-one" element={<OneToOne />} />
               <Route path="/tally" element={<Tally />} />
               <Route path="/history" element={<History />} />
+              <Route path="/status" element={<Status />} />
               <Route path="/report" element={<FinalReport />} />
               <Route path="/activity" element={<ActivityFeed />} />
               <Route path="/errors" element={<ErrorHandling />} />
+              <Route path="/error-resolution" element={<ErrorResolution />} />
               <Route path="/help" element={<HelpSystem />} />
               <Route path="/settings" element={<Settings />} />
               {/* Operator/superadmin-only: hidden from nav for a regular
@@ -134,15 +136,14 @@ const App: React.FC = () => {
                  same UX-only-gate precedent as /admin/accounts below, the
                  real boundary is server-side (require_superadmin). */}
               <Route path="/deploy" element={<Deploy />} />
-              <Route path="/identities" element={<Identities />} />
-              <Route path="/maintenance" element={<Maintenance />} />
+              <Route path="/identities" element={<Navigate to="/wizard" replace />} />
               <Route path="/services" element={<Services />} />
               <Route path="/scope" element={<Scope />} />
               <Route path="/logs" element={<Logs />} />
               <Route path="/gcp-teardown" element={<GcpTeardown />} />
-              <Route path="/deadman" element={<Deadman />} />
               <Route path="/admin/accounts" element={<AdminAccounts />} />
-              <Route path="*" element={<Navigate to={workspaceUI ? "/overview" : "/mission-control"} replace />} />
+              <Route path="/approvals" element={<Approvals />} />
+              <Route path="*" element={<Navigate to={workspaceUI ? "/overview" : "/status"} replace />} />
             </Routes>
           </Suspense></WorkspacePageBoundary>
         </Layout>

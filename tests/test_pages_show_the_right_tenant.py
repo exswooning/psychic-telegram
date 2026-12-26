@@ -16,6 +16,7 @@ number, it declares a migration complete.
 import inspect
 
 import control_plane_db as cpdb
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 
 class TestTheReadersCanTargetOneAccount:
@@ -64,7 +65,7 @@ class TestTheEndpointsPassOne:
         import ast
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "api_server.py"), encoding="utf-8").read()
+        src = server_source.source("api_server")
         # Judged on the function that makes the read, not a fixed window of
         # characters around it: a refactor that moved the ledger's name a few
         # lines up read as the scoping having gone.
@@ -90,7 +91,7 @@ class TestTheEndpointsPassOne:
         # the wrong tenant before any page has rendered.
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "api_server.py"), encoding="utf-8").read()
+        src = server_source.source("api_server")
         snap = src.split('async def ws_endpoint')[1][:1500]
         # The socket resolves its own tenant's ledger before joining, and
         # sends [] rather than another tenant's users when there is none.
@@ -101,7 +102,7 @@ class TestTheEndpointsPassOne:
         # It had a private copy that read the wrong key for months.
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "api_server.py"), encoding="utf-8").read()
+        src = server_source.source("api_server")
         assert src.count("def _account_in_context") == 1
         assert 'j.get("name") in _OWNED_JOB_NAMES' not in src
 
@@ -172,7 +173,7 @@ class TestTheWebsocketDoesNotFanOutOneTenantToEveryone:
     def test_the_tailer_builds_one_payload_per_watching_tenant(self):
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "api_server.py"), encoding="utf-8").read()
+        src = server_source.source("api_server")
         tail = src.split("async def _tailer")[1].split("\n@app")[0]
         assert "HUB.accounts()" in tail
         assert "_tail_progress(account_id)" in tail
@@ -220,7 +221,7 @@ class TestTheSocketIsKeyedToTheMigrationItShowed:
     def test_the_handler_keys_by_context_not_by_the_caller(self):
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "api_server.py"), encoding="utf-8").read()
+        src = server_source.source("api_server")
         body = src.split("async def ws_endpoint")[1].split("\n@app")[0]
         assert "HUB.join(ws, _ws_account)" in body
         assert "_ws_account = _account_in_context(op)" in body

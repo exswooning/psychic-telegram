@@ -2,8 +2,13 @@
 // unmounts React trees between tests so one test's render can never be
 // found by the next one's query.
 import '@testing-library/jest-dom/vitest'
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
 import { afterEach } from 'vitest'
+
+// findBy*/waitFor give up after 1 s by default. A full parallel run renders MUI pages several at a time, and a page
+// that takes 1.2 s there failed a test that passes alone in 200 ms (OneToOne, Jobs). The wait ends the moment the
+// text appears, so a longer ceiling costs a passing test nothing.
+configure({ asyncUtilTimeout: 5000 })
 
 // sessionStorage too: the Setup Wizard keeps its place there across a reload.
 afterEach(() => { cleanup(); sessionStorage.clear() })

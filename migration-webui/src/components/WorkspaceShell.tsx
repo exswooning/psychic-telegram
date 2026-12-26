@@ -6,13 +6,14 @@ import { useMigrationStore } from '@/store'
 import BitportMark from './BitportMark'
 import WorkspaceSearch from './WorkspaceSearch'
 import MigrationSwitcher from './MigrationSwitcher'
+import ScopeMismatch from './ScopeMismatch'
 import ViewingAccountSelect from './ViewingAccountSelect'
 import { WorkspaceContext, WorkspaceState } from './WorkspaceContext'
 import { workspaceFeatures } from '@/workspaceFeatures'
 import { formatDuration } from '@/utils/formatters'
 export interface WorkspaceNavItem { path: string; label: string; icon: ReactNode; group: string }
 interface Props extends WorkspaceState { children: ReactNode; navItems: WorkspaceNavItem[]; onSignOut: () => void; onInterrupt: () => void; progress: number | null }
-const primaryOrder = ['/overview', '/migrations', '/mirror', '/jobs', '/users', '/services', '/verification', '/one-to-one', '/activity']
+const primaryOrder = ['/overview', '/migrations', '/mirror', '/jobs', '/users', '/verification', '/one-to-one', '/activity']
 export default function WorkspaceShell({ children, navItems, onSignOut, onInterrupt, progress, ...state }: Props) {
   const { account, job, host, owed } = state
   const { darkMode, toggleDarkMode, sidebarOpen, toggleSidebar } = useMigrationStore()
@@ -61,12 +62,13 @@ export default function WorkspaceShell({ children, navItems, onSignOut, onInterr
         </Toolbar>
       </AppBar>
       <Menu anchorEl={notifications} open={!!notifications} onClose={() => setNotifications(null)}><Typography variant="subtitle1" sx={{ px: 2, py: 1 }}>Notifications</Typography><Divider />{notices.length ? notices.map((n, i) => <MenuItem key={i} data-testid={n.to?.startsWith('/migrations/') ? 'notif-owed' : undefined} onClick={() => { setNotifications(null); if (n.to) go(n.to) }} sx={{ maxWidth: 380, whiteSpace: 'normal', fontSize: 14 }}>{n.text}</MenuItem>) : <MenuItem disabled>Nothing to report</MenuItem>}{job?.running && !job.external && <MenuItem onClick={() => { setNotifications(null); onInterrupt() }} sx={{ color: 'error.main' }}><StopCircleOutlined fontSize="small" sx={{ mr: 1 }} />Interrupt the running job</MenuItem>}</Menu>
-      <Menu anchorEl={profile} open={!!profile} onClose={() => setProfile(null)}><Box sx={{ px: 2, py: 1 }}><Typography variant="body2">{account?.name}</Typography><Typography variant="caption" color="text.secondary">{account?.email}</Typography></Box><Divider /><MenuItem onClick={() => { setProfile(null); go('/settings') }}>Settings</MenuItem><MenuItem onClick={() => { setProfile(null); toggleDarkMode() }}>{darkMode ? 'Light mode' : 'Dark mode'}</MenuItem><MenuItem component="a" href="/app/mission-control">Open current interface</MenuItem><Divider /><MenuItem onClick={() => { setProfile(null); onSignOut() }}><Logout fontSize="small" sx={{ mr: 1 }} />Sign out</MenuItem></Menu>
+      <Menu anchorEl={profile} open={!!profile} onClose={() => setProfile(null)}><Box sx={{ px: 2, py: 1 }}><Typography variant="body2">{account?.name}</Typography><Typography variant="caption" color="text.secondary">{account?.email}</Typography></Box><Divider /><MenuItem onClick={() => { setProfile(null); go('/settings') }}>Settings</MenuItem><MenuItem onClick={() => { setProfile(null); toggleDarkMode() }}>{darkMode ? 'Light mode' : 'Dark mode'}</MenuItem><MenuItem component="a" href="/app/status">Open current interface</MenuItem><Divider /><MenuItem onClick={() => { setProfile(null); onSignOut() }}><Logout fontSize="small" sx={{ mr: 1 }} />Sign out</MenuItem></Menu>
       <Box component="nav" sx={{ width: desktop ? width : 0, flexShrink: 0, transition: 'width 220ms cubic-bezier(.2,0,0,1)' }}>
         <Drawer id="workspace-navigation" variant={desktop ? 'permanent' : 'temporary'} open={desktop || mobileOpen} onClose={() => setMobileOpen(false)} ModalProps={{ keepMounted: true }} sx={{ '& .MuiDrawer-paper': { width, transition: 'width 220ms cubic-bezier(.2,0,0,1)', boxSizing: 'border-box', top: desktop ? 72 : 64, height: desktop ? 'calc(100% - 72px)' : 'calc(100% - 64px)', bgcolor: 'background.default', border: 0 } }}>{navigation}</Drawer>
       </Box>
       <Box component="main" id="workspace-content" tabIndex={-1} sx={{ flex: 1, minWidth: 0, bgcolor: 'background.paper', mt: { xs: 8, md: 9 }, mr: { xs: 1, md: 2 }, ml: { xs: 1, md: 1.5 }, mb: 2, borderRadius: { xs: '20px', md: '24px' }, p: { xs: 2, md: 3.5 }, overflowX: 'hidden' }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1.5, mb: 2.5 }}><Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flex: 1, minWidth: 150 }}><Typography component={RouterLink} to="/migrations" sx={{ textDecoration: 'none', color: 'text.secondary', fontSize: 12 }}>Migrations</Typography><ChevronRight sx={{ fontSize: 15, color: 'text.secondary' }} /><Typography variant="caption">{title}</Typography></Box><MigrationSwitcher /><ViewingAccountSelect /></Box>
+        <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1.5, mb: 2.5 }}><Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flex: 1, minWidth: 150 }}><Typography component={RouterLink} to="/migrations" sx={{ textDecoration: 'none', color: 'text.secondary', fontSize: 12, display: 'inline-flex', alignItems: 'center', minHeight: 24 }}>Migrations</Typography><ChevronRight sx={{ fontSize: 15, color: 'text.secondary' }} /><Typography variant="caption" component="h1" sx={{ m: 0 }}>{title}</Typography></Box><MigrationSwitcher /><ViewingAccountSelect /></Box>
+        <ScopeMismatch />
         <Box key={location.pathname} data-workspace-page sx={{ maxWidth: 1560, mx: 'auto', minWidth: 0 }}>{children}</Box>
       </Box>
     </Box>

@@ -71,3 +71,13 @@ def test_feed_shows_the_tail_or_says_it_is_empty(cp, capsys):
     _open()                        # opening an incident writes a feed line
     CLI.main(["feed", "-n", "5"])
     assert "INCIDENT #" in capsys.readouterr().out
+
+
+def test_an_open_incident_older_than_a_hundred_resolved_ones_is_listed(cp, capsys):
+    old = _open("old")
+    with cpdb.rw() as c:
+        c.execute("UPDATE incidents SET last_seen_at='2000-01-01T00:00:00Z' WHERE id=?", (old,))
+    for i in range(101):
+        W.set_status(_open(f"r{i}"), "resolved")
+    CLI.main(["list"])
+    assert f"#{old}" in capsys.readouterr().out

@@ -123,3 +123,115 @@ def test_a_large_file_is_streamed_never_staged_on_disk(migrator, auth, db, setti
     assert tid and auth.target_drive(TGT_USER).content[tid] == b"0123456789"
     assert staged == []                                   # nothing went through scratch
     assert "streamed" in db.get_audit(SRC_USER, fid, "file")["error_message"]
+
+
+def _shared_in(src, name, owner, can_share, size=None):
+    fid = src.add_binary(name)
+    f = src.store[fid]
+    f["owners"] = [{"emailAddress": owner}]
+    f["parents"] = ["someone-elses-folder"]
+    f["capabilities"] = {**(f.get("capabilities") or {}), "canShare": can_share, "canEdit": can_share}
+    if size is not None:
+        f["size"] = str(size)
+    return fid
+
+
+def test_access_mode_grants_what_it_can_and_copies_the_rest(migrator, auth, db, settings, monkeypatch):
+    """Operator, 11 Dec 2026: outsiders' shares reach the new account by a grant; what cannot be granted is copied."""
+    import auth as auth_mod
+    monkeypatch.setattr(auth_mod, "_GRANT_DOMAINS", set())
+    settings.migrate_external_shares, settings.external_shares_mode = True, "access"
+    src = auth.source_drive(SRC_USER)
+    granted = _shared_in(src, "editable.pdf", "client@gmail.com", can_share=True)
+    viewed = _shared_in(src, "view-only.pdf", "client@gmail.com", can_share=False)
+    migrator.run()
+    rows = dict(db.conn.execute("SELECT item_id, status FROM audit_log WHERE item_type='outsider_access'").fetchall())
+    assert rows == {granted: "GRANTED", viewed: "COPIED"}, rows
+    assert not db.get_target_id(SRC_USER, granted, "file")       # not copied: the new account has access instead
+    assert db.get_target_id(SRC_USER, viewed, "file")            # copied: the only way it reaches the target
+
+
+def test_access_mode_links_what_the_new_account_can_already_open(migrator, auth, db, settings, monkeypatch):
+    """designzgenius.com, 11 Dec 2026: a 223 GB folder the user may only view, shared by link, so the new account
+    opens it: a shortcut in its My Drive, never a copy."""
+    import auth as auth_mod
+    monkeypatch.setattr(auth_mod, "_GRANT_DOMAINS", set())
+    settings.migrate_external_shares, settings.external_shares_mode = True, "access"
+    src, tgt = auth.source_drive(SRC_USER), auth.target_drive(TGT_USER)
+    linked = _shared_in(src, "PICTURES.zip", "sonamgears@gmail.com", can_share=False)
+    tgt.store[linked] = dict(src.store[linked])                     # opens for the new account by link
+    migrator.run()
+    rows = dict(db.conn.execute("SELECT item_id, status FROM audit_log WHERE item_type='outsider_access'").fetchall())
+    assert rows == {linked: "LINK_ACCESS"}, rows
+    assert not db.get_target_id(SRC_USER, linked, "file")
+    shortcuts = [f for f in tgt.store.values() if (f.get("shortcutDetails") or {}).get("targetId") == linked]
+    folders = [k for k, f in tgt.store.items() if f.get("name") == migrator.LINKS_FOLDER]
+    assert len(folders) == 1 and tgt.store[folders[0]]["parents"] == [tgt.root_id]
+    assert len(shortcuts) == 1 and shortcuts[0]["parents"] == folders     # in one folder, not loose in My Drive
+    migrator._links_folder(tgt.root_id)                                     # found again, never a second one
+    assert len([f for f in tgt.store.values() if f.get("name") == migrator.LINKS_FOLDER]) == 1
+
+
+def test_bitports_own_staged_copies_are_not_an_outsiders_share(migrator, auth, db, settings, monkeypatch):
+    """infinexcreation.com (26 Dec 2026): the outsider scan ran while the user's server-side copies sat in
+    Bitport's own staging drive on the target, where the source user is an organizer. Three of them read as
+    shares from another organisation's drive, FAILED their grants and opened incident 961 (lesson 114)."""
+    import auth as auth_mod
+    monkeypatch.setattr(auth_mod, "_GRANT_DOMAINS", set())
+    settings.migrate_external_shares, settings.external_shares_mode = True, "access"
+    src = auth.source_drive(SRC_USER)
+    staged = _shared_in(src, "carls event.mp4", "nobody@example.org", can_share=True)
+    theirs = _shared_in(src, "their plan.pdf", "nobody@example.org", can_share=True)
+    for fid, drive in ((staged, "0AStaging"), (theirs, "0AOtherOrg")):
+        src.store[fid]["owners"], src.store[fid]["driveId"] = [], drive
+    migrator.src, migrator.tgt = src, auth.target_drive(TGT_USER)
+    migrator._staging_drive_id = "0AStaging"
+    migrator._external_access(migrator.tgt.root_id)
+    rows = {r[0] for r in db.conn.execute("SELECT item_id FROM audit_log WHERE item_type='outsider_access'")}
+    assert staged not in rows and theirs in rows, rows
+
+
+def test_the_verifier_counts_bitports_own_link_shortcuts_as_its_own(migrator, auth, db, settings, identity, monkeypatch):
+    """infinexcreation.com, 26 Dec 2026: the shortcuts made in "Shared with you by others" for outsiders' files
+    opened by link read as 15 extras, so no such person could be at parity (lesson 117)."""
+    import auth as auth_mod
+    monkeypatch.setattr(auth_mod, "_GRANT_DOMAINS", set())
+    settings.migrate_external_shares, settings.external_shares_mode = True, "access"
+    src, tgt = auth.source_drive(SRC_USER), auth.target_drive(TGT_USER)
+    linked = _shared_in(src, "Newa Suli.mp4", "thinkmove@gmail.com", can_share=False)
+    tgt.store[linked] = dict(src.store[linked])
+    migrator.run()
+    assert dict(db.conn.execute("SELECT item_id, status FROM audit_log WHERE item_type='outsider_access'").fetchall()) \
+        == {linked: "LINK_ACCESS"}
+    r = V.run(auth, db, settings, [SRC_USER], ("drive",), progress=lambda *_: None)
+    d = r["users"][SRC_USER]["drive"]
+    assert not [e for e in d["extras"] if e.get("name") == "Newa Suli.mp4"], d["extras"]
+    assert any("Shared with you by others" in n for n in d["notes"]), d["notes"]
+
+
+def test_outsiders_files_reached_by_grant_or_link_are_verified_where_they_live(migrator, auth, db, settings, identity,
+                                                                                 monkeypatch):
+    """infinexcreation.com, 26 Dec 2026: an outsider's file the new account reaches by a grant or by link has no copy,
+    so the copy check never attempted it and every such person read INCOMPLETE (lesson 122)."""
+    import auth as auth_mod
+    monkeypatch.setattr(auth_mod, "_GRANT_DOMAINS", set())
+    settings.migrate_external_shares, settings.external_shares_mode = True, "access"
+    src, tgt = auth.source_drive(SRC_USER), auth.target_drive(TGT_USER)
+    linked = _shared_in(src, "Newa Suli.mp4", "thinkmove@gmail.com", can_share=False)
+    granted = _shared_in(src, "Offer.pdf", "client@gmail.com", can_share=True)
+    src.add_binary("own plan.pdf", data=b"mine")                             # the person's own file, copied as usual
+    tgt.store[linked] = dict(src.store[linked])                              # opens for the new account by link
+    migrator.run()
+    tgt.store[granted] = {**src.store[granted], "capabilities": {"canEdit": True, "canComment": True}}
+    rows = dict(db.conn.execute("SELECT item_id, status FROM audit_log WHERE item_type='outsider_access'").fetchall())
+    assert rows == {linked: "LINK_ACCESS", granted: "GRANTED"}, rows
+
+    d = V.run(auth, db, settings, [SRC_USER], ("drive",), progress=lambda *_: None)["users"][SRC_USER]["drive"]
+    ext = next(c for c in d["checks"] if c["key"] == "drive.externalSharing")
+    assert ext["status"] == "MATCHED" and d.get("coverageComplete") is not False, (ext, d.get("coverageComplete"))
+
+    shortcut = next(k for k, f in tgt.store.items() if (f.get("shortcutDetails") or {}).get("targetId") == linked)
+    tgt.store[shortcut]["trashed"] = True                                    # someone binned the shortcut
+    d = V.run(auth, db, settings, [SRC_USER], ("drive",), progress=lambda *_: None)["users"][SRC_USER]["drive"]
+    assert any("shortcut to the outsider's original" in x for f in d["differences"] for x in f.get("diffs", [])), \
+        d["differences"]

@@ -88,6 +88,10 @@ REQUIRED_APIS = {
     # A Form rebuilt on the target (native_api.copy_form), read on the source. Live, off on
     # every project: forms.get answered 403 SERVICE_DISABLED for each responses-Sheet note.
     "forms.googleapis.com": "Forms (rebuild a Form)",
+    # Keep notes (keep_engine) and the domain's shared contacts (shared_contacts, the m8 feed). Missing, a run with
+    # Keep on answered "Google Keep API has not been used in project ..." for every user (VM, 29 Nov 2026).
+    "keep.googleapis.com": "Keep (notes)",
+    "contacts.googleapis.com": "Domain shared contacts (m8 feed)",
 }
 
 CLOUD_PLATFORM = "https://www.googleapis.com/auth/cloud-platform"

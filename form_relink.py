@@ -37,6 +37,13 @@ log = logging.getLogger("form_relink")
 STATUS = "RELINKED"
 
 
+
+def _dump(name: str) -> str:
+    """A failure's screenshot or page, kept in logs/dwd/ (not /tmp, which a reboot erases)."""
+    from dwd_helper import dump_path
+    return dump_path(name)
+
+
 def pairs(db) -> list[dict]:
     """Every Form/responses-Sheet pair the run recorded, with its target ids or why not."""
     out = []
@@ -58,6 +65,16 @@ def pairs(db) -> list[dict]:
     return out
 
 
+def _open_responses(page) -> None:
+    """The Form opens on Questions: by Dec 2026 Google no longer follows #responses, and "Link to Sheets" waited
+    on a tab never shown (infinexcreation.com, 26 Dec 2026, lesson 115). Click the Responses tab itself."""
+    for tab in (page.get_by_role("tab", name=re.compile(r"^Responses", re.I)),
+                page.get_by_text(re.compile(r"^Responses$", re.I))):
+        if tab.count():
+            tab.first.click(timeout=30000)
+            return
+
+
 def _link_in_browser(admin: str, todo: list[dict], timeout: int = 900) -> list[str]:
     """Sign in as the target admin and link each pair from its Form's Responses tab."""
     import dwd_helper
@@ -73,6 +90,7 @@ def _link_in_browser(admin: str, todo: list[dict], timeout: int = 900) -> list[s
             for pair in todo:
                 page.goto(f"https://docs.google.com/forms/d/{pair['targetForm']}/edit#responses",
                           wait_until="domcontentloaded", timeout=120000)
+                _open_responses(page)
                 page.get_by_role("button", name=re.compile("Link to Sheets", re.I)).first.click(timeout=60000)
                 dialog = page.locator("[role=dialog]")
                 page.get_by_text("Select existing spreadsheet").click(timeout=30000)
@@ -94,7 +112,7 @@ def _link_in_browser(admin: str, todo: list[dict], timeout: int = 900) -> list[s
                 done.append(pair["targetForm"])
             return done
         except Exception:
-            page.screenshot(path="/tmp/form-relink-failed.png", full_page=True)
+            page.screenshot(path=_dump("form-relink-failed.png"), full_page=True)
             raise
         finally:
             browser.close()

@@ -55,6 +55,22 @@ class TestTheLifecycleThroughThePage:
         assert cp.post("/api/v2/lifecycle/undo", json={"reason": "re-run wanted"}).json()["ok"]
         assert not cp.get("/api/v2/lifecycle").json()["state"]["teardown_due_at"]
 
+    def test_approval_takes_the_copying_admin_off_shared_drives_and_undo_puts_it_back(self, cp, monkeypatch):
+        """DM Plans kept the target admin as an organizer it never was on the source (infinexcreation.com,
+        26 Dec 2026); the operator: remove it once the migration is done (lesson 116)."""
+        import shared_drives
+        _signed_in(cp, "boss8@example.com", superadmin=True)
+        monkeypatch.setattr(gcloud_signout, "busy", lambda: "")
+        monkeypatch.setattr(gcloud_signout, "sign_out_all", lambda: [])
+        steps = []
+        monkeypatch.setattr(shared_drives, "for_account",
+                            lambda aid, fn: steps.append(fn.__name__) or [f"DM Plans: {fn.__name__}"])
+        r = cp.post("/api/v2/migrations/approve", json={"reason": "client done"}).json()
+        assert r["ok"] and "shared drives: DM Plans: release_copying_admin" in r["detail"], r
+        r = cp.post("/api/v2/lifecycle/undo", json={"reason": "re-run wanted"}).json()
+        assert r["ok"] and "shared drives: DM Plans: rejoin_copying_admin" in r["detail"], r
+        assert steps == ["release_copying_admin", "rejoin_copying_admin"]
+
     def test_setup_keeps_the_admin_login_for_the_unattended_teardown(self, cp, monkeypatch, tmp_path):
         import admin_secrets
         import api_server

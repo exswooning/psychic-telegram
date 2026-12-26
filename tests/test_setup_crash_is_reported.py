@@ -16,6 +16,7 @@ import os
 import tempfile
 
 import full_setup
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 
 class TestASeedIsNotKilledByAClock:
@@ -161,5 +162,5 @@ class TestAnInterruptedRunIsReconciledAtStartup:
         src = inspect.getsource(api_server.lifespan) if hasattr(
             api_server, "lifespan") else ""
         # The reconcilers are invoked together in the startup block.
-        whole = inspect.getsource(api_server)
+        whole = server_source.source("api_server")
         assert "_off_loop(_reconcile_full_setup_state)" in whole

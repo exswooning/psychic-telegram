@@ -43,6 +43,7 @@ import argparse
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -223,17 +224,15 @@ def delete_project(project: str, env: dict | None = None) -> tuple[bool, str]:
 # Known, real gates a brand-new Google account can hit here, none of
 # which look anything like "fix your gcloud command" -- matched by a
 # substring of gcloud's own error text so whoever reads the Result box
-# knows immediately whether this is something the automation should have
-# already cleared (ToS), something only the account owner can clear
+# knows immediately whether this is something the automation must review
+# explicitly (ToS), something only the account owner can clear
 # (billing), or something that just needs time (quota).
 _KNOWN_PROJECT_CREATE_ERRORS = (
     ("Callers must accept Terms of Service",
-     "This Google account has never used Google Cloud before, and Google "
-     "gates project creation on a one-time Terms of Service acceptance "
-     "that gcloud_browser_auth.py's sign-in step should already have "
-     "cleared automatically. Seeing this anyway means that step didn't "
-     "land -- visit https://console.cloud.google.com once as this "
-     "account, accept the terms shown there, then try again."),
+     "Google requires a first-use Cloud Platform terms review before this account can create projects. "
+     "Restart setup and review the account-specific notice in Bitport. If the notice cannot be read, "
+     "open https://console.cloud.google.com as this administrator, review the terms, then retry. "
+     "Sign-in success alone does not satisfy this separate agreement."),
     ("billing account",
      "This project needs a billing account, which is not something this "
      "tool can create on your behalf (it needs real payment details). "
@@ -275,9 +274,33 @@ def ensure_project(project: str, org: str, steps: list[Step],
     return True
 
 
+TERMS_REFUSED = "UREQ_TOS_NOT_ACCEPTED"
+
+
+def terms_refused(out: str) -> str:
+    """The terms Google wants accepted before it enables an API ('' when that is not the refusal).
+
+    Since 20 Oct 2026 Google answers `services enable` for the Workspace APIs with UREQ_TOS_NOT_ACCEPTED
+    and a tos_id (workspace-api-billing-terms for Drive/Gmail/Calendar, appsadmin for the admin APIs) until
+    the signed-in admin accepts them in the Cloud console (designzgenius, 20 Dec 2026, lesson 88)."""
+    if TERMS_REFUSED not in out:
+        return ""
+    m = re.search(r"tos_id:\s*([\w.-]+)", out)
+    return m.group(1) if m else "terms"
+
+
+def terms_message(admin: str, tos_ids: list[str]) -> str:
+    who = admin or "the admin"
+    return (f"Google will not switch on the Workspace APIs until {who} accepts its terms "
+            f"({', '.join(sorted(set(tos_ids)))}) at console.cloud.google.com, and Google blocks that console "
+            f"for an account without 2-Step Verification. The client turns on 2-Step Verification for {who}, "
+            f"signs in to console.cloud.google.com once to accept, then setup is run again.")
+
+
 def enable_apis(project: str, apis: list[str], steps: list[Step],
                 dry_run: bool, env: dict | None = None,
-                on_step: Callable[[Step], None] | None = None) -> bool:
+                on_step: Callable[[Step], None] | None = None,
+                refused: list[str] | None = None) -> bool:
     """One API per call, deliberately.
 
     `gcloud services enable a b c ...` fails on a freshly created project
@@ -299,8 +322,14 @@ def enable_apis(project: str, apis: list[str], steps: list[Step],
         else:
             rc, out = run(["gcloud", "services", "enable", api,
                            f"--project={project}"], timeout=300, env=env)
+            tos = terms_refused(out) if rc else ""
             if rc == 0:
                 s.status = "ok"
+            elif tos:
+                s.status, s.detail = "failed", f"{TERMS_REFUSED}: terms {tos} not accepted"
+                ok = False
+                if refused is not None:
+                    refused.append(tos)
             else:
                 s.status, s.detail = "failed", out.strip()[-200:]
                 ok = False
@@ -645,7 +674,10 @@ def create_key(project: str, sa_email: str, dest: str, steps: list[Step],
                 return False
         if os.path.isfile(dest) and os.path.getsize(dest) == 0:
             os.unlink(dest)     # do not leave an empty file that looks like a key
-        if "disableServiceAccountKeyCreation" not in out or attempt == len(backoffs):
+        # Also a service account created moments ago: IAM answers NOT_FOUND "does not exist" for it
+        # until it propagates (live, 17 Nov 2026: the seed key's account, created one call earlier).
+        just_made = "NOT_FOUND" in out and "does not exist" in out and attempt < 3
+        if ("disableServiceAccountKeyCreation" not in out and not just_made) or attempt == len(backoffs):
             break
         retried = True
         time.sleep(backoffs[attempt])
@@ -707,8 +739,15 @@ def provision_side(side: str, project: str, org: str, key_dest: str,
                 "steps": [s.as_dict() for s in steps], "clientId": ""}
     _tick()
 
+    refused: list[str] = []
     enable_apis(project, SUPPORT_APIS + APIS, steps, dry_run, env=env,
-               on_step=lambda s: on_step and on_step(len(steps), total, s.name))
+               on_step=lambda s: on_step and on_step(len(steps), total, s.name), refused=refused)
+    if refused:
+        # A service account and key on a project whose Workspace APIs Google will not switch on is a live
+        # credential nothing can use. Stop here; a re-run after the terms reuses this project (ensure_project).
+        return {"side": side, "project": project, "ok": False, "clientId": "",
+                "termsNeeded": sorted(set(refused)), "blocked": terms_message(admin_email, refused),
+                "steps": [s.as_dict() for s in steps]}
     sa_email = ensure_service_account(project, sa, steps, dry_run, env=env)
     _tick()
     grant_service_usage(project, sa_email, steps, dry_run, env=env)

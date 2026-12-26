@@ -120,13 +120,20 @@ def _check_console_blocker(browser, attempted: set[str], destination: str) -> bo
                     text = ""
                 notice = _billing_notice(text)
                 _publish_billing_notice(notice)
-                grace = "/interstitial/gracesubscription/" in current
+                grace = "/interstitial/gracesubscription/" in current or (
+                    os.getenv("BILLING_DISMISS_OK") == "1" and "/interstitial/graceoffer" in current)
                 reminder = bool(re.search(r"couldn[’']t process your last payment", text, re.I))
+                # A suspension countdown ("N days before service suspension") offers Dismiss. Clicked only when the
+                # operator said so for this run (BILLING_DISMISS_OK=1; dharan.gov.np, 23 Nov 2026: "click dismiss").
+                dismiss_ok = os.getenv("BILLING_DISMISS_OK") == "1"
+                reminder = reminder or (dismiss_ok and bool(notice.get("days") is not None or
+                                                           re.search(r"suspen", text, re.I)))
                 if grace and reminder and current not in attempted:
                     attempted.add(current)
                     # These labels explicitly postpone the notice; Next may
                     # instead confirm payment or an agreement on another page.
-                    labels = re.compile(r"^(?:DO THIS LATER|REMIND ME LATER|NOT NOW)$", re.I)
+                    labels = re.compile(r"^(?:DO THIS LATER|REMIND ME LATER|NOT NOW" + ("|DISMISS" if dismiss_ok else "")
+                                        + r")$", re.I)
                     for role in ("button", "link"):
                         candidates = page.get_by_role(role, name=labels)
                         if candidates.count() != 1 or not candidates.is_visible() or not candidates.is_enabled():
@@ -152,6 +159,11 @@ def _check_console_blocker(browser, attempted: set[str], destination: str) -> bo
                         except Exception:  # noqa: BLE001 - require the operator on uncertainty
                             logging.getLogger(__name__).debug("billing reminder did not clear", exc_info=True)
                         break
+                try:
+                    seen = [b.inner_text(timeout=1000).strip() for b in page.get_by_role("button").all()[:12]]
+                    log(f"  billing page {current} buttons: {seen}")
+                except Exception:  # noqa: BLE001 - diagnostics only
+                    pass
                 log("  [ACTION REQUIRED] " + str(AdminConsoleBlocked()))
                 browser.close()
                 raise AdminConsoleBlocked()
@@ -254,16 +266,46 @@ def _sign_in_as_source_admin(st) -> None:
         os.environ.pop("DWD_PASSWORD", None)
 
 
+_RUN_STAMP = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+
+
+def dump_path(name: str) -> str:
+    """Where a failure's screenshot or page goes: logs/dwd/ beside the code, stamped per run (lessons 6 and 7: dumps
+    in /tmp were erased by a reboot before anyone read them). DWD_DUMP_DIR moves it."""
+    d = os.getenv("DWD_DUMP_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs", "dwd")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, f"{_RUN_STAMP}-{name}")
+
+
 def _dump_dialog(page, dialog, tag: str) -> None:
-    """The dialog as it is -- screenshot and HTML under /tmp -- so a failed
+    """The dialog as it is -- screenshot and HTML under logs/dwd/ -- so a failed
     console step leaves evidence instead of a guess. Never raises."""
     try:
-        page.screenshot(path=f"/tmp/dwd-{tag}.png")
-        with open(f"/tmp/dwd-{tag}.html", "w", encoding="utf-8") as fh:
+        page.screenshot(path=dump_path(f"{tag}.png"))
+        with open(dump_path(f"{tag}.html"), "w", encoding="utf-8") as fh:
             fh.write(dialog.first.evaluate("e => e.outerHTML"))
-        log(f"  saved /tmp/dwd-{tag}.png and .html")
+        log(f"  saved {dump_path(tag)}.png and .html")
     except Exception:      # noqa: BLE001 - diagnostics only
         logging.getLogger(__name__).debug("ignored an error", exc_info=True)
+
+
+def _authorize_settled(text: str) -> bool:
+    """Has the Add-new dialog finished saving? It has an answer once it names the duplicate, or once
+    nothing in it says it is still working."""
+    t = text.lower()
+    return "already exists" in t or "progress indicator" not in t
+
+
+def _settle_authorize(page, dialog, timeout_ms: int = 30000) -> None:
+    waited = 0
+    while waited < timeout_ms and _dialog_open(dialog):
+        try:
+            if _authorize_settled(dialog.inner_text()):
+                return
+        except Exception:      # noqa: BLE001 - the dialog closing under us is the success path
+            return
+        page.wait_for_timeout(1000)
+        waited += 1000
 
 
 def _tick_overwrite(dialog, label) -> bool:
@@ -567,6 +609,34 @@ DWD_URL = "https://admin.google.com/ac/owl/domainwidedelegation"
 AUTHORIZE = re.compile(r"authori[sz]e", re.I)
 
 
+NETWORK_ERRORS = ("ERR_NAME_NOT_RESOLVED", "ERR_INTERNET_DISCONNECTED", "ERR_NETWORK_CHANGED",
+                  "ERR_CONNECTION_RESET", "ERR_CONNECTION_REFUSED", "ERR_CONNECTION_CLOSED",
+                  "ERR_CONNECTION_TIMED_OUT", "ERR_ADDRESS_UNREACHABLE")
+NETWORK_BACKOFF = (5, 15, 30, 60, 120)      # seconds: rides out a Wi-Fi drop of about four minutes
+
+
+def retry_navigation(page, sleep=None):
+    """Make every page.goto on this page survive a network drop.
+
+    13 Nov 2026 (account 3): one net::ERR_NAME_NOT_RESOLVED while the box's Wi-Fi re-associated ended
+    the DMS import job 1.6 s after it started, and nothing started it again. A navigation that fails
+    for the network is tried again after a growing wait; any other failure is raised as before."""
+    sleep = sleep or time.sleep
+    real = page.goto
+
+    def goto(url, **kw):
+        for wait in (*NETWORK_BACKOFF, None):
+            try:
+                return real(url, **kw)
+            except Exception as exc:      # noqa: BLE001 - re-raised unless it is the network
+                if wait is None or not any(e in str(exc) for e in NETWORK_ERRORS):
+                    raise
+                log(f"network error opening {str(url).split('?')[0]}; trying again in {wait}s")
+                sleep(wait)
+    page.goto = goto
+    return page
+
+
 def _open_dwd_console(p, headful: bool, timeout: int, url: str = DWD_URL,
                       ready_prefix: str = "https://admin.google.com/ac/owl/",
                       ready_text: str = "Add new"):
@@ -586,7 +656,7 @@ def _open_dwd_console(p, headful: bool, timeout: int, url: str = DWD_URL,
     caller only needs to turn that into its own return code.
     """
     browser = _installed_browser_launch(p, headful)
-    page = browser.new_page()
+    page = retry_navigation(browser.new_page())
     # A single redirect must not consume the entire sign-in deadline.
     nav = min(max(timeout * 1000, 1000), 30000)
     page.goto(url, wait_until="domcontentloaded", timeout=nav)
@@ -728,17 +798,17 @@ def _open_dwd_console(p, headful: bool, timeout: int, url: str = DWD_URL,
             "Manage Domain Wide Delegation")
         try:
             for i, pg in enumerate(browser.contexts[0].pages):
-                shot = f"/tmp/dwd-timeout-{i}.png"
+                shot = dump_path(f"timeout-{i}.png")
                 pg.screenshot(path=shot)
                 log(f"  saved screenshot of tab {i}: {shot}")
                 try:
                     text = pg.inner_text("body")[:1200]
                 except Exception:  # noqa: BLE001
                     text = ""
-                with open(f"/tmp/dwd-timeout-{i}.txt", "w",
+                with open(dump_path(f"timeout-{i}.txt"), "w",
                           encoding="utf-8") as fh:
                     fh.write(f"URL: {pg.url}\n\n{text}")
-                log(f"  saved text of tab {i}: /tmp/dwd-timeout-{i}.txt")
+                log(f"  saved text of tab {i}: {dump_path(f'timeout-{i}.txt')}")
         except Exception:  # noqa: BLE001 - screenshots are diagnostic
             logging.getLogger(__name__).debug("ignored an error", exc_info=True)
         browser.close()
@@ -946,6 +1016,10 @@ def run(client_id: str, scopes: str, timeout: int, headful: bool,
             auth_btn = page.locator("[role=button]", has_text=AUTHORIZE)
         auth_btn.first.click()
         page.wait_for_timeout(2500)
+        # Authorize can still be saving after 2.5 s (the dialog reads "Progress indicator"): an open dialog is a
+        # duplicate client only once it says so. Read too early, a first Authorize that had worked was taken
+        # for "already delegated" and refused as "could not tick Overwrite" (live, 17 Nov 2026: the seed entry).
+        _settle_authorize(page, dialog)
 
         # A client ID that is already delegated cannot be added again: the
         # console refuses with "Client ID already exists. Check the
@@ -976,7 +1050,7 @@ def run(client_id: str, scopes: str, timeout: int, headful: bool,
                     log("REFUSING: could not tick 'Overwrite existing client ID' "
                         "-- nothing was changed")
                     try:
-                        page.screenshot(path="/tmp/dwd-overwrite-unticked.png")
+                        page.screenshot(path=dump_path("overwrite-unticked.png"))
                     except Exception:      # noqa: BLE001 - diagnostics only
                         logging.getLogger(__name__).debug("ignored an error", exc_info=True)
                     browser.close()
@@ -1025,8 +1099,8 @@ def run(client_id: str, scopes: str, timeout: int, headful: bool,
                     log(f"  re-authorize click failed ({str(exc)[:150]}) -- "
                         "checking whether it went through anyway")
                     try:
-                        page.screenshot(path="/tmp/dwd-reauth-failed.png")
-                        log("  saved screenshot: /tmp/dwd-reauth-failed.png")
+                        page.screenshot(path=dump_path("reauth-failed.png"))
+                        log(f"  saved screenshot: {dump_path('reauth-failed.png')}")
                     except Exception:      # noqa: BLE001 - diagnostics only
                         logging.getLogger(__name__).debug("ignored an error", exc_info=True)
 
@@ -1147,8 +1221,9 @@ def main(argv: list[str] | None = None) -> int:
     from config import Settings
     st = Settings(account_id=args.account_id) if args.account_id else Settings()
     if args.key and args.tenant:
-        import dataclasses
-        st = dataclasses.replace(st, **{f"{args.tenant}_sa_key": args.key})
+        import copy
+        st = copy.copy(st)      # not dataclasses.replace: it reloads the account's own key over this one
+        setattr(st, f"{args.tenant}_sa_key", args.key)
     if args.tenant == "source":
         _sign_in_as_source_admin(st)
 

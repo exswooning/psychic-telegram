@@ -19,6 +19,7 @@ from __future__ import annotations
 import pytest
 
 import ensure_apis
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 
 class Boom:
@@ -144,7 +145,7 @@ class TestTheWarningStopsWhenItIsFixed:
 
         import api_server
 
-        src = inspect.getsource(api_server)
+        src = server_source.source("api_server")
         assert "chat_app_configured(s, tenant)" in src
         assert "if usable is True:" in src
 

@@ -184,6 +184,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.user:
         want = {u.lower() for u in args.user}
         rows = [r for r in rows if r["source_email"] in want]
+    from db import split_refusal
+    why = split_refusal(db, [r["source_email"] for r in rows], "undo_migration")
+    if why:
+        print(why)
+        return 2
 
     total = db.conn.execute(
         "SELECT COUNT(*) c FROM id_mapping WHERE source_user IN (%s)"

@@ -61,6 +61,7 @@ member is reported and skipped, not fatal.
 
 from __future__ import annotations
 
+import failpoints
 import argparse
 import logging
 import os
@@ -127,13 +128,23 @@ class SharedDriveMigrator:
         with self._stats_lock:
             self.stats[key] += n
 
+    def _adminless(self) -> bool:
+        return getattr(self.settings, "source_auth", "admin") == "user"
+
+    def _can_act(self, email: str) -> bool:
+        """Adminless: Bitport acts only as people who signed in (no delegation to anyone else)."""
+        if not self._adminless():
+            return True
+        import oauth_store
+        return email.lower() in {u.lower() for u in oauth_store.signed_in(self.settings.user_token_dir)}
+
     # -- reading -------------------------------------------------------------
     def list_source_drives(self, all_drives: bool) -> list[dict]:
         out, token = [], None
         while True:
             kw = {"pageSize": 100, "pageToken": token,
                   "fields": "nextPageToken,drives(id,name,createdTime)"}
-            if all_drives:
+            if all_drives and not self._adminless():
                 kw["useDomainAdminAccess"] = True
             resp = self.src.drives().list(**kw).execute()
             out.extend(resp.get("drives", []))
@@ -201,7 +212,7 @@ class SharedDriveMigrator:
                         str(exc)[:120])
             return None
         users = [p for p in members if p.get("type") == "user"
-                 and p.get("emailAddress")]
+                 and p.get("emailAddress") and self._can_act(p["emailAddress"])]
         # Already a member? Stay as the admin -- fewer impersonations, and the
         # admin is the account whose access is least likely to be revoked.
         if any(p["emailAddress"].lower() == self.admin_user.lower() for p in users):
@@ -233,7 +244,7 @@ class SharedDriveMigrator:
         can_copy = ROLE_ORDER[:1 if managers_only else 3]   # organizer[, fileOrganizer, writer]
         found = [p for p in members if p.get("type") == "user"
                  and p.get("role") in can_copy and p.get("emailAddress")
-                 and self.db.resolve_identity(p["emailAddress"])]
+                 and self.db.resolve_identity(p["emailAddress"]) and self._can_act(p["emailAddress"])]
         found.sort(key=lambda p: can_copy.index(p["role"]))
         return [p["emailAddress"] for p in found]
 
@@ -242,7 +253,7 @@ class SharedDriveMigrator:
         while True:
             resp = (svc or self.src).permissions().list(
                 fileId=drive_id, supportsAllDrives=True,
-                useDomainAdminAccess=True, pageSize=100, pageToken=token,
+                useDomainAdminAccess=not self._adminless(), pageSize=100, pageToken=token,
                 fields=("nextPageToken,permissions(id,type,role,"
                         "emailAddress,domain)")).execute()
             out.extend(resp.get("permissions", []))
@@ -371,8 +382,8 @@ class SharedDriveMigrator:
                 max_retries=self.settings.max_retries,
                 base_delay=self.settings.base_backoff,
                 max_delay=self.settings.max_backoff, label="drive.drives.create",
-            )(lambda: self.tgt.drives().create(
-                requestId=request_id, body={"name": name}).execute())()["id"]
+            )(lambda: failpoints.hit("shareddrive.created", self.tgt.drives().create(
+                requestId=request_id, body={"name": name}).execute()))()["id"]
 
         derived = uuid.uuid5(uuid.NAMESPACE_URL, "bitport-shared-drive:"
                              f"{self.settings.target_domain}:{src_id}").hex
@@ -408,6 +419,11 @@ class SharedDriveMigrator:
                               "FAILED", f"could not list members: {exc}")
             self._bump("failed", 1)
             return
+        # Listed this time: an earlier run's "could not list members" sat under the drive's id, a key no member
+        # row ever writes, and read as a failure for good (lesson 121). Same key, so this row replaces it.
+        earlier = self.db.get_audit(self.admin_user, src_id, "shared_drive_member")
+        if earlier is not None and earlier["status"] == "FAILED" and not self.settings.dry_run:
+            self.db.log_audit(self.admin_user, src_id, "shared_drive_member", "SUCCESS", f"members of {name} listed")
 
         members.sort(key=lambda p: ROLE_ORDER.index(p.get("role"))
                      if p.get("role") in ROLE_ORDER else len(ROLE_ORDER))
@@ -417,19 +433,13 @@ class SharedDriveMigrator:
         # 2.5-3.5 min per drive against 2.5 s for its content walk -- 36 min
         # for 20 drives that were already fully migrated. A list is ~3 calls.
         try:
-            present = {((m.get("emailAddress") or "").lower(), m.get("role"))
+            present = {((m.get("emailAddress") or m.get("domain") or "").lower(), m.get("role"))
                        for m in self._members(tgt_id, self.tgt)}
         except Exception:      # noqa: BLE001 - unknown means grant as before
             present = set()
         for p in members:
             if p.get("type") != "user":
-                # Domain and group grants need the group to exist on the
-                # target first; recorded rather than guessed at.
-                self.db.log_audit(
-                    self.admin_user, f"{src_id}:{p.get('type')}",
-                    "shared_drive_member", "SKIPPED_NOT_A_USER",
-                    f"type={p.get('type')} role={p.get('role')}")
-                self._bump("skipped", 1)
+                self._grant_non_user(p, src_id, tgt_id, name, present)
                 continue
             email = (p.get("emailAddress") or "").lower()
             if not email:
@@ -471,6 +481,7 @@ class SharedDriveMigrator:
                 self._bump("external_members", 1)
             if (grantee.lower(), p.get("role", "reader")) in present:
                 self._bump("members_present", 1)
+                self._supersede_skip(p, grantee, name)
                 continue
             if self.settings.dry_run:
                 self._bump("members", 1)
@@ -496,6 +507,70 @@ class SharedDriveMigrator:
             self.db.log_audit(self.admin_user, grantee, "shared_drive_member",
                               "SUCCESS", f"{p.get('role', 'reader')} on {name}")
             self._bump("members", 1)
+            self._supersede_skip(p, grantee, name)
+
+    def _non_user_body(self, p: dict) -> tuple[dict | None, str]:
+        """The target's grant for a group or domain member of a source drive, or why there is none. A domain member
+        of the source's own domain becomes the target's domain; another domain stays as it is. A group of the source's
+        domain is the group migrated for it (groups_engine's mapping); another domain's group stays as it is, like an
+        external person."""
+        kind, role = p.get("type"), p.get("role", "reader")
+        src_dom = (self.settings.source_domain or "").lower()
+        if kind == "domain" and p.get("domain"):
+            dom = p["domain"].lower()
+            return {"type": "domain", "role": role, "domain": self.settings.target_domain if dom == src_dom else dom}, ""
+        if kind == "group" and p.get("emailAddress"):
+            email = p["emailAddress"].lower()
+            if email.split("@")[-1] != src_dom:
+                return {"type": "group", "role": role, "emailAddress": email}, ""
+            row = self.db.conn.execute("SELECT target_id FROM id_mapping WHERE type='group' AND lower(source_id)=?",
+                                       (email,)).fetchone()
+            if row:
+                return {"type": "group", "role": role, "emailAddress": row[0]}, ""
+            return None, f"group {email} is not on the target yet (groups are migrated first)"
+        return None, f"type={kind}"
+
+    def _grant_non_user(self, p: dict, src_id: str, tgt_id: str, name: str, present: set) -> None:
+        """A group or domain member, carried where the target has it (was always SKIPPED_NOT_A_USER)."""
+        key = f"{src_id}:{p.get('type')}:{(p.get('emailAddress') or p.get('domain') or '').lower()}"
+        body, why = self._non_user_body(p)
+        if body is None:
+            self.db.log_audit(self.admin_user, key, "shared_drive_member", "SKIPPED_NOT_A_USER",
+                              f"{why}; role={p.get('role')} on {name}")
+            self._bump("skipped", 1)
+            return
+        who = body.get("emailAddress") or body.get("domain")
+        if (who.lower(), body["role"]) in present:
+            self._bump("members_present", 1)
+            return
+        if self.settings.dry_run:
+            self._bump("members", 1)
+            return
+        try:
+            self.tgt.permissions().create(fileId=tgt_id, supportsAllDrives=True, sendNotificationEmail=False,
+                                          body=body).execute()
+        except Exception as exc:  # noqa: BLE001
+            if "already" in str(exc).lower():
+                return
+            self.db.log_audit(self.admin_user, key, "shared_drive_member", "FAILED",
+                              f"{body['type']} {who}: {str(exc)[:200]}")
+            self._bump("failed", 1)
+            return
+        self.db.log_audit(self.admin_user, key, "shared_drive_member", "SUCCESS",
+                          f"{body['role']} on {name} for the {body['type']} {who}")
+        self._bump("members", 1)
+
+    def _supersede_skip(self, p: dict, grantee: str, name: str) -> None:
+        """A member skipped while they had no target account, holding the role now: the skip no longer stands.
+        infinexcreation.com (26 Dec 2026): the first run, before the user map, skipped rohanbhandari@ as DM Plans'
+        organizer; the rerun granted it, and the skip stayed, read as "a sharing grant to a deleted account"
+        (lesson 117). Same key as the skip, so this row replaces it."""
+        key = p.get("emailAddress") or ""
+        if key and self.db.conn.execute(
+                "SELECT 1 FROM audit_log WHERE source_user=? AND item_id=? AND item_type='shared_drive_member' "
+                "AND status='SKIPPED_UNMAPPED_IDENTITY'", (self.admin_user, key)).fetchone():
+            self.db.log_audit(self.admin_user, key, "shared_drive_member", "SUCCESS",
+                              f"{p.get('role', 'reader')} on {name} as {grantee}, once their account existed")
 
     def _copy_contents(self, src_id: str, tgt_id: str, name: str,
                        reader: str | None = None) -> None:
@@ -606,6 +681,94 @@ def cleanup_staging_drives(auth: AuthManager, settings: Settings,
             out["failed"] += 1
             log.warning("could not reclaim %s: %s", name, str(exc)[:120])
     return out
+
+
+def release_copying_admin(auth: AuthManager, db: MigrationDB, settings: Settings) -> list[str]:
+    """At approval, the target admin leaves the migrated shared drives it holds only because it created them.
+
+    Google makes a shared drive's creator its organizer, so each drive Bitport copies arrives with the target admin
+    as an extra organizer: DM Plans kept info@i.infinexcreation.com, whose source account was never a member
+    (infinexcreation.com, 26 Dec 2026; lesson 116). Where the admin's own source account was a member, its source
+    role is put back instead. Nothing changes where no other organizer would be left or the members cannot be read.
+    rejoin_copying_admin reverses it when the approval is taken back. One line per drive changed or kept."""
+    admin = (getattr(settings, "target_admin", "") or "").lower()
+    drives = db.conn.execute("SELECT source_id, target_id, source_name FROM id_mapping "
+                             "WHERE type='shared_drive'").fetchall()
+    if not (admin and drives):
+        return []
+    if getattr(settings, "source_auth", "admin") == "user":
+        # ponytail: an adminless source's members are read as a signed-in member, not wired here; add it when an
+        # adminless migration wants its drives released.
+        return [f"{len(drives)} shared drive(s) keep {admin}: an adminless migration"]
+    mig = SharedDriveMigrator(auth, db, settings, settings.source_admin, settings.target_admin)
+    out = []
+    for src_id, tgt_id, name in drives:
+        name = name or tgt_id
+        try:
+            source = {(db.resolve_identity(p["emailAddress"]) or p["emailAddress"]).lower(): p.get("role")
+                      for p in mig._members(src_id) if p.get("type") == "user" and p.get("emailAddress")}
+            target = mig._members(tgt_id, mig.tgt)
+        except Exception as exc:      # noqa: BLE001 - one drive must not cost the rest
+            out.append(f"{name}: kept {admin} (its members could not be read: {str(exc)[:80]})")
+            continue
+        mine = [p for p in target if (p.get("emailAddress") or "").lower() == admin]
+        was = source.get(admin)
+        if not mine or was == mine[0].get("role"):
+            continue
+        if not any(p.get("role") == "organizer" for p in target if p not in mine):
+            out.append(f"{name}: kept {admin}, its only organizer")
+            continue
+        kw = {"fileId": tgt_id, "permissionId": mine[0]["id"], "supportsAllDrives": True,
+              "useDomainAdminAccess": True}
+        try:
+            if was:
+                mig.tgt.permissions().update(body={"role": was}, **kw).execute()
+                out.append(f"{name}: {admin} set back to {was}, its role on the source")
+            else:
+                mig.tgt.permissions().delete(**kw).execute()
+                out.append(f"{name}: {admin} removed, not a member on the source")
+        except Exception as exc:      # noqa: BLE001
+            out.append(f"{name}: {admin} not changed ({str(exc)[:80]})")
+    return out
+
+
+def rejoin_copying_admin(auth: AuthManager, db: MigrationDB, settings: Settings) -> list[str]:
+    """An approval taken back: the target admin is organizer of each migrated shared drive again, because a re-run
+    grants and copies into them as the admin. Undoes release_copying_admin; where it still is, nothing changes."""
+    admin = getattr(settings, "target_admin", "") or ""
+    if not admin or getattr(settings, "source_auth", "admin") == "user":
+        return []
+    mig = SharedDriveMigrator(auth, db, settings, settings.source_admin, admin)
+    out = []
+    for tgt_id, name in db.conn.execute("SELECT target_id, source_name FROM id_mapping "
+                                        "WHERE type='shared_drive'").fetchall():
+        name = name or tgt_id
+        kw = {"fileId": tgt_id, "supportsAllDrives": True, "useDomainAdminAccess": True}
+        try:
+            mine = [p for p in mig._members(tgt_id, mig.tgt) if (p.get("emailAddress") or "").lower() == admin.lower()]
+            if mine and mine[0].get("role") == "organizer":
+                continue
+            if mine:
+                mig.tgt.permissions().update(permissionId=mine[0]["id"], body={"role": "organizer"}, **kw).execute()
+            else:
+                mig.tgt.permissions().create(sendNotificationEmail=False, body={
+                    "type": "user", "role": "organizer", "emailAddress": admin}, **kw).execute()
+            out.append(f"{name}: {admin} is its organizer again")
+        except Exception as exc:      # noqa: BLE001 - one drive must not cost the rest
+            out.append(f"{name}: {admin} could not rejoin ({str(exc)[:80]})")
+    return out
+
+
+def for_account(account_id: int, fn) -> list[str]:
+    """release_copying_admin or rejoin_copying_admin on one account's own ledger and keys."""
+    st = Settings(account_id=account_id)
+    if not os.path.isfile(st.db_path):
+        return []
+    db = MigrationDB(st.db_path)
+    try:
+        return fn(AuthManager(st), db, st)
+    finally:
+        db.close()
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -32,6 +32,7 @@ import re
 
 import api_server
 import webui
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -39,6 +40,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AUTH_MARKERS = (
     "require_reader", "require_login", "require_admin", "require_superadmin",
     "require_active_subscription", "node_auth", "operator",
+    # error_resolution_api.runner_auth: a scoped bearer credential (E.authenticate), 401 without it.
+    "runner_auth",
 )
 
 # Routes that MUST stay reachable without one, with the reason. A route may
@@ -47,6 +50,9 @@ FASTAPI_PUBLIC = {
     "/api/v2/auth/signup",   # creating the account that will hold the session
     "/api/v2/auth/logout",   # clearing a cookie must work with a stale one
     "/api/v2/auth/login",    # the endpoint that issues the session
+    "/api/v2/whatsapp/webhook",   # Meta: verify token / HMAC signature (test_endpoints_require_auth)
+    "/api/v2/signin",             # adminless: redirects to Google only (test_adminless_api)
+    "/api/v2/signin/callback",    # adminless: single-use state, source domain only (test_adminless_api)
 }
 
 
@@ -70,7 +76,7 @@ def _fastapi_routes() -> list[tuple[str, str, bool]]:
 
 def _webui_api_paths() -> set[str]:
     """Every /api/ path literal webui.py routes on."""
-    src = open(os.path.join(ROOT, "webui.py"), encoding="utf-8").read()
+    src = server_source.source("webui")
     return set(re.findall(r'path == "(/api/[^"]*)"', src)) | set(webui.Handler._POST_ROUTES)
 
 
@@ -87,9 +93,10 @@ class TestTheFastApiServer:
             f"FASTAPI_PUBLIC: {stray}")
 
     def test_the_public_list_has_not_quietly_grown(self):
-        """Every entry costs a deliberate decision. Three is signup, logout
-        and login -- nothing else needs to work signed-out."""
-        assert len(FASTAPI_PUBLIC) == 3
+        """Every entry costs a deliberate decision. Signup, logout and login, and (11 Dec 2026) Meta's WhatsApp
+        webhook, whose caller proves itself by an HMAC signature instead of a session
+        (test_endpoints_require_auth::test_the_whatsapp_webhook_actually_checks_its_caller)."""
+        assert len(FASTAPI_PUBLIC) == 6
 
 
 class TestTheStdlibServer:
@@ -110,7 +117,7 @@ class TestTheStdlibServer:
     def test_both_verbs_are_gated(self):
         """A gate on do_GET alone would leave /api/run -- which starts
         migrations and tenant wipes -- open to anyone."""
-        src = open(os.path.join(ROOT, "webui.py"), encoding="utf-8").read()
+        src = server_source.source("webui")
         for verb in ("def do_GET", "def do_POST"):
             body = src.split(verb, 1)[1][:900]
             assert "_authorised()" in body, f"{verb} does not check a credential"
@@ -118,7 +125,7 @@ class TestTheStdlibServer:
     def test_the_gate_runs_before_any_handler_work(self):
         """Ordering matters: a check placed after the body is read, or after
         a route dispatches, is not a gate."""
-        src = open(os.path.join(ROOT, "webui.py"), encoding="utf-8").read()
+        src = server_source.source("webui")
         # _do_POST: do_POST is now the crash-guard wrapper that delegates
         # to it. The gate still has to be the first thing the real handler
         # does -- wrapping it changed where to look, not what must hold.
@@ -134,5 +141,5 @@ class TestBothServersAgree:
         reintroduce it."""
         wsrc = inspect.getsource(webui.Handler._authorised)
         assert "BITPORT_OPERATOR_TOKEN" in wsrc and "compare_digest" in wsrc
-        asrc = open(os.path.join(ROOT, "api_server.py"), encoding="utf-8").read()
+        asrc = server_source.source("api_server")
         assert "BITPORT_OPERATOR_TOKEN" in asrc and "compare_digest" in asrc

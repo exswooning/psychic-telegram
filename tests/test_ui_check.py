@@ -24,7 +24,7 @@ class TestRoutesAreParsedNotListed:
     def test_it_finds_the_real_routes(self):
         routes = ui_check.routes_from_router()
         assert len(routes) > 20
-        for expected in ("/mission-control", "/users", "/seed-wizard", "/report"):
+        for expected in ("/jobs", "/users", "/seed-wizard", "/report"):
             assert expected in routes
 
     def test_parameterised_and_glob_routes_are_excluded(self, tmp_path):

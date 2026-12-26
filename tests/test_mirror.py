@@ -276,6 +276,20 @@ class TestDeletions:
         assert mirror.decide_held(auth, db, "apply") == {"applied": 6, "failed": 0, "kept": 0}
         assert all(tgt.store[tid(db, f)]["trashed"] for f in made)
 
+    def test_an_approval_never_bins_a_file_live_on_the_source(self, world, auth, db, settings):
+        """dharan, 29 Nov 2026: 60 proposals for files live on the source; approving all held would have binned them."""
+        src, tgt = world["src"], world["tgt"]
+        made = self._trash(world, 2)
+        cycle(auth, db, settings)
+        for f in made:
+            src.trash(f)
+        cycle(auth, db, settings, deletions_paused=True)
+        src.store[made[1]]["trashed"] = False          # the reading was wrong, or the person restored it
+        assert mirror.decide_held(auth, db, "apply") == {"applied": 1, "failed": 1, "kept": 0}
+        assert tgt.store[tid(db, made[0])]["trashed"] is True
+        assert not tgt.store[tid(db, made[1])].get("trashed")
+        assert "live on the source" in db.mirror_deletions("failed")[0]["detail"]
+
     def test_the_cap_counts_only_the_users_it_follows(self, world, auth, db, settings):
         src = world["src"]
         made = self._trash(world, 3)
@@ -337,6 +351,20 @@ class TestOneAtATime:
 
 # -- mail, calendar, contacts, tasks ---------------------------------------------------
 class TestOtherServices:
+    def test_a_drive_only_mirror_leaves_mail_to_the_dms(self, world, auth, db, settings, gmail_migrator):
+        """dharan (29 Nov 2026): its mail goes by the DMS; a mirror's mail would go through the engine."""
+        g = auth.source_gmail(SRC_USER)
+        g.add_message(RAW_1, ["INBOX"])
+        gmail_migrator.run()
+        cycle(auth, db, settings)                      # the mail baseline
+        m2 = g.add_message(RAW_2, ["INBOX"])
+        src = auth.source_drive(SRC_USER)
+        new = src.add_binary("fresh.pdf", data=b"new")
+        out = cycle(auth, db, settings, services={"drive"})
+        assert db.get_target_id(SRC_USER, m2, "message") is None, "no mail through the engine"
+        assert "gmail" not in out["by_service"]
+        assert db.get_target_id(SRC_USER, new, "file"), "Drive still followed"
+
     def test_mail_labels_new_mail_and_a_deletion(self, world, auth, db, settings, gmail_migrator):
         g = auth.source_gmail(SRC_USER)
         m1 = g.add_message(RAW_1, ["INBOX", "UNREAD"])

@@ -10,6 +10,7 @@ import Jobs from './Jobs'
 import * as client from '@/api/client'
 
 const h = vi.hoisted(() => ({ stop: vi.fn(), jobs: [] as unknown[] }))
+vi.mock('@/components/RunTools', () => ({ default: () => null }))
 vi.mock('@/api/client', async () => {
   const actual = await vi.importActual<typeof client>('@/api/client')
   return {

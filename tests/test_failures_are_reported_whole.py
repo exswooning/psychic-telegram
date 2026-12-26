@@ -25,6 +25,7 @@ import pytest
 
 import control_plane_db as cpdb
 from db import MigrationDB
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 
 @pytest.fixture
@@ -89,7 +90,8 @@ class TestTheReadersUseTheSameRule:
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         for name in ("control_plane_db.py", "api_server.py"):
-            src = open(os.path.join(root, name), encoding="utf-8").read()
+            src = (server_source.source(name[:-3]) if name == "api_server.py"
+                   else open(os.path.join(root, name), encoding="utf-8").read())
             assert "status='FAILED'" not in src, (
                 f"{name} still matches FAILED exactly, so a FAILED_* variant "
                 "is invisible to it")

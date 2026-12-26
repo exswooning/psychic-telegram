@@ -38,7 +38,10 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
 
     if a.cmd == "list":
-        rows = [i for i in W.list_incidents() if a.all or i["status"] != "resolved"]
+        # Open ones asked for by status: the newest 100 of everything hid an open incident older than them.
+        rows = (W.list_incidents(limit=100) if a.all else
+                sorted(W.list_incidents("open", limit=None) + W.list_incidents("acknowledged", limit=None),
+                       key=lambda i: i["last_seen_at"], reverse=True))
         print("\n".join(_line(i) for i in rows) or "No open incidents.")
         return 0
     if a.cmd == "feed":

@@ -103,8 +103,10 @@ class TestEverythingOnByDefault:
         for var in fidelity.OPTIONAL.values():
             monkeypatch.delenv(var, raising=False)
         s = Settings()
-        assert all(getattr(s, flag) for flag in fidelity.OPTIONAL), [
-            f for f in fidelity.OPTIONAL if not getattr(s, f)]
+        # Chat is the one pass left off by default (operator, 2026-10-31).
+        assert not s.migrate_chat
+        assert all(getattr(s, flag) for flag in fidelity.OPTIONAL if flag != "migrate_chat"), [
+            f for f in fidelity.OPTIONAL if f != "migrate_chat" and not getattr(s, f)]
 
     def test_a_healthy_tenant_costs_one_token_per_side_and_drops_nothing(self, settings):
         asked = []
@@ -175,6 +177,21 @@ class TestEveryProcessChecksBeforeItsFirstCredential:
         a._scopes("target")
         assert called == [1]
 
+    def test_its_note_names_the_account_and_pair(self, settings, monkeypatch, tmp_path, caplog):
+        """The API's bare 'MIGRATE_CONTACTS off' lines read as the running migration's (l3novo, 7 Dec 2026)."""
+        import logging
+        import auth
+        monkeypatch.setattr(fidelity, "drop_ungranted", lambda s, probe, **k: ["MIGRATE_SSO off: x"])
+        for side in ("source", "target"):
+            p = tmp_path / f"{side}.json"
+            p.write_text("{}")
+            setattr(settings, f"{side}_sa_key", str(p))
+        settings.auth_mode = "key"
+        settings.account_id = 7
+        with caplog.at_level(logging.WARNING):
+            auth.AuthManager(settings)._scopes("source")
+        assert f"account 7 ({settings.source_domain} -> {settings.target_domain}): MIGRATE_SSO off" in caplog.text
+
 
 def test_a_run_creates_sso_profiles_unassigned(monkeypatch, db, settings):
     import main
@@ -226,3 +243,21 @@ class TestARegrantableGapStaysOnForTheRunToGrant:
         probe = lambda tenant, scopes: (not (set(scopes) & missing), "not delegated")
         env, notes = fidelity.plan(settings, probe, can_grant=lambda t: False)
         assert env["MIGRATE_CALENDAR_ACLS"] == "false"
+
+
+def test_chat_is_opt_in_even_when_its_scope_mints(settings, monkeypatch):
+    """Account 3, 7 Nov 2026: the launch turned Chat on for every run because its scope minted, Chat then
+    answered 403 in the source manifest, and six users lost calendar, contacts and tasks. A granted scope is
+    not a request for Chat (operator, 2026-10-31)."""
+    monkeypatch.delenv("MIGRATE_CHAT", raising=False)
+    env, off = fidelity.plan(settings, lambda t, s: (True, ""))
+    assert "MIGRATE_CHAT" not in env                          # not switched on
+    assert env["MIGRATE_GROUPS"] == "true"                    # every other optional pass is unchanged
+
+
+def test_chat_is_planned_when_the_operator_asks_for_it(settings, monkeypatch):
+    monkeypatch.setenv("MIGRATE_CHAT", "true")
+    env, off = fidelity.plan(settings, lambda t, s: (True, ""))
+    assert env["MIGRATE_CHAT"] == "true"
+    env, off = fidelity.plan(settings, lambda t, s: (False, "not delegated"))
+    assert env["MIGRATE_CHAT"] == "false"                     # asked for but not granted: written off

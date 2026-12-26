@@ -273,8 +273,11 @@ def copy_form(src_forms, tgt_forms, file_id: str, name: str,
     jumps held back, then the jumps are set with the target's own section ids."""
     form = run(src_forms.forms().get(formId=file_id))
     info = form.get("info") or {}
-    created = run(tgt_forms.forms().create(body={"info": {
-        "title": " ".join((info.get("title") or name).split()), "documentTitle": name}}))
+    title = info.get("title") or name
+    # Only a line break is refused; collapsing all whitespace also cut the heading's trailing space
+    # (infinexcreation.com, 26 Dec 2026, lesson 132).
+    title = " ".join(title.split()) if "\n" in title or "\r" in title else title
+    created = run(tgt_forms.forms().create(body={"info": {"title": title, "documentTitle": name}}))
     form_id = created["formId"]
 
     setup = []

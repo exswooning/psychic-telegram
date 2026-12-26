@@ -67,3 +67,22 @@ class TestPerPassResizing:
         monkeypatch.setenv("USER_WORKERS", "6")
         settings = _run(monkeypatch, fresh_value=99)
         assert settings.user_workers == 6
+
+
+def test_a_real_run_records_what_it_migrated_whatever_the_repair_policy(monkeypatch):
+    """err:contacts.unmapped_source (VM, 28 Nov 2026): a contacts run with automatic repairs off never entered the
+    repair scope, so its finding read OUT_OF_SCOPE and nothing repaired it."""
+    import verification_repairs
+    seen = []
+    monkeypatch.setattr(verification_repairs, "allow_services", lambda db, services: seen.append(set(services)))
+    monkeypatch.setattr(main, "_coordination_enabled", lambda: False)
+    monkeypatch.setattr(main, "_warn_if_ledger_is_stale", lambda *a, **k: None)
+    monkeypatch.setattr(main, "_ensure_target_accounts", lambda *a, **k: None)
+    monkeypatch.setattr(main, "migrate_user", lambda *a, **k: {"source": a[3], "status": "DONE"})
+    settings = S()                                   # no auto_repair_on_verification: automatic repairs are off
+    main.run_batch(None, FakeDB(), settings, {"contacts"}, delta=False, delta_days=0)
+    assert seen == [{"contacts"}]
+    seen.clear()
+    settings.dry_run = True
+    main.run_batch(None, FakeDB(), settings, {"contacts"}, delta=False, delta_days=0)
+    assert seen == []                                # a dry run migrates nothing, so it records nothing

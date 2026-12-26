@@ -1,0 +1,471 @@
+"""Adminless source: each user signs in once (moved out of api_server.py by concern, 16 Dec 2026).
+
+Handlers only: their helpers, request models and state stay in api_server and every one of its names is reached through `core`, so a test
+that monkeypatches api_server still reaches them. Imported by api_server where this section was."""
+from __future__ import annotations
+
+import accounts_auth
+import control_plane_db as cpdb
+import job_admission
+import json
+import os
+import sqlite3
+import subprocess
+import time
+import urllib.parse
+
+import api_server as core
+
+app = core.app
+
+
+@app.get("/api/v2/signin")
+async def user_signin_start(request: core.Request, account: int, u: str = ""):
+    """The link each source user opens: straight on to Google's sign-in for this migration's sign-in app."""
+    from fastapi.responses import RedirectResponse
+    import user_signin
+
+    def work():
+        s = core.Settings(account_id=account)
+        if s.source_auth != "user":
+            return None
+        cfg = user_signin._client(s)
+        redirect = user_signin._redirect(cfg)
+        if core._local_host(redirect) and not core._local_host(request.headers.get("host", "")):
+            # Google would send this person back to localhost -- their own computer -- and the sign-in would be lost
+            # (adminless test, 15 Dec 2026). Say so before they sign in, not after.
+            return "local"
+        return user_signin.start(s, cfg, redirect, u)
+    try:
+        got = await core._off_loop(work)
+    except Exception:          # noqa: BLE001 - no account, no app: the same plain answer
+        got = None
+    if got == "local":
+        return core._signin_page("Not ready yet", "This sign-in link is not set up for use from other computers yet. "
+                            "Ask whoever sent it to finish setting it up, then open it again.", 409)
+    if not got:
+        return core._signin_page("Link not active", "This sign-in link is not active. Ask whoever sent it for a new one.", 404)
+    url, state, verifier = got
+    if len(core._SIGNIN_PENDING) > 5000:
+        core._SIGNIN_PENDING.clear()
+    core._SIGNIN_PENDING[state] = (account, verifier)
+    return RedirectResponse(url, status_code=302)
+
+
+@app.get("/api/v2/signin/callback")
+@app.get("/oauth/user-callback")
+async def user_signin_callback(state: str = "", code: str = "", error: str = ""):
+    """Where Google sends a person back after their one-click sign-in (adminless source): keeps their token and shows a plain done page."""
+    import html as _html
+    import user_signin
+    got = core._SIGNIN_PENDING.pop(state, None)
+    if error:
+        return core._signin_page("Not connected", "You did not allow access, so nothing was connected. "
+                            "Open your link again whenever you are ready.")
+    if not got or not code:
+        return core._signin_page("Link expired", "Open your link again.", 400)
+    account, verifier = got
+
+    def work():
+        s = core.Settings(account_id=account)
+        cfg = user_signin._client(s)
+        return user_signin.finish(s, cfg, user_signin._redirect(cfg), code, verifier)
+    try:
+        who = await core._off_loop(work)
+    except Exception as exc:          # noqa: BLE001 - said to the person, plainly
+        return core._signin_page("Not connected", _html.escape(str(exc)[:300]), 400)
+    core.log.info("adminless sign-in: account %s, %s", account, who)
+    return core._signin_page("Done, thank you", f"{_html.escape(who)} is connected. "
+                        "You can close this page; nothing else is needed from you.")
+
+
+@app.get("/api/v2/signins")
+async def adminless_signins(account_id: int | None = None, check: bool = False, op: core.Operator = core.Depends(core.operator)):
+    """For the operator: whether this migration's source is adminless, the link to send, and who has signed in.
+    `check` also asks Google whether each kept sign-in still works (a person can withdraw it)."""
+    core.require_login(op)
+    aid = account_id if account_id is not None else op.account_id
+    core._require_account_access(aid, op)
+
+    def work():
+        import user_signin
+        s = core.Settings(account_id=aid)
+        if s.source_auth != "user":
+            return {"adminless": False}
+        base = f"{core._signin_origin(s)}/api/v2/signin?account={aid}"
+        rows = user_signin.people(s)
+        if check:
+            works = {r["user"]: r["token"] for r in user_signin.status(s)}
+            for r in rows:
+                r["token"] = works.get(r["user"])
+        for r in rows:
+            r["link"] = f"{base}&u={urllib.parse.quote(r['user'])}"
+        public = os.getenv("BITPORT_SIGNIN_ORIGIN", "").rstrip("/")
+        local = core._local_host(user_signin._redirect(user_signin._client(s)))
+        return {"adminless": True, "link": base, "domain": s.source_domain, "people": rows,
+                "signedIn": sum(r["signedIn"] for r in rows),
+                # The sign-in app sends people back to localhost: only this computer can sign in. The fix is one return
+                # address added to the app in the source org's Google Cloud console.
+                "localOnly": local, "addRedirect": f"{public}/api/v2/signin/callback" if (local and public) else ""}
+    return await core._off_loop(work)
+
+
+@app.put("/api/v2/signins/client")
+async def adminless_client(body: dict, account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
+    """Make this migration adminless: keep the source organisation's own sign-in app (the OAuth client JSON from its
+    Google Cloud project), mode 0600 beside the account's keys. Refused while a job runs for the account."""
+    core.require_login(op)
+    aid = account_id if account_id is not None else op.account_id
+    core._require_account_access(aid, op)
+    import user_signin
+    why = user_signin.check_client(body)
+    if why:
+        raise core.HTTPException(400, why)
+
+    def work():
+        import job_admission
+        if any(r.get("account_id") == aid for r in job_admission.list_active()):
+            raise core.HTTPException(409, "a job is running for this migration; upload the sign-in app when it is idle")
+        s = core.Settings(account_id=aid)
+        keys = os.path.dirname(s.target_sa_key or "")
+        if not keys or not os.path.isdir(keys):
+            raise core.HTTPException(409, "set up the target first: its keys folder does not exist yet")
+        path = os.path.join(keys, user_signin.CLIENT_FILE)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(body, fh)
+        return {"ok": True, "link": f"{core._signin_origin(core.Settings(account_id=aid))}/api/v2/signin?account={aid}"}
+    return await core._off_loop(work)
+
+
+@app.get("/api/v2/status")
+async def migration_status(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
+    """Where this migration stands, in plain words (status_view.py). Anyone who may see the migration gets the progress; a
+    superadmin also gets `internal` -- running jobs, the daily-limit schedule and open incidents -- which says HOW the work is
+    done and is never sent to a client."""
+    core.require_login(op)
+    aid = account_id if account_id is not None else op.account_id
+    core._require_account_access(aid, op)
+    path = core._account_db_path(aid)
+    if not path or not os.path.isfile(path):
+        raise core.HTTPException(404, "this migration has no ledger yet")
+
+    def work() -> dict:
+        import cap_schedule
+        import lifecycle
+        import run_watch
+        import status_view
+        from db import MigrationDB
+
+        def domain(side: str) -> str:
+            return (accounts_auth.get_tenant_config(aid, side) or {}).get("domain") or ""
+        import parity_gate
+        try:
+            gate = json.loads((parity_gate.HERE / "logs" / "reports" / str(aid) / "parity-gate-latest.json").read_text())
+        except (OSError, ValueError):
+            gate = None          # never gated: the page keeps its spot-check stage
+        d = MigrationDB(path)
+        try:
+            out = status_view.build(d, runs=run_watch.list_runs(aid, limit=60),
+                                    approved_at=lifecycle.state(aid).get("approved_at"),
+                                    domains=(domain("source"), domain("target")), gate=gate)
+            if op.is_superadmin:
+                out["internal"] = {
+                    "jobs": [{"name": j.get("job_name"), "pid": j.get("pid"), "startedAt": j.get("started_at")}
+                             for j in core._account_jobs(aid)],
+                    "capSchedule": cap_schedule.view(d),
+                    "incidents": [{"id": i.get("id"), "kind": i.get("kind"), "title": i.get("title"),
+                                   "severity": i.get("severity"), "status": i.get("status")}
+                                  for st in ("open", "acknowledged")
+                                  for i in run_watch.list_incidents(st, account_id=aid, limit=20)]}
+            return out
+        finally:
+            d.close()
+    return await core._off_loop(work)
+
+
+@app.get("/api/v2/cap-schedule")
+async def cap_schedule_view(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
+    """The daily-limit schedule of one account: its batches, whether it sleeps or is paused, and what the last 24 h
+    already copied."""
+    core.require_login(op)
+    aid = account_id if account_id is not None else op.account_id
+    core._require_account_access(aid, op)
+    import cap_schedule
+    from db import MigrationDB
+    path = core._account_db_path(aid)
+    if not path or not os.path.isfile(path):
+        return {"batches": [], "paused": False, "wakeAt": None, "completeAt": None, "options": {}}
+    d = MigrationDB(path)
+    try:
+        return await core._off_loop(cap_schedule.view, d)
+    finally:
+        d.close()
+
+
+@app.post("/api/v2/cap-schedule")
+async def cap_schedule_run(body: core.CapScheduleAction, op: core.Operator = core.Depends(core.operator)):
+    """Make, pause, resume or clear the plan. `plan` cuts the users still not DONE into batches sized to the daily
+    budget (largest first, from the source scan) and replaces every batch not yet started."""
+    aid = core._resolve_account(body, op)
+
+    def _go() -> tuple[bool, str]:
+        import cap_schedule
+        from datetime import datetime, timezone
+        from db import MigrationDB
+        path = core._account_db_path(aid)
+        if not path or not os.path.isfile(path):
+            return False, "this account has no ledger yet"
+        d = MigrationDB(path)
+        try:
+            cap_schedule.ensure_tables(d)
+            if body.action == "pause" or body.action == "resume":
+                cap_schedule.set_paused(d, body.action == "pause")
+                return True, "the schedule is paused" if body.action == "pause" else "the schedule is running"
+            if body.action == "clear":
+                return True, f"{cap_schedule.clear(d)} batch(es) not yet started were removed"
+            users = body.users or cap_schedule.pending_users(d)
+            if not users:
+                return False, "every user is DONE: nothing to plan"
+            budget = int((body.daily_gb or cap_schedule.DEFAULT_DAILY_GB) * 1024 ** 3)
+            sizes, scanned = cap_schedule.user_sizes(d, users)
+            batches = cap_schedule.plan_batches(sizes, budget)
+            cap_schedule.save_plan(d, batches, sizes, {"user_workers": body.user_workers,
+                                                       "drive_file_workers": body.drive_file_workers,
+                                                       "sleep_services": body.sleep_services})
+            now = datetime.now(timezone.utc)
+            waits = ""
+            if body.wait_for_window and cap_schedule.copied_bytes_24h(d, now) >= 0.9 * budget:
+                wake = cap_schedule.wake_time(cap_schedule.copies_in_window(d, now), now)
+                cap_schedule.set_first_wake(d, wake)
+                waits = f"; the last 24 h already used the allowance, so the first batch starts {cap_schedule.iso(wake)}"
+            cap_schedule.set_paused(d, False)
+            return True, (f"{len(batches)} batch(es) for {len(users)} users, {scanned} sized by the source scan"
+                          f" (budget {budget / 1024 ** 3:.0f} GB a day){waits}")
+        finally:
+            d.close()
+    return await core._gated(op, f"cap_schedule.{body.action}", body, f"account:{aid}", _go)
+
+
+@app.post("/api/v2/final-checks")
+async def final_checks_start(body: core.StartFinalChecks, op: core.Operator = core.Depends(core.operator)):
+    """The checks after a migration as one resumable workflow (final_checks.py): Delta, Google's import catch-up, held
+    link mail cleared, full one-to-one check, duplicate purge, tally, gate, re-check, gate again. It is not a job itself:
+    each step's job takes this account's slot as the API would, and a second start while it runs is refused. Started
+    again after it stopped, it resumes at the first step not done."""
+    account_id = core._resolve_account(body, op)
+
+    def go():
+        import final_checks
+        from config import Settings
+        db_path = Settings(account_id=account_id).db_path
+        pid = final_checks.running(db_path)
+        if pid:
+            return False, f"the final checks are already running (pid {pid})"
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        log = os.path.join(core.HERE, "logs", "jobs", str(account_id), "runs", f"final-checks.{stamp}.log")
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        with open(log, "a") as out:
+            p = subprocess.Popen([core.PY, "final_checks.py", "--account-id", str(account_id)], cwd=core.HERE,
+                                 env={**os.environ, "MIGRATION_DB": db_path}, stdout=out, stderr=subprocess.STDOUT,
+                                 stdin=subprocess.DEVNULL, start_new_session=True)
+        return True, f"final checks started pid {p.pid}; they resume where they stopped if started again"
+    return await core._gated(op, "final-checks.start", body, str(account_id), go)
+
+
+@app.post("/api/v2/migrate/delta")
+async def migrate_delta(body: core.StartDelta, op: core.Operator = core.Depends(core.operator)):
+    """Run the catch-up pass.
+
+    Goes through job_admission like migrate does -- it is the same engine
+    against the same tenant, so it consumes the same memory and must count
+    against the same cap. Treating it as "lighter" because it usually moves
+    less would let it run alongside a full migration and halve both.
+    """
+    # The migration being looked at, not the operator's own account. Built
+    # from op.account_id, the button on account 7's page ran a delta for
+    # whoever was signed in: a superadmin pressing it created and migrated
+    # into an empty account of their own, reported success, and left the
+    # migration on screen untouched. Authorised the same way repair is.
+    account_id = core._resolve_account(body, op)
+
+    from config import Settings
+    mode = body.mail_mode or ("split" if "gmail" in core._expand_all(body.services) else "engine")
+    services, env, ordered = core._mail_plan(body.services, mode, Settings(account_id=account_id).rewrite_drive_links)
+    if body.final:
+        env = {**(env if env is not None else os.environ), "MAIL_GAP_FINAL": "1"}
+    argv = ([core.PY, "main.py"] + core._account_argv(account_id)
+            + ["delta", "--services", ",".join(services),
+               "--days", str(body.days)])
+    if ordered:
+        argv.append("--ordered")
+    for u in body.users:
+        argv += ["--user", u]
+    target = ",".join(body.users) if body.users else "ALL"
+    then = ["dms"] if body.catch_up and mode == "split" and not body.final else None
+    return await core._gated(op, "migrate.delta", body, target,
+                        lambda: core._run_admitted(argv, account_id, "delta", env=env, then=then))
+
+
+@app.post("/api/v2/seed/trim-filler")
+async def seed_trim_filler(body: core.TrimFillerRequest, op: core.Operator = core.Depends(core.operator)):
+    """Delete filler from accounts that are over their share of the pool.
+
+    The same gates as a seed -- typed domain, sandbox declaration, seeding
+    enabled on the account -- because it is a delete. It PREVIEWS unless
+    `apply` is set: the job reports what it would remove and removes nothing.
+    Launched from here rather than webui.py so it can run beside a fill
+    without restarting the process that owns it.
+    """
+    account_id = core._resolve_account(body, op)
+
+    def _go() -> tuple[bool, str]:
+        import webui
+        if not webui._seed_ok(account_id):
+            return False, "seeding is not enabled on this account"
+        argv, env, err = webui.seed_argv(
+            {"confirm_domain": body.confirm_domain, "trim_filler": True,
+             "trim_apply": body.apply, "users": body.users}, account_id)
+        if err:
+            return False, err
+        # _start_admitted runs from the repo root; the seeder lives beside its
+        # own modules.
+        argv[1] = os.path.join(core.HERE, "data-generator", argv[1])
+        return core._run_admitted(argv, account_id, "trim-filler", env=env)
+    return await core._gated(op, "seed.trim_filler." + ("apply" if body.apply else "preview"), body,
+                        body.confirm_domain, _go)
+
+
+@app.get("/api/v2/seed/trim-filler/status")
+async def seed_trim_filler_status(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
+    """How the last trim (preview or delete) went, and whether one is running."""
+    core.require_login(op)
+    aid = account_id if account_id is not None else op.account_id
+    if not aid:
+        return {"hasRun": False, "running": False, "mode": None, "done": 0, "total": 0,
+                "affected": [], "summary": None, "lines": []}
+    core._require_account_access(aid, op)
+    return await core._off_loop(core._trim_status, aid)
+
+
+@app.get("/api/v2/jobs/completed")
+async def jobs_completed(op: core.Operator = core.Depends(core.operator)):
+    """Finished runs. A superadmin sees every account's -- they watch other
+    accounts' jobs run, and what those jobs did must not vanish from the same
+    page when they end. Anyone else sees their own account's."""
+    core.require_login(op)
+    if op.is_superadmin:
+        return {"jobs": await core._off_loop(core._completed_across, None)}
+    return {"jobs": await core._off_loop(core._completed_across, [op.account_id] if op.account_id else [])}
+
+
+@app.get("/api/v2/jobs/history")
+async def jobs_history(run: str, account_id: int, op: core.Operator = core.Depends(core.operator)):
+    """One archived run, with its transcript, for the account that ran it."""
+    core.require_login(op)
+    core._require_account_access(account_id, op)
+
+    def _load():
+        import webui
+        if run.startswith("repair-") and run[7:].isdigit():
+            found = core._repair_runs_as_jobs(account_id, int(run[7:]))
+            return found[0] if found else None
+        return webui.load_job_archive(account_id, run)     # validates `run` against its own pattern
+    return {"result": await core._off_loop(_load)}
+
+
+@app.post("/api/v2/jobs/{pid}/stop")
+async def job_stop(pid: int, body: core.JobSignal, op: core.Operator = core.Depends(core.operator)):
+    # The second Stop forces whoever sends it: the first one is remembered on the
+    # job's admission row, not in one page's memory -- a reload or another browser
+    # used to send a second polite stop to a run that had ignored the first.
+    """Stop a running job: the first press asks it to finish the item in hand and stop (SIGINT); a second press forces it."""
+    force = body.force or await core._off_loop(job_admission.stop_asked, pid)
+
+    def _stop() -> tuple[bool, str]:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:      # it ended on its own: say so, not a 500 (a. -> b., 18 Nov 2026)
+            return False, f"pid {pid} has already exited"
+        if not force:
+            # SIGINT, not SIGKILL: the engine handles it cooperatively, finishes
+            # the item in flight and commits, so the ledger stays resumable.
+            os.kill(pid, 2)
+            job_admission.note_stop(pid)
+            return True, f"SIGINT -> {pid}"
+        # The second resort, for a run that took the interrupt and is still
+        # going: the engine only looks at its stop flag between items, so one
+        # file with a hundred slow grants keeps a "stopped" run alive for an
+        # hour. Only a process this app runs is killable this way, because
+        # unlike SIGINT this cannot be shrugged off and the pid is the
+        # caller's word.
+        import webui
+        if pid not in {j["pid"] for j in webui._external_processes()}:
+            return False, f"pid {pid} is not a migration job"
+        os.kill(pid, 9)
+        return True, f"SIGKILL -> {pid}" + ("" if body.force else " (second stop)")
+    return await core._gated(op, "job.force-stop" if force else "job.stop",
+                        body, str(pid), _stop)
+
+
+@app.post("/api/v2/retry")
+async def retry_item(body: core.RetryItem, op: core.Operator = core.Depends(core.operator)):
+    """
+    Retry one item by clearing its FAILED audit row, then running a delta
+    pass scoped to that user. Delta is used rather than migrate because
+    migrate skips any user already marked DONE -- the exact trap that made a
+    previous re-run silently no-op.
+    """
+    def _retry() -> tuple[bool, str]:
+        # audit_log lives in the SHARED control-plane db only for the
+        # legacy account (account_id is None or 1, where that has always
+        # been the same file) -- a real SaaS account's own audit_log is in
+        # its own data/accounts/{id}/migration.db, a different file
+        # entirely. cpdb.rw() always points at the shared file, so it is
+        # only correct here when there is no account to scope to.
+        if op.account_id is None:
+            with cpdb.rw() as conn:
+                n = conn.execute(
+                    "DELETE FROM audit_log WHERE source_user=? AND item_id=? "
+                    "AND status LIKE 'FAILED%'",
+                    (body.source_user, body.item_id)).rowcount
+        else:
+            from config import Settings
+
+            db_path = Settings(account_id=op.account_id).db_path
+            conn = sqlite3.connect(db_path, timeout=30.0)
+            try:
+                conn.execute("PRAGMA busy_timeout=30000")
+                n = conn.execute(
+                    "DELETE FROM audit_log WHERE source_user=? AND item_id=? "
+                    "AND status LIKE 'FAILED%'",
+                    (body.source_user, body.item_id)).rowcount
+                conn.commit()
+            finally:
+                conn.close()
+        argv = ([core.PY, "main.py"] + core._account_argv(op.account_id)
+                + ["delta", "--services", "drive", "--user", body.source_user])
+        ok, detail = core._spawn(argv)
+        return ok, f"cleared {n} failed row(s); {detail}"
+    return await core._gated(op, "item.retry", body,
+                        f"{body.source_user}:{body.item_id}", _retry)
+
+
+@app.post("/api/v2/emergency/revert-public")
+async def revert_public(body: core.RevertPublic, op: core.Operator = core.Depends(core.operator)):
+    """
+    The kill switch. Revokes every `anyone` grant on the chosen tenant.
+
+    Typed confirmation on top of the Reason Code because this is the one
+    action whose blast radius is every file in a tenant.
+    """
+    if body.confirm != "REVERT":
+        raise core.HTTPException(400, "confirm must be the literal string REVERT")
+
+    def _revert() -> tuple[bool, str]:
+        script = os.path.join(core.HERE, "unpublish_target.py")
+        if not os.path.isfile(script):
+            return False, ("unpublish_target.py is not present on this node -- "
+                           "cannot revert; run the ACL audit and clear by hand")
+        return core._spawn([core.PY, script, "--tenant", body.tenant, "--yes"])
+    return await core._gated(op, "acl.revert_public", body, body.tenant, _revert)

@@ -197,7 +197,7 @@ def every_toggle_scopes(settings: Settings, tenant: str) -> set[str]:
          # setup that never wrote them left "full fidelity" nothing to turn on.
          "migrate_groups": gr, "migrate_resources": rs,
          # Only ever adds a scope, so on in every combination rather than doubling them.
-         "migrate_forms": True}
+         "migrate_forms": True, "migrate_keep": True, "migrate_shared_contacts": True}
         for m in TRANSFER_MODES
         for g in (False, True)
         for c in (False, True)
@@ -334,11 +334,10 @@ def required_scopes(settings: Settings, tenant: str,
         want.add(DIRECTORY_WRITE_SCOPE)
     want.add("https://www.googleapis.com/auth/admin.directory.user.readonly")
     if include_seed and tenant == "source":
-        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                        "data-generator"))
         try:
-            from seed_sandbox import SEED_SCOPES
-            want |= set(SEED_SCOPES)
+            from seed_loader import load_seed_sandbox
+
+            want |= set(load_seed_sandbox().SEED_SCOPES)
         except Exception:      # noqa: BLE001 - seeding is optional
             logging.getLogger(__name__).debug("ignored an error", exc_info=True)
     return sorted(want)
@@ -413,21 +412,6 @@ def _reads_only(scope: str) -> bool:
     something uses it.
     """
     return scope.endswith(".readonly") or scope in SOURCE_READ_EXTRAS
-
-
-def _seed_scopes() -> set:
-    """The seeder's own write scopes, or an empty set if it is unavailable."""
-    import os
-    import sys
-
-    sys.path.insert(0, os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "data-generator"))
-    try:
-        from seed_sandbox import SEED_SCOPES
-
-        return set(SEED_SCOPES)
-    except Exception:      # noqa: BLE001 - seeding is optional
-        return set()
 
 
 def main(argv: list[str] | None = None) -> int:

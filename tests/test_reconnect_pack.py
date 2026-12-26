@@ -89,3 +89,26 @@ class TestGroupingComesOffOneScan:
         src = inspect.getsource(sso.SSOMigrator.read_oauth_grants)
         assert "read_grants_by_user" in src
         assert "tokens()" not in src, "still scanning separately"
+
+
+def test_apps_come_from_the_audit_log_when_tokens_read_nothing(settings, monkeypatch):
+    """tokens.list needs a scope no migration grants, so it read nothing and every notice said "no connected
+    apps" (designz, 21 Dec 2026: the console showed 20). The audit log, already granted, fills the lists."""
+    import third_party_scan
+    _patch_grants(monkeypatch, {})
+    ev = lambda u, app: ({"actor": {"email": u}, "id": {"time": "2026-12-01T00:00:00Z"}},  # noqa: E731
+                         {"name": "authorize", "parameters": []}, {"app_name": app})
+    monkeypatch.setattr(third_party_scan, "_reports_events", lambda s, side, days: (
+        lambda app: iter([ev("a@src.test", "Canva"), ev("a@src.test", "OpenAI")] if app == "token" else [])))
+    pack = reconnect_pack.build(_DB([("a@src.test", "a@tgt.test"), ("b@src.test", "b@tgt.test")]), settings)
+    assert [x["name"] for x in pack["a@src.test"]["apps"]] == ["Canva", "OpenAI"]
+    assert pack["b@src.test"]["apps"] == []
+
+
+def test_known_apps_get_their_way_in_without_google():
+    block = reconnect_pack._app_block([{"name": "Canva"}, {"name": "OpenAI"}, {"name": "X"},
+                                       {"name": "Xero Accounting"}, {"name": "Some Internal Tool"}])
+    assert "https://www.canva.com/login" in block and "https://chatgpt.com/auth/login" in block
+    assert "x.com/i/flow/password_reset" in block
+    assert block.count("without Google:") == 3          # "Xero" is not X; an unknown app gets no link
+    assert "opens an empty account" in block

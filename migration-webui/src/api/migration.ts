@@ -24,6 +24,10 @@ export const chooseMigration = (id: number | null): void => {
 
 export const CHANGED = 'bitport:migration-changed'
 
+/** Reload the page for a migration a person just chose: most pages load their data once, on mount, so they kept
+ *  showing the previous account's setup under the new name (Mission Control, Overview: 13-14 Dec 2026). */
+export const reloadForMigration = (): void => { window.setTimeout(() => window.location.reload(), 0) }
+
 /** One place for every request: client.ts, controlPlane.ts and pages that call
  *  fetch directly all go through window.fetch. Another tab switching reloads this
  *  one, so a page never shows one migration while asking about another. */

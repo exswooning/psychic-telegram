@@ -111,6 +111,45 @@ def save_teardown_login(account_id: int, side: str, email: str, password: str) -
     fd = os.open(_login_path(account_id, side), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         json.dump({"email": email, "password": password}, fh)
+    try:
+        write_account_logins(account_id)
+    except OSError:      # the import's own file is a convenience; a kept login never fails over it
+        pass
+
+
+# The DMS signs in with the account's own KEY=value file, read before dwd.env (lesson 8). Each client's was written by
+# hand from the logins kept above (infinexcreation.com, 26 Dec 2026, lesson 118); setup writes it now.
+ACCOUNT_LOGIN_DIR = os.getenv("BITPORT_ACCOUNT_LOGINS", "/etc/bitport/accounts")
+
+
+def write_account_logins(account_id: int) -> str | None:
+    """/etc/bitport/accounts/<id>.env (root, 600) from this account's kept logins: the target's (the DMS signs in to
+    the target's console) and, when kept, the source's (its approval then needs no click). None, and nothing written,
+    without a target login or with a password the KEY=value lines cannot hold exactly."""
+    t_email, t_pw = teardown_login(account_id, "target")
+    s_email, s_pw = teardown_login(account_id, "source")
+    if not (t_email and t_pw):
+        return None
+    pairs = [("DWD_EMAIL", t_email), ("DWD_PASSWORD_TARGET", t_pw)]
+    if s_email and s_pw:
+        pairs += [("DWD_EMAIL_SOURCE", s_email), ("DWD_PASSWORD_SOURCE", s_pw)]
+    path = os.path.join(ACCOUNT_LOGIN_DIR, f"{int(account_id)}.env")
+    if any(v != v.strip() or "\n" in v or "\r" in v for _, v in pairs):
+        # The readers strip each value, so it would sign in with another password; an older file would sign in
+        # with a stale one. None: the pre-flight then names the missing login.
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return None
+    os.makedirs(ACCOUNT_LOGIN_DIR, mode=0o700, exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("# written by Bitport from the setup logins kept for teardown\n")
+        fh.writelines(f"{k}={v}\n" for k, v in pairs)
+    os.replace(tmp, path)
+    return path
 
 
 def teardown_login(account_id: int, side: str) -> tuple[str, str]:
@@ -125,8 +164,9 @@ def teardown_login(account_id: int, side: str) -> tuple[str, str]:
 
 
 def forget_teardown_logins(account_id: int) -> None:
-    for side in ("source", "target"):
+    for path in [_login_path(account_id, side) for side in ("source", "target")] + [
+            os.path.join(ACCOUNT_LOGIN_DIR, f"{int(account_id)}.env")]:
         try:
-            os.remove(_login_path(account_id, side))
+            os.remove(path)
         except OSError:
             pass

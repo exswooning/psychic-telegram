@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 
 /* A phase whose ACTION succeeded and whose CHECK could not run is neither
    "ok" nor "failed". Live, the DWD revoke deleted the delegation, the
@@ -7,8 +7,13 @@ import { render, screen } from '@testing-library/react'
    operator went hunting in Admin Console for a row that was not there. */
 
 const fetchTeardownStatus = vi.fn()
+const sendTeardownNotice = vi.fn()
 vi.mock('@/api/controlPlane', () => ({
   startTeardown: vi.fn(),
+  sendTeardownNotice: (...a: unknown[]) => sendTeardownNotice(...a),
+  sendTeardownCode: vi.fn(),
+  sendFullSetupNotice: vi.fn(),
+  sendFullSetupCode: vi.fn(),
   fetchTeardownStatus: (...a: unknown[]) => fetchTeardownStatus(...a),
   fetchTeardownKnown: vi.fn().mockResolvedValue({ tenants: [] }),
   fetchLifecycle: vi.fn().mockResolvedValue({ accountId: 1, state: {}, plan: [], teardownDays: 30 }),
@@ -60,5 +65,26 @@ describe('teardown result', () => {
   it('an all-ok run is unchanged', async () => {
     mount({ name: 'delete project', status: 'ok' })
     expect(await screen.findByText('ok')).toBeInTheDocument()
+  })
+})
+
+
+describe('teardown notice (lesson 84)', () => {
+  it("shows Google's notice and approves it through the teardown's own route", async () => {
+    fetchTeardownStatus.mockResolvedValue({
+      running: true, result: null, progressPct: 60, progressLabel: 'Needs approval: Review Google Cloud SDK access',
+      handoff: { kind: 'review', category: 'cloud_sdk_access', title: 'Review Google Cloud SDK access',
+        adminEmail: 'info@client.com', requestId: 'a'.repeat(48), noticeHash: 'b'.repeat(64),
+        expiresAt: Date.now() / 1000 + 300, text: 'Google Cloud SDK wants access to your Google Account info@client.com' },
+    })
+    sendTeardownNotice.mockResolvedValue({ ok: true, detail: 'Notice response recorded for this teardown only' })
+    render(<GcpTeardown />)
+    expect(await screen.findByText('Review Google Cloud SDK access')).toBeInTheDocument()
+    expect(screen.getByText(/so the teardown can delete the migration project/)).toBeInTheDocument()
+    const approve = screen.getByRole('button', { name: 'Approve and continue' })
+    expect(approve).toBeDisabled()
+    fireEvent.click(screen.getByRole('checkbox'))
+    fireEvent.click(approve)
+    await waitFor(() => expect(sendTeardownNotice).toHaveBeenCalledWith('a'.repeat(48), 'b'.repeat(64), 'approve'))
   })
 })

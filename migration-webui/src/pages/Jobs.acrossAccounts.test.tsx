@@ -12,6 +12,7 @@ import * as client from '@/api/client'
 import { needsAttention } from '@/utils/groupRuns'
 
 const cp = vi.hoisted(() => ({ across: vi.fn(), historyFor: vi.fn() }))
+vi.mock('@/components/RunTools', () => ({ default: () => null }))
 vi.mock('@/api/client', async () => {
   const actual = await vi.importActual<typeof client>('@/api/client')
   return {

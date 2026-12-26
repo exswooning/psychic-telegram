@@ -133,3 +133,47 @@ def test_an_owned_calendar_is_not_followed(auth, db, settings, identity):
     src.add_calendar("Mine")
     m = calendar_engine.CalendarMigrator(auth, db, settings, SRC_USER, TGT_USER)
     assert m.sync_subscriptions() == 0
+
+
+def test_a_secondary_calendar_created_before_a_kill_is_adopted(auth, db, settings, identity):
+    src = auth.source_calendar(SRC_USER)
+    src.calendar_store["source-secondary"] = {
+        "id": "source-secondary", "summary": "Operations",
+        "description": "Ops calendar", "timeZone": "UTC",
+        "accessRole": "owner", "primary": False,
+    }
+    src.cal_events["source-secondary"] = {}
+
+    first = calendar_engine.CalendarMigrator(auth, db, settings, SRC_USER, TGT_USER)
+    first._migrate_secondary_calendars(None)
+    target_id = db.get_target_id(SRC_USER, "source-secondary", "calendar")
+    assert target_id and len(auth.target_calendar(TGT_USER).calendar_store) == 1
+
+    db.forget_mapping(SRC_USER, "source-secondary", "calendar")
+    again = calendar_engine.CalendarMigrator(auth, db, settings, SRC_USER, TGT_USER)
+    again._migrate_secondary_calendars(None)
+
+    assert again.stats["adopted_calendars"] == 1
+    assert db.get_target_id(SRC_USER, "source-secondary", "calendar") == target_id
+    assert len(auth.target_calendar(TGT_USER).calendar_store) == 1
+
+
+def test_an_event_cancelled_on_the_source_after_its_copy_is_named_for_a_person_never_deleted(
+        auth, db, settings, identity):
+    """calendar.cancelled_on_source, caused end to end (fableplan2 row 2: it needs a sandbox pair to cause live, and
+    a./b. lapsed 16 Dec 2026): the check names it, a Delta leaves the target's copy alone (the product never deletes
+    there; only the Mirror proposes it, held for a person), and the finding is a person's, not a repair's."""
+    import known_issues
+    import verify_sample as V
+    src = auth.source_calendar(SRC_USER)
+    eid = src.add_event("Weekly sync")
+    _, tgt = _run(auth, db, settings)
+    copy = db.get_target_id(SRC_USER, calendar_engine.CalendarMigrator._event_key("primary", eid), "event")
+    assert copy and tgt.store[copy]["status"] == "confirmed"
+    src.cancel_event(eid)
+    calendar_engine.CalendarMigrator(auth, db, settings, SRC_USER, TGT_USER).run(delta=True)
+    assert tgt.store[copy]["status"] == "confirmed"                           # a Delta never cancels on the target
+    found = V.run(auth, db, settings, [SRC_USER], ("calendar",), progress=lambda *_: None)["users"][SRC_USER]["calendar"]
+    assert [d["diffs"] for d in found["differences"]] == [["status: 'cancelled' -> 'confirmed'"]]
+    kind = known_issues.classify("calendar", found["differences"][0])
+    assert kind == "calendar.cancelled_on_source" and known_issues.BY_ID[kind][-1] is False    # listed, not repaired

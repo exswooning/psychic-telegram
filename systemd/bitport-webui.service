@@ -8,6 +8,8 @@ WorkingDirectory=/root/migration
 # /api/dwd/automate path) as well as via subprocess from api_server.py --
 # both need a real DISPLAY to launch Chrome against Xvfb.
 Environment=DISPLAY=:99
+# glibc gives each thread its own malloc arena; two keep a threaded Python's idle RSS from creeping.
+Environment=MALLOC_ARENA_MAX=2
 ExecStart=/root/migration/.venv/bin/python webui.py --port 8080
 Restart=always
 RestartSec=2
