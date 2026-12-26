@@ -638,6 +638,94 @@ def cleanup_staging_drives(auth: AuthManager, settings: Settings,
     return out
 
 
+def release_copying_admin(auth: AuthManager, db: MigrationDB, settings: Settings) -> list[str]:
+    """At approval, the target admin leaves the migrated shared drives it holds only because it created them.
+
+    Google makes a shared drive's creator its organizer, so each drive Bitport copies arrives with the target admin
+    as an extra organizer: DM Plans kept info@i.infinexcreation.com, whose source account was never a member
+    (infinexcreation.com, 26 Dec 2026; lesson 116). Where the admin's own source account was a member, its source
+    role is put back instead. Nothing changes where no other organizer would be left or the members cannot be read.
+    rejoin_copying_admin reverses it when the approval is taken back. One line per drive changed or kept."""
+    admin = (getattr(settings, "target_admin", "") or "").lower()
+    drives = db.conn.execute("SELECT source_id, target_id, source_name FROM id_mapping "
+                             "WHERE type='shared_drive'").fetchall()
+    if not (admin and drives):
+        return []
+    if getattr(settings, "source_auth", "admin") == "user":
+        # ponytail: an adminless source's members are read as a signed-in member, not wired here; add it when an
+        # adminless migration wants its drives released.
+        return [f"{len(drives)} shared drive(s) keep {admin}: an adminless migration"]
+    mig = SharedDriveMigrator(auth, db, settings, settings.source_admin, settings.target_admin)
+    out = []
+    for src_id, tgt_id, name in drives:
+        name = name or tgt_id
+        try:
+            source = {(db.resolve_identity(p["emailAddress"]) or p["emailAddress"]).lower(): p.get("role")
+                      for p in mig._members(src_id) if p.get("type") == "user" and p.get("emailAddress")}
+            target = mig._members(tgt_id, mig.tgt)
+        except Exception as exc:      # noqa: BLE001 - one drive must not cost the rest
+            out.append(f"{name}: kept {admin} (its members could not be read: {str(exc)[:80]})")
+            continue
+        mine = [p for p in target if (p.get("emailAddress") or "").lower() == admin]
+        was = source.get(admin)
+        if not mine or was == mine[0].get("role"):
+            continue
+        if not any(p.get("role") == "organizer" for p in target if p not in mine):
+            out.append(f"{name}: kept {admin}, its only organizer")
+            continue
+        kw = {"fileId": tgt_id, "permissionId": mine[0]["id"], "supportsAllDrives": True,
+              "useDomainAdminAccess": True}
+        try:
+            if was:
+                mig.tgt.permissions().update(body={"role": was}, **kw).execute()
+                out.append(f"{name}: {admin} set back to {was}, its role on the source")
+            else:
+                mig.tgt.permissions().delete(**kw).execute()
+                out.append(f"{name}: {admin} removed, not a member on the source")
+        except Exception as exc:      # noqa: BLE001
+            out.append(f"{name}: {admin} not changed ({str(exc)[:80]})")
+    return out
+
+
+def rejoin_copying_admin(auth: AuthManager, db: MigrationDB, settings: Settings) -> list[str]:
+    """An approval taken back: the target admin is organizer of each migrated shared drive again, because a re-run
+    grants and copies into them as the admin. Undoes release_copying_admin; where it still is, nothing changes."""
+    admin = getattr(settings, "target_admin", "") or ""
+    if not admin or getattr(settings, "source_auth", "admin") == "user":
+        return []
+    mig = SharedDriveMigrator(auth, db, settings, settings.source_admin, admin)
+    out = []
+    for tgt_id, name in db.conn.execute("SELECT target_id, source_name FROM id_mapping "
+                                        "WHERE type='shared_drive'").fetchall():
+        name = name or tgt_id
+        kw = {"fileId": tgt_id, "supportsAllDrives": True, "useDomainAdminAccess": True}
+        try:
+            mine = [p for p in mig._members(tgt_id, mig.tgt) if (p.get("emailAddress") or "").lower() == admin.lower()]
+            if mine and mine[0].get("role") == "organizer":
+                continue
+            if mine:
+                mig.tgt.permissions().update(permissionId=mine[0]["id"], body={"role": "organizer"}, **kw).execute()
+            else:
+                mig.tgt.permissions().create(sendNotificationEmail=False, body={
+                    "type": "user", "role": "organizer", "emailAddress": admin}, **kw).execute()
+            out.append(f"{name}: {admin} is its organizer again")
+        except Exception as exc:      # noqa: BLE001 - one drive must not cost the rest
+            out.append(f"{name}: {admin} could not rejoin ({str(exc)[:80]})")
+    return out
+
+
+def for_account(account_id: int, fn) -> list[str]:
+    """release_copying_admin or rejoin_copying_admin on one account's own ledger and keys."""
+    st = Settings(account_id=account_id)
+    if not os.path.isfile(st.db_path):
+        return []
+    db = MigrationDB(st.db_path)
+    try:
+        return fn(AuthManager(st), db, st)
+    finally:
+        db.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Migrate Shared Drives.")
     ap.add_argument("--inventory", action="store_true",

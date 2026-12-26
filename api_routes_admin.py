@@ -65,6 +65,7 @@ async def approve_migration_complete(body: core.ApproveComplete, op: core.Operat
         import lifecycle
         gone = gcloud_signout.sign_out_all()
         st = lifecycle.approve(aid, op.name)
+        drives = _copying_admin(aid, "release_copying_admin")
         # Project creation setup turned on is turned off again now -- by itself where an
         # admin login was kept; a government tenant's never is, so its card asks.
         restoring = [f'{p["name"]} on {p["domain"]}' for p in core._project_creation_owed(aid)
@@ -73,7 +74,8 @@ async def approve_migration_complete(body: core.ApproveComplete, op: core.Operat
                       f"{st.get('teardown_due_at') or '--'}; gcloud signed out of: "
                       + (", ".join(gone) if gone else "nothing -- no sign-in was held")
                       + (f"; turning back off: {', '.join(restoring)}"
-                         if restoring else ""))
+                         if restoring else "")
+                      + (f"; shared drives: {'; '.join(drives)}" if drives else ""))
     return await core._gated(op, "migration.approve_complete", body, f"account:{aid}", _approve,
                         extra_check=core.require_superadmin)
 
@@ -145,6 +147,20 @@ async def lifecycle_view(account_id: int | None = None, op: core.Operator = core
     return await core._off_loop(_read)
 
 
+def _copying_admin(aid: int, step: str) -> list[str]:
+    """Approval takes the target admin off the shared drives it joined only by creating them; undo puts it back
+    (shared_drives, lesson 116). A mirror still copies into them as the admin, so its pair keeps it. Never fails the
+    approval or its undo: what it could not do is named in their record."""
+    import mirror_scheduler
+    import shared_drives
+    if any(p.get("account_id") == aid for p in mirror_scheduler.enabled_pairs()):
+        return ["kept the target admin: this pair's mirror copies into them as the admin"]
+    try:
+        return shared_drives.for_account(aid, getattr(shared_drives, step))
+    except Exception as exc:      # noqa: BLE001
+        return [f"not checked ({str(exc)[:120]})"]
+
+
 @app.post("/api/v2/lifecycle/undo")
 async def lifecycle_undo(body: core.ApproveComplete, op: core.Operator = core.Depends(core.operator)):
     """Take an approval back -- a re-run is wanted -- so no teardown is due."""
@@ -152,8 +168,11 @@ async def lifecycle_undo(body: core.ApproveComplete, op: core.Operator = core.De
     aid = body.account_id or op.account_id
 
     def _undo() -> tuple[bool, str]:
-        return (True, f"approval for account {aid} taken back; no teardown is due") \
-            if lifecycle.undo(aid) else (False, "nothing to undo: not approved, or already torn down")
+        if not lifecycle.undo(aid):
+            return False, "nothing to undo: not approved, or already torn down"
+        drives = _copying_admin(aid, "rejoin_copying_admin")
+        return True, (f"approval for account {aid} taken back; no teardown is due"
+                      + (f"; shared drives: {'; '.join(drives)}" if drives else ""))
     return await core._gated(op, "migration.undo_approval", body, f"account:{aid}", _undo,
                         extra_check=core.require_superadmin)
 

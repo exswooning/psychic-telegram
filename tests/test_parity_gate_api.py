@@ -41,3 +41,14 @@ def test_the_dms_can_be_run_again_with_a_reason_and_is_audited(cp, monkeypatch):
     assert r.status_code == 200 and r.json()["ok"], r.text
     assert seen and seen[0][0] == aid and seen[0][1] is False and "cutover final mail" in seen[0][2]
     assert cp.post("/api/v2/dms/start", json={"account_id": aid}).status_code == 422, "a reason is required"
+
+
+def test_every_check_re_saves_the_gate_verdict():
+    """Saved only after the import's check, infinex's verdict read 1 of 3 at parity while a later full check had made
+    it 2 of 3 (26 Dec 2026), and a gate incident would stay open after a repair's re-check fixed the last difference
+    (lesson 131). Every verify job now ends by recording the gate, once."""
+    import api_server as api
+    assert api._job_follow_ons("verify", ["verify_sample.py"], None) == ["parity-gate"]
+    assert api._job_follow_ons("verify", ["verify_sample.py"], ["parity-gate"]) == ["parity-gate"]
+    assert api._job_follow_ons("verify", ["verify_sample.py"], "repair") == ["repair", "parity-gate"]
+    assert api._job_follow_ons("migrate", ["main.py"], None) == []

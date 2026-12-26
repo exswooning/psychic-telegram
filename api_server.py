@@ -620,6 +620,11 @@ def _alive_as(pid: int, argv: list[str]) -> bool:
 
 def _job_follow_ons(job_name: str, argv: list[str], then: str | list[str] | None) -> list[str]:
     kinds = [then] if isinstance(then, str) else then or []
+    if job_name == "verify" and "parity-gate" not in kinds:
+        # Every check re-saves the gate's verdict. Saved only after the import's check, infinex's read 1 of 3 at parity
+        # while a later full check had made it 2 of 3, and its incident would stay open once the last difference was
+        # fixed by a repair's re-check (lesson 131). A check exits 0 whenever it ran, so this follows every one.
+        kinds = [*kinds, "parity-gate"]
     if job_name != "migrate" or not kinds:
         return kinds
     selected = [argv[i + 1] if i + 1 < len(argv) else "" for i, arg in enumerate(argv) if arg == "--user"]
@@ -2312,8 +2317,13 @@ def _dispatch_verification_repairs():
         return  # operator requests take priority over historical backfill
     if verification_repairs.deploy_pending():
         return  # a deploy is waiting for an idle box: start nothing that would hold it for hours
+    with cpdb.ro() as conn:
+        approved = {r[0] for r in conn.execute(
+            "SELECT account_id FROM migration_lifecycle WHERE approved_at IS NOT NULL")}
     for acct in accounts_auth.list_accounts():
         aid = acct.get("id") if isinstance(acct, dict) else acct
+        if aid in approved:
+            continue    # approved: finished, so no repair starts on it (lesson 130)
         path = _account_db_path(aid)
         t = _REPAIR_THREADS.get(aid)
         if not path or not os.path.isfile(path) or (t is not None and t.is_alive()):

@@ -1033,3 +1033,52 @@ class TestAFileBiggerThanADay:
         assert all(kw.get("Range") for kw in src.calls_to("files.get_media"))
         # Google lets the target upload nothing more today; in this mode its guard says so.
         assert DailyQuotaGuard(db, TGT_USER, 200).remaining() == 0
+
+
+class TestTheCopyingAdminAtApproval:
+    """Google makes a shared drive's creator its organizer, so DM Plans arrived with the target admin as an organizer
+    its source account never was (infinexcreation.com, 26 Dec 2026). The operator: remove it once the migration is
+    done (lesson 116). Approval takes it off; taking the approval back puts it back."""
+
+    @pytest.fixture
+    def world(self, auth, db, settings, identity):
+        settings.source_admin, settings.target_admin = SRC_USER, TGT_USER
+        db.record_mapping(SRC_USER, "src-drv", "tgt-drv", "shared_drive", source_name="DM Plans")
+        src, tgt = auth.source_drive(SRC_USER, writable=True), auth.target_drive(TGT_USER)
+        src.perms["src-drv"] = [{"id": "s1", "type": "user", "role": "organizer", "emailAddress": "rohan@tenanta.com"}]
+        tgt.perms["tgt-drv"] = [{"id": "t1", "type": "user", "role": "organizer", "emailAddress": TGT_USER},
+                                {"id": "t2", "type": "user", "role": "organizer", "emailAddress": "rohan@tenantb.com"}]
+        return src, tgt
+
+    def _release(self, auth, db, settings):
+        import shared_drives
+        return shared_drives.release_copying_admin(auth, db, settings)
+
+    def test_it_leaves_a_drive_its_source_account_was_never_in(self, world, auth, db, settings):
+        out = self._release(auth, db, settings)
+        assert [p["id"] for p in world[1].perms["tgt-drv"]] == ["t2"]
+        assert out == [f"DM Plans: {TGT_USER} removed, not a member on the source"]
+        assert world[1].calls_to("permissions.delete")[0]["useDomainAdminAccess"] is True
+
+    def test_where_its_source_account_was_a_member_that_role_is_put_back(self, world, auth, db, settings):
+        world[0].perms["src-drv"].append({"id": "s2", "type": "user", "role": "reader", "emailAddress": SRC_USER})
+        self._release(auth, db, settings)
+        assert {p["id"]: p["role"] for p in world[1].perms["tgt-drv"]} == {"t1": "reader", "t2": "organizer"}
+
+    def test_an_organizer_on_the_source_stays_one(self, world, auth, db, settings):
+        world[0].perms["src-drv"].append({"id": "s2", "type": "user", "role": "organizer", "emailAddress": SRC_USER})
+        assert self._release(auth, db, settings) == []
+        assert len(world[1].perms["tgt-drv"]) == 2 and not world[1].calls_to("permissions.delete")
+
+    def test_it_stays_where_no_other_organizer_would_be_left(self, world, auth, db, settings):
+        world[1].perms["tgt-drv"][1]["role"] = "writer"
+        assert self._release(auth, db, settings) == [f"DM Plans: kept {TGT_USER}, its only organizer"]
+        assert world[1].perms["tgt-drv"][0]["role"] == "organizer"
+
+    def test_taking_the_approval_back_makes_it_organizer_again(self, world, auth, db, settings):
+        import shared_drives
+        self._release(auth, db, settings)
+        assert shared_drives.rejoin_copying_admin(auth, db, settings) == [f"DM Plans: {TGT_USER} is its organizer again"]
+        assert {(p["emailAddress"], p["role"]) for p in world[1].perms["tgt-drv"]} == {
+            (TGT_USER, "organizer"), ("rohan@tenantb.com", "organizer")}
+        assert shared_drives.rejoin_copying_admin(auth, db, settings) == []      # already back: nothing to do

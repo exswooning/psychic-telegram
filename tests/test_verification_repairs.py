@@ -176,6 +176,30 @@ def test_backfill_waits_for_admission_and_uses_fresh_full_verification(db, setti
     assert '--repair-after-user' in argv and '--limit' not in argv
 
 
+def test_an_approved_migration_starts_no_repair(db, settings, monkeypatch):
+    """Approval means finished: the backlog dispatcher still started verify-and-repair runs on approved accounts
+    (account 5 kept repairs on after its approval; lesson 130)."""
+    import api_server as api
+    import lifecycle
+    R.enable(db)
+    store(db)
+    monkeypatch.setattr(api.accounts_auth,'list_accounts',lambda:[{'id':9105}])
+    monkeypatch.setattr(api,'_account_db_path',lambda aid:settings.db_path)
+    monkeypatch.setattr(api.job_queue,'waiting',lambda:[])
+    monkeypatch.setattr(api,'_REPAIR_THREADS',{})
+    monkeypatch.setattr(api.job_admission,'try_admit',lambda *a:(True,''))
+    launches=[]
+    monkeypatch.setattr(api,'_start_admitted',lambda *a:launches.append(a) or (True,'started'))
+    lifecycle.approve(9105, "boss")
+    try:
+        api._dispatch_verification_repairs()
+        assert not launches
+    finally:
+        lifecycle.undo(9105)
+    api._dispatch_verification_repairs()
+    assert launches and launches[0][1] == 9105
+
+
 def test_operator_queue_takes_priority_over_backfill(monkeypatch):
     import api_server as api
     monkeypatch.setattr(api.job_queue,'waiting',lambda:[{'id':1}])

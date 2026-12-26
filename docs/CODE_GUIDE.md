@@ -971,7 +971,12 @@ on the box (`gcloud_signout`) and sets a teardown `TEARDOWN_DAYS`=30 later: each
 project deleted and delegation revoked through `teardown_tenant.py`, signed in with the admin
 login the setup kept (`StartFullSetup.keep_login`, default on → `admin_secrets.save_teardown_login`,
 root-only JSON under `/etc/bitport/teardown/`), then the account's key files, the kept logins,
-and gcloud. *Undo approval* stops the clock. It never acts while one of the account's jobs
+and gcloud. Approval also takes the target admin off each migrated shared drive it holds only because it
+created it (Google makes a drive's creator its organizer; `shared_drives.release_copying_admin`, lesson 116): its
+source role is put back where its own source account was a member, and it stays where it would leave no organizer
+or a mirror copies into the drive. From approval on, no repair starts on the account (lesson 130). *Undo approval*
+stops the clock and makes the admin each drive's organizer again (`rejoin_copying_admin`), since a re-run grants and
+copies into the drives as the admin. It never acts while one of the account's jobs
 runs, and never tears down a project or client another account's key uses
 (`lifecycle.key_in_use`, which `_key_in_use` also answers) -- accounts share projects. A side
 with no kept login is left and reported (incident), retried daily. A tenant that forbids creating Cloud projects (dharan.gov.np) has it turned ON by setup (`project_creation.py`, the Admin console checkbox -- no API exists; never a government tenant's since 16 Nov 2026: `run` refuses and setup names the checkbox for a person, and `scope_guard._console_login` offers no login for a government source, so no unattended re-grant or narrowing signs in there either) and recorded (`logs/<id>/project-creation-<side>.json`); it stays on while the migration runs and approval turns it back off -- by itself with a kept login, otherwise the Final Report asks for the admin password once (never stored). Every sweep also revokes
