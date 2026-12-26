@@ -433,19 +433,13 @@ class SharedDriveMigrator:
         # 2.5-3.5 min per drive against 2.5 s for its content walk -- 36 min
         # for 20 drives that were already fully migrated. A list is ~3 calls.
         try:
-            present = {((m.get("emailAddress") or "").lower(), m.get("role"))
+            present = {((m.get("emailAddress") or m.get("domain") or "").lower(), m.get("role"))
                        for m in self._members(tgt_id, self.tgt)}
         except Exception:      # noqa: BLE001 - unknown means grant as before
             present = set()
         for p in members:
             if p.get("type") != "user":
-                # Domain and group grants need the group to exist on the
-                # target first; recorded rather than guessed at.
-                self.db.log_audit(
-                    self.admin_user, f"{src_id}:{p.get('type')}",
-                    "shared_drive_member", "SKIPPED_NOT_A_USER",
-                    f"type={p.get('type')} role={p.get('role')}")
-                self._bump("skipped", 1)
+                self._grant_non_user(p, src_id, tgt_id, name, present)
                 continue
             email = (p.get("emailAddress") or "").lower()
             if not email:
@@ -514,6 +508,57 @@ class SharedDriveMigrator:
                               "SUCCESS", f"{p.get('role', 'reader')} on {name}")
             self._bump("members", 1)
             self._supersede_skip(p, grantee, name)
+
+    def _non_user_body(self, p: dict) -> tuple[dict | None, str]:
+        """The target's grant for a group or domain member of a source drive, or why there is none. A domain member
+        of the source's own domain becomes the target's domain; another domain stays as it is. A group of the source's
+        domain is the group migrated for it (groups_engine's mapping); another domain's group stays as it is, like an
+        external person."""
+        kind, role = p.get("type"), p.get("role", "reader")
+        src_dom = (self.settings.source_domain or "").lower()
+        if kind == "domain" and p.get("domain"):
+            dom = p["domain"].lower()
+            return {"type": "domain", "role": role, "domain": self.settings.target_domain if dom == src_dom else dom}, ""
+        if kind == "group" and p.get("emailAddress"):
+            email = p["emailAddress"].lower()
+            if email.split("@")[-1] != src_dom:
+                return {"type": "group", "role": role, "emailAddress": email}, ""
+            row = self.db.conn.execute("SELECT target_id FROM id_mapping WHERE type='group' AND lower(source_id)=?",
+                                       (email,)).fetchone()
+            if row:
+                return {"type": "group", "role": role, "emailAddress": row[0]}, ""
+            return None, f"group {email} is not on the target yet (groups are migrated first)"
+        return None, f"type={kind}"
+
+    def _grant_non_user(self, p: dict, src_id: str, tgt_id: str, name: str, present: set) -> None:
+        """A group or domain member, carried where the target has it (was always SKIPPED_NOT_A_USER)."""
+        key = f"{src_id}:{p.get('type')}:{(p.get('emailAddress') or p.get('domain') or '').lower()}"
+        body, why = self._non_user_body(p)
+        if body is None:
+            self.db.log_audit(self.admin_user, key, "shared_drive_member", "SKIPPED_NOT_A_USER",
+                              f"{why}; role={p.get('role')} on {name}")
+            self._bump("skipped", 1)
+            return
+        who = body.get("emailAddress") or body.get("domain")
+        if (who.lower(), body["role"]) in present:
+            self._bump("members_present", 1)
+            return
+        if self.settings.dry_run:
+            self._bump("members", 1)
+            return
+        try:
+            self.tgt.permissions().create(fileId=tgt_id, supportsAllDrives=True, sendNotificationEmail=False,
+                                          body=body).execute()
+        except Exception as exc:  # noqa: BLE001
+            if "already" in str(exc).lower():
+                return
+            self.db.log_audit(self.admin_user, key, "shared_drive_member", "FAILED",
+                              f"{body['type']} {who}: {str(exc)[:200]}")
+            self._bump("failed", 1)
+            return
+        self.db.log_audit(self.admin_user, key, "shared_drive_member", "SUCCESS",
+                          f"{body['role']} on {name} for the {body['type']} {who}")
+        self._bump("members", 1)
 
     def _supersede_skip(self, p: dict, grantee: str, name: str) -> None:
         """A member skipped while they had no target account, holding the role now: the skip no longer stands.

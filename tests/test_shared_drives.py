@@ -1082,3 +1082,36 @@ class TestTheCopyingAdminAtApproval:
         assert {(p["emailAddress"], p["role"]) for p in world[1].perms["tgt-drv"]} == {
             (TGT_USER, "organizer"), ("rohan@tenantb.com", "organizer")}
         assert shared_drives.rejoin_copying_admin(auth, db, settings) == []      # already back: nothing to do
+
+
+class TestGroupAndDomainMembers:
+    """A shared drive's group and domain members were always SKIPPED_NOT_A_USER. Now a domain member of the source's
+    domain becomes the target's domain, a group of the source's domain becomes the group migrated for it, and an
+    outside group or domain stays as it is."""
+
+    def _sync(self, sd, auth, members):
+        sd._members = lambda drive_id, svc=None: [] if svc is not None else members
+        sd._sync_members("src-drv", "tgt-drv", "Finance")
+        return [c["body"] for c in auth.target_drive(TGT_USER).calls_to("permissions.create")]
+
+    def test_the_whole_domain_becomes_the_targets_domain(self, sd, auth, db):
+        got = self._sync(sd, auth, [{"type": "domain", "role": "reader", "domain": "tenanta.com"},
+                                    {"type": "domain", "role": "commenter", "domain": "partner.example"}])
+        assert sorted(got, key=lambda g: g["domain"]) == [
+            {"type": "domain", "role": "commenter", "domain": "partner.example"},
+            {"type": "domain", "role": "reader", "domain": "tenantb.com"}]
+        assert db.conn.execute("SELECT COUNT(*) FROM audit_log WHERE item_type='shared_drive_member' "
+                               "AND status='SUCCESS'").fetchone()[0] == 2
+
+    def test_a_migrated_group_is_granted_and_one_not_there_yet_is_named(self, sd, auth, db):
+        import groups_engine
+        db.record_mapping(groups_engine.LEDGER_USER, "finance@tenanta.com", "finance@tenantb.com", "group")
+        got = self._sync(sd, auth, [
+            {"type": "group", "role": "writer", "emailAddress": "Finance@tenanta.com"},
+            {"type": "group", "role": "reader", "emailAddress": "board@tenanta.com"},
+            {"type": "group", "role": "reader", "emailAddress": "auditors@partner.example"}])
+        assert sorted(got, key=lambda g: g["emailAddress"]) == [
+            {"type": "group", "role": "reader", "emailAddress": "auditors@partner.example"},
+            {"type": "group", "role": "writer", "emailAddress": "finance@tenantb.com"}]
+        skip = db.conn.execute("SELECT error_message FROM audit_log WHERE status='SKIPPED_NOT_A_USER'").fetchone()[0]
+        assert "board@tenanta.com is not on the target yet" in skip
