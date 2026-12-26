@@ -2328,7 +2328,7 @@ class Verifier:
             res["notes"].append(f"{kept_trash} second copy(ies) Bitport moved to the target's trash, kept beside the "
                                 "mapped copy (recoverable 30 days): not counted")
         if welcome:
-            res["notes"].append(f"{welcome} email(s) on the target are Google's own mail: the new account's welcome, "
+            res["notes"].append(f"{welcome} email(s) on the target are Google's own: the new account's welcome mail, "
                                 "or a notice about this migration (its Cloud organization, the import's report), "
                                 "not the source's data: not counted")
         res["notCopied"] = self._failed(("message", "gmail"))
