@@ -1605,7 +1605,7 @@ def clean_staging_drives(auth, db, settings, apply: bool = False) -> dict:
     return out
 
 
-REPAIR_STEPS = ("file times", "owed shares", "leftover staging drives", "form links", "proven link-mail holds",
+REPAIR_STEPS = ("file times", "owed shares", "leftover staging drives", "form links", "form editor", "proven link-mail holds",
                 "failure survey", "contact names",
                 "stale grantees and users", "shared drives", "Drive stragglers (re-walk)", "items back in colleagues' folders", "unreadable shares and comments",
                 "folder grants and ACL reconcile", "stranded mail and events", "re-apply grants")
@@ -1696,6 +1696,30 @@ def relink_forms(db, settings, apply: bool) -> dict:
     out["linked"] = done() - before
     if r.returncode:
         out["errors"].append("form links: " + (r.stderr or r.stdout).strip().splitlines()[-1][:200])
+    return out
+
+
+def edit_forms(db, settings, apply: bool) -> dict:
+    """In each copied Form's editor, what the Forms API cannot carry: a file-upload question, a title's line break,
+    an empty title (form_editor.py, lesson 133). A browser as the target admin, so its own process, and only with a
+    kept admin login on the target; without one the Forms stay listed for a person."""
+    import subprocess
+    import form_editor
+    from scope_guard import _console_login
+    todo = form_editor.candidates(db)
+    out = {"pending": len(todo), "edited": 0, "errors": []}
+    if not apply or not todo or not getattr(settings, "account_id", None):
+        return out
+    if not _console_login(settings, "target"):
+        out["errors"].append(f"{len(todo)} form(s) to fix in the editor by hand: no kept admin login on the target")
+        return out
+    count = lambda: db.conn.execute("SELECT COUNT(*) FROM audit_log WHERE item_type='form_editor'").fetchone()[0]   # noqa: E731
+    before = count()
+    r = subprocess.run([sys.executable, form_editor.__file__, "--account", str(settings.account_id), "--apply"],
+                       capture_output=True, text=True, timeout=1800)
+    out["edited"] = count() - before
+    if r.returncode:
+        out["errors"].append("form editor: " + (r.stderr or r.stdout).strip().splitlines()[-1][:200])
     return out
 
 
@@ -1803,6 +1827,12 @@ def run_all(db, auth, settings, apply: bool = False,
         out["errors"].extend(out["form_links"]["errors"])
     except Exception as exc:      # noqa: BLE001
         out["errors"].append(f"form links: {str(exc)[:160]}")
+    step("form editor")
+    try:
+        out["form_editor"] = edit_forms(db, settings, apply=apply)
+        out["errors"].extend(out["form_editor"]["errors"])
+    except Exception as exc:      # noqa: BLE001
+        out["errors"].append(f"form editor: {str(exc)[:160]}")
     # Source 404s have no content left to retry. Record them as gone before
     # the survey so they no longer inflate the open failure count.
     try:

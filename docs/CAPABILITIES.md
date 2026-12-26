@@ -318,6 +318,8 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
   `--api`; `--node-id`; `--interval`; `--once`; `--seed-log` tail this seed_sandbox.py log and report its progress -- for a node r…; `--seed-domain`
 - **form_deep_check.py** -- Deep check of every migrated Google Form of a user: fields, settings, responses and the response Sheet.
   `--account-id`; `--user`; `--json`
+- **form_editor.py** -- form_editor.py ============== Fix, in each copied Form's own editor, what Google's Forms API cannot carry -- on the TARGET only:
+  `--account`; `--apply`
 - **form_relink.py** -- form_relink.py ============== Link each copied Form to its copied responses Sheet -- on the TARGET only.
   `--account`; `--apply`
 - **full_setup.py** -- full_setup.py ============== One tenant, one call: project -> APIs -> service account -> key -> domain-wide delegation -> verified. Optiona…

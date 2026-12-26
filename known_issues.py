@@ -147,7 +147,8 @@ ISSUES = [
         and "not carried" in t.lower(),
      "A Form file-upload question was not carried",
      "The Forms API cannot create this question type.",
-     "Needs a person: recreate and verify the file-upload question in the target Form; the API cannot create it.", False),
+     "Added back in the Form's editor as the target admin by repair's \"form editor\" step (form_editor.py, lesson 133), "
+     "then read back; without a kept target admin login, a person adds it in the editor.", True),
     ("drive.sheet_tabs", "drive", lambda t: "sheet tabs differ; lossless tab repair must preserve existing gid references" in t.lower(),
      "Sheet tabs differ and existing links depend on their IDs",
      "A tab rebuild could change gid references already used by people or content.",
@@ -156,7 +157,8 @@ ISSUES = [
      "The source Form has no title",
      "A Form can have only a file name. Google's Forms API requires a title to create or update one (\"info.title "
      "was not provided\"), so its copy shows the file name as its title (infinexcreation.com, 26 Dec 2026).",
-     "None by API. A person may accept it (known_differences.json), or set the same title on both Forms.", False),
+     "The title is cleared in the Form's editor (it saves it empty) by repair's \"form editor\" step (form_editor.py, "
+     "lesson 133), then read back; without a kept target admin login, a person clears it.", True),
     ("drive.form_title", "drive", lambda t: "form title differs" in t.lower(),
      "A copied Form has a different title",
      "The Forms rebuild or a later target edit left its title different from the source.",

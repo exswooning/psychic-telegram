@@ -28,7 +28,7 @@ SERVICES = ("drive", "gmail", "calendar", "contacts", "tasks", "directory")
 # Which service an audit row's item type belongs to (account 3's ledger, 15 Nov 2026). Unknown types make
 # every service of that user stale: a change nobody can place is a change to all of it.
 SERVICE_OF = {**dict.fromkeys(("file", "folder", "acl", "comment", "shortcut", "fallback", "transfer_route",
-                               "link_rewrite", "shared_drive", "shared_drive_member", "form_link", "drive",
+                               "link_rewrite", "shared_drive", "shared_drive_member", "form_link", "form_editor", "drive",
                                "acl_pass", "links_pass", "carried", "flagged_file", "source_change",
                                "source_link_reference", "staging_cleanup", "placement", "incoming_share", "outsider_access", "outsider_copy"), "drive"),
               # A type missing here reads as a change to EVERY service: the DMS check's own duplicate trash made

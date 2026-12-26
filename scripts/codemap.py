@@ -30,7 +30,7 @@ AREAS = [
      r"coverage_audit|chat_coverage|sharing_report|acl_audit|check_\w+|benchmarks|benchmark_\w+|ab_transfer|"
      r"regression|test_report|known_differences|ui_check|sample_budget)\.py$"),
     ("Repair and known issues", r"^(repair\w*|finding_repairs|known_issues|resolve_failures|retry_failed|"
-     r"error_resolution\w*|acl_repair|acl_reconcile|form_relink|draft_recovery|cleanup_\w+|reset_drive_ledger|"
+     r"error_resolution\w*|acl_repair|acl_reconcile|form_relink|form_editor|draft_recovery|cleanup_\w+|reset_drive_ledger|"
      r"pass_retry|copy_safety|domain_rename)\.py$"),
     ("Mirror (keeping a target in step)", r"^(mirror\w*)\.py$"),
     ("Google DMS (bulk mail)", r"^(dms_\w+|wipe_dms_mail)\.py$"),
