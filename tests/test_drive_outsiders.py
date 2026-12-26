@@ -207,3 +207,31 @@ def test_the_verifier_counts_bitports_own_link_shortcuts_as_its_own(migrator, au
     d = r["users"][SRC_USER]["drive"]
     assert not [e for e in d["extras"] if e.get("name") == "Newa Suli.mp4"], d["extras"]
     assert any("Shared with you by others" in n for n in d["notes"]), d["notes"]
+
+
+def test_outsiders_files_reached_by_grant_or_link_are_verified_where_they_live(migrator, auth, db, settings, identity,
+                                                                                 monkeypatch):
+    """infinexcreation.com, 26 Dec 2026: an outsider's file the new account reaches by a grant or by link has no copy,
+    so the copy check never attempted it and every such person read INCOMPLETE (lesson 122)."""
+    import auth as auth_mod
+    monkeypatch.setattr(auth_mod, "_GRANT_DOMAINS", set())
+    settings.migrate_external_shares, settings.external_shares_mode = True, "access"
+    src, tgt = auth.source_drive(SRC_USER), auth.target_drive(TGT_USER)
+    linked = _shared_in(src, "Newa Suli.mp4", "thinkmove@gmail.com", can_share=False)
+    granted = _shared_in(src, "Offer.pdf", "client@gmail.com", can_share=True)
+    src.add_binary("own plan.pdf", data=b"mine")                             # the person's own file, copied as usual
+    tgt.store[linked] = dict(src.store[linked])                              # opens for the new account by link
+    migrator.run()
+    tgt.store[granted] = {**src.store[granted], "capabilities": {"canEdit": True, "canComment": True}}
+    rows = dict(db.conn.execute("SELECT item_id, status FROM audit_log WHERE item_type='outsider_access'").fetchall())
+    assert rows == {linked: "LINK_ACCESS", granted: "GRANTED"}, rows
+
+    d = V.run(auth, db, settings, [SRC_USER], ("drive",), progress=lambda *_: None)["users"][SRC_USER]["drive"]
+    ext = next(c for c in d["checks"] if c["key"] == "drive.externalSharing")
+    assert ext["status"] == "MATCHED" and d.get("coverageComplete") is not False, (ext, d.get("coverageComplete"))
+
+    shortcut = next(k for k, f in tgt.store.items() if (f.get("shortcutDetails") or {}).get("targetId") == linked)
+    tgt.store[shortcut]["trashed"] = True                                    # someone binned the shortcut
+    d = V.run(auth, db, settings, [SRC_USER], ("drive",), progress=lambda *_: None)["users"][SRC_USER]["drive"]
+    assert any("shortcut to the outsider's original" in x for f in d["differences"] for x in f.get("diffs", [])), \
+        d["differences"]

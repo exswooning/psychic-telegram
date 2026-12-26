@@ -13,9 +13,24 @@ def inspect(verifier, result, items):
     sharing = result.setdefault("sharing", {"filesCompared": 0, "matched": 0,
                                             "notReproduced": 0})
     recognized = set()
+    reached = _reached_by_access(verifier, items)
     for item in items:
         sid = item["id"]
         if sid not in selected:
+            top = reached["top"](sid)
+            if top:                      # granted, or opened by link: checked where it is, not as a copy
+                evidence["attempted"] += 1
+                ok, why = reached["check"](top)
+                row = {"source": sid, "target": top, "name": item.get("name", sid), "how": reached["status"][top],
+                       "status": "MATCHED" if ok else "DIFFERENCES"}
+                if ok:
+                    evidence["compared"] += 1
+                    evidence["matched"] += 1
+                else:
+                    evidence["unverified"] += 1
+                    result["differences"].append({"source": sid, "target": top, "item": row["name"],
+                                                  "scope": "external-original-access", "diffs": [why]})
+                evidence["items"].append(row)
             continue
         tid, name = selected[sid]
         evidence["attempted"] += 1
@@ -65,3 +80,62 @@ def inspect(verifier, result, items):
     result["externalSharing"] = evidence
     sharing["external"] = evidence
     return evidence
+
+
+def _reached_by_access(verifier, items):
+    """Outsiders' files the new account reaches without a copy: outsider_access GRANTED (the old account added it,
+    same role) or LINK_ACCESS (it opens by link, through the shortcut Bitport made). They have no mapped copy, so the
+    copy check above never attempted them and every such person read INCOMPLETE (infinexcreation.com, 26 Dec 2026,
+    lesson 122). Each top-level item is checked once, as the new account; what is inside it goes with it."""
+    import json
+    from verification_reads import error_detail, status_of
+    status, detail = {}, {}
+    for item_id, st, msg in verifier.db.conn.execute(
+            "SELECT item_id, status, error_message FROM audit_log WHERE source_user=? AND item_type='outsider_access' "
+            "AND status IN ('GRANTED','LINK_ACCESS')", (verifier.src_user,)):
+        status[item_id] = st
+        try:
+            detail[item_id] = json.loads(msg or "{}")
+        except (TypeError, ValueError):
+            detail[item_id] = {}
+    parents = {i["id"]: i.get("parents") or [] for i in items}
+
+    def top(sid):
+        cur, seen = sid, set()
+        while cur and cur not in seen:
+            if cur in status:
+                return cur
+            seen.add(cur)
+            cur = next((p for p in parents.get(cur, []) if p in parents or p in status), None)
+        return None
+
+    done = {}
+
+    def check(t):
+        if t in done:
+            return done[t]
+        tgt = verifier.auth.target_drive(verifier.tgt_user)
+        try:
+            meta = verifier._x(lambda: tgt.files().get(fileId=t, supportsAllDrives=True,
+                                                         fields="id,trashed,capabilities(canEdit,canComment)").execute())
+            caps, role = meta.get("capabilities") or {}, detail[t].get("role")
+            if meta.get("trashed"):
+                out = (False, "the outsider's original is in the trash")
+            elif status[t] == "GRANTED" and role in ("writer", "fileOrganizer", "organizer") and not caps.get("canEdit"):
+                out = (False, f"the new account cannot edit the outsider's original (the old one was {role})")
+            elif status[t] == "GRANTED" and role == "commenter" and not caps.get("canComment"):
+                out = (False, "the new account cannot comment on the outsider's original (the old one could)")
+            elif status[t] == "LINK_ACCESS":
+                sc = detail[t].get("shortcut")
+                shortcut = verifier._x(lambda: tgt.files().get(fileId=sc, supportsAllDrives=True,
+                                                               fields="trashed,shortcutDetails(targetId)").execute()) if sc else {}
+                good = shortcut and not shortcut.get("trashed") and (shortcut.get("shortcutDetails") or {}).get("targetId") == t
+                out = (True, "") if good else (False, "the shortcut to the outsider's original is missing or moved")
+            else:
+                out = (True, "")
+        except Exception as exc:      # noqa: BLE001 - a refusal is the finding: the new account cannot open it
+            out = (False, ("the new account can no longer open the outsider's original" if status_of(exc) in (403, 404)
+                           else "could not check the outsider's original: " + error_detail(exc)))
+        done[t] = out
+        return out
+    return {"top": top, "check": check, "status": status}
