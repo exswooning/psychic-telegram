@@ -213,11 +213,12 @@ def _reports(settings):
     return build("admin", "reports_v1", credentials=creds, cache_discovery=False)
 
 
-def _events(svc, app: str, since: str):
+def _events(svc, app: str, since: str, filters: str | None = None):
     token = None
     while True:
         r = svc.activities().list(userKey="all", applicationName=app, startTime=since,
-                                  maxResults=1000, pageToken=token).execute()
+                                  maxResults=1000, pageToken=token,
+                                  **({"filters": filters} if filters else {})).execute()
         for x in r.get("items", []):
             for e in x.get("events", []):
                 p = {q["name"]: q.get("value", q.get("multiValue", q.get("boolValue")))
@@ -317,11 +318,10 @@ def explain(changes: list[dict], ours: set, events_for=None, settings=None, sinc
         svc = _reports(settings)
 
         def events_for(doc_id):
-            r = svc.activities().list(userKey="all", applicationName="drive", startTime=since,
-                                      filters=f"doc_id=={doc_id}", maxResults=200).execute()
-            for x in r.get("items", []):
-                for e in x.get("events", []):
-                    yield x, e
+            # Every page, as the main audit read does: the newest 200 events of a much-viewed file could all be
+            # views, and its writer read "not in Google's audit log yet" at every check (lesson 119).
+            for x, e, _ in _events(svc, "drive", since, filters=f"doc_id=={doc_id}"):
+                yield x, e
     out = []
     for i, c in enumerate(changes):
         c = dict(c)

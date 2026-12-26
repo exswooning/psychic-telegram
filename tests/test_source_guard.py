@@ -579,3 +579,22 @@ def test_a_source_that_refuses_every_read_is_named_unreadable(tmp_path):
     assert G.check(None, None, db, "cid", read=lambda a, s, u: dead, audit_fn=audit)["wasUnreadable"]   # said once
     one_alive = lambda a, s, u: good if u == "a@s.example" else dead
     assert not G.check(None, None, db, "cid", read=one_alive, audit_fn=audit)["sourceUnreadable"]
+
+
+
+def test_a_writer_past_the_first_page_of_a_files_audit_events_is_still_found(monkeypatch):
+    """Lesson 119: explain read only the newest 200 events of a changed file; a much-viewed file's 200 were all views,
+    so its writer read "not in Google's audit log yet" at every check."""
+    views = [{"ipAddress": "1.1.1.1", "actor": {"email": "reader@a.test"}, "events": [{"name": "view"}]}] * 200
+    edit = [{"ipAddress": "2.2.2.2", "actor": {"email": "writer@a.test"}, "events": [{"name": "edit"}]}]
+    pages = {None: {"items": views, "nextPageToken": "p2"}, "p2": {"items": edit}}
+
+    class Svc:
+        def activities(self):
+            return self
+        def list(self, **kw):
+            assert kw.get("filters") == "doc_id==doc1"
+            return type("R", (), {"execute": lambda _: pages[kw.get("pageToken")]})()
+    monkeypatch.setattr(G, "_reports", lambda settings: Svc())
+    got = G.explain([{"id": "doc1"}], {"9.9.9.9"}, settings=None, since="2026-12-26T00:00:00.000Z")
+    assert "writer@a.test" in got[0]["by"] and not got[0]["byTool"], got
