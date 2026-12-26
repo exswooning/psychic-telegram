@@ -467,7 +467,8 @@ def test_a_google_decided_error_that_never_happens_in_three_tries_is_covered_by_
 def test_an_error_a_failure_causes_reads_that_failures_twin_and_waits_for_it(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "HERE", str(tmp_path))
     s = S.by_id()["err:run.disk_full"]
-    assert C.run_scenario(s, FakeDriver(), "n", set())["status"] == "UNVERIFIED"
+    row = C.run_scenario(s, FakeDriver(), "n", set())        # F-disk has not run: its named offline test stands
+    assert row["status"] == "COVERED" and "has not run" in row["reason"], row
     C.append_result("n", {"id": "fail:F-disk", "status": "PASS", "user": "t05@a.test"})
     d = FakeDriver({"findings": {"run.disk_full"}, "fixed": {"run.disk_full"}})
     assert C.run_scenario(s, d, "n", set())["status"] == "PASS" and d.read == ("t05@a.test", "")
