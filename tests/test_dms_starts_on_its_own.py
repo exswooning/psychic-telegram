@@ -229,6 +229,12 @@ class TestTheWaiterRunsItOnlyAfterACleanExit:
         monkeypatch.setattr(A, "_follow_on", lambda kind, aid: (asked.append((kind, aid)), done.set()))
         A._start_admitted(argv or ["x"], 3, "migrate", None, then)
         done.wait(2)
+        import time
+        seen, quiet_since = len(asked), time.monotonic()      # the rest of them: each is now marked started in between
+        while time.monotonic() - quiet_since < 0.3:
+            time.sleep(0.05)
+            if len(asked) != seen:
+                seen, quiet_since = len(asked), time.monotonic()
         return asked
 
     def test_a_clean_exit_does_it(self, monkeypatch, tmp_path):
