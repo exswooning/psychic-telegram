@@ -395,7 +395,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 - **run_digest.py** -- run_digest.py -- everything one experiment produced, folded into a page a person (or a model) can read in one go.
   `action`; `--account`; `--name`
 - **sampler.py** -- Append CPU and network counter samples to JSONL while a job runs.
-  `--interface`; `--interval` seconds between samples; `--output` append-only JSONL destination; `--count` stop after N readings; default runs until Ctrl-C
+  `--interface`; `--interval` seconds between samples; `--output` append-only JSONL destination; strftime fields (UTC) make one file pe…; `--count` stop after N readings; default runs until Ctrl-C
 - **sandbox_campaign.py** -- Operator-started fresh sandbox run with durable, bounded recovery.
   `--directory`; `--start` Operator authorization for one fresh account-3 wipe; `--admit-release` Operator reviewed a new idle-gated installed release; `--recover-wipe` Operator continuation of recorded failed wipe services only; `--retry-copy` Operator-qualified fix; resume saved copies without another wipe
 - **scan_report.py** -- scan_report.py -- the free pre-migration scan, as a report a customer can read before anything moves.
@@ -491,7 +491,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 | `BILLING_DISMISS_OK` |  | dwd_helper.py |
 | `BITPORT_ACCOUNT` | '' | node_agent.py |
 | `BITPORT_ACCOUNT_ID` |  | dms_delta_loop.py, dms_user_verify.py |
-| `BITPORT_ACCOUNT_LOGINS` | '/etc/bitport/accounts' | start_checks.py, webui_diagnostics.py |
+| `BITPORT_ACCOUNT_LOGINS` | '/etc/bitport/accounts' | admin_secrets.py, start_checks.py, webui_diagnostics.py |
 | `BITPORT_ALLOW_SHARED_TARGET` |  | start_checks.py |
 | `BITPORT_CAMPAIGN_LOG` |  | autopilot.py |
 | `BITPORT_CLIENTS_DIR` | '/etc/bitport/clients' | client_update.py |
