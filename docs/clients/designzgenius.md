@@ -26,8 +26,9 @@ Both grants are for Bitport's sandbox service account `target-sa@wsmig-tgt-94671
   gmail.readonly (added 22 Dec for the email count).
 - A dead grant for client 118106808594117404087 (the deleted project) is still on the old Workspace; harmless.
 - BrowserOS (agent browser) is signed in as creative@source.designzgenius.com and info@designzgenius.com.
-- No designz password is stored on the box or in the repo. The client should change both admins' passwords:
-  both were sent in chat.
+- No designz password is in the repo. On the box, root-only: both admin logins kept for teardown
+  (`/etc/bitport/teardown/11-source.json`, `11-target.json`) and `/etc/bitport/clients/designzgenius-source.pw`
+  (corrected 26 Dec; the 22 Dec note said none). The client should change both admins' passwords: both were sent in chat.
 
 ## Done for the customer's complaints (21 Dec)
 
