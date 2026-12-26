@@ -245,6 +245,11 @@ def main(argv=None) -> int:
                   summary=f"{HELD_PREFIX}{', '.join(sorted(held))}\n{reasons}{more}",
                   account_id=args.account_id, job_name="dms", fingerprint=f"dms_user_held:{args.account_id}",
                   severity="warn")
+    if not ready and idle and not held:
+        # A catch-up whose mail all went with the Delta leaves the import nothing: done, not a crash. It exited 2 and
+        # read as "dms exited with code 2" plus a skipped follow-on (infinexcreation.com, 26 Dec 2026, lesson 136).
+        print("dms: every user is up to date; nothing to import", flush=True)
+        return 0
     if not ready:
         print("dms: no user is ready; nothing started", flush=True)
         return 2

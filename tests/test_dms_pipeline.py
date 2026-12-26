@@ -370,3 +370,24 @@ def test_check_only_checks_and_aligns_and_never_imports(tmp_path, monkeypatch):
     assert dms_pipeline.main(["--account-id", "5", "--identities", str(ids), "--check-only"]) == 0
     assert "--reconcile-only" in calls[0] and "--apply" not in calls[0]
     assert calls[-1] == "labels"
+
+
+def test_a_catch_up_with_nothing_left_for_the_import_is_done_not_a_crash(tmp_path, monkeypatch):
+    """infinexcreation.com, 26 Dec 2026: a catch-up Delta took the new mail itself, the import found every user with
+    nothing owed and exited 2: "dms exited with code 2" and a skipped follow-on, every 4 hours (lesson 136). A user
+    held back is still a stop."""
+    import auth
+    import config
+    ids = tmp_path / "ids.csv"
+    ids.write_text("source_email,target_email\na@s.example,a@t.example\n")
+    monkeypatch.setattr(dms_pipeline, "HERE", str(tmp_path))
+    monkeypatch.setattr(config, "Settings", lambda **k: type("S", (), {"db_path": str(tmp_path / "l.db")})())
+    monkeypatch.setattr(auth, "AuthManager", lambda st: type("A", (), {"source_gmail": None})())
+    monkeypatch.setattr(dms_pipeline, "run_confirmed", lambda *a, **k: pytest.fail("nothing to import"))
+    monkeypatch.setattr(dms_pipeline, "_incident", lambda **k: None)
+    sqlite3.connect(tmp_path / "l.db").close()
+    monkeypatch.setattr(dms_handoff, "nothing_owed", lambda conn, notes: {"a@s.example": "nothing owed"})
+    monkeypatch.setattr(dms_handoff, "assess", lambda conn, g: ({}, {}))
+    assert dms_pipeline.main(["--account-id", "5", "--identities", str(ids)]) == 0
+    monkeypatch.setattr(dms_handoff, "assess", lambda conn, g: ({"a@s.example": "held: its Drive is not done"}, {}))
+    assert dms_pipeline.main(["--account-id", "5", "--identities", str(ids)]) == 2
