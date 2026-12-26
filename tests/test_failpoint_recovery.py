@@ -181,8 +181,7 @@ def test_a_move_out_killed_or_lost_after_it_landed_is_placed_once(migrator, auth
 def test_an_api_killed_starting_the_dms_follow_on_starts_none_and_the_next_run_starts_it_once(monkeypatch, armed):
     """fp:followon.dms.start:kill as the campaign defines it: the API dies as it starts the import, comes back, and
     the next clean run's follow-on starts it. Nothing is half-asked of Google, and it is asked once, behind the same
-    clean-handoff gate. Ceiling: the API's restart alone does not resume it -- the slot is freed before follow-ons
-    run, so nothing durable is left to reattach; it waits for the next run (the scenario's own restart)."""
+    clean-handoff gate."""
     import accounts_auth
     import api_server
     monkeypatch.setattr(accounts_auth, "get_tenant_config", lambda aid, side: {"domain": SANDBOX})
@@ -197,3 +196,30 @@ def test_an_api_killed_starting_the_dms_follow_on_starts_none_and_the_next_run_s
     armed.disarm()
     api_server._follow_on("dms", 5)
     assert asked == [(5, True)]
+
+
+def test_an_api_killed_between_a_clean_exit_and_its_follow_on_starts_it_at_its_next_start_up(monkeypatch, armed):
+    """Lesson 129: the waiter freed the slot, deleting the row that held the follow-ons, before it started them, so
+    an API that died in that moment lost the import; only the next run's own follow-on started it. Now each one is
+    written down before the slot is freed (follow_ons.py) and the next start-up starts what is still owed, once."""
+    import accounts_auth
+    import api_server
+    import follow_ons
+    monkeypatch.setattr(accounts_auth, "get_tenant_config", lambda aid, side: {"domain": SANDBOX})
+    asked = []
+    monkeypatch.setattr(api_server, "_start_dms",
+                        lambda aid, **kw: asked.append((aid, kw.get("require_clean"))) or (True, "started"))
+    api_server._EARLY_DMS.discard(5)
+    earlier = {r["id"] for r in follow_ons.pending()}          # another test's, in this worker's database
+    only_mine = lambda: [r for r in real_pending() if r["id"] not in earlier]   # noqa: E731
+    real_pending = follow_ons.pending
+    owed = api_server._owe(5, "migrate", ["dms"])
+    armed("followon.dms.start@1")
+    with pytest.raises(FakeProcessKilled):                      # the API dies as it starts the import
+        api_server._run_follow_ons(5, "migrate", ["dms"], owed)
+    armed.disarm()
+    assert asked == [] and [r["kind"] for r in only_mine()] == ["dms"]
+    monkeypatch.setattr(follow_ons, "pending", only_mine)
+    assert api_server._start_owed_follow_ons() == 1            # the next API process
+    assert asked == [(5, True)] and only_mine() == []
+    assert api_server._start_owed_follow_ons() == 0 and asked == [(5, True)]

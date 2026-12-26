@@ -55,6 +55,8 @@ def test_a_job_that_ended_cleanly_while_the_api_was_down_gets_its_follow_ons(fol
     assert api_server._reattach_follow_ons() == 1
     assert ran == [("verify-after-dms", 3)] and recorded == [0]
     assert not [j for j in job_admission.list_active() if j["job_name"] == "dms"], "its slot is freed"
+    import follow_ons
+    assert follow_ons.pending() == [], "owed before the slot was freed, marked once started (lesson 129)"
     run, = run_watch.list_runs(3)
     assert run["finishedAt"] and run["startedAt"] and run["pid"] == p.pid
 

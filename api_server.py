@@ -651,6 +651,8 @@ def _finish_reattached(row: dict) -> None:
                                   started_at=row["started_at"])
     except Exception as exc:      # noqa: BLE001 - recording must never block the release
         print(f"could not record the exit of reattached {row['job_name']!r}: {exc}", flush=True)
+    kinds = _job_follow_ons(row["job_name"], row["argv"], row["then"]) if rc == 0 else []
+    owed = _owe(row["account_id"], row["job_name"], kinds) if kinds else []
     job_admission.release(row["account_id"], row["job_name"])
     if rc == RESUMABLE_EXIT and row["job_name"] in RESUMABLE_JOBS:
         # ponytail: the child's own launch env is not persisted; the resume runs with this process's env and the
@@ -664,11 +666,45 @@ def _finish_reattached(row: dict) -> None:
         print(f"reattached {row['job_name']!r} (pid {row['pid']}) ended rc={rc}: its follow-ons "
               f"{row['then']} were not started", flush=True)
         return
-    for kind in _job_follow_ons(row["job_name"], row["argv"], row["then"]):
+    _run_follow_ons(row["account_id"], row["job_name"], kinds, owed)
+
+
+def _owe(account_id: int | None, job_name: str, kinds: list[str]) -> list[int | None]:
+    """Write the follow-ons down before the slot is freed (follow_ons.py, lesson 129); never block on it."""
+    try:
+        import follow_ons
+        return list(follow_ons.owe(account_id, job_name, kinds))
+    except Exception as exc:      # noqa: BLE001 - recording must never block the release
+        print(f"could not record the follow-ons owed by {job_name!r}: {exc}", flush=True)
+        return [None] * len(kinds)
+
+
+def _run_follow_ons(account_id: int | None, job_name: str, kinds: list[str], owed: list[int | None]) -> None:
+    """Each follow-on in turn, each marked started once it has: one failing never blocks the next."""
+    import follow_ons
+    for kind, row_id in zip(kinds, owed):
         try:
-            _follow_on(kind, row["account_id"])
-        except Exception as exc:      # noqa: BLE001 - one failing does not block the next
-            print(f"follow-on {kind!r} after reattached {row['job_name']!r} failed: {exc}", flush=True)
+            _follow_on(kind, account_id)
+            detail = "started"
+        except Exception as exc:      # noqa: BLE001 - one follow-on must never wedge the waiter or block the next
+            print(f"follow-on {kind!r} after {job_name!r} failed: {exc}", flush=True)
+            detail = f"failed: {exc}"
+        if row_id is not None:
+            try:
+                follow_ons.started(row_id, detail)
+            except Exception as exc:      # noqa: BLE001
+                print(f"could not mark follow-on {kind!r} started: {exc}", flush=True)
+
+
+def _start_owed_follow_ons() -> int:
+    """Start-up: the follow-ons a finished job owed when the last API process died before starting them."""
+    import follow_ons
+    rows = follow_ons.pending()
+    for r in rows:
+        print(f"follow-on {r['kind']!r} owed by {r['after_job']!r} (account {r['account_id']}) since "
+              f"{r['owed_at']}: starting it now", flush=True)
+        _run_follow_ons(r["account_id"], r["after_job"], [r["kind"]], [r["id"]])
+    return len(rows)
 
 
 def _reattach_follow_ons(poll: float | None = None) -> int:
@@ -1000,6 +1036,8 @@ async def lifespan(_: FastAPI):
     # runs against a given migration.db. Must come after apply_migrations,
     # not before -- it writes into tables that migration just created.
     await _off_loop(accounts_auth.bootstrap_legacy_account)
+    # Owed by a job that finished just before the last process died, before this one owes its own (lesson 129).
+    await _off_loop(_start_owed_follow_ons)
     # Before the orphan sweep below, which would free a finished job's slot and forget its follow-ons.
     await _off_loop(_reattach_follow_ons)
     await _off_loop(_reconcile_active_jobs)
@@ -1771,6 +1809,7 @@ def _start_admitted(argv: list[str], account_id: int | None, job_name: str,
             run_watch.record_finished(account_id, job_name, rc, proc.pid, started_at=admitted_at or started)
         except Exception as exc:      # noqa: BLE001 - recording must never block the release
             print(f"could not record the exit of {job_name!r}: {exc}", flush=True)
+        owed = _owe(account_id, job_name, followups) if rc == 0 and followups else []
         job_admission.release(account_id, job_name)
         if job_name in _PHASE_OF_JOB:
             _note_phase(account_id, _PHASE_OF_JOB[job_name], "DONE" if rc == 0 else
@@ -1782,11 +1821,7 @@ def _start_admitted(argv: list[str], account_id: int | None, job_name: str,
             isinstance(kind, str) and kind.startswith("verify-repair:")
             for kind in followups))
         if verify_repair_first:
-            for kind in followups:
-                try:
-                    _follow_on(kind, account_id)
-                except Exception as exc:      # noqa: BLE001 - never wedge the next job
-                    print(f"follow-on {kind!r} after {job_name!r} failed: {exc}", flush=True)
+            _run_follow_ons(account_id, job_name, followups, owed)
         # The slot is free for exactly one instant that anything notices;
         # hand it to whoever is waiting before something else takes it.
         try:
@@ -1815,11 +1850,7 @@ def _start_admitted(argv: list[str], account_id: int | None, job_name: str,
             except Exception as exc:      # noqa: BLE001 - never wedge the waiter
                 print(f"could not record the skipped follow-ons of {job_name!r}: {exc}", flush=True)
         if rc == 0 and not verify_repair_first:
-            for kind in followups:
-                try:
-                    _follow_on(kind, account_id)
-                except Exception as exc:      # noqa: BLE001 - one follow-on must never wedge the waiter,
-                    print(f"follow-on {kind!r} after {job_name!r} failed: {exc}", flush=True)  # or block the next
+            _run_follow_ons(account_id, job_name, followups, owed)
     threading.Thread(target=_wait_then_release, daemon=True).start()
     return True, f"started pid {proc.pid}: {' '.join(argv[1:4])}"
 
