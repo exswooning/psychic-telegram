@@ -207,6 +207,14 @@ UNIT_TESTS = {
     "drive.sheet_tabs": "tests/test_government_finding_repairs.py",
     "gmail.source_gone": "tests/test_government_run_failure_repairs.py",
     "gmail.destination_ambiguous": "tests/test_government_run_failure_repairs.py",
+    # Caused live only on a sandbox pair, and a./b. lapsed 16 Dec 2026: the deterministic test that causes each and
+    # shows it handled. Their live status is unchanged (run_scenario reads a unit test only for an unseedable kind).
+    "calendar.cancelled_on_source": "tests/test_calendar_fidelity.py",    # cancelled after the copy: named, never deleted
+    "drive.ab_test_residue": "tests/test_known_issues.py",                # an A/B account's grant: named and accepted
+    "drive.parent_folder": "tests/test_parent_folder_repair.py",          # moved to the mapped folder and read back
+    "drive.source_changed": "tests/test_drive_engine.py",                 # the Delta updates the changed file in place
+    "run.db_rollback": "tests/test_resource_keys.py",                     # the real error is kept, not the rollback's
+    "run.disk_full": "tests/test_drive_outsiders.py",                     # large files streamed, failed downloads removed
 }
 
 

@@ -101,3 +101,14 @@ def test_an_event_cancelled_on_the_source_is_named_not_unclassified():
     finding = {"diffs": ["status: 'cancelled' -> 'confirmed'"], "item": "Weekly sync #14"}
     assert known_issues.classify("calendar", finding) == "calendar.cancelled_on_source"
     assert known_issues.classify("calendar", {"diffs": ["summary: 'a' -> 'b'"]}) == "unclassified"
+
+
+def test_a_grant_to_a_throwaway_ab_test_account_is_its_accepted_kind():
+    """drive.ab_test_residue (fableplan2 row 2: caused live only after an A/B arm run on a sandbox pair, and a./b.
+    lapsed 16 Dec 2026): a grant to a benchmark's -ab<n>-<time>@ account is named and accepted, an ordinary one is not."""
+    import parity_gate
+    residue = {"item": "plan.pdf", "diffs": ["grant only on the target: writer nest-ab1-1731050000@t.example"]}
+    assert known_issues.classify("drive", residue) == "drive.ab_test_residue"
+    assert "drive.ab_test_residue" in parity_gate.ACCEPTED_KINDS
+    ordinary = {"item": "plan.pdf", "diffs": ["grant only on the target: writer nest@t.example"]}
+    assert known_issues.classify("drive", ordinary) != "drive.ab_test_residue"

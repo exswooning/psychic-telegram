@@ -740,6 +740,11 @@ class _DriveFiles:
                 media_body=None, addParents: str = "",
                 removeParents: str = "", **_):
         if (addParents and fileId not in self.s.store and self.s.peer is not None
+                and (self.s.peer.store.get(fileId) or {}).get("driveId") == addParents):
+            # A resend of a move into the other tenant's drive that already landed (its reply was lost):
+            # the file is where the request puts it, so it is the same move again, not a move back.
+            return {"id": fileId}
+        if (addParents and fileId not in self.s.store and self.s.peer is not None
                 and fileId in self.s.peer.store):
             return self._move_out_of_peer_drive(fileId, addParents)
         if (addParents and fileId in self.s.store and self.s.peer is not None

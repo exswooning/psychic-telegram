@@ -156,3 +156,24 @@ def test_a_secondary_calendar_created_before_a_kill_is_adopted(auth, db, setting
     assert again.stats["adopted_calendars"] == 1
     assert db.get_target_id(SRC_USER, "source-secondary", "calendar") == target_id
     assert len(auth.target_calendar(TGT_USER).calendar_store) == 1
+
+
+def test_an_event_cancelled_on_the_source_after_its_copy_is_named_for_a_person_never_deleted(
+        auth, db, settings, identity):
+    """calendar.cancelled_on_source, caused end to end (fableplan2 row 2: it needs a sandbox pair to cause live, and
+    a./b. lapsed 16 Dec 2026): the check names it, a Delta leaves the target's copy alone (the product never deletes
+    there; only the Mirror proposes it, held for a person), and the finding is a person's, not a repair's."""
+    import known_issues
+    import verify_sample as V
+    src = auth.source_calendar(SRC_USER)
+    eid = src.add_event("Weekly sync")
+    _, tgt = _run(auth, db, settings)
+    copy = db.get_target_id(SRC_USER, calendar_engine.CalendarMigrator._event_key("primary", eid), "event")
+    assert copy and tgt.store[copy]["status"] == "confirmed"
+    src.cancel_event(eid)
+    calendar_engine.CalendarMigrator(auth, db, settings, SRC_USER, TGT_USER).run(delta=True)
+    assert tgt.store[copy]["status"] == "confirmed"                           # a Delta never cancels on the target
+    found = V.run(auth, db, settings, [SRC_USER], ("calendar",), progress=lambda *_: None)["users"][SRC_USER]["calendar"]
+    assert [d["diffs"] for d in found["differences"]] == [["status: 'cancelled' -> 'confirmed'"]]
+    kind = known_issues.classify("calendar", found["differences"][0])
+    assert kind == "calendar.cancelled_on_source" and known_issues.BY_ID[kind][-1] is False    # listed, not repaired

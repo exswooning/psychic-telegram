@@ -260,6 +260,9 @@ FP_UNREACHABLE = {
     "rooms.feature.created": "tenant-wide room resources run only on a whole-tenant pass, not a selected-user twin",
     "rooms.room.created": "tenant-wide room resources run only on a whole-tenant pass, not a selected-user twin",
 }
+# The deterministic recovery test for each point no twin can reach: it arms the real failpoint, dies or loses the
+# reply there, restarts, and reads the target and ledger as a clean run's (fableplan2 row 3, 26 Dec 2026).
+FP_UNIT_TESTS = dict.fromkeys(FP_UNREACHABLE, "tests/test_failpoint_recovery.py")
 FP_PROCESS_LEVEL = ("run", "followon", "groups", "rooms")        # no user at the call: armed for the whole process, not scoped to a twin
 GMAIL_LOST_REPLY_SCENARIO = "fp:gmail.inserted:lost"
 GMAIL_LOST_REPLY_FAULT = "gmail.inserted@1:lost"
@@ -315,6 +318,7 @@ def _failpoints() -> dict:
         why = FP_UNREACHABLE.get(name)
         inject = {**sc.inject, "unreachable": why} if why else {**sc.inject, "twin": 1}
         new = S.Scenario(id=sc.id, group=sc.group, title=sc.title, how=sc.how, inject=inject,
+                         unit_test=FP_UNIT_TESTS.get(name, "") if why else "",
                          expect={**sc.expect, "ends_as": "the point is reached and fires; the restart finishes; the twin ends equal "
                                                          "to the control and nothing landed twice"})
         if not why:

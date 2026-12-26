@@ -123,7 +123,17 @@ def test_every_failpoint_scenario_runs_or_says_why_it_cannot():
     for s in FP:
         if s.inject.get("unreachable"):
             row = C.run_scenario(s, FpDriver(), "n", set())
-            assert row["status"] == "UNVERIFIED" and "cannot be caused on a twin" in row["reason"]
+            # Covered by its deterministic recovery test (tests/test_failpoint_recovery.py), still named as unreachable
+            assert row["status"] == "COVERED" and "cannot be caused on a twin" in row["reason"], row
+            assert s.unit_test and row["reason"].endswith(f"unit test {s.unit_test} covers it")
+
+
+def test_an_unreachable_point_with_no_recovery_test_stays_unverified():
+    import dataclasses
+    s = next(s for s in FP if s.inject.get("unreachable"))
+    for missing in ("", "tests/no_such_test.py"):
+        row = C.run_scenario(dataclasses.replace(s, unit_test=missing), FpDriver(), "n", set())
+        assert row["status"] == "UNVERIFIED" and "cannot be caused on a twin" in row["reason"]
 
 
 @pytest.mark.parametrize("sc", RUNNABLE, ids=lambda s: s.id)

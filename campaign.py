@@ -1035,6 +1035,10 @@ def _not_caused(sc: S.Scenario, row: dict, why: str) -> dict:
 def run_scenario(sc: S.Scenario, driver: Driver, name: str, allow: set, wait: int = 4 * 3600) -> dict:
     row = {"id": sc.id, "group": sc.group, "how": sc.how, "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     if sc.inject.get("unreachable"):
+        # Like an unseedable kind: covered only by a named test that exists (tests/test_failpoint_recovery.py).
+        if sc.unit_test and os.path.isfile(os.path.join(HERE, sc.unit_test)):
+            return {**row, "status": "COVERED", "reason": f"cannot be caused on a twin: {sc.inject['unreachable']}; "
+                                                          f"unit test {sc.unit_test} covers it"}
         return {**row, "status": "UNVERIFIED", "reason": f"cannot be caused on a twin: {sc.inject['unreachable']}"}
     if sc.needs and not set(sc.needs) <= allow:
         return {**row, "status": "SKIPPED", "reason": f"the operator did not allow {', '.join(sc.needs)}"}
