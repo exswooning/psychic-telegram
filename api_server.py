@@ -4247,7 +4247,7 @@ def _retry_declined_dms() -> list:
     9 and nothing started it (8 Nov 2026). The same gate decides; only the moment changes."""
     import run_watch
     started = []
-    for inc in run_watch.list_incidents("open", limit=200) + run_watch.list_incidents("acknowledged", limit=200):
+    for inc in run_watch.list_incidents("open", limit=None) + run_watch.list_incidents("acknowledged", limit=None):
         if inc.get("kind") != "dms_not_started" or inc.get("account_id") is None:
             continue
         if (inc.get("fingerprint") or "").startswith("dms_stuck:"):

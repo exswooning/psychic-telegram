@@ -120,7 +120,8 @@ def test_record_writes_the_verdict_and_opens_then_closes_an_incident(tmp_path, m
     monkeypatch.setattr(G, "HERE", tmp_path)
     opened, closed = [], []
     monkeypatch.setattr(run_watch, "open_incident", lambda **kw: opened.append(kw) or (1, True))
-    monkeypatch.setattr(run_watch, "list_incidents", lambda *a, **k: [{"id": 9, "fingerprint": "parity_gate:3"}])
+    monkeypatch.setattr(run_watch, "list_incidents", lambda status=None, **k: (
+        [{"id": 9, "fingerprint": "parity_gate:3"}] if status == "open" else []))
     monkeypatch.setattr(run_watch, "resolve", lambda i, why: closed.append(i))
     db = tmp_path / "ledger.db"
     src = _ledger(_all(U1, drive="DIFFERENCES"), [(U1, "drive", "differences", "f1", "x", "unclassified")])
@@ -130,6 +131,23 @@ def test_record_writes_the_verdict_and_opens_then_closes_an_incident(tmp_path, m
     assert (tmp_path / "logs" / "reports" / "3" / "parity-gate-latest.json").exists()
     src2 = _ledger(_all(U1)); src2.commit(); db.unlink(); src2.backup(dst := sqlite3.connect(db)); dst.close()
     assert G.record(3, str(db))["verdict"] == "PARITY" and closed == [9]
+
+
+def test_parity_closes_an_acknowledged_gate_incident_and_reads_them_all(tmp_path, monkeypatch):
+    """Lesson 118: PARITY closed the gate's incident only if it was open AND among the account's newest 100 open
+    ones; an acknowledged one, or one older than that, never closed."""
+    import run_watch
+    monkeypatch.setattr(G, "HERE", tmp_path)
+    asked, closed = [], []
+    def incidents(status=None, account_id=None, limit=100):
+        asked.append((status, limit))
+        return [{"id": 7, "fingerprint": "parity_gate:3"}] if status == "acknowledged" else []
+    monkeypatch.setattr(run_watch, "list_incidents", incidents)
+    monkeypatch.setattr(run_watch, "resolve", lambda i, why: closed.append(i))
+    db = tmp_path / "ledger.db"
+    src = _ledger(_all(U1)); src.commit(); src.backup(dst := sqlite3.connect(db)); dst.close()
+    assert G.record(3, str(db))["verdict"] == "PARITY" and closed == [7]
+    assert all(limit is None for _, limit in asked) and {s for s, _ in asked} == {"open", "acknowledged"}
 
 
 def test_every_audit_type_the_code_writes_names_its_service():

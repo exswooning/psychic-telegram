@@ -277,7 +277,9 @@ def open_incident(*, kind: str, title: str, summary: str, account_id, job_name: 
     return inc_id, True
 
 
-def list_incidents(status: str | None = None, account_id=None, limit: int = 100) -> list[dict]:
+def list_incidents(status: str | None = None, account_id=None, limit: int | None = 100) -> list[dict]:
+    """Newest first. limit=None reads them all: a sweep or gate that decides on the list must see every one
+    (lesson 118: the newest 100 or 500 left older incidents unclosed and a not-ready tenant unseen)."""
     q, args = "SELECT * FROM incidents", []
     where = []
     if status:
@@ -286,8 +288,10 @@ def list_incidents(status: str | None = None, account_id=None, limit: int = 100)
         where.append("account_id=?"); args.append(account_id)
     if where:
         q += " WHERE " + " AND ".join(where)
-    q += " ORDER BY last_seen_at DESC LIMIT ?"
-    args.append(limit)
+    q += " ORDER BY last_seen_at DESC"
+    if limit is not None:
+        q += " LIMIT ?"
+        args.append(limit)
     with cpdb.ro() as c:
         return [dict(r) for r in c.execute(q, args).fetchall()]
 
@@ -556,7 +560,7 @@ def _dms_exit_cleared(inc: dict, path: str) -> str | None:
 def sweep_cleared(ledger_path_for) -> list[tuple[int, str]]:
     """Close every open or acknowledged incident whose condition has cleared."""
     closed = []
-    live = list_incidents("open", limit=500) + list_incidents("acknowledged", limit=500)
+    live = list_incidents("open", limit=None) + list_incidents("acknowledged", limit=None)
     newest: dict[tuple, int] = {}
     for inc in live:
         if inc["kind"] in _SUPERSEDABLE and inc.get("fingerprint"):

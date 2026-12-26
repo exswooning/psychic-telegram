@@ -241,7 +241,10 @@ def record(account_id: int, db_path: str) -> dict:
     (out / "parity-gate-latest.json").write_text(text)
     fingerprint = f"parity_gate:{account_id}"
     if result["verdict"] == "PARITY":
-        for inc in run_watch.list_incidents("open", account_id=account_id):
+        # Every open or acknowledged one: the newest 100 open missed an older or acknowledged gate incident,
+        # which then never closed (lesson 118).
+        for inc in (run_watch.list_incidents("open", account_id=account_id, limit=None)
+                    + run_watch.list_incidents("acknowledged", account_id=account_id, limit=None)):
             if inc.get("fingerprint") == fingerprint:
                 run_watch.resolve(inc["id"], f"the parity gate read PARITY at {result['asOf']}")
     else:

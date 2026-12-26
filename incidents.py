@@ -40,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "list":
         # Open ones asked for by status: the newest 100 of everything hid an open incident older than them.
         rows = (W.list_incidents(limit=100) if a.all else
-                sorted(W.list_incidents("open", limit=1000) + W.list_incidents("acknowledged", limit=1000),
+                sorted(W.list_incidents("open", limit=None) + W.list_incidents("acknowledged", limit=None),
                        key=lambda i: i["last_seen_at"], reverse=True))
         print("\n".join(_line(i) for i in rows) or "No open incidents.")
         return 0

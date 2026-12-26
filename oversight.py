@@ -677,8 +677,8 @@ def sweep(ctx: Context, *, open_incident=None, open_incidents=None, resolve=None
     import run_watch
     open_incident = open_incident or run_watch.open_incident
     resolve = resolve or run_watch.resolve
-    open_incidents = open_incidents or (lambda: run_watch.list_incidents("open", limit=500)
-                                        + run_watch.list_incidents("acknowledged", limit=500))
+    open_incidents = open_incidents or (lambda: run_watch.list_incidents("open", limit=None)
+                                        + run_watch.list_incidents("acknowledged", limit=None))
     found, ran, failed = [], set(), {}
     for check in checks:
         try:
@@ -712,8 +712,8 @@ def tenant_not_ready(account_id, side: str, *, incidents=None) -> str | None:
     try:
         if incidents is None:
             import run_watch
-            incidents = (run_watch.list_incidents("open", account_id=account_id, limit=500)
-                         + run_watch.list_incidents("acknowledged", account_id=account_id, limit=500))
+            incidents = (run_watch.list_incidents("open", account_id=account_id, limit=None)
+                         + run_watch.list_incidents("acknowledged", account_id=account_id, limit=None))
     except Exception as exc:      # noqa: BLE001 - see the docstring
         log.warning("could not read the open incidents for the not-ready gate: %s", exc)
         return None

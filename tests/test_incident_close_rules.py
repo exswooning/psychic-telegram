@@ -113,6 +113,32 @@ def test_an_older_incident_of_the_same_recurring_condition_is_superseded_by_the_
     assert W.get_incident(b)["status"] != "resolved"                                      # the newest stays open
 
 
+def test_an_incident_older_than_the_newest_five_hundred_is_still_swept(cp, ledger):
+    """Lesson 118: the sweep read the newest 500 open (and 500 acknowledged) incidents only, so an older one whose
+    condition had cleared was never closed -- the bug lesson 107 fixed in the verified-case sweep."""
+    a = _open("parity_gate", "Not at parity: NOT_PARITY", job="verify", fp="parity_gate:2")
+    with cpdb.rw() as c:
+        c.execute("UPDATE incidents SET last_seen_at='2000-01-01T00:00:00Z' WHERE id=?", (a,))
+    b = _open("parity_gate", "Not at parity: UNVERIFIED", job="verify", fp="parity_gate:2")
+    for i in range(500):                                                                  # newer, unrelated, still open
+        _open("dms_user_held", f"u{i}@a.test held back from the DMS", fp=f"dms_user_held:2:u{i}@a.test")
+    assert len(W.list_incidents("open", limit=None)) == 502
+    assert _sweep(ledger) == {a: f"superseded: #{b} tracks the same condition"}
+
+
+def test_the_not_ready_gate_sees_an_incident_older_than_the_newest_five_hundred(cp):
+    """Wipe, reset, seed and a DMS rerun ask this gate first; it read the newest 500 of the account's open
+    incidents, so an older 'tenant not ready' one beyond them read as ready (lesson 118)."""
+    import oversight
+    n = _open("watch_tenant_ready", "the target is not ready", fp="oversight:watch_tenant_ready:2:target")
+    with cpdb.rw() as c:
+        c.execute("UPDATE incidents SET last_seen_at='2000-01-01T00:00:00Z' WHERE id=?", (n,))
+    for i in range(500):
+        _open("dms_user_held", f"u{i}@a.test held back from the DMS", fp=f"dms_user_held:2:u{i}@a.test")
+    why = oversight.tenant_not_ready(2, "target")
+    assert why and f"#{n}" in why
+
+
 def test_different_conditions_are_never_superseded_by_each_other(cp, ledger):
     a = _open("dms_user_held", "x@a.test held back from the DMS", fp="dms_user_held:2:x@a.test")
     b = _open("dms_user_held", "y@a.test held back from the DMS", fp="dms_user_held:2:y@a.test")
