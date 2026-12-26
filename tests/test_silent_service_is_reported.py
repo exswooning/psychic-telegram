@@ -88,3 +88,11 @@ class TestItIsWiredIntoTheSummary:
         """Callers that predate the argument must not start printing."""
         main._print_batch_summary([user("a@s.com", gmail=dict(GMAIL_SILENT))])
         assert "migrated NOTHING" not in capsys.readouterr().out
+
+
+def test_the_count_is_people_not_one_row_per_pass(capsys):
+    """infinexcreation.com, 26 Dec 2026: an ordered run of 3 people read "calendar: 0 items across 9 user(s)" --
+    one result per person per pass (lesson 115)."""
+    results = [user(f"{p}@s.com", calendar={"events": 0}) for _ in range(3) for p in ("a", "b", "c")]
+    assert main.warn_services_that_moved_nothing(results, {"calendar"}) == ["calendar"]
+    assert "0 items across 3 user(s)" in capsys.readouterr().out

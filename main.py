@@ -3399,7 +3399,9 @@ def warn_services_that_moved_nothing(results: list[dict],
     if silent:
         print("\n=== Services that migrated NOTHING ===")
         for svc in silent:
-            print(f"  {svc}: 0 items across {len(results)} user(s)")
+            # One result per user per pass (an ordered run has three): count the people, not the rows (lesson 115).
+            people = len({(r.get("source") or id(r)) for r in results})
+            print(f"  {svc}: 0 items across {people} user(s)")
         print("  These were asked for and moved nothing. On a delta run the"
               "\n  usual cause is --days: it filters on the item's own date,"
               "\n  not on when it was last migrated.")

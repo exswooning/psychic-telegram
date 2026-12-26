@@ -98,3 +98,28 @@ def test_the_by_hand_list_drops_linked_pairs_and_artefacts(auth, db):
     assert listed() == ["", form]                    # the lonely one and the real one; never the artefact
     db.log_audit(SRC_USER, "srcForm", "form_link", "RELINKED", f"RELINKED: target form {form} -> sheet {sheet}")
     assert listed() == [""]
+
+
+def test_the_responses_tab_is_clicked_not_left_to_the_address():
+    """infinexcreation.com, 26 Dec 2026: the Form opened on Questions and "Link to Sheets" was never shown (lesson 115)."""
+    import form_relink
+
+    class Tab:
+        def __init__(self, n): self.n, self.clicks = n, 0
+        def count(self): return self.n
+        @property
+        def first(self): return self
+        def click(self, timeout=None): self.clicks += 1
+
+    class Page:
+        def __init__(self, role_tabs):
+            self.tab, self.text = Tab(role_tabs), Tab(1)
+        def get_by_role(self, role, name=None): return self.tab
+        def get_by_text(self, text): return self.text
+
+    page = Page(role_tabs=1)
+    form_relink._open_responses(page)
+    assert page.tab.clicks == 1 and page.text.clicks == 0
+    page = Page(role_tabs=0)                    # no tab role: its label is clicked instead
+    form_relink._open_responses(page)
+    assert page.text.clicks == 1
