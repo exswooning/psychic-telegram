@@ -56,6 +56,13 @@ def detect(url: str, body: str, email: str) -> dict | None:
           and "agree and continue" in low):
         category, title, button = ("cloud_console_terms", "Review Google Cloud terms", "Agree and continue")
         content = body
+    elif (location.hostname == "console.cloud.google.com"
+          and location.path in ("/projectcreate", "/welcome/new", "/")
+          and "create and manage your google cloud" in low and "country" in low
+          and "terms of service" not in low and low.rstrip().endswith("continue")):
+        # Google's Dec 2026 first-use box: country and an optional marketing box, no terms (lesson 112).
+        category, title, button = ("cloud_console_welcome", "Review Google Cloud's welcome", "Continue")
+        content = body
     else:
         return None
     # No OAuth URL/query, terminal code, or executable HTML is published.
@@ -141,8 +148,9 @@ def await_review(page, email, proc, publish, response_path, timeout, log,
                     if not fresh or fresh["noticeHash"] != pending["noticeHash"]:
                         return "changed"
                     scope = page
-                    if notice["category"] == "cloud_console_terms":
+                    if notice["category"] in ("cloud_console_terms", "cloud_console_welcome"):
                         scope = page.get_by_role("dialog", name="Google Cloud", exact=True)
+                    if notice["category"] == "cloud_console_terms":
                         checkbox = scope.get_by_role("checkbox", name=re.compile(
                             "^" + _CLOUD_TERMS.pattern, re.I))
                         if checkbox.count() != 1 or not checkbox.is_visible() or not checkbox.is_enabled():

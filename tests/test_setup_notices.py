@@ -187,3 +187,39 @@ def test_the_renamed_cloud_terms_are_recognised_and_checked():
     found = notices.current_notice(page, EMAIL)
     assert found and found['category'] == 'cloud_console_terms'
     assert 'I agree to the Google Cloud Terms of Service' in found['text']
+
+
+WELCOME_BODY = ('Welcome Infinex Creation!\nCreate and manage your Google Cloud instances, disks, networks, and other resources in one place.\n'
+                f'Infinex Creation\n{EMAIL}\nSwitch account\nCountry\nNepal\nEmail updates\n'
+                'I would like to receive periodic emails on news, product updates and special offers from Google Cloud and Google Cloud Partners.\n'
+                'Continue')
+
+
+class WelcomePage(CloudPage):
+    body = WELCOME_BODY
+    def get_by_role(self, role, *, name, exact=None):
+        assert role != 'checkbox', 'the marketing box is never ticked'
+        if role == 'button':
+            assert name == 'Continue' and exact
+            return self
+        return super().get_by_role(role, name=name, exact=exact)
+    def click(self): self.clicks += 1
+
+
+def test_the_termless_cloud_welcome_is_reviewed_then_continued_without_marketing(tmp_path):
+    """Google's Dec 2026 first-use box has a country and a marketing box but no terms (infinexcreation.com,
+    26 Dec): setup shows it for review and, approved, clicks Continue only (lesson 112)."""
+    page = WelcomePage(); pending = {}; clock = [0]; path = tmp_path / 'reply'
+    found = notices.current_notice(page, EMAIL)
+    assert found['category'] == 'cloud_console_welcome' and 'Nepal' in found['text']
+    assert notices.detect(CLOUD_URL, WELCOME_BODY, 'wrong@target.example') is None
+    def publish(value):
+        if value: pending.update(value)
+    def sleep(_):
+        clock[0] += 1
+        if clock[0] == 1:
+            path.write_text(json.dumps({**{k: pending[k] for k in ('requestId', 'noticeHash', 'adminEmail')},
+                                        'decision': 'approve'}))
+    assert notices.await_review(page, EMAIL, None, publish, path, 3, lambda *_: None,
+                                clock=lambda: clock[0], sleep=sleep) == 'approved'
+    assert page.clicks == 1 and not page.checked
