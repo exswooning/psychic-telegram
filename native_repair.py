@@ -196,6 +196,8 @@ def canonical_sheet(document, lookup=lambda fid: None):
         for k in (
             "chartId",
             "bandedRangeId",
+            # Filter views are fetched (SHEET_FIELDS) and numbered per copy like banded ranges (lesson 120).
+            "filterViewId",
             "protectedRangeId",
             "namedRangeId",
             "dataSourceId",
