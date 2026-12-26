@@ -84,6 +84,8 @@ _ERRORS = {
                     "drive.daily_cap": "needs 750 GB copied within 24 hours on one tenant; met live on a. -> b. (4 Dec 2026)",
                     "run.stopped_mid_wait": "needs a Stop during a long rate-limit wait; met live when the batch driver stopped a capped run",
                     "run.copy_blocked": "needs an outsider's file with copying turned off, shared to a source user",
+                    "run.outsider_share_refused": "needs another organisation's file whose sharing Google refuses to the "
+                                                  "new address; met live on infinexcreation.com (26 Dec 2026)",
                     "run.not_calendar_user": "needs an account without Calendar (suspended or unlicensed); F-suspend suspends one live and "
                                              "reads it (VM #62, 29 Nov 2026)",
                     "gmail.reset_leftover": "needs a reset, then a rerun (P3.5 runs 2 and 3 read it on the gate)",
@@ -173,6 +175,7 @@ UNIT_TESTS = {
     "run.api_disabled": "tests/test_known_issues_run_kinds_dns.py",    # named (Keep on the target project, 29 Nov 2026)
     "run.not_calendar_user": "tests/test_known_issues_run_kinds_dns.py",
     "run.copy_blocked": "tests/test_client_issue_gaps.py",
+    "run.outsider_share_refused": "tests/test_known_issues_run_kinds_dns.py",
     "drive.daily_cap": "tests/test_client_issue_gaps.py",
     "run.stopped_mid_wait": "tests/test_client_issue_gaps.py",    # named (VM #62, 29 Nov 2026)
     "drive.read_refused": "tests/test_verify_sample.py",
