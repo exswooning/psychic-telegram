@@ -74,6 +74,19 @@ class TestMembership:
         assert "organizer" in row["error_message"]
         assert sd.stats["unmapped_members"] == 1
 
+    def test_a_member_granted_once_their_account_exists_no_longer_reads_skipped(self, sd, db, auth):
+        """infinexcreation.com, 26 Dec 2026: rohanbhandari@ was skipped as DM Plans' organizer before the user map
+        existed; the rerun granted him, and the skip stayed as "a sharing grant to a deleted account" (lesson 117)."""
+        from db import bulk_seed_identities
+        sd._members = lambda drive_id, *a: [{"type": "user", "role": "organizer", "emailAddress": "late@tenanta.com"}]
+        sd._sync_members("drv-1", "drv-2", "DM Plans")                   # no target account yet
+        assert db.conn.execute("SELECT status FROM audit_log WHERE item_id='late@tenanta.com'").fetchone()[0] \
+            == "SKIPPED_UNMAPPED_IDENTITY"
+        bulk_seed_identities(db, [("late@tenanta.com", "late@tenantb.com")])
+        sd._sync_members("drv-1", "drv-2", "DM Plans")                   # the rerun, once mapped
+        assert db.conn.execute("SELECT status FROM audit_log WHERE item_id='late@tenanta.com'").fetchone()[0] == "SUCCESS"
+        assert not db.conn.execute("SELECT 1 FROM audit_log WHERE status='SKIPPED_UNMAPPED_IDENTITY'").fetchone()
+
     def test_a_group_grant_is_recorded_not_guessed_at(self, sd, db):
         """It needs the group to exist on the target first, which is a
         separate provisioning job."""

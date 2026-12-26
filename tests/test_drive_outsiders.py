@@ -189,3 +189,21 @@ def test_bitports_own_staged_copies_are_not_an_outsiders_share(migrator, auth, d
     migrator._external_access(migrator.tgt.root_id)
     rows = {r[0] for r in db.conn.execute("SELECT item_id FROM audit_log WHERE item_type='outsider_access'")}
     assert staged not in rows and theirs in rows, rows
+
+
+def test_the_verifier_counts_bitports_own_link_shortcuts_as_its_own(migrator, auth, db, settings, identity, monkeypatch):
+    """infinexcreation.com, 26 Dec 2026: the shortcuts made in "Shared with you by others" for outsiders' files
+    opened by link read as 15 extras, so no such person could be at parity (lesson 117)."""
+    import auth as auth_mod
+    monkeypatch.setattr(auth_mod, "_GRANT_DOMAINS", set())
+    settings.migrate_external_shares, settings.external_shares_mode = True, "access"
+    src, tgt = auth.source_drive(SRC_USER), auth.target_drive(TGT_USER)
+    linked = _shared_in(src, "Newa Suli.mp4", "thinkmove@gmail.com", can_share=False)
+    tgt.store[linked] = dict(src.store[linked])
+    migrator.run()
+    assert dict(db.conn.execute("SELECT item_id, status FROM audit_log WHERE item_type='outsider_access'").fetchall()) \
+        == {linked: "LINK_ACCESS"}
+    r = V.run(auth, db, settings, [SRC_USER], ("drive",), progress=lambda *_: None)
+    d = r["users"][SRC_USER]["drive"]
+    assert not [e for e in d["extras"] if e.get("name") == "Newa Suli.mp4"], d["extras"]
+    assert any("Shared with you by others" in n for n in d["notes"]), d["notes"]

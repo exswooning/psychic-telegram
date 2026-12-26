@@ -216,6 +216,11 @@ def canonical_sheet(document, lookup=lambda fid: None):
                 out[k] = _font(v)
             elif k in generated:
                 out[k] = generated[k].setdefault(str(v), len(generated[k]))
+            elif k == "bandedRangeReference":
+                # Google's newer text form of the bandedRangeId: an id too, so every copy with banded rows read
+                # "differs" (infinexcreation.com, 26 Dec 2026, lesson 117). Numbered with the ids it names.
+                ids = generated["bandedRangeId"]
+                out[k] = ids.setdefault(str(v), len(ids))
             elif k not in (
                 "dataExecutionStatus",
                 "errorMessage",

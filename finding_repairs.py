@@ -223,19 +223,28 @@ def _form_title(auth, db, settings, user, target, sid, tid):
     target_api = auth.api("target", "forms", target)
     source = source_api.forms().get(formId=sid).execute()
     before = target_api.forms().get(formId=tid).execute()
-    wanted = (source.get("info") or {}).get("title")
+    info = source.get("info")
+    if not isinstance(info, dict):
+        raise RuntimeError("Source Form title is unavailable")
+    # Google leaves an empty title out of the answer: a Form with only a file name has none (infinexcreation.com,
+    # 26 Dec 2026: read as "unavailable" and never repaired, lesson 117). Absent is "".
+    wanted = info.get("title", "")
     if not isinstance(wanted, str):
         raise RuntimeError("Source Form title is unavailable")
-    if (before.get("info") or {}).get("title") == wanted:
+    if not wanted.strip():
+        # ...and the Forms API refuses an empty one ("info.title was not provided", tried live on the same Form).
+        raise RuntimeError("the source Form has no title, and Google's Forms API requires one: its copy keeps "
+                           "the file name as its title")
+    if (before.get("info") or {}).get("title", "") == wanted:
         return {"changed": 0, "verified": 1}
     _stop_check()
     target_api.forms().batchUpdate(formId=tid, body={"requests": [{"updateFormInfo": {
         "info": {"title": wanted}, "updateMask": "title"}}]}).execute()
     after = target_api.forms().get(formId=tid).execute()
     fresh_source = source_api.forms().get(formId=sid).execute()
-    if (after.get("info") or {}).get("title") != wanted:
+    if (after.get("info") or {}).get("title", "") != wanted:
         raise RuntimeError("Target Form title did not match the source after repair")
-    if (fresh_source.get("info") or {}).get("title") != wanted:
+    if (fresh_source.get("info") or {}).get("title", "") != wanted:
         raise RuntimeError("Source Form title changed during repair")
     return {"changed": 1, "verified": 1}
 
@@ -255,6 +264,12 @@ def _sheet_protection_editors(auth, db, settings, user, target, sid, tid):
     before = target_api.spreadsheets().get(spreadsheetId=tid, fields=fields).execute()
     source_sheets, target_sheets = source.get("sheets") or [], before.get("sheets") or []
     if not source_sheets or len(source_sheets) != len(target_sheets):
+        if db.conn.execute("SELECT 1 FROM audit_log WHERE item_type='form_link' AND status='RELINKED' "
+                           "AND error_message LIKE ?", (f"%-> sheet {tid}",)).fetchone():
+            # The extra tab is the accepted one (drive.form_relinked); said so, it is not an unnamed failure
+            # (infinexcreation.com, 26 Dec 2026, lesson 117).
+            raise RuntimeError("a responses Sheet with the tab Google adds when a copied Form is relinked: its "
+                               "protected ranges are left as they are")
         raise RuntimeError("Sheet tabs differ; protected-range editors cannot be paired safely")
 
     def without_editors(document):

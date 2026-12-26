@@ -482,6 +482,7 @@ class SharedDriveMigrator:
                 self._bump("external_members", 1)
             if (grantee.lower(), p.get("role", "reader")) in present:
                 self._bump("members_present", 1)
+                self._supersede_skip(p, grantee, name)
                 continue
             if self.settings.dry_run:
                 self._bump("members", 1)
@@ -507,6 +508,19 @@ class SharedDriveMigrator:
             self.db.log_audit(self.admin_user, grantee, "shared_drive_member",
                               "SUCCESS", f"{p.get('role', 'reader')} on {name}")
             self._bump("members", 1)
+            self._supersede_skip(p, grantee, name)
+
+    def _supersede_skip(self, p: dict, grantee: str, name: str) -> None:
+        """A member skipped while they had no target account, holding the role now: the skip no longer stands.
+        infinexcreation.com (26 Dec 2026): the first run, before the user map, skipped rohanbhandari@ as DM Plans'
+        organizer; the rerun granted it, and the skip stayed, read as "a sharing grant to a deleted account"
+        (lesson 117). Same key as the skip, so this row replaces it."""
+        key = p.get("emailAddress") or ""
+        if key and self.db.conn.execute(
+                "SELECT 1 FROM audit_log WHERE source_user=? AND item_id=? AND item_type='shared_drive_member' "
+                "AND status='SKIPPED_UNMAPPED_IDENTITY'", (self.admin_user, key)).fetchone():
+            self.db.log_audit(self.admin_user, key, "shared_drive_member", "SUCCESS",
+                              f"{p.get('role', 'reader')} on {name} as {grantee}, once their account existed")
 
     def _copy_contents(self, src_id: str, tgt_id: str, name: str,
                        reader: str | None = None) -> None:

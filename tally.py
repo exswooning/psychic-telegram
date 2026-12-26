@@ -138,8 +138,14 @@ def compare_drive(src: dict, tgt: dict, mapping: dict, examples: int = 10) -> di
 # Google also mails the admin when a tenant gets its first Cloud project -- which
 # Bitport's own setup creates -- so a target read +1 (live: 486 against 485 on
 # t.sarafgloabalexim.com, and gorkhatweed's +1 on s.). Left out on both sides, as above.
-NOT_GOOGLE_WELCOME = ('-from:mail-noreply@google.com -(from:notify-noreply@google.com '
-                      'subject:"Google Cloud Organization is now available")')
+# Google's mail import also mails its report to the target admin who ran it ("Data Import Tool: Email Report",
+# infinexcreation.com, 26 Dec 2026, lesson 117). Exact sender, and a subject where the sender mails other things too;
+# the verifier reads the same list (verify_sample._google_own).
+GOOGLE_OWN_MAIL = (("mail-noreply@google.com", ""),
+                   ("notify-noreply@google.com", "Google Cloud Organization is now available"),
+                   ("workspace-noreply@google.com", "Data Import Tool: Email Report"))
+NOT_GOOGLE_WELCOME = " ".join(f"-from:{sender}" if not subject else f'-(from:{sender} subject:"{subject}")'
+                              for sender, subject in GOOGLE_OWN_MAIL)
 
 
 def count_mail(gmail, retry=lambda f: f, keep: set | None = None, window: dict | None = None) -> int:

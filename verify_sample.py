@@ -676,10 +676,18 @@ def copy_lookup(db, target_bytes: bytes):
     return lookup
 
 
+def _google_own(sender: str) -> str | None:
+    """The subject Google's own mail from exactly this sender starts with ("" for any subject), or None when the
+    sender is not one of Google's own (tally.GOOGLE_OWN_MAIL). Nothing looser: a google.com domain is not enough."""
+    import email.utils
+    import tally
+    address = email.utils.parseaddr(sender or "")[1].lower()
+    return next((subject for own, subject in tally.GOOGLE_OWN_MAIL if own == address), None)
+
+
 def _google_welcome(sender: str) -> bool:
     """Exactly Google's account-welcome sender, nothing looser (a google.com domain is not enough)."""
-    import email.utils
-    return email.utils.parseaddr(sender or "")[1].lower() == "mail-noreply@google.com"
+    return _google_own(sender) == ""
 
 
 class Verifier:
@@ -1233,12 +1241,27 @@ class Verifier:
             extra = self._target_files(tgt)
             stray_op = "Drive stray check (target files the ledger does not map)"
             scanned = 0
+            # The shortcuts Bitport made in "Shared with you by others" for outsiders' files this person opens by
+            # link (outsider_access LINK_ACCESS, each naming its shortcut): Bitport's own, not strays
+            # (infinexcreation.com, 26 Dec 2026: 15 read as extras, lesson 117).
+            link_shortcuts = set()
+            for (msg,) in self.db.conn.execute("SELECT error_message FROM audit_log WHERE source_user=? AND "
+                                               "item_type='outsider_access' AND status='LINK_ACCESS'", (self.src_user,)):
+                try:
+                    link_shortcuts.add(json.loads(msg or "{}").get("shortcut"))
+                except (TypeError, ValueError):
+                    pass
+            link_shortcuts.discard(None)
+            linked = 0
             for f in extra:
                 _stop_check()      # lesson 15: this loop ignored Stop for 12 minutes (killed by hand)
                 if scanned % 10 == 0:
                     self._report_progress(stray_op, scanned, item=f"file {f.get('id', '?')}")
                 scanned += 1
                 if f["id"] in seen_targets:
+                    continue
+                if f["id"] in link_shortcuts:
+                    linked += 1
                     continue
                 try:
                     receipt = self.db.conn.execute("SELECT state,detail FROM finding_repair_actions WHERE source_user=? "
@@ -1290,6 +1313,9 @@ class Verifier:
                 else:
                     res["extras"].append({"target": f["id"], "name": f.get("name"), "path": key[0]})
             self._report_progress(stray_op, scanned, item=f"complete after {scanned} file(s)")
+            if linked:
+                res["notes"].append(f"{linked} shortcut(s) Bitport made in \"Shared with you by others\" for outsiders' "
+                                    "files this person opens by link: not counted")
         except Exception as exc:      # noqa: BLE001
             res["errors"].append(f"could not list the target's Drive: {error_detail(exc)}")
         if not any(self._pairs(kind) for kind in ("folder", "file", "shortcut")):
@@ -2277,7 +2303,14 @@ class Verifier:
                 # ("Tips for using your new inbox", "Get the official Gmail app") and which is not the
                 # source's data. The tally leaves the same sender out on both sides (tally.NOT_GOOGLE_WELCOME);
                 # left in here, every freshly made target user read DIFFERENCES (a. -> b., 17 Nov 2026).
-                if (mid and mid not in mapped_msgids and _google_welcome(head.get("from", ""))
+                want = _google_own(head.get("from", "")) if mid and mid not in mapped_msgids else None
+                if want:      # a sender that mails other things too: only its one notice is Google's own
+                    hdr = self._x(lambda i=m["id"]: tgt.users().messages().get(
+                        userId="me", id=i, format="metadata", metadataHeaders=["Subject"]).execute())
+                    subject = next((h["value"] for h in hdr.get("payload", {}).get("headers", [])
+                                    if h["name"].lower() == "subject"), "")
+                    want = None if not subject.strip().startswith(want) else want
+                if (want is not None
                         and not self._x(lambda q=mid: src.users().messages().list(
                             userId="me", q=f"rfc822msgid:{q}", includeSpamTrash=True,
                             maxResults=1).execute()).get("messages")):
@@ -2295,8 +2328,9 @@ class Verifier:
             res["notes"].append(f"{kept_trash} second copy(ies) Bitport moved to the target's trash, kept beside the "
                                 "mapped copy (recoverable 30 days): not counted")
         if welcome:
-            res["notes"].append(f"{welcome} email(s) on the target are Google's own welcome mail for the new "
-                                "account (from mail-noreply@google.com), not the source's data: not counted")
+            res["notes"].append(f"{welcome} email(s) on the target are Google's own mail: the new account's welcome, "
+                                "or a notice about this migration (its Cloud organization, the import's report), "
+                                "not the source's data: not counted")
         res["notCopied"] = self._failed(("message", "gmail"))
         self._source_mail_coverage(src, res, source_inventory)
         reference_gaps = self.db.conn.execute(

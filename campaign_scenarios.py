@@ -109,6 +109,8 @@ _ERRORS = {
                     "drive.copy_unrecorded": "a crafted ledger row with one exact-content target copy; covered by the isolated finding repair test",
                     "drive.external_copy_review": "a crafted fallback with extra target grants; covered by the isolated external-access repair test",
                     "drive.form_title": "a crafted Form title difference; covered by the isolated target-only Forms repair test",
+                    "drive.form_untitled": "needs a source Form with no title; met live on infinexcreation.com (26 Dec "
+                                           "2026), covered by the Forms repair test",
                     "drive.script_project": "a crafted Apps Script difference that needs a person; covered by the Drive finding repair test",
                     "drive.form_upload_question": "a crafted file-upload question that needs a person; covered by the Drive finding repair test",
                     "drive.sheet_tabs": "a crafted Sheet tab and gid conflict that needs a person; covered by the Drive finding repair test",
@@ -199,6 +201,7 @@ UNIT_TESTS = {
     "drive.copy_unrecorded": "tests/test_government_finding_repairs.py",
     "drive.external_copy_review": "tests/test_government_finding_repairs.py",
     "drive.form_title": "tests/test_government_finding_repairs.py",
+    "drive.form_untitled": "tests/test_government_finding_repairs.py",
     "drive.script_project": "tests/test_government_finding_repairs.py",
     "drive.form_upload_question": "tests/test_government_finding_repairs.py",
     "drive.sheet_tabs": "tests/test_government_finding_repairs.py",

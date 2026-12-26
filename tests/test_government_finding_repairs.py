@@ -399,3 +399,59 @@ def test_a_repaired_grant_puts_the_source_modified_time_back(auth, db, settings,
         mp.undo()
     assert got["changed"] == 1, got
     assert target.store[tid]["modifiedTime"] == "2026-12-08T03:33:25.139Z"
+
+
+def test_a_source_form_with_no_title_is_a_named_google_limit(auth, db, settings, identity, monkeypatch):
+    """infinexcreation.com, 26 Dec 2026: a Form with only a file name has no title, and Google leaves it out of
+    the answer. Read as "Source Form title is unavailable"; it is a named Google limit now: the Forms API refuses
+    an empty title (lesson 117)."""
+    settings.source_read_only = True
+    source_drive = auth._get("source", "drive", SRC_USER)
+    target_drive = auth.target_drive(TGT_USER)
+    sid = source_drive.add_native("Brief", kind="form")
+    tid = target_drive.add_native("Brief", kind="form")
+    target_drive.store[tid]["ownedByMe"] = True
+    db.record_mapping(SRC_USER, sid, tid, "file")
+    source_form, target_form = _Forms("ignored"), _Forms("Brief")
+    source_form.form["info"] = {"documentTitle": "Brief"}            # no title key at all
+    monkeypatch.setattr(auth, "api", lambda side, name, user: source_form if side == "source" else target_form)
+    report = _drive_result(differences=[{"source": sid, "target": tid, "diffs": ["Form title differs"]}])
+    Q.enqueue_findings(db, SRC_USER, {"drive": report})
+
+    got = F.repair_drive(auth, db, settings, SRC_USER, report, apply=True)
+
+    assert got["changed"] == 0 and target_form.writes == [] and source_form.writes == [], got
+    assert any("has no title" in str(e) for e in got.get("errors") or []), got
+    import known_issues
+    assert known_issues.classify("drive", "Repair remains incomplete: X: the source Form has no title, and "
+                                 "Google's Forms API requires one") == "drive.form_untitled"
+
+
+def test_a_relinked_responses_sheets_extra_tab_is_named_the_accepted_relink(auth, db, settings, identity, monkeypatch):
+    """infinexcreation.com, 26 Dec 2026: relinking the copied Form added "Form Responses 2" as the target's first tab,
+    and the protected-range repair stopped "Sheet tabs differ", an unnamed failure. It is the accepted relink tab
+    (drive.form_relinked), said so, and nothing is written (lesson 117)."""
+    import known_issues
+    settings.source_read_only = True
+    source_drive = auth._get("source", "drive", SRC_USER)
+    target_drive = auth.target_drive(TGT_USER)
+    sid = source_drive.add_native("Form (Responses)", kind="spreadsheet")
+    tid = target_drive.add_native("Form (Responses)", kind="spreadsheet")
+    target_drive.store[tid]["ownedByMe"] = True
+    db.record_mapping(SRC_USER, sid, tid, "file")
+    db.log_audit(SRC_USER, "form-src", "form_link", "RELINKED", f"RELINKED: target form form-tgt -> sheet {tid}")
+    source_sheet = _Sheets(_sheet_doc(1, {"users": [SRC_USER], "groups": []}))
+    doc = _sheet_doc(9, {"users": [TGT_USER, "extra@tenantb.com"], "groups": []})
+    doc["sheets"].insert(0, {"properties": {"sheetId": 50, "title": "Form Responses 2"}})
+    target_sheet = _Sheets(doc)
+    monkeypatch.setattr(auth, "api", lambda side, name, user: source_sheet if side == "source" else target_sheet)
+    report = _drive_result(differences=[{"source": sid, "target": tid, "diffs": [
+        "native Sheet structures differ", "sheets[0].protectedRanges: missing on target"]}])
+    Q.enqueue_findings(db, SRC_USER, {"drive": report})
+
+    got = F.repair_drive(auth, db, settings, SRC_USER, report, apply=True)
+
+    assert got["changed"] == 0 and target_sheet.writes == [] and source_sheet.writes == [], got
+    errors = [str(e) for e in got.get("errors") or []]
+    assert errors and all(known_issues.classify("drive", "Repair remains incomplete: " + e) == "drive.form_relinked"
+                          for e in errors), errors

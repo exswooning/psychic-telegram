@@ -152,6 +152,11 @@ ISSUES = [
      "Sheet tabs differ and existing links depend on their IDs",
      "A tab rebuild could change gid references already used by people or content.",
      "Needs a person: compare the tabs and preserve existing gid references while reconciling them.", False),
+    ("drive.form_untitled", "drive", lambda t: "source form has no title" in t.lower(),
+     "The source Form has no title",
+     "A Form can have only a file name. Google's Forms API requires a title to create or update one (\"info.title "
+     "was not provided\"), so its copy shows the file name as its title (infinexcreation.com, 26 Dec 2026).",
+     "None by API. A person may accept it (known_differences.json), or set the same title on both Forms.", False),
     ("drive.form_title", "drive", lambda t: "form title differs" in t.lower(),
      "A copied Form has a different title",
      "The Forms rebuild or a later target edit left its title different from the source.",
