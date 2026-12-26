@@ -77,7 +77,8 @@ def _scenarios() -> dict:
                 inject={"where": f"failure:{opens_in[5:]}" if opens_in.startswith("fail:") else opens_in or "ledger",
                         "opens_in": opens_in, "offline_test": f"{TESTS}::{test}", "what": what},
                 expect={"incident": name, phase: True, "closes_on": "evidence, never time"},
-                unit_test="" if live else f"{TESTS}::{test}")
+                # Named for a live watcher too: read COVERED by it only while its opens_in scenario never ran.
+                unit_test=f"{TESTS}::{test}")
     for name, why in NOT_CAUSED.items():
         for phase in ("opens", "closes"):
             out[f"watch:{name}:{phase}"] = S.Scenario(

@@ -451,7 +451,9 @@ def _benchmarks() -> list:
                     title=f"{kind} benchmark {b.label} reads {outcome.upper()}",
                     how="check_only" if not fail else "failure" if ran else "unseedable",
                     inject={} if not fail else {"fault": fault, **({"failure": f"fail:{fault}"} if ran else {"cause": fault})},
-                    unit_test=BENCH_UNIT if fail and not ran else "",
+                    # Named for a live fault too: when its failure scenario never ran (no sandbox since 16 Dec 2026),
+                    # the campaign reads it COVERED by the truth table; once that scenario runs, its run judges it.
+                    unit_test=BENCH_UNIT if fail else "",
                     expect={"benchmark": b.id, "report_kind": kind, "outcome": "FAIL or UNVERIFIED" if fail else "PASS",
                             **({"accept": accept} if fail else {})}))
     return out

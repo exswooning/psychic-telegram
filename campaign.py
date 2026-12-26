@@ -1024,6 +1024,14 @@ def _run_batch(batch: list, driver, name: str, allow: set) -> list:
     return out
 
 
+def _not_caused(sc: S.Scenario, row: dict, why: str) -> dict:
+    """Its cause never ran live. Its named unit test proves the same check passes and fails, as an unseedable one's
+    does (the a. -> b. sandboxes stopped serving Drive and mail on 16 Dec 2026); with none, nobody checked it."""
+    if sc.unit_test:
+        return {**row, "status": "COVERED", "reason": f"{why}; unit test {sc.unit_test} covers it"}
+    return {**row, "status": "UNVERIFIED", "reason": why}
+
+
 def run_scenario(sc: S.Scenario, driver: Driver, name: str, allow: set, wait: int = 4 * 3600) -> dict:
     row = {"id": sc.id, "group": sc.group, "how": sc.how, "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     if sc.inject.get("unreachable"):
@@ -1039,7 +1047,7 @@ def run_scenario(sc: S.Scenario, driver: Driver, name: str, allow: set, wait: in
         # caused by another scenario (F-disk): read what that one left on its twin
         prior = read_results(name).get(sc.inject["failure"], {})
         if not prior.get("user"):
-            return {**row, "status": "UNVERIFIED", "reason": f"{sc.inject['failure']} has not run: it causes this one"}
+            return _not_caused(sc, row, f"{sc.inject['failure']} has not run: it causes this one")
         if sc.expect.get("benchmark"):
             # a benchmark is judged by the reports of THAT scenario's runs, kept on its row (the tally regrades the
             # newest report and a repair undoes the fault, so a later read of the reports would see the cure)
@@ -1094,8 +1102,10 @@ def run_scenario(sc: S.Scenario, driver: Driver, name: str, allow: set, wait: in
                 # this check's own start nothing had opened, and every live watcher read "could not read" (fp2-live,
                 # 16 Dec 2026).
                 cause = read_results(name).get(sc.inject["opens_in"], {})
-                if not cause.get("started_at"):
-                    return {**row, "status": "UNVERIFIED", "reason": f"{sc.inject['opens_in']} has not run: it opens this one"}
+                # Caused only if it ran on a twin: an attempt that caused nothing ("every twin is used") has a start
+                # too, and every watcher read "could not read: incident ..." from it (fp2-live, 16 Dec 2026).
+                if not cause.get("user"):
+                    return _not_caused(sc, row, f"{sc.inject['opens_in']} has not run: it opens this one")
                 driver.started = cause["started_at"]
             # The fixture user's own history in the control run: nothing is caused, no twin is spent (there are 19).
             user = driver.fixture_user(sc.fixtures[0]) if sc.fixtures else None

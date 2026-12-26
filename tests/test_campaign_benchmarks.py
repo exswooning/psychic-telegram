@@ -29,7 +29,8 @@ def _after(tmp_path, monkeypatch, prior, sid="bench:migration:run_completed:fail
 
 
 def test_a_failing_benchmark_reads_the_benchmarks_its_failure_scenario_kept(tmp_path, monkeypatch):
-    assert _after(tmp_path, monkeypatch, None)["status"] == "UNVERIFIED"          # F-kill has not run
+    row = _after(tmp_path, monkeypatch, None)                     # F-kill has not run: its truth-table test stands
+    assert row["status"] == "COVERED" and "has not run" in row["reason"] and S.BENCH_UNIT in row["reason"]
     row = _after(tmp_path, monkeypatch, {"benchmarks": {"migration": {"run_completed": ["FAIL", "PASS"]}}})
     assert row["status"] == "PASS" and row["user"] == "t02"       # one run of several read FAIL: the fault showed
     row = _after(tmp_path, monkeypatch, {"benchmarks": {"migration": {"run_completed": ["PASS"]}}})
