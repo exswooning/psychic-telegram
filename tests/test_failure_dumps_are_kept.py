@@ -18,7 +18,40 @@ def test_a_dump_goes_to_a_durable_stamped_place(monkeypatch, tmp_path):
 
 
 def test_no_browser_helper_writes_its_evidence_to_tmp():
-    files = ["dwd_helper.py", "dms_findpath.py", "dms_migrate.py", "form_relink.py", "gcloud_browser_auth.py"]
-    hits = subprocess.run(["grep", "-n", "screenshot(path=\"/tmp\\|screenshot(path=f\"/tmp\\|open(f\\?\"/tmp/"]
+    # Lesson 122: dms_approve wrote to the old box's /root/migration, and dms_migrate's message named a /tmp file
+    # that no longer existed. Every browser helper, and any literal absolute screenshot path or /tmp pointer.
+    files = ["dwd_helper.py", "dms_findpath.py", "dms_migrate.py", "form_relink.py", "gcloud_browser_auth.py",
+             "dms_approve.py", "dms_probe.py", "project_creation.py", "setup_notices.py"]
+    hits = subprocess.run(["grep", "-n", "screenshot(path=\"/\\|screenshot(path=f\"/\\|open(f\\?\"/tmp/\\|see /tmp/"]
                           + [os.path.join(ROOT, f) for f in files], capture_output=True, text=True).stdout
     assert hits == "", hits
+
+
+def test_a_failed_admin_console_setting_leaves_the_page(monkeypatch, tmp_path):
+    """Lesson 122: project_creation left no screenshot when its checkbox was not found or a save did not land."""
+    import project_creation as P
+    monkeypatch.setenv("DWD_DUMP_DIR", str(tmp_path / "dwd"))
+    shots = []
+
+    class Page:
+        url = "https://admin.google.com/ac/managedsettings/923893674115/cloudresourcemanager"
+        def goto(self, *a, **k): raise RuntimeError("Timeout 60000ms exceeded")
+        def screenshot(self, path, full_page=False): shots.append(path)
+
+    class Browser:
+        def close(self): pass
+
+    class PW:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    import playwright.sync_api
+    monkeypatch.setattr(playwright.sync_api, "sync_playwright", lambda: PW())
+    monkeypatch.setattr(P.dwd_helper, "_open_dwd_console", lambda *a, **k: (Browser(), Page()))
+    try:
+        P.run(None)
+    except RuntimeError as exc:
+        assert "Timeout" in str(exc)
+    else:
+        raise AssertionError("the failure must go on")
+    assert shots and shots[0].startswith(str(tmp_path / "dwd")) and shots[0].endswith("project-creation-failed.png")

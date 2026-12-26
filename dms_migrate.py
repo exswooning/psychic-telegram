@@ -1071,10 +1071,12 @@ def approve_as_source(timeout: int, headful: bool) -> list[str]:
                 page.goto(direct, wait_until="domcontentloaded", timeout=60000)
                 page.wait_for_timeout(8000)
         pressed = press_approve(page)
-        page.screenshot(path=_dump("dms-approve.png"), full_page=True)
+        shot = _dump("dms-approve.png")
+        page.screenshot(path=shot, full_page=True)
         if pressed:
             return [f"pressed {pressed!r} as {email}"]
-        return [f"no approve button on {page.url.split('?')[0]} (see /tmp/dms_approve.png)"]
+        # The path it was saved to, not /tmp/dms_approve.png (which named no file since lessons 6-7; lesson 122).
+        return [f"no approve button on {page.url.split('?')[0]} (see {shot})"]
     except Exception as exc:      # noqa: BLE001
         return [f"approving as {email} failed: {str(exc)[:160]}"]
     finally:

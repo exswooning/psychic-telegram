@@ -200,10 +200,10 @@ def approve(headful: bool, timeout: int) -> dict:
                     logging.getLogger(__name__).debug("ignored an error", exc_info=True)
                 page.wait_for_timeout(4000)
         if not _body_ready():
-            page.screenshot(path="/root/migration/dms_approve_stuck.png",
-                            full_page=True)
-            out["detail"] = ("opened the mail but its body did not render "
-                             "(screenshot: dms_approve_stuck.png)")
+            # Durable, beside the code (lessons 6-7), not the old box's /root/migration (lesson 122).
+            shot = D._dump("dms-approve-stuck.png")
+            page.screenshot(path=shot, full_page=True)
+            out["detail"] = f"opened the mail but its body did not render (screenshot: {shot})"
             return out
         out["did"].append("message body rendered")
 

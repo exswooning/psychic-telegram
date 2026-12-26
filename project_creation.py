@@ -147,6 +147,16 @@ def run(want: bool | None, timeout: int = 900, headful: bool = True,
         browser, page = opened
         try:
             return read(page, setting) if want is None else switch(page, want, setting)
+        except Exception:
+            # The page as Google showed it: a renamed checkbox or a save that did not land left no evidence
+            # (lesson 122). Then the error goes on, unchanged.
+            try:
+                shot = dwd_helper.dump_path(f"{cfg['file']}-failed.png")
+                page.screenshot(path=shot, full_page=True)
+                dwd_helper.log(f"  {cfg['name']}: the page is kept at {shot}")
+            except Exception:      # noqa: BLE001 - evidence only
+                pass
+            raise
         finally:
             browser.close()
 
