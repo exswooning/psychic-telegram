@@ -67,6 +67,7 @@ class TestTheWholeAsk:
         monkeypatch.setattr(P, "check_network", lambda: P._row("network", True, "up"))
         monkeypatch.setattr(P, "check_disk", lambda path: P._row("disk", True, "40% used"))
         monkeypatch.setattr(P, "check_upgrade", lambda: P._row("upgrade", True, "none"))
+        monkeypatch.setattr(P, "check_user_map", lambda s: P._row("user map", True, "3 people mapped"))
 
     def test_the_tests_switch_it_off(self, monkeypatch):
         monkeypatch.setenv("BITPORT_PREFLIGHT", "0")
@@ -130,3 +131,21 @@ def test_the_upgrade_check_does_not_match_the_shutdown_helper_that_always_runs()
     pat = re.compile(r"/usr/bin/unattended-upgrade( |$)")
     assert pat.search("/usr/bin/unattended-upgrade --install-deps")
     assert not pat.search("/usr/bin/python3 /usr/share/unattended-upgrades/unattended-upgrade-shutdown --wait-for-signal")
+
+
+def test_nobody_mapped_refuses_a_start(tmp_path):
+    """Lesson 113: a run on an empty user map moved nothing and still ended rc=0. It is refused by name now."""
+    import sqlite3
+    from types import SimpleNamespace
+    ledger = tmp_path / "migration.db"
+    assert P.check_user_map(SimpleNamespace(db_path=str(ledger)))["ok"] is False     # a ledger not made yet
+    with sqlite3.connect(ledger) as c:
+        c.execute("CREATE TABLE identity_map (source_email TEXT PRIMARY KEY, target_email TEXT NOT NULL, "
+                  "entity_type TEXT NOT NULL DEFAULT 'user')")
+    r = P.check_user_map(SimpleNamespace(db_path=str(ledger)))
+    assert r["ok"] is False and "user map" in r["detail"]
+    assert "user map" in P.refusal([r])
+    with sqlite3.connect(ledger) as c:
+        c.execute("INSERT INTO identity_map VALUES ('a@src.example', 'a@tgt.example', 'user')")
+    assert P.check_user_map(SimpleNamespace(db_path=str(ledger))) == {"name": "user map", "ok": True,
+                                                                     "detail": "1 people mapped"}

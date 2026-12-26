@@ -78,3 +78,36 @@ def test_a_412_that_is_not_about_creation_still_fails_at_once(db, settings, monk
     monkeypatch.setattr(_R, "execute", execute)
     row = _run(db, settings, stale_reads=0)
     assert row["status"] == "ERROR" and not any(p in slept for p in U.CREATION_PAUSES[1:])
+
+
+def test_a_just_created_account_that_reads_404_is_waited_for(db, settings, monkeypatch):
+    """Live, infinexcreation.com (26 Dec 2026): both new accounts read 404 0.8 s after their create, which made
+    them profile failures and kept them out of the run's licensing (lesson 113). The read-back waits now."""
+    from tests.test_profile_read_back_waits import _Auth, _Dir
+    from db import bulk_seed_identities
+    slept = []
+    monkeypatch.setattr(U, "_sleep", slept.append)
+    settings.source_domain, settings.target_domain = "src.example", "tgt.example"
+    bulk_seed_identities(db, [("new@src.example", "new@tgt.example")])
+    users = {"new@src.example": {"id": "S1", "primaryEmail": "new@src.example",
+                                 "name": {"givenName": "New", "familyName": "Person"}}}
+    d = _Dir(users, stale_reads=0)
+    misses = {"n": 2}
+    real_get = d.get
+
+    def get(userKey, **k):
+        if userKey == "new@tgt.example" and misses["n"]:
+            misses["n"] -= 1
+            raise _err(404, "Resource Not Found: userKey")
+        return real_get(userKey, **k)
+    d.get = get
+
+    def ensure_users(writer, emails, profiles=None, require_profiles=False):
+        for e in emails:
+            users[e] = {"id": "T1", "primaryEmail": e, "etag": "e1", **profiles[e]}
+        return {"created": [(e, "made") for e in emails], "existing": [], "failed": []}
+    monkeypatch.setattr(provision, "ensure_users", ensure_users)
+    out = U.sync_profiles(_Auth(d), db, settings, [("new@src.example", "new@tgt.example")], apply=True,
+                          create_missing=True, progress=lambda m: None)
+    assert out["failed"] == [] and [e for e, _ in out["created"]] == ["new@tgt.example"]
+    assert slept[:2] == list(U.CREATION_PAUSES[:2])

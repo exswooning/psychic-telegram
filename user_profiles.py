@@ -315,16 +315,26 @@ def sync_profiles(
                     if created["failed"]:
                         raise RuntimeError(created["failed"][0][1])
                     out["created"].extend(created["created"])
-                    current = (
-                        target_directory.users()
-                        .get(
-                            userKey=target,
-                            projection="full",
-                            viewType="admin_view",
-                            fields=READ_FIELDS,
-                        )
-                        .execute(num_retries=3)
-                    )
+                    # A just-created account answers 404 for a moment (infinexcreation.com, 26 Dec 2026:
+                    # both new accounts, read 0.8 s after the create). Counted as a profile failure, it also kept
+                    # them out of the run's licensing (lesson 113): wait and ask again, as for a 412.
+                    for pause in CREATION_PAUSES + (None,):
+                        try:
+                            current = (
+                                target_directory.users()
+                                .get(
+                                    userKey=target,
+                                    projection="full",
+                                    viewType="admin_view",
+                                    fields=READ_FIELDS,
+                                )
+                                .execute(num_retries=3)
+                            )
+                            break
+                        except Exception as exc:
+                            if pause is None or getattr(getattr(exc, "resp", None), "status", None) != 404:
+                                raise
+                            _sleep(pause)
             else:
                 out["existing"].append(target)
             if current is not None:

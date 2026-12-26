@@ -104,6 +104,23 @@ def check_dms_login(source_domain: str, target_domain: str, path: str | None = N
     return _row("dms login", True, "both admins' logins are on file, so the approval needs no click")
 
 
+def check_user_map(settings) -> dict:
+    """Lesson 113: infinexcreation.com's first run (26 Dec 2026) started with nobody in the user map, moved one
+    shared drive, found "no users to process" in every pass and ended rc=0, UNVERIFIED. Nobody mapped refuses."""
+    import sqlite3
+    path = getattr(settings, "db_path", "") or ""
+    try:
+        n = 0
+        if os.path.isfile(path):
+            with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as c:
+                n = c.execute("SELECT COUNT(*) FROM identity_map WHERE entity_type='user'").fetchone()[0]
+    except sqlite3.Error as exc:
+        return _row("user map", None, f"could not read the user map: {exc}")
+    if not n:
+        return _row("user map", False, "nobody is mapped yet: build the user map first (User map page, Auto-map)")
+    return _row("user map", True, f"{n} people mapped")
+
+
 def check_shared_target(settings, accounts=None, ledger_of=None) -> dict:
     """Lesson 69: a second account migrating into people another account already filled overwrote that account's
     calendar copies (Google's import replaces an event with the same iCalUID). Refused, naming who overlaps, unless
@@ -168,6 +185,7 @@ def check(settings, *, needs_dms: bool = False, ready=check_ready) -> list[dict]
     if needs_dms:
         rows.append(check_dms_login(getattr(settings, "source_domain", ""), getattr(settings, "target_domain", ""),
                                     account_id=getattr(settings, "account_id", None)))
+    rows.append(check_user_map(settings))
     rows.append(check_shared_target(settings))
     # Readiness needs the network; with none it only repeats the same cause.
     if rows[0]["ok"] is not False:
