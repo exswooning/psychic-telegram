@@ -88,20 +88,20 @@ F-scope: _filled in when the run ends_.
 
 ## Score against the 11 rows (strict)
 
-| # | Row | Score | Evidence (16 Dec, 12:30 am NPT) |
+| # | Row | Score | Evidence (16 Dec, 12:30 am NPT; rows 2-5 and 9 updated 26 Dec) |
 |---|---|---|---|
 | 1 | Every data type exercised | 1 | cohort audit 16 Dec (30 users, all scanned): 57 covered, 0 absent, 0 unprobed; the last absent kind (a file shared in from outside a.) seeded from p001@b to c03@a; Meet recordings unseedable (no API makes one) |
-| 2 | Every known error handled | 0.9 | 36 PASS, 33 covered by unit tests, 6 unverified of 75 |
-| 3 | Every failure recovered | 0.2 | 7 of 57 PASS (F-kill, F-lost, F-kill-random, F-stop, F-scope, F-suspend, F-source-delete; six by a judge-only re-pass of their genuine recovered twins after the 193d6f5 judge fix). 35 need fresh twins and 12 cannot be caused on a twin (tenant-wide groups/rooms/shared drives, DMS follow-on, F-reboot, move mode, F-licence by unit test). a. and b. stopped serving Drive and Calendar at 07:49Z 16 Dec (subscription end), so the 35 cannot run on them. |
-| 4 | Every benchmark can pass and fail | 0 | running |
-| 5 | Every watcher opens and closes | 0 | running |
+| 2 | Every known error handled | 0.9 | 26 Dec re-judge (fp2-live): 36 PASS + 35 COVERED of 78 = 0.91. Of the COVERED, 2 (run.disk_full, run.db_rollback) are live-causable errors whose causing failure never ran, read by their named offline test; live-only 0.88 |
+| 3 | Every failure recovered | 0.3 | 26 Dec re-judge: 7 PASS + 11 COVERED of 57 = 0.32. The 10 failpoints that cannot be caused on a twin (groups, rooms, shared-drive creation, the move out of staging, the import follow-on start) are proven by tests/test_failpoint_recovery.py (kill or lost reply, restart, same ledger and target as a clean run); F-licence by unit test. 35 need fresh twins (a. and b. stopped serving Drive and mail 16 Dec); F-reboot not allowed |
+| 4 | Every benchmark can pass and fail | 0.8 | 26 Dec re-judge: 17 PASS + 17 COVERED of 42 = 0.81 (each check proven pass/fail by tests/test_benchmark_truth_table.py); 11 of the COVERED are live faults whose causing failure never ran, so live-only 0.55. Six clean-control benchmarks read UNKNOWN for want of evidence |
+| 5 | Every watcher opens and closes | 0.9 | 26 Dec re-judge: 3 PASS + 36 COVERED of 42 = 0.93 (tests/test_campaign_watchers.py opens and closes each offline); 16 of the COVERED are live watchers whose cause never ran, so live-only 0.55 |
 | 6 | Parity at scale | 1 | PARITY 300/300 |
 | 7 | Repeatable | 0 | needs new tenants |
 | 8 | Recoverable at scale | 1 | six failures caused, run still at PARITY |
-| 9 | Fast | 0.5 | sampler and analyzer built; the 300-user run predates the sampler, so every phase reads UNKNOWN |
+| 9 | Fast | 0.5 | sampler and analyzer built; the 300-user run predates the sampler. Since 26 Dec the sampler runs always (bitport-sampler, lesson 119), so the next run is read by phase_binding.py with no hand step |
 | 10 | Unattended | 0.4 | the final checks were started and resumed by hand |
 | 11 | No open code items | 1 | all 4 Phase 6 items resolved: search-first and the nightly campaign dropped (operator, 16 Dec); the USER_WORKERS=2 pin removed (081710c); api_server/webui split by concern (55ea9ce) |
-| | **Total** | **5.9** | |
+| | **Total** | **7.8 of 11 (7.1/10)** | live-only rule for rows 2, 4 and 5: 7.0 of 11 (6.4/10). The operator chooses which counts (26 Dec) |
 
 ## Open, in order
 
