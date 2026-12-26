@@ -200,6 +200,30 @@ def test_an_approved_migration_starts_no_repair(db, settings, monkeypatch):
     assert launches and launches[0][1] == 9105
 
 
+def test_a_user_left_only_with_accepted_differences_starts_no_repair(db, settings, monkeypatch):
+    """infinexcreation.com, 26 Dec 2026: rohanbhandari@'s one finding was the accepted relinked-Sheet tab; the
+    dispatcher still started a repair that wrote nothing, read INCOMPLETE and was checked again (lesson 134)."""
+    import api_server as api
+    R.enable(db)
+    store(db)
+    with db.write() as conn:
+        conn.execute("UPDATE verification_repair_queue SET issue='drive.form_relinked' WHERE source_user='u@src'")
+    monkeypatch.setattr(api.accounts_auth,'list_accounts',lambda:[{'id':9106}])
+    monkeypatch.setattr(api,'_account_db_path',lambda aid:settings.db_path)
+    monkeypatch.setattr(api.job_queue,'waiting',lambda:[])
+    monkeypatch.setattr(api,'_REPAIR_THREADS',{})
+    monkeypatch.setattr(api.job_admission,'try_admit',lambda *a:(True,''))
+    launches=[]
+    monkeypatch.setattr(api,'_start_admitted',lambda *a:launches.append(a) or (True,'started'))
+    assert db.conn.execute("SELECT COUNT(*) FROM verification_repair_queue WHERE source_user='u@src'").fetchone()[0]
+    api._dispatch_verification_repairs()
+    assert not launches
+    with db.write() as conn:
+        conn.execute("UPDATE verification_repair_queue SET issue='gmail.labels' WHERE source_user='u@src'")
+    api._dispatch_verification_repairs()
+    assert launches
+
+
 def test_operator_queue_takes_priority_over_backfill(monkeypatch):
     import api_server as api
     monkeypatch.setattr(api.job_queue,'waiting',lambda:[{'id':1}])

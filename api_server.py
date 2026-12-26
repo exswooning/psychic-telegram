@@ -2310,6 +2310,19 @@ def _not_waiting_on_the_import(conn, path: str, users: list[str]) -> list[str]:
     return out
 
 
+def _only_accepted(conn, user: str) -> bool:
+    """Every open finding of this user is a kind the gate counts as matching (parity_gate.ACCEPTED_KINDS): a repair
+    has nothing it may change. Started anyway, it wrote nothing, read INCOMPLETE and was checked again a minute
+    later, two checks each time the findings changed (infinexcreation.com, 26 Dec 2026, lesson 134)."""
+    import parity_gate
+    try:
+        kinds = {r[0] for r in conn.execute("SELECT issue FROM verification_repair_queue WHERE source_user=? "
+                                            "AND state NOT IN ('RESOLVED','OUT_OF_SCOPE')", (user,))}
+    except sqlite3.Error:
+        return False
+    return bool(kinds) and kinds <= parity_gate.ACCEPTED_KINDS
+
+
 def _dispatch_verification_repairs():
     from db import MigrationDB
     import verification_repairs
@@ -2347,7 +2360,8 @@ def _dispatch_verification_repairs():
             # More users than workers (VERIFY_MAX_WORKERS): each worker takes the next user the moment it
             # frees up, so one big mailbox no longer holds three finished slots idle for hours (info@'s
             # 40,000 messages kept the batch open 90 minutes after the other three users were done).
-            users = _not_waiting_on_the_import(d.conn, path, verification_repairs.due_users(d))[:BACKLOG_USERS]
+            users = [u for u in _not_waiting_on_the_import(d.conn, path, verification_repairs.due_users(d))
+                     if not _only_accepted(d.conn, u)][:BACKLOG_USERS]
         finally:
             d.close()
         if not users:
