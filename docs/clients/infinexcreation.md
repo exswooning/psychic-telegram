@@ -39,7 +39,13 @@ unticked. The source's box was done in the agent browser; the target's through t
 - Both passwords were sent in chat (26 Dec), so the client should change them.
 - The agent browser (BrowserOS) is signed in as info@infinexcreation.com.
 
-## Not started
+## State (26 Dec 2026, evening NPT)
 
-The migration run itself: Drive server-side, mail split with Google's DMS, plus calendar, contacts and tasks.
-It waits on the operator's go.
+- Migrated on 26 Dec: run 08:45-09:01Z, Google's import 09:01-09:22Z (0 failed), Delta and import catch-up by
+  10:12Z. The full check at 10:32Z (profiles included) read 286 of 289 items identical.
+- Parity gate: NOT_PARITY, 2 of 3 at parity (info@, chiragkesharipandey@). rohanbhandari@ differs only in two
+  Forms, both for a person: "Marketing Strategy & Content Onboarding Brief" has no title on the source (only its
+  file name; Google's API requires a title, so the copy shows the file name), and "Requirement Collection Form"
+  lost its file-upload question (no API creates one) and one pricing question reads differently.
+- Shared drive "DM Plans": the target admin info@i. is an organizer the source never had. Approving account 13
+  removes it (lesson 116; previewed read-only: rohanbhandari@i. stays its organizer). Not approved yet.
