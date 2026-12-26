@@ -424,7 +424,7 @@ def _form_shape(form: dict) -> dict:
         if isinstance(value, dict):
             out = {}
             for k, v in value.items():
-                if k in ("itemId", "questionId", "contentUri"):
+                if k in ("itemId", "questionId", "contentUri", "folderId"):   # folderId: each copy's own upload folder
                     continue
                 out[k] = sections.get(v, v) if k == "goToSectionId" else clean(v)
             return out
@@ -447,7 +447,12 @@ def compare_form(src_forms, tgt_forms, source_id: str, target_id: str) -> list[s
     for key in ("title", "description", "quiz"):
         if a[key] != b[key]:
             diffs.append(f"Form {key} differs")
-    uncarried = [i for i in a["items"] if FORM_NOT_CARRIED in ((i.get("questionItem") or {}).get("question") or {})]
+    def uploads(items):
+        return [i for i in items if FORM_NOT_CARRIED in ((i.get("questionItem") or {}).get("question") or {})]
+    # Not carried unless a person added it back in the editor (infinexcreation.com, 26 Dec 2026, lesson 133): one there
+    # with its title is compared like any question, not counted as an extra.
+    back = {i.get("title") for i in uploads(b["items"])}
+    uncarried = [i for i in uploads(a["items"]) if i.get("title") not in back]
     if uncarried:
         diffs.append(f"{len(uncarried)} file-upload question(s) not carried: no API can create one")
     wanted = [i for i in a["items"] if i not in uncarried]

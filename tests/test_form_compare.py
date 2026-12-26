@@ -73,6 +73,21 @@ def test_a_lost_item_and_an_uncarried_file_upload_are_named():
     assert "Form has 3 item(s) on the target, 4 expected" in got
 
 
+def test_an_upload_question_added_back_in_the_editor_matches():
+    """infinexcreation.com, 26 Dec 2026: "Upload your Logos and Brand Assets" was added back by hand in the Forms
+    editor; the check still read it as not carried and as an extra item (lesson 133). Its upload folder is the
+    copy's own."""
+    up = {"itemId": "a5", "title": "CV", "questionItem": {"question": {"questionId": "q5", "required": True,
+          "fileUploadQuestion": {"folderId": "src-folder", "types": ["ANY"], "maxFiles": 5}}}}
+    src = copy.deepcopy(FORM)
+    src["items"].append(up)
+    t = _rebuilt(FORM)
+    t["items"].append({**copy.deepcopy(up), "itemId": "X5"})
+    t["items"][-1]["questionItem"]["question"].update(questionId="new", fileUploadQuestion={
+        "folderId": "tgt-folder", "types": ["ANY"], "maxFiles": 5})
+    assert NF.compare_form(_Forms(src), _Forms(t), "s", "t") == []
+
+
 def test_one_missing_image_does_not_make_later_questions_differ():
     src = copy.deepcopy(FORM)
     src['items'].insert(1, src['items'].pop())
