@@ -55,3 +55,24 @@ def test_a_failed_admin_console_setting_leaves_the_page(monkeypatch, tmp_path):
     else:
         raise AssertionError("the failure must go on")
     assert shots and shots[0].startswith(str(tmp_path / "dwd")) and shots[0].endswith("project-creation-failed.png")
+
+
+
+def test_an_import_start_that_fails_keeps_the_page(monkeypatch, tmp_path):
+    """Lesson 123: a timeout on a renamed import-console control was reported with no page to look at."""
+    import dms_migrate as D
+    monkeypatch.setenv("DWD_DUMP_DIR", str(tmp_path / "dwd"))
+    shots = []
+
+    class Page:
+        url = "about:blank"
+        def goto(self, *a, **k): raise RuntimeError("Timeout 30000ms exceeded")
+        def screenshot(self, path, full_page=False): shots.append(path)
+
+    class Closable:
+        def close(self): pass
+        def stop(self): pass
+    monkeypatch.setattr(D, "open_console", lambda headful, timeout: (Closable(), Closable(), Page()))
+    got = D.start("a.example", "admin@a.example", 30, headful=False, dry_run=True)
+    assert not got["ok"] and "Timeout" in got["detail"]
+    assert shots and shots[0].endswith("dms-start-failed.png") and shots[0] in got["detail"]

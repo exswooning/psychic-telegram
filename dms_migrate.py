@@ -909,6 +909,14 @@ def start(source_domain: str, source_admin: str, timeout: int,
         return result
     except Exception as exc:      # noqa: BLE001 - report, never traceback out
         result["detail"] = str(exc)[:300]
+        # The page it stopped on: a renamed control ("Start import", "Exclude specific labels") timed out with only
+        # the timeout to read (lesson 123).
+        try:
+            shot = _dump("dms-start-failed.png")
+            page.screenshot(path=shot, full_page=True)
+            result["detail"] += f" (page kept: {shot})"
+        except Exception:      # noqa: BLE001 - evidence only
+            pass
         return result
     finally:
         if not headful:
