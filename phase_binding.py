@@ -333,9 +333,17 @@ def _read_dms_history(path: str) -> list[dict]:
     return sorted(out, key=lambda r: r["at"])
 
 
-def _read_sampler(path: str | None) -> list[dict]:
+def _default_samples(days: float = 45) -> list[str]:
+    """The always-on sampler's daily files (systemd/bitport-sampler.service), so a run needs no --sample by hand."""
+    cutoff = time.time() - days * 86400
+    return sorted(p for p in glob.glob(os.path.join(HERE, "logs", "sampler-*.jsonl")) if os.path.getmtime(p) >= cutoff)
+
+
+def _read_sampler(path) -> list[dict]:
     if not path:
         return []
+    if not isinstance(path, str):
+        return [row for one in path for row in _read_sampler(one)]
     rows = []
     with open(path, encoding="utf-8") as fh:
         for line in fh:
@@ -619,7 +627,7 @@ def analyze(account_id: int, *, run_id: int | None = None, ledger: str | None = 
             current["recordedAt"] = _iso(time.time())
             current["_epoch"] = time.time()
             metric_rows.append(current)
-        sampler_rows = _read_sampler(sample_path)
+        sampler_rows = _read_sampler(sample_path or _default_samples())
         dms_path = os.path.join(HERE, "logs", "dms", str(account_id), "metrics.history.jsonl")
         dms_history = _read_dms_history(dms_path)
 

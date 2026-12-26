@@ -470,7 +470,7 @@ fi
 SVC_SRC="$INSTALL_DIR/systemd"
 UNITS="bitport-webui.service bitport-api.service"
 [ "$ENABLE_BROWSER" = yes ] && UNITS="xvfb.service $UNITS"
-for u in $UNITS bitport-backup.service bitport-backup.timer; do
+for u in $UNITS bitport-backup.service bitport-backup.timer bitport-sampler.service; do
   [ -f "$SVC_SRC/$u" ] || continue
   # WorkingDirectory and the venv ExecStart both hardcode /root/migration in
   # the repo; rewrite them for this install dir.
@@ -495,6 +495,8 @@ run "systemctl daemon-reload"
 [ "$ENABLE_BROWSER" = yes ] && run "systemctl enable --now xvfb.service"
 run "systemctl enable --now bitport-webui.service bitport-api.service"
 [ -f "$SVC_SRC/bitport-backup.timer" ] && run "systemctl enable --now bitport-backup.timer || true"
+# Every run's CPU and network samples, for phase_binding.py (lesson 119): it was started by hand before.
+[ -f "$SVC_SRC/bitport-sampler.service" ] && run "systemctl enable --now bitport-sampler.service || true"
 ok "systemd units installed and enabled"
 
 # ---------------------------------------------------------------------------

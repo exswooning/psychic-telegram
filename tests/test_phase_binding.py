@@ -135,3 +135,15 @@ def test_metrics_worker_slots_are_distinct_from_live_thread_count():
     m.worker_finished()
     assert m.snapshot()["idle_workers_share"] == 0.75
 
+
+
+def test_the_always_on_samplers_daily_files_are_read_without_sample(tmp_path, monkeypatch):
+    """Lesson 119: --sample was passed by hand; the always-on sampler's daily files are found on their own."""
+    import phase_binding as P
+    monkeypatch.setattr(P, "HERE", str(tmp_path))
+    (tmp_path / "logs").mkdir()
+    for day, at in (("20261225", "2026-12-25T10:00:00Z"), ("20261226", "2026-12-26T09:00:00Z")):
+        (tmp_path / "logs" / f"sampler-{day}.jsonl").write_text('{"timestamp": "%s"}\n' % at)
+    files = P._default_samples()
+    assert [f.rsplit("-", 1)[1] for f in files] == ["20261225.jsonl", "20261226.jsonl"]
+    assert len(P._read_sampler(files)) == 2 and P._read_sampler(None) == []

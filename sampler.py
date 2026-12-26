@@ -81,30 +81,55 @@ class Sampler:
 
 def sample_to_file(output: str, *, interface: str = "wlp2s0", interval: float = 5.0,
                    count: int | None = None, sampler: Sampler | None = None,
-                   sleep: Callable[[float], None] = time.sleep) -> int:
-    """Append samples until interrupted or ``count`` samples have been written."""
+                   sleep: Callable[[float], None] = time.sleep, keep_days: float = 30) -> int:
+    """Append samples until interrupted or ``count`` samples have been written.
+
+    ``output`` may hold strftime fields, read in UTC (logs/sampler-%Y%m%d.jsonl): one file per day for the always-on
+    sampler (systemd/bitport-sampler.service), and files of that pattern older than ``keep_days`` removed at each new
+    one. It ran by hand before, so a run nobody had started it for had none (infinexcreation.com, 26 Dec 2026)."""
     if interval <= 0:
         raise ValueError("interval must be greater than zero")
     sampler = sampler or Sampler(interface)
-    parent = os.path.dirname(os.path.abspath(output))
-    os.makedirs(parent, exist_ok=True)
-    written = 0
-    with open(output, "a", encoding="utf-8", buffering=1) as fh:
+    written, fh, current = 0, None, None
+    try:
         while count is None or written < count:
+            path = time.strftime(output, time.gmtime(sampler.clock())) if "%" in output else output
+            if path != current:
+                if fh:
+                    fh.close()
+                os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+                fh, current = open(path, "a", encoding="utf-8", buffering=1), path
+                if "%" in output:
+                    _prune(output, keep_days, sampler.clock())
             sample = sampler.sample()
             fh.write(json.dumps(sample, separators=(",", ":")) + "\n")
             fh.flush()
             written += 1
             if count is None or written < count:
                 sleep(interval)
+    finally:
+        if fh:
+            fh.close()
     return written
+
+
+def _prune(pattern: str, keep_days: float, now: float) -> None:
+    import glob
+    import re
+    for old in glob.glob(re.sub(r"%[a-zA-Z]", "*", pattern)):
+        try:
+            if now - os.path.getmtime(old) > keep_days * 86400:
+                os.remove(old)
+        except OSError:
+            pass
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--interface", default="wlp2s0")
     parser.add_argument("--interval", type=float, default=5.0, help="seconds between samples")
-    parser.add_argument("--output", required=True, help="append-only JSONL destination")
+    parser.add_argument("--output", required=True,
+                        help="append-only JSONL destination; strftime fields (UTC) make one file per day")
     parser.add_argument("--count", type=int, help="stop after N readings; default runs until Ctrl-C")
     args = parser.parse_args(argv)
     try:

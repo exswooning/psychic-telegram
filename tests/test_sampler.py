@@ -34,3 +34,25 @@ def test_interface_reader_names_missing_interface(tmp_path):
         assert "wlp2s0" in str(exc)
     else:
         raise AssertionError("missing interface must be an actionable error")
+
+
+
+
+def test_a_dated_output_rolls_each_utc_day_and_prunes_old_files(tmp_path):
+    """Lesson 119: the sampler ran by hand, so infinexcreation.com's run (26 Dec 2026) had no samples. Always on,
+    it writes one file per UTC day and keeps 30 days."""
+    import os
+    import sampler as S
+    old = tmp_path / "sampler-20261101.jsonl"
+    old.write_text("{}\n")
+    os.utime(old, (0, 0))
+    times, at = [86400 * 20000 + 10, 86400 * 20001 + 5], [0]       # two different UTC days
+
+    class Fixed(S.Sampler):
+        def sample(self):
+            return {"timestamp": self.clock()}
+    s = Fixed("eth0", clock=lambda: times[at[0]])
+    n = S.sample_to_file(str(tmp_path / "sampler-%Y%m%d.jsonl"), interval=1, count=2, sampler=s,
+                         sleep=lambda _: at.__setitem__(0, at[0] + 1))
+    assert n == 2 and not old.exists()
+    assert len([p for p in tmp_path.iterdir() if p.name.startswith("sampler-")]) == 2
