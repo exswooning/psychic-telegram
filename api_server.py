@@ -2389,7 +2389,10 @@ def _follow_users(kind: str) -> list[str] | None:
     return [u for u in kind.split("@", 1)[1].split(",") if u] if "@" in kind else None
 
 
-VERIFY_AFTER_DMS_SERVICES = "drive,gmail,calendar,contacts,tasks"      # Chat is out of scope by default
+# Every service the parity gate requires (parity_gate.SERVICES), Chat out of scope by default. Without "directory" the
+# gate read every user NOT_VERIFIED after an automatic check, so no migration could reach PARITY on its own
+# (infinexcreation.com, 26 Dec 2026, lesson 118). The verifier drops it again for a migration without admin rights.
+VERIFY_AFTER_DMS_SERVICES = "drive,gmail,calendar,contacts,tasks,directory"
 
 
 def _start_verify_after_dms(account_id: int | None) -> tuple[bool, str]:

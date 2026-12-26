@@ -25,6 +25,7 @@ def world(tmp_path, monkeypatch):
     cpdb.apply_migrations()
     monkeypatch.setattr(lifecycle, "HERE", str(tmp_path))
     monkeypatch.setattr(admin_secrets, "LOGIN_DIR", str(tmp_path / "logins"))
+    monkeypatch.setattr(admin_secrets, "ACCOUNT_LOGIN_DIR", str(tmp_path / "accounts"))
     monkeypatch.setattr(gcloud_signout, "busy", lambda: "")
     monkeypatch.setattr(gcloud_signout, "sign_out_all", lambda: ["stale@x"])
     monkeypatch.setattr(gcloud_signout, "throwaways", lambda: [])
