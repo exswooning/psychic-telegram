@@ -2361,9 +2361,13 @@ def _dispatch_verification_repairs():
         return  # operator requests take priority over historical backfill
     if verification_repairs.deploy_pending():
         return  # a deploy is waiting for an idle box: start nothing that would hold it for hours
-    with cpdb.ro() as conn:
-        approved = {r[0] for r in conn.execute(
-            "SELECT account_id FROM migration_lifecycle WHERE approved_at IS NOT NULL")}
+    try:
+        with cpdb.ro() as conn:
+            approved = {r[0] for r in conn.execute(
+                "SELECT account_id FROM migration_lifecycle WHERE approved_at IS NOT NULL")}
+    except sqlite3.Error as exc:      # no control-plane tables to read: nothing reads as approved, as before
+        log.warning("repair dispatcher: approvals not read (%s); treating none as approved", exc)
+        approved = set()
     for acct in accounts_auth.list_accounts():
         aid = acct.get("id") if isinstance(acct, dict) else acct
         if aid in approved:
