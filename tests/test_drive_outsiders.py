@@ -170,3 +170,22 @@ def test_access_mode_links_what_the_new_account_can_already_open(migrator, auth,
     assert len(shortcuts) == 1 and shortcuts[0]["parents"] == folders     # in one folder, not loose in My Drive
     migrator._links_folder(tgt.root_id)                                     # found again, never a second one
     assert len([f for f in tgt.store.values() if f.get("name") == migrator.LINKS_FOLDER]) == 1
+
+
+def test_bitports_own_staged_copies_are_not_an_outsiders_share(migrator, auth, db, settings, monkeypatch):
+    """infinexcreation.com (26 Dec 2026): the outsider scan ran while the user's server-side copies sat in
+    Bitport's own staging drive on the target, where the source user is an organizer. Three of them read as
+    shares from another organisation's drive, FAILED their grants and opened incident 961 (lesson 114)."""
+    import auth as auth_mod
+    monkeypatch.setattr(auth_mod, "_GRANT_DOMAINS", set())
+    settings.migrate_external_shares, settings.external_shares_mode = True, "access"
+    src = auth.source_drive(SRC_USER)
+    staged = _shared_in(src, "carls event.mp4", "nobody@example.org", can_share=True)
+    theirs = _shared_in(src, "their plan.pdf", "nobody@example.org", can_share=True)
+    for fid, drive in ((staged, "0AStaging"), (theirs, "0AOtherOrg")):
+        src.store[fid]["owners"], src.store[fid]["driveId"] = [], drive
+    migrator.src, migrator.tgt = src, auth.target_drive(TGT_USER)
+    migrator._staging_drive_id = "0AStaging"
+    migrator._external_access(migrator.tgt.root_id)
+    rows = {r[0] for r in db.conn.execute("SELECT item_id FROM audit_log WHERE item_type='outsider_access'")}
+    assert staged not in rows and theirs in rows, rows

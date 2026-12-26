@@ -1299,6 +1299,11 @@ class DriveMigrator:
             org_drives = {r[0] for r in self.db.conn.execute("SELECT drive_id FROM discovery_shared_drives")}
         except Exception:      # noqa: BLE001 - no scan yet: every shared drive reads as another org's
             org_drives = set()
+        # Bitport's own staging drive holds this user's copies in transit, and the source user is its organizer:
+        # they read as another org's shares (infinexcreation.com, 26 Dec 2026, incident 961, lesson 114).
+        # ponytail: only THIS engine's staging drive; another engine's seen mid-copy would still read as outside.
+        if self._staging_drive_id:
+            org_drives.add(self._staging_drive_id)
         top = outsider_access.tops(items, self.settings.source_domain or "", self.settings.target_domain or "",
                                    org_drives)
         sizes = outsider_access.subtree_bytes(items, [f["id"] for f in top])

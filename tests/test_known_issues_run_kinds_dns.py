@@ -90,3 +90,11 @@ def test_a_withdrawn_personal_sign_in_is_named():
     assert known_issues.classify_failure("message", text) == "run.signin_withdrawn"
     # a missing target account is a different invalid_grant, and stays what it was
     assert known_issues.classify_failure("file", "invalid_grant: Invalid email or User ID") != "run.signin_withdrawn"
+
+
+def test_an_outsiders_share_google_refused_is_named():
+    """infinexcreation.com, 26 Dec 2026: incident 961 read 'a kind Bitport cannot name yet (outsider_access)'."""
+    t = ('{"owner": "shared drive 0AOther", "name": "Offer Letter Master Draft", "role": "writer", "grantee": '
+         '"rohan@new.example", "error": "HTTP 404 (notFound): File not found"}')
+    assert known_issues.classify_failure("outsider_access", t) == "run.outsider_share_refused"
+    assert known_issues.classify_failure("file", t) != "run.outsider_share_refused"

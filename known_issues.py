@@ -699,6 +699,15 @@ RUN_KINDS = [
      "Mail or calendar held back for Drive",
      "Their links would keep pointing at the source while the user's Drive is unfinished.",
      "Runs on its own once the user's Drive succeeds (the next run).", True),
+    ("run.outsider_share_refused", ("outsider_access",),
+     lambda t: '"grantee"' in t,
+     "An outsider's share could not reach the new account",
+     "Someone outside the old Workspace (another organisation's shared drive, or a personal account) shared it with "
+     "the person, and Google refused Bitport giving the new address the same access (403, 404 or 400: only its owner, "
+     "or that organisation's sharing settings, can allow it). infinexcreation.com, 26 Dec 2026, incident 961: until "
+     "lesson 114 Bitport's own staging drive also read as an outsider's, and its copies in transit failed here.",
+     "Listed for the person in the client report: ask the owner to share it with the new address, or open it from "
+     "the old account and keep a copy before that account goes. Not automatic: only the owner can share it.", False),
 ]
 RUN_BY_ID = {k[0]: k for k in RUN_KINDS}
 
