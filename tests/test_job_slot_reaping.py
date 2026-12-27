@@ -139,7 +139,7 @@ class TestOneRunHoldsOneSlot:
         job_admission.try_admit(1, "migrate")
         job_admission.record_pid(1, "migrate", os.getpid())
         job_admission.try_admit(2, "migrate")
-        job_admission.record_pid(2, "migrate", os.getppid())
+        job_admission.record_pid(2, "migrate", 1)      # alive, and not what started this process
         ok, msg = job_admission.adopt_or_admit(3, "migrate", os.getpid())
         assert not ok and "capacity" in msg
 

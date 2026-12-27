@@ -840,7 +840,8 @@ def start(source_domain: str, source_admin: str, timeout: int,
                 result["did"].append("unticked 'Exclude specific labels' (it had no labels)")
         except Exception:          # noqa: BLE001
             logging.getLogger(__name__).debug("ignored an error", exc_info=True)
-        if _set_earliest_date(page):
+        dated = _set_earliest_date(page)
+        if dated:
             result["did"].append("set the start date to the earliest offered")
         else:
             result["did"].append("could not set the start date automatically")
@@ -894,6 +895,13 @@ def start(source_domain: str, source_admin: str, timeout: int,
             page.screenshot(path=_dump("dms-step4-disabled.png"), full_page=True)
             result["ok"] = True
             result["step"], result["detail"] = _start_blocked(page)
+            return result
+        if not dated:
+            # Whatever date the form holds instead leaves older mail behind without a word (lesson 170).
+            page.screenshot(path=_dump("dms-step3-no-date.png"), full_page=True)
+            result["step"] = "step3-settings"
+            result["detail"] = ("not started: the start date could not be set to the earliest, so older mail would be left "
+                                "out. Set it by hand in the console (Step 3), press Start import there, or run this again.")
             return result
         if dry_run:
             result["ok"] = True

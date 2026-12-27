@@ -33,6 +33,7 @@ import admin_secrets
 import control_plane_db as cpdb
 import gcloud_browser_auth
 import gcloud_signout
+import oauth_store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEARDOWN_DAYS = float(os.getenv("TEARDOWN_DAYS", "30"))
@@ -192,6 +193,8 @@ def teardown(account_id: int, run_side: Callable[[str, str, str, str], dict]) ->
             result["keysDeleted"].append(path)
         except OSError:
             pass
+    # An adminless source: each person's own sign-in is access too (lesson 174).
+    result["signInsRemoved"] = oauth_store.forget_users(os.path.join(HERE, "keys", str(account_id), "user-tokens"))
     if result["complete"]:
         admin_secrets.forget_teardown_logins(account_id)
     if not gcloud_signout.busy():

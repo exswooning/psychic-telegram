@@ -126,7 +126,7 @@ def _check_console_blocker(browser, attempted: set[str], destination: str) -> bo
                 # A suspension countdown ("N days before service suspension") offers Dismiss. Clicked only when the
                 # operator said so for this run (BILLING_DISMISS_OK=1; dharan.gov.np, 23 Nov 2026: "click dismiss").
                 dismiss_ok = os.getenv("BILLING_DISMISS_OK") == "1"
-                reminder = reminder or (dismiss_ok and bool(notice.get("days") is not None or
+                reminder = reminder or (dismiss_ok and bool(notice.get("daysRemaining") is not None or
                                                            re.search(r"suspen", text, re.I)))
                 if grace and reminder and current not in attempted:
                     attempted.add(current)

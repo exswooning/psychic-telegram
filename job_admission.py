@@ -311,12 +311,15 @@ def adopt_or_admit(account_id: int | None, job_name: str,
             return True, ""
         # A terminal-launched profile sync must obey the same account lock.
         other = conn.execute("SELECT job_name, pid FROM active_jobs WHERE account_id IS ?", (account_id,)).fetchall()
-        why = _account_refusal([r[0] for r in other if r["pid"] is None or _alive(r["pid"])], job_name,
+        # The job that started this one is not in its way: full setup creates the accounts itself (lesson 172).
+        parent = os.getppid()
+        why = _account_refusal([r[0] for r in other if r["pid"] != parent
+                                and (r["pid"] is None or _alive(r["pid"]))], job_name,
                                EXCLUSIVE - {"mirror"})      # a terminal run beside a mirror stays the operator's call
         if why:
             conn.rollback()
             return False, why
-        count = conn.execute("SELECT COUNT(*) FROM active_jobs").fetchone()[0]
+        count = conn.execute("SELECT COUNT(*) FROM active_jobs WHERE pid IS NOT ?", (parent,)).fetchone()[0]
         if count >= MAX_CONCURRENT_TENANT_JOBS:
             conn.rollback()
             return False, (f"{CAPACITY_FULL} -- another job is already "

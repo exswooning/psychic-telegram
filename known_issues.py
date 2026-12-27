@@ -48,6 +48,12 @@ ISSUES = [
      "Source email with no copy",
      "Arrived after the run, or the run stopped before it.",
      "Copied by the missing-mail repair (repair.repair_verified_missing_mail) or the delta.", True),
+    ("gmail.old_drive_links", "gmail", lambda t: "Drive links still open the old file" in t,
+     "An email still links to the old copy of a file",
+     "Google's import moved the email as it was, so a Drive link in it opens the old Workspace's file although that "
+     "file has a copy here; it stops working when the old Workspace goes (designzgenius.com: 14, lesson 169).",
+     "dms_link_rewrite.py replaces each such email with one whose links open the copies; it deletes the old email after "
+     "reading the new one back, so the operator runs it.", False),
     ("gmail.body_link_copy", "gmail", lambda t: "body differs" in t,
      "Email body differs",
      "Usually Bitport's own Drive-link rewrite pointing at one of several copies of a file "

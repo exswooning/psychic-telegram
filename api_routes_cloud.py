@@ -274,6 +274,7 @@ async def full_setup_start(body: core.StartFullSetup, op: core.Operator = core.D
             proc = subprocess.Popen(argv, cwd=core.HERE, stdout=o, stderr=e,
                                     stdin=subprocess.DEVNULL, env=env,
                                     start_new_session=True)
+        job_admission.record_pid(setup_account, "full_setup", proc.pid)      # no pid: reaped after 2 minutes (lesson 172)
 
         def _wait_then_release() -> None:
             proc.wait()
@@ -303,6 +304,16 @@ async def full_setup_stop(body: core.StopFullSetup, op: core.Operator = core.Dep
             return False, f"no {body.side} setup is running"
         # start_new_session=True made it a group leader: the group is the browser too.
         os.killpg(pid, 9)
+        # Killed, it could not sign gcloud out of the client's admin account: do that here (lesson 173).
+        import gcloud_signout
+        left = gcloud_signout.throwaways()
+
+        def _sign_out() -> None:
+            time.sleep(2)
+            if not gcloud_signout.busy():      # another tenant's setup may own one of them
+                for config in left:
+                    gcloud_signout.gcloud_browser_auth.cleanup(config)
+        threading.Thread(target=_sign_out, daemon=True).start()
         out = core._full_setup_state_path(body.side, aid)
         try:
             with open(out, encoding="utf-8") as fh:
@@ -645,6 +656,7 @@ async def teardown_start(body: core.StartTeardown, op: core.Operator = core.Depe
             proc = subprocess.Popen(argv, cwd=core.HERE, stdout=o, stderr=e,
                                     stdin=subprocess.DEVNULL, env=env,
                                     start_new_session=True)
+        job_admission.record_pid(op.account_id, "teardown", proc.pid)      # no pid: reaped after 2 minutes (lesson 172)
 
         def _wait_then_release() -> None:
             proc.wait()

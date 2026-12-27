@@ -633,9 +633,15 @@ def create_key(project: str, sa_email: str, dest: str, steps: list[Step],
     # A non-empty existing key is a working credential; replacing it would
     # invalidate nothing on Google's side but would strand whatever is
     # already deployed with the old file.
+    # Only THIS project's key, though: another project's was kept beside a freshly made project, and setup then
+    # delegated the old one (re-provisioning did nothing; lesson 171). It is set aside, and put back if this fails.
+    aside = ""
     if os.path.isfile(dest) and os.path.getsize(dest) > 0 and not force:
-        s.status, s.detail = "skipped", "key already present (use --force to replace)"
-        return True
+        if project_of(dest) in ("", project):
+            s.status, s.detail = "skipped", "key already present (use --force to replace)"
+            return True
+        aside = f"{dest}.superseded-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+        os.replace(dest, aside)
     os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
 
     # relax_key_policy() runs immediately before this and can genuinely
@@ -671,6 +677,8 @@ def create_key(project: str, sa_email: str, dest: str, steps: list[Step],
                 return True
             except (OSError, ValueError) as exc:
                 s.status, s.detail = "failed", f"key file is not valid JSON: {exc}"
+                if aside:
+                    os.replace(aside, dest)
                 return False
         if os.path.isfile(dest) and os.path.getsize(dest) == 0:
             os.unlink(dest)     # do not leave an empty file that looks like a key
@@ -689,6 +697,8 @@ def create_key(project: str, sa_email: str, dest: str, steps: list[Step],
             "If the 'allow SA keys' step above is ok, the override may still be "
             "propagating and a re-run often succeeds; if it was refused, that is the cause.")
     s.status, s.detail = "failed", explained
+    if aside:
+        os.replace(aside, dest)
     return False
 
 

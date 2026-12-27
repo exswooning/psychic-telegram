@@ -1253,8 +1253,8 @@ def run_full_setup(
         import subprocess
 
         proc = subprocess.run(
-            [sys.executable, "main.py", "provision-users", "--tenant", "target",
-             "--yes"], capture_output=True, text=True, timeout=1800)
+            [sys.executable, "main.py", *(["--account-id", str(account_id)] if account_id is not None else []),
+             "provision-users", "--tenant", "target", "--yes"], capture_output=True, text=True, timeout=1800)
         if proc.returncode != 0:
             p.status, p.detail = "failed", (proc.stderr or proc.stdout)[-300:]
         else:

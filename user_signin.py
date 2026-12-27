@@ -210,12 +210,16 @@ def main(argv=None) -> int:
         ThreadingHTTPServer(("127.0.0.1" if not args.base else "0.0.0.0", args.port),
                             make_handler(settings)).serve_forever()
     elif args.command == "links":
-        base = args.base or _redirect(_client(settings)).rsplit(CALLBACK, 1)[0]
+        redirect = _redirect(_client(settings))
+        if redirect.endswith(API_CALLBACK) and not args.base:      # Bitport's API serves it, per account
+            link = redirect[:-len("/callback")] + f"?account={args.account_id}&u="
+        else:
+            link = (args.base or redirect.rsplit(CALLBACK, 1)[0]) + "/signin?u="
         from db import MigrationDB
         users = [r["source_email"] for r in MigrationDB(settings.db_path).all_identities()
                  if r["entity_type"] == "user"]
         for u in users:
-            print(f"{u}\t{base}/signin?u={urllib.parse.quote(u)}")
+            print(f"{u}\t{link}{urllib.parse.quote(u)}")
     else:
         print(json.dumps(status(settings), indent=2))
     return 0

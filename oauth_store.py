@@ -36,6 +36,7 @@ other.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import stat
 from typing import Optional
@@ -172,6 +173,29 @@ def load_user(directory: str, email: str) -> Optional[dict]:
         return None
     with open(path, encoding="utf-8") as fh:
         return json.load(fh)
+
+
+def forget_users(directory: str, revoke=None) -> list[str]:
+    """Take back every person's sign-in: revoked at Google, then deleted here. A revoke that fails still deletes --
+    without the file this server cannot use the grant. Returns the addresses."""
+    if revoke is None:
+        import urllib.parse
+        import urllib.request
+
+        def revoke(token: str) -> None:
+            urllib.request.urlopen(urllib.request.Request(
+                "https://oauth2.googleapis.com/revoke", urllib.parse.urlencode({"token": token}).encode()), timeout=30).close()
+    gone = []
+    for who in signed_in(directory):
+        try:
+            token = (load_user(directory, who) or {}).get("refresh_token")
+            if token:
+                revoke(token)
+        except Exception:      # noqa: BLE001 - already withdrawn, or Google unreachable
+            logging.getLogger(__name__).info("could not revoke the sign-in of %s at Google", who, exc_info=True)
+        os.remove(_user_path(directory, who))
+        gone.append(who)
+    return gone
 
 
 def signed_in(directory: str) -> list[str]:

@@ -177,7 +177,14 @@ def check(settings, side: str, purpose: str, *, gate: bool = False) -> dict:
             from config import DRIVE_WRITE_SCOPE
             writes = sorted((set(separate_credentials.seed_scopes())
                              | ({DRIVE_WRITE_SCOPE} if strict else set())) - set(want))
-            holds = [s.rsplit("/", 1)[-1] for s in writes if verify_scopes.probe_scope(key, admin, s)[0]]
+            answers = {s.rsplit("/", 1)[-1]: verify_scopes.probe_scope(key, admin, s) for s in writes}
+            holds = [s for s, (ok, _why) in answers.items() if ok]
+            # A probe that timed out is not Google's refusal (lesson 175).
+            unasked = [s for s, (ok, why) in answers.items() if not ok and why != "not delegated"
+                       and not why.startswith(("access_denied", "subject rejected"))]
+            if unasked and not holds:
+                raise RuntimeError(f"Google did not answer for {', '.join(unasked[:4])}: "
+                                   + answers[unasked[0]][1])
             rows.append(_row("read-only", not holds,
                              (f"all {len(writes)} write scopes refused by Google, Drive included"
                               if strict else f"all {len(writes)} seed write scopes refused"

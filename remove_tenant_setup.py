@@ -39,6 +39,7 @@ import subprocess
 import sys
 
 import accounts_auth
+import oauth_store
 import teardown_tenant
 from config import Settings
 
@@ -134,28 +135,37 @@ def remove(side: str, domain: str, admin_email: str, admin_password: str,
                 "credential now would strand whatever is left")
             return {"ok": False, "phases": phases}
 
+    torn_down = True
     if delete_setup and (project or client_id):
         res = teardown_tenant.run_teardown(project, client_id, admin_email,
                                            admin_password)
         for ph in res.get("phases", []):
             phases.append(ph)
+        torn_down = bool(res.get("ok"))
     elif delete_setup:
         add("remove Cloud setup", True,
             "nothing recorded to remove -- no project or client id on file")
 
-    if delete_setup and account_id:
+    if delete_setup and account_id and not torn_down:
+        # The key file and row are all that name the project and grant still there (lesson 154's class); running
+        # this again finishes it, since what is already gone reads as done.
+        add(f"forget {side} configuration", False, "kept -- the Cloud setup is not fully removed; run this again")
+    elif delete_setup and account_id:
         try:
             cfg = accounts_auth.get_tenant_config(account_id, side) or {}
             key = cfg.get("sa_key_path") or ""
             accounts_auth.forget_tenant_config(account_id, side)
             removed = ""
+            if side == "source":
+                n = len(oauth_store.forget_users(os.path.join(HERE, "keys", str(account_id), "user-tokens")))
+                removed = f", {n} personal sign-in(s) taken back" if n else ""
             if key:
                 path = key if os.path.isabs(key) else os.path.join(HERE, key)
                 try:
                     os.remove(path)
-                    removed = ", key file deleted"
+                    removed += ", key file deleted"
                 except OSError:
-                    removed = f", key file left at {key}"
+                    removed += f", key file left at {key}"
             add(f"forget {side} configuration", True,
                 f"tenant_configs blanked{removed}")
         except Exception as exc:                # noqa: BLE001

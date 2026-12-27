@@ -114,8 +114,11 @@ def rewrite_user(gm, purge, apply: bool = False, say=print, complete_only: bool 
     from verification_reads import gmail_raw
     out: collections.Counter = collections.Counter()
     left: list = []
+    # Rewritten, not merely mapped: recording the import's deliveries maps its untouched copies too, and those are
+    # the ones this tool is for (designz: 14, lesson 169).
     engine = {r[0] for r in gm.db.conn.execute(
-        "SELECT source_id FROM id_mapping WHERE source_user=? AND type='message'", (gm.source_user,))}
+        "SELECT item_id FROM audit_log WHERE source_user=? AND item_type IN ('link_rewrite', 'link_repair') "
+        "AND status='SUCCESS'", (gm.source_user,))}
     for mid in sorted(candidates(gm)):
         if mid in engine:
             out["engine copy, already rewritten"] += 1

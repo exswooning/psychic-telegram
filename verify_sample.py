@@ -2256,8 +2256,8 @@ class Verifier:
                 source_headers = BytesHeaderParser().parsebytes(sraw)
                 msgid = (source_headers.get("Message-ID") or "").strip()
                 mapped_msgids.add(msgid)
-                expected, linked = None, None
-                if sid in rewritten:
+                expected, linked, old_links = None, None, 0
+                if sid in rewritten or self.settings.rewrite_drive_links:
                     b64 = base64.urlsafe_b64encode(sraw).decode().rstrip("=")
                     # decoded parts too: a base64 or quoted-printable body hides the ids
                     lookup, linked = copy_lookup(self.db, traw + normalise_message(traw)[1]), set()
@@ -2265,10 +2265,15 @@ class Verifier:
                     def recording(file_id, _lookup=lookup, _seen=linked):
                         _seen.add(file_id)      # what this email's expected content depends on (the cache)
                         return _lookup(file_id)
-                    new_b64, _n = rewrite_raw(b64, recording)
-                    expected = base64.urlsafe_b64decode(new_b64 + "=" * (-len(new_b64) % 4))
+                    new_b64, n = rewrite_raw(b64, recording)
+                    if n or sid in rewritten:
+                        expected = base64.urlsafe_b64decode(new_b64 + "=" * (-len(new_b64) % 4))
+                    if n and sid not in rewritten and compare_message(sraw, traw)[0] != "different":
+                        # Google's import moved it as it was: byte for byte the source, and its links open the old
+                        # Workspace's files although each has a copy here (lesson 169).
+                        expected, old_links = None, n
                 verdict, notes = compare_message(sraw, traw, expected)
-                diffs = []
+                diffs = [f"Drive links still open the old file: {old_links}"] if old_links else []
                 if verdict == "different":
                     diffs += [f"message differs: {n}" for n in notes] or ["message differs"]
                 diffs += self._mail_state_diffs(sm, tm, sl, tl, source_headers.get("Date"))
