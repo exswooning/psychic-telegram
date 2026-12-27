@@ -190,6 +190,17 @@ async def migration_status(account_id: int | None = None, op: core.Operator = co
     return await core._off_loop(work)
 
 
+@app.get("/api/v2/estimate")
+async def migration_estimate(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
+    """How long migrating this source would take, before anything moves: the newest source scan at the rates this box
+    has measured on its own finished migrations and imports (estimate.py). {"scan": null} before a scan."""
+    core.require_login(op)
+    aid = account_id if account_id is not None else op.account_id
+    core._require_account_access(aid, op)
+    import estimate
+    return await core._off_loop(estimate.for_account, aid, core._account_db_path(aid))
+
+
 @app.get("/api/v2/client-link")
 async def client_link_list(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
     """The migration's client status links that are on (client_link.py): when and by whom each was made. A link itself

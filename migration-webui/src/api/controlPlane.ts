@@ -487,6 +487,16 @@ export const revokeClientLinks = (accountId: number, reason: string) =>
   cpFetch<ActionResult>('/api/v2/client-link/revoke', {
     method: 'POST', body: JSON.stringify({ reason, account_id: accountId }) })
 
+/** How long migrating the scanned source would take, at the rates this box measured (estimate.py). */
+export interface MigrationEstimate {
+  accountId: number
+  scan: { users: number; files: number; folders: number; bytes: number; messages: number; largestBytes?: number } | null
+  hours?: { drive: number | null; mail: number | null; total: number | null }
+  basis?: { migrations: number; itemsPerHour: number | null; imports: number; emailsPerHour: number | null }
+}
+export const fetchEstimate = (accountId: number) =>
+  cpFetch<MigrationEstimate>(`/api/v2/estimate?account_id=${accountId}`)
+
 export const fetchScheduledRuns = (accountId?: number) =>
   cpFetch<{ runs: ScheduledRun[] }>(`/api/v2/migrate/schedule${accountId ? `?account_id=${accountId}` : ''}`)
 export const cancelScheduledRun = (id: number, accountId?: number) =>

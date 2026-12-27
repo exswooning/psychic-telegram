@@ -37,7 +37,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 
 ## API endpoints (api_server.py + api_routes_*.py, port 8090, `/api/v2`)
 
-194 endpoints. `needs` is the gated action (RBAC, a reason, an audit line) or superadmin; blank = any signed-in user of that account.
+195 endpoints. `needs` is the gated action (RBAC, a reason, an audit line) or superadmin; blank = any signed-in user of that account.
 
 | method | path | needs | file | what it does |
 |---|---|---|---|---|
@@ -97,6 +97,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 | GET | `/api/v2/domain-guard/status` | login | api_routes_incidents.py | Is this domain protected, and if not, who turned that off and why. |
 | GET | `/api/v2/dwd/status` | reader | api_routes_checks.py | A tenant's domain-wide delegation: its client ID and which scopes are actually authorised. |
 | POST | `/api/v2/emergency/revert-public` | acl.revert_public | api_routes_adminless.py | The kill switch. Revokes every `anyone` grant on the chosen tenant. |
+| GET | `/api/v2/estimate` | login | api_routes_adminless.py | How long migrating this source would take, before anything moves: the newest source scan at the rates this box has measured on its own finished migra… |
 | GET | `/api/v2/experiments` | login | api_routes_nodes.py | This account's experiments, and with `name` that one's digest page. |
 | POST | `/api/v2/experiments/{name}/digest` | experiment.digest | api_routes_nodes.py | Fold what the experiment appended into digest.md/json, detached: reading a long run's logs takes longer than a request should hold, and it must not t… |
 | POST | `/api/v2/experiments/{name}/start` | experiment.start | api_routes_nodes.py | Bookmark every log and the ledger now (run_digest.py start), so the digest built later reads only what this experiment wrote. Read-only on everything… |
@@ -316,6 +317,8 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
   `--tenant`; `--client-id` service-account client ID (21-digit); `--scopes` comma-separated OAuth scope line; `--payload` JSON file matching webui /api/dwd shape, to reuse the exact panel line; `--headful` show the browser (default); `--no-merge` submit exactly --scopes instead of merging with what is already deleg…; `--timeout` seconds to wait for manual sign-in; `--account-id` whose tenant: its key, its domain and its live scopes (default: the l…; `--key` service-account key to verify with, instead of the tenant's own (the …; `--revoke` remove this client ID's delegation entry entirely, instead of adding/…
 - **ensure_apis.py** -- ensure_apis.py ============== Are the Cloud APIs this migration calls actually enabled on the projects behind the service accounts -- and c…
   `--tenant`; `--enable` turn on anything that is off (needs serviceusage.services.enable); `--json`
+- **estimate.py** -- estimate.py -- how long a migration will take, before it starts: the source scan's size (the discovery table, as scan_report reads it) at t…
+  `--account-id`; `--db` the ledger (default: the account's own)
 - **export_node_config.py** -- Build the smallest control-plane database a worker node needs.
   `--account-id`; `--out`
 - **external_shares.py** -- Who outside both tenants still holds access, and where their files now live.

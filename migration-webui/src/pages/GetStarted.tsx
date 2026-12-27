@@ -10,8 +10,8 @@ import React, { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Alert, Box, Button, Checkbox, FormControlLabel, LinearProgress, Paper, Stack, TextField, Typography } from '@mui/material'
 import { CheckCircle, RadioButtonUnchecked } from '@mui/icons-material'
-import { ConsentRequest, fetchConsent, fetchFullSetupStatus, fetchMe, fetchMetrics, fetchStatus, fetchTenantConfigStatus, FullSetupStatus,
-  migrationOf, sendConsent, startFullSetup, startMigration } from '@/api/controlPlane'
+import { ConsentRequest, fetchConsent, fetchEstimate, fetchFullSetupStatus, fetchMe, fetchMetrics, fetchStatus, fetchTenantConfigStatus, FullSetupStatus,
+  MigrationEstimate, migrationOf, sendConsent, startFullSetup, startMigration } from '@/api/controlPlane'
 import MfaBanner from '@/components/MfaBanner'
 import DeviceHandoff from '@/components/DeviceHandoff'
 import { formatBytes, formatDuration } from '@/utils/formatters'
@@ -254,6 +254,7 @@ export const GetStarted: React.FC = () => {
   const [signins, setSignins] = useState<Signins | null>(null)
   const [found, setFound] = useState<{ people: number; files: number; emails: number } | null>(null)
   const [eta, setEta] = useState<{ seconds: number | null; bytes: number } | null>(null)
+  const [est, setEst] = useState<MigrationEstimate | null>(null)
   const [started, setStarted] = useState(false)
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
@@ -282,10 +283,15 @@ export const GetStarted: React.FC = () => {
       })).catch(() => setFound(null))
       fetchMetrics(aid, 1).then((m) => setEta(m.throughput ? { seconds: m.throughput.etaSeconds, bytes: m.throughput.expectedBytes } : null))
         .catch(() => setEta(null))
+      Promise.resolve().then(() => fetchEstimate(aid)).then(setEst).catch(() => setEst(null))
       fetchStatus(aid).then((v) => setStarted(v.headline.state !== 'empty')).catch(() => setStarted(false))
     }
   }, [aid])
   useEffect(() => { load() }, [load])
+
+  // Before a run, the time comes from the source scan at this box's measured rates (estimate.py); during one, from its pace.
+  const planned = (est?.hours?.total ?? 0) * 3600
+  const size = eta?.bytes || est?.scan?.bytes || 0
 
   // What is already set up answers the question for them.
   const known: Route | null = signins?.adminless ? 'adminless' : oldSide ? 'admin' : null
@@ -378,15 +384,24 @@ export const GetStarted: React.FC = () => {
         {r && (
           <Step n={r === 'admin' ? 3 : 5} title="What the client has" done={!!found && found.people > 0}>
             {found && found.people > 0 ? (
+              <>
               <Stack direction="row" spacing={4} useFlexGap flexWrap="wrap" data-testid="found">
                 {([['Users', n(found.people)], ['Files', n(found.files)], ['Emails', n(found.emails)],
-                   ...(eta?.bytes ? [['Size', formatBytes(eta.bytes)]] : []),
-                   ['Time to migrate', eta?.seconds ? `about ${formatDuration(eta.seconds * 1000)}` : 'shown once the migration starts'],
+                   ...(size ? [['Size', formatBytes(size)]] : []),
+                   ['Time to migrate', eta?.seconds ? `about ${formatDuration(eta.seconds * 1000)}`
+                     : planned ? `about ${formatDuration(planned * 1000)}` : 'shown once the migration starts'],
                 ] as [string, string][]).map(([l, v]) => (
                   <Box key={l}><Typography variant="h5" sx={{ fontWeight: 700 }}>{v}</Typography>
                     <Typography color="text.secondary">{l}</Typography></Box>
                 ))}
               </Stack>
+              {!eta?.seconds && planned > 0 && (
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }} data-testid="estimate-basis">
+                  Estimated from the speed of this system&apos;s own past migrations ({est?.basis?.migrations}) and email
+                  imports ({est?.basis?.imports}).
+                </Typography>
+              )}
+              </>
             ) : <Typography color="text.secondary">Counted once both sides are connected.</Typography>}
           </Step>
         )}

@@ -80,3 +80,15 @@ def test_shared_drives_are_counted_and_an_unreadable_one_is_named_not_zeroed():
     s = R.summarise(R.latest_scans(_conn()), R.shared_drives(conn))
     assert s["sharedDriveFiles"] == 1 and s["files"] == 9 and len(s["sharedDrives"]) == 2
     assert "Finance" in R.render_html(s, "src.test", "tgt.test")
+
+
+def test_the_report_carries_the_measured_estimate_or_none():
+    """Feature list item 7: the time comes from this system's own measured runs (estimate.py), never a guess."""
+    s = R.summarise(R.latest_scans(_conn()))
+    assert "Estimated time" not in R.render_html(s, "src.test", "tgt.test")          # no estimate: nothing said
+    s["estimate"] = {"hours": {"drive": 1.5, "mail": 2.0, "total": 3.5},
+                     "basis": {"migrations": 21, "imports": 5}}
+    page = R.render_html(s, "src.test", "tgt.test")
+    assert "Estimated time: about 4 hours (1.5 for the files, 2.0 for the email)" in page and "migrations (21)" in page
+    s["estimate"]["hours"] = {"drive": 0.6, "mail": 0.0, "total": 0.6}                # infinexcreation.com's
+    assert "Estimated time: under an hour" in R.render_html(s, "src.test", "tgt.test")

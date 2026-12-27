@@ -14,10 +14,13 @@ let viewed: number | undefined = 7
 vi.mock('@/hooks/useViewedAccount', () => ({ useViewedAccount: () => viewed }))
 const fetchConsentSpy = vi.fn(() => Promise.resolve(consent))
 vi.mock('@/components/SigninsPanel', () => ({ default: () => <div data-testid="signins-panel" /> }))
+const metrics = { throughput: { etaSeconds: 7200 as number | null, expectedBytes: 3 * 1024 ** 3 } }
+let estimateResult: unknown = { accountId: 7, scan: null }
 vi.mock('@/api/controlPlane', () => ({
   fetchTenantConfigStatus: (side: 'source' | 'target') => Promise.resolve(cfg[side]),
   fetchStatus: () => Promise.reject(new Error('no ledger')),
-  fetchMetrics: () => Promise.resolve({ throughput: { etaSeconds: 7200, expectedBytes: 3 * 1024 ** 3 } }),
+  fetchMetrics: () => Promise.resolve(metrics),
+  fetchEstimate: () => Promise.resolve(estimateResult),
   startMigration: (...a: unknown[]) => startMigration(...a),
   startFullSetup: (...a: unknown[]) => startFullSetup(...a),
   fetchFullSetupStatus: () => Promise.resolve(setupStatus),
@@ -122,6 +125,18 @@ describe('GetStarted', () => {
     await waitFor(() => expect(screen.getByTestId('start')).toBeEnabled())
     fireEvent.click(screen.getByTestId('start'))
     await waitFor(() => expect(startMigration).toHaveBeenCalledWith('started from Get started', ['all'], [], false, 7))
+  })
+
+  it('before any run, the time comes from the scan at this system\'s own measured speed', async () => {
+    cfg.source = { hasKey: true, domain: 'old.com' }; cfg.target = { hasKey: true, domain: 'new.com' }
+    metrics.throughput = { etaSeconds: null, expectedBytes: 0 }
+    estimateResult = { accountId: 7, scan: { users: 2, files: 15, folders: 1, bytes: 5 * 1024 ** 3, messages: 150 },
+      hours: { drive: 1.5, mail: 2.0, total: 3.5 }, basis: { migrations: 21, itemsPerHour: 33588, imports: 5, emailsPerHour: 5093 } }
+    show()
+    expect(await screen.findByText('about 3h 30m')).toBeInTheDocument()
+    expect(screen.getByText('5 GB')).toBeInTheDocument()
+    expect(screen.getByTestId('estimate-basis')).toHaveTextContent('past migrations (21) and email imports (5)')
+    metrics.throughput = { etaSeconds: 7200, expectedBytes: 3 * 1024 ** 3 }; estimateResult = { accountId: 7, scan: null }
   })
 
   it('adminless is ready once the new side is connected and someone signed in', async () => {

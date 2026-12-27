@@ -127,6 +127,14 @@ def render_html(summary: dict, source: str, target: str) -> str:
     users = "".join(f"<tr><td>{e(u['user'])}</td><td class=n>{_gb(u['bytes'])}</td><td class=n>{u['files']:,}</td>"
                     f"<td class=n>{u['messages']:,}</td></tr>" for u in s["topUsers"])
     notes = []
+    hours = (s.get("estimate") or {}).get("hours") or {}
+    if hours.get("total"):
+        b = s["estimate"]["basis"]
+        t = hours["total"]
+        when = "under an hour" if t < 1 else f"about {t:,.0f} hour{'' if round(t) == 1 else 's'}"
+        notes.append(f"Estimated time: {when} ({hours['drive']:,.1f} for the files, "
+                     f"{hours['mail']:,.1f} for the email), from the speed of this system's own past migrations "
+                     f"({b['migrations']}) and email imports ({b['imports']}).")
     if s["largestBytes"]:
         notes.append(f"Largest single file: {_gb(s['largestBytes'])} ({e(str(s['largestOwner']))}). Files of any size "
                      "are copied server-side, without passing through an intermediate server.")
@@ -171,6 +179,8 @@ def build(account_id: int, out_dir: str | None = None) -> dict:
     if not scans:
         raise SystemExit("no source scan recorded for this account yet: run discovery first (main.py discover --include-mail)")
     summary = summarise(scans, drives)
+    import estimate
+    summary["estimate"] = estimate.for_account(account_id, s.db_path)       # the same answer the guided setup shows
     out_dir = out_dir or os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs", str(account_id))
     os.makedirs(out_dir, exist_ok=True)
     page = os.path.join(out_dir, "scan-report.html")
