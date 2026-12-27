@@ -121,6 +121,7 @@ ISSUES = [
      "form_relink.py as the target admin, in repair's \"form links\" step.", False),
     ("drive.native_structure", "drive", lambda t: ("native document content, formatting or structure differs" in t.lower()
                                                  or "native sheet entered values, formatting, or structures differ" in t.lower()
+                                                 or "native sheet cell content/style differs" in t.lower()
                                                  or "native sheet structures differ" in t.lower()
                                                  or "non-cell native sheet features differ" in t.lower()
                                                  or "protectedranges" in t.lower()
@@ -369,7 +370,7 @@ def classify(service: str, item) -> str:
 
 # Bump when classification rules change. Unknown is a result, not an instruction
 # to rescan every historical finding for every newly checked message.
-CLASSIFIER_VERSION = 4
+CLASSIFIER_VERSION = 5       # 5: a Sheet's "cell content/style differs" is drive.native_structure (lesson 149)
 CLASSIFY_BATCH = 5000
 
 

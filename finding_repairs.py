@@ -794,7 +794,10 @@ def repair_drive(auth, db, settings, user, result, apply=False):
         sheet_structure = any("native sheet structures differ" in d.lower()
                               or "protectedranges" in d.lower() and "editors" in d.lower()
                               for d in diffs)
-        sheet_cells = any(d.lower().startswith(("content differs", "native sheet entered values")) for d in diffs)
+        # "cell content/style differs" is the shard-by-shard check's wording for the same thing: a re-import's lost cell
+        # formats on infinexcreation.com's Sheet read it once its structure was put back, and nothing repaired it (lesson 149).
+        sheet_cells = any(d.lower().startswith(("content differs", "native sheet entered values",
+                                                "native sheet cell content/style differs")) for d in diffs)
         if script_project or upload_question:
             if sid:
                 reason = ("Compare the Apps Script source files and reconcile them on the target; automatic repair "

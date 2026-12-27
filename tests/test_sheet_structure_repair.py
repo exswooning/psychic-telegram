@@ -24,3 +24,22 @@ def test_the_round_trip_losses_are_put_back_then_the_editors_and_the_time_kept(a
     assert order == [("realign", "sheets", sid, tid), ("editors",)]
     assert out["changed"] == 3 and not out["errors"]
     assert tgt.store[tid]["modifiedTime"] == "2026-12-27T05:52:49Z"              # the write moved it; put back
+
+
+def test_a_sheets_cell_difference_is_classified_and_sent_to_the_cell_repair(auth, db, settings, identity, monkeypatch):
+    """Once the structure was put back, infinexcreation.com's Sheet read "native Sheet cell content/style differs" (the
+    re-import's lost cell formats): unclassified, and no branch of the repair took it (lesson 149)."""
+    import known_issues
+    diff = "native Sheet cell content/style differs in 'Operation Cost '!A1:Z384"
+    assert known_issues.classify("drive", {"diffs": [diff]}) == "drive.native_structure"
+    settings.source_read_only = True
+    src, tgt = auth._get("source", "drive", SRC_USER), auth.target_drive(TGT_USER)
+    sid = src.add_native("Infinex Sales&Cost", kind="spreadsheet", mtime="2026-12-27T05:52:49Z")
+    tid = tgt.add_native("Infinex Sales&Cost", kind="spreadsheet", mtime="2026-12-27T05:52:49Z")
+    tgt.store[tid]["ownedByMe"] = True
+    db.record_mapping(SRC_USER, sid, tid, "file", source_name="Infinex Sales&Cost")
+    called = []
+    monkeypatch.setattr(F, "_content_repair", lambda *a: called.append(a[5:7]) or {"changed": 12, "verified": 1})
+    out = F.repair_drive(auth, db, settings, SRC_USER, {"differences": [{"source": sid, "target": tid, "diffs": [diff]}]},
+                         apply=True)
+    assert called == [(sid, tid)] and out["changed"] == 12 and not out["errors"]
