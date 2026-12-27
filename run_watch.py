@@ -73,6 +73,30 @@ MIGRATION_JOBS = {"migrate": "migration", "delta": "migration"}
 REGRADE_AFTER = {"user-tally", "tally", "dms"}
 
 
+def regrade_last_migration(aid, make_report, only_unverified: bool = False) -> None:
+    """A run's report is built when it exits, before its per-user tally follow-on has
+    counted anything, so it reads UNVERIFIED. When that tally finishes, the latest
+    migration's report is built again -- now graded against the users it ran
+    (run_report._run_users_fidelity) -- and replaces the ungraded one. After the parity
+    gate records, only a report still UNVERIFIED is built again (graded by the gate:
+    run_report._gate_fidelity), so every check does not rebuild a graded one (lesson 141)."""
+    last = next((r for r in list_runs(aid, limit=5000)
+                 if r["jobName"] in MIGRATION_JOBS and r.get("finishedAt")), None)
+    if not last:
+        return
+    if only_unverified:
+        import run_report
+        newest = next((r for r in run_report.list_reports(aid) if r.get("kind") == "migration"), None)
+        if not newest or newest.get("verdict") != "UNVERIFIED":
+            return
+    run = {"returnCode": last["rc"], "startedAt": last["startedAt"],
+           "finishedAt": last["finishedAt"], "name": last["jobName"]}
+    try:
+        make_report(aid, last["jobName"], "migration", run)
+    except Exception as exc:      # noqa: BLE001 - the earlier report stands
+        log.warning("regrading the report after the tally failed: %s", exc)
+
+
 def report_kind(job_name: str) -> str | None:
     """Which kind of report a finished job earns, or None for jobs (setup,
     reset, provisioning) that have no report."""
@@ -802,20 +826,7 @@ class Watcher:
 
     # -- when a run ends ---------------------------------------------------
     def _regrade_last_migration(self, aid) -> None:
-        """A run's report is built when it exits, before its per-user tally follow-on has
-        counted anything, so it reads UNVERIFIED. When that tally finishes, the latest
-        migration's report is built again -- now graded against the users it ran
-        (run_report._run_users_fidelity) -- and replaces the ungraded one."""
-        last = next((r for r in list_runs(aid, limit=5000)
-                     if r["jobName"] in MIGRATION_JOBS and r.get("finishedAt")), None)
-        if not last:
-            return
-        run = {"returnCode": last["rc"], "startedAt": last["startedAt"],
-               "finishedAt": last["finishedAt"], "name": last["jobName"]}
-        try:
-            self.make_report(aid, last["jobName"], "migration", run)
-        except Exception as exc:      # noqa: BLE001 - the earlier report stands
-            log.warning("regrading the report after the tally failed: %s", exc)
+        regrade_last_migration(aid, self.make_report)
 
     def _handle_finished(self, ev: dict) -> None:
         name, aid, rc = ev["job_name"], ev["account_id"], ev["rc"]

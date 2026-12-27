@@ -298,6 +298,29 @@ def _run_users_fidelity(conn, run: dict) -> dict:
             "extraGrants": extra}
 
 
+def _gate_fidelity(account_id, conn, run: dict) -> dict:
+    """The parity gate's verdict, recorded after the run began, as its fidelity: a catch-up has no tally after it,
+    only the check and the gate, so its report read UNVERIFIED every time while the gate read PARITY (infinex, 26-27
+    Dec 2026, lesson 141). PARITY is a one-to-one check of every item of every service, made after the user's last
+    change (parity_gate.assess); every user this run wrote (all of the gate's, when it wrote none) must read it,
+    otherwise {} (UNKNOWN, as before)."""
+    began = ((run or {}).get("startedAt") or "")[:19]
+    try:
+        with open(os.path.join(reports_dir(account_id), "parity-gate-latest.json"), encoding="utf-8") as fh:
+            gate = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    per = gate.get("perUser") or {}
+    if not account_id or not began or str(gate.get("asOf") or "")[:19] < began:
+        return {}
+    users = [r[0] for r in conn.execute("SELECT DISTINCT source_user FROM audit_log WHERE timestamp >= ?", (began,))]
+    users = users or list(per)
+    if not users or any(per.get(u) != "PARITY" for u in users):
+        return {}
+    return {"source": "parity gate", "users": len(users), "recordedAt": gate["asOf"], "countParity": 1.0,
+            "checksumFailures": 0, "timestampsPreserved": 1.0, "aclFidelity": 1.0, "extraGrants": 0}
+
+
 def _per_user(conn) -> list[dict]:
     """What the migration page shows per user: each service's one-to-one result and both
     tenants' counts -- so a report says the same as the page."""
@@ -446,6 +469,11 @@ def collect_facts(db, settings, *, kind: str = "migration", run: dict | None = N
         ran = _guard(errors, "runUsersFidelity", lambda: _run_users_fidelity(conn, run), {})
         if ran:
             facts["fidelity"] = ran
+    if not facts["fidelity"] or facts["fidelity"].get("stale"):
+        gate = _guard(errors, "gateFidelity",
+                      lambda: _gate_fidelity(getattr(settings, "account_id", None), conn, run), {})
+        if gate:
+            facts["fidelity"] = gate
     facts["perUser"] = _guard(errors, "perUser", lambda: _per_user(conn), [])
 
     # -- performance: only from a job's own timing. A ledger's first and last

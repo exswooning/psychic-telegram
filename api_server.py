@@ -2524,6 +2524,9 @@ def _follow_on(kind: str, account_id: int | None) -> None:
         import parity_gate
         verdict = parity_gate.record(account_id, _account_db_path(account_id))["verdict"]
         log.info("parity gate for account %s: %s", account_id, verdict)
+        # A catch-up's report is built before its check and this gate: built again, graded by the gate (lesson 141).
+        import run_watch
+        run_watch.regrade_last_migration(account_id, _watch_make_report, only_unverified=True)
     elif kind.split("@")[0] == "tally":
         _start_tally_after_repair(account_id, _follow_users(kind))
     elif kind.split("@")[0] == "tally_fix":
