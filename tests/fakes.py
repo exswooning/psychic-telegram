@@ -2231,6 +2231,14 @@ class _ChatSpaces:
         }
         return {"name": sid, "importMode": bool(body.get("importMode"))}
 
+    def get(self, **kw):
+        return _Call(self.s, "spaces.get", self._get, kw)
+
+    def _get(self, name: str, **_):
+        if name not in self.s.space_store:
+            raise http_error(404, "notFound", name)
+        return copy.deepcopy(self.s.space_store[name])
+
     def completeImport(self, **kw):
         return _Call(self.s, "spaces.completeImport", self._complete, kw)
 

@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import re
 import sys
 import failpoints
 
@@ -44,6 +45,7 @@ from auth import AuthManager
 from config import Settings
 from pagination import next_page_token
 from db import MigrationDB
+from resilience import retry_on_google_error
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +55,7 @@ log = logging.getLogger(__name__)
 LEDGER_USER = "groups"
 
 _COPY_KEYS = ("name", "description")
+_RANK = {"OWNER": 3, "MANAGER": 2, "MEMBER": 1}
 
 
 class GroupMigrator:
@@ -106,14 +109,13 @@ class GroupMigrator:
         if not hasattr(self, "_readers"):
             self._adminless_groups()
         person, name = self._readers[group_email.lower()]
-        rank = {"OWNER": 3, "MANAGER": 2, "MEMBER": 1}
         out, token, seen = [], None, set()
         while True:
             resp = self._ci(person).groups().memberships().list(parent=name, view="FULL", pageToken=token).execute()
             for m in resp.get("memberships", []):
                 roles = [r.get("name", "MEMBER") for r in m.get("roles", [])] or ["MEMBER"]
                 out.append({"email": ((m.get("preferredMemberKey") or {}).get("id") or "").lower(),
-                            "role": max(roles, key=lambda r: rank.get(r, 0)),
+                            "role": max(roles, key=lambda r: _RANK.get(r, 0)),
                             "type": "GROUP" if m.get("type") == "GROUP" else "USER"})
             token = next_page_token(resp, token, seen, "Cloud Identity group members")
             if not token:
@@ -156,6 +158,23 @@ class GroupMigrator:
         local = (source_email or "").split("@")[0]
         return f"{local}@{self.settings.target_domain}"
 
+    def _write(self, call):
+        """One Directory write, retried as every other service's is: a 503 on one insert used to cost the member."""
+        return retry_on_google_error(max_retries=self.settings.max_retries, base_delay=self.settings.base_backoff,
+                                     max_delay=self.settings.max_backoff, label="groups")(call)()
+
+    def _clashes(self, source_emails: list[str]) -> dict[str, str]:
+        """{source group: the group that keeps the name}. sales@ on two source domains is two groups, and both
+        would land on one target address: each one's members would then get the other's mail."""
+        home = f"@{self.settings.source_domain}".lower()
+        keeper: dict[str, str] = {}
+        out = {}
+        for email in sorted(source_emails, key=lambda e: (not e.endswith(home), e)):
+            first = keeper.setdefault(self.target_email(email).lower(), email)
+            if first != email:
+                out[email] = first
+        return out
+
     def _member_target(self, member: dict) -> str | None:
         email = (member.get("email") or "").lower()
         if not email:
@@ -165,7 +184,7 @@ class GroupMigrator:
             return mapped
         # A group member can be another group. Those are remapped by the same
         # localpart rule, because the identity map only holds people.
-        if member.get("type") == "GROUP":
+        if member.get("type") == "GROUP" and email not in getattr(self, "_clashing", {}):
             return self.target_email(email)
         return None
 
@@ -173,14 +192,23 @@ class GroupMigrator:
     def migrate(self) -> dict:
         existing = {g.get("email", "").lower() for g in self.read_groups("target")}
         source_groups = self.read_groups("source")
+        self._clashing = self._clashes([(g.get("email") or "").lower() for g in source_groups])
         for i, g in enumerate(source_groups, 1):
             print(f"  [{i}/{len(source_groups)}] {g.get('email', '?')}", flush=True)
             src_email = (g.get("email") or "").lower()
             tgt_email = self.target_email(src_email)
+            if src_email in self._clashing:
+                self.db.log_audit(LEDGER_USER, src_email, "group", "FAILED",
+                                  f"{tgt_email} already belongs to {self._clashing[src_email]}: two groups must not be "
+                                  "merged. Create this one by hand under another address")
+                self.stats["failed"] += 1
+                continue
             if tgt_email.lower() in existing:
                 # Idempotent like every other engine here: a resumed run must
                 # not leave two groups with one purpose.
-                self.db.record_mapping(LEDGER_USER, src_email, tgt_email, "group")
+                if not self.settings.dry_run:
+                    self.db.record_mapping(LEDGER_USER, src_email, tgt_email, "group")
+                    self.db.log_audit(LEDGER_USER, src_email, "group", "SUCCESS", f"already there as {tgt_email}")
                 self.stats["skipped"] += 1
                 self._sync_members(src_email, tgt_email)
                 continue
@@ -193,7 +221,7 @@ class GroupMigrator:
                 if g.get(k):
                     body[k] = g[k]
             try:
-                created = self._dir("target", write=True).groups().insert(body=body).execute()
+                created = self._write(lambda b=body: self._dir("target", write=True).groups().insert(body=b).execute())
                 failpoints.hit("groups.created", created)
             except Exception as exc:  # noqa: BLE001
                 self.db.log_audit(LEDGER_USER, src_email, "group", "FAILED", str(exc))
@@ -215,14 +243,19 @@ class GroupMigrator:
             self.stats["failed"] += 1
             return
         try:
-            already = {(m.get("email") or "").lower()
+            already = {(m.get("email") or "").lower(): m.get("role", "MEMBER")
                        for m in self.read_members("target", tgt_email)}
-        except Exception:  # noqa: BLE001
-            already = set()
+        except Exception:  # noqa: BLE001 - a group made a second ago may not be readable yet
+            already = {}
 
         for m in members:
             mapped = self._member_target(m)
-            key = f"{src_email}:{(m.get('email') or '').lower()}"
+            key = f"{src_email}:{(m.get('email') or m.get('type') or '').lower()}"
+            if m.get("type") == "CUSTOMER":
+                self.db.log_audit(LEDGER_USER, key, "group_member", "SKIPPED_WHOLE_ORGANISATION",
+                                  f"everyone in the organisation is a member: add that to {tgt_email} by hand")
+                self.stats["members_skipped"] += 1
+                continue
             if not mapped:
                 # Not invented. A group that silently gains an unmapped
                 # address is a data leak with a plausible explanation.
@@ -235,23 +268,38 @@ class GroupMigrator:
                 # A prior insert may have landed immediately before a kill.
                 # The target membership inventory is authoritative; restore
                 # the missing ledger row while keeping the member count stable.
+                self.stats["members_skipped"] += 1
+                if self.settings.dry_run:
+                    continue
+                role = m.get("role", "MEMBER")
+                # Raised to the source's role, never lowered: the target's own admin may have promoted someone.
+                if _RANK.get(role, 0) > _RANK.get(already[mapped.lower()], 0):
+                    try:
+                        self._write(lambda who=mapped, r=role: self._dir("target", write=True).members().patch(
+                            groupKey=tgt_email, memberKey=who, body={"role": r}).execute())
+                    except Exception as exc:  # noqa: BLE001
+                        self.db.log_audit(LEDGER_USER, key, "group_member", "FAILED", f"role {role} not set: {exc}")
+                        self.stats["failed"] += 1
+                        continue
                 self.db.record_mapping(LEDGER_USER, key,
                                        f"{tgt_email}:{mapped}", "group_member")
-                self.stats["members_skipped"] += 1
+                self.db.log_audit(LEDGER_USER, key, "group_member", "SUCCESS", "already a member")
                 continue
             if self.settings.dry_run:
                 self.stats["members"] += 1
                 continue
             body = {"email": mapped, "role": m.get("role", "MEMBER")}
             try:
-                created = self._dir("target", write=True).members().insert(
-                    groupKey=tgt_email, body=body).execute()
+                created = self._write(lambda b=body: self._dir("target", write=True).members().insert(
+                    groupKey=tgt_email, body=b).execute())
                 failpoints.hit("groups.member.created", created)
             except Exception as exc:  # noqa: BLE001
-                self.db.log_audit(LEDGER_USER, key, "group_member", "FAILED",
-                                  str(exc))
-                self.stats["failed"] += 1
-                continue
+                # 409: a member already (the list above could not be read, or a retried insert had landed).
+                if not re.search(r"\b409\b|already exists", str(exc), re.I):
+                    self.db.log_audit(LEDGER_USER, key, "group_member", "FAILED",
+                                      str(exc))
+                    self.stats["failed"] += 1
+                    continue
             self.db.record_mapping(LEDGER_USER, key, f"{tgt_email}:{mapped}",
                                    "group_member")
             self.db.log_audit(LEDGER_USER, key, "group_member", "SUCCESS")

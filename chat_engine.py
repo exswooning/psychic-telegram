@@ -22,9 +22,9 @@ This module does not follow the same shape as the Drive/Gmail/Calendar
 engines, because Chat does not allow it:
 
 * Under `import`, a space must be created with `importMode=True` **from the
-  start**. History cannot be added to an existing space, so there is no
-  "resume into what is already there" -- a partially imported space has to be
-  finished or dropped.
+  start**. History cannot be added to an existing space, so a finished
+  space is never topped up. One left part-copied is still in import mode: the
+  next run fills in what is missing and releases it.
 * Messages are attributed to whoever calls the API. Posting a whole
   conversation as one impersonated user turns a group thread into a monologue,
   so each message is replayed **as its own original sender**, which means
@@ -53,6 +53,7 @@ migrated once, by whichever member's run claims it first (db.claim).
 from __future__ import annotations
 
 import logging
+import re
 
 from google.auth.exceptions import RefreshError
 
@@ -63,7 +64,6 @@ def _second_before(ts: str) -> str | None:
     """RFC 3339 time one second earlier. Chat writes up to nanoseconds, which
     fromisoformat (3.10) cannot read past microseconds, so the fraction is cut to six."""
     from datetime import datetime, timedelta
-    import re
     m = re.match(r"^(.*T\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$", ts)
     if not m:
         return None
@@ -227,16 +227,16 @@ class ChatMigrator:
                 continue
             mapped = self.db.get_target_id(self.source_user, name, "chat_space")
             if mapped:
-                # A space already mapped is usually done. But one whose
-                # completeImport failed is mapped AND unusable -- it stays in
-                # import mode, invisible to every member -- and skipping it
-                # here meant no re-run could ever finish it. Retry just the
-                # completion rather than recreating the space and duplicating
-                # its messages.
-                if self._import_incomplete(name):
-                    self._finish_import(name, mapped)
-                else:
+                # Mapped is not done: a space whose run was killed, stopped or refused half-way is mapped
+                # too, still in import mode and invisible to every member. Fill what is missing into the
+                # same space (each message already there is in the ledger), then complete it.
+                if self.settings.dry_run or not self._unfinished(name):
                     self.stats["skipped"] += 1
+                    if not self.settings.dry_run and self._failed(name, "chat_member"):
+                        self._sync_members(name, mapped)
+                else:
+                    self._keep_time = True
+                    self._fill_space(name, mapped)
                 continue
             # Every member sees a shared space in their own list, and each
             # member's run used to migrate it again. The first to claim it
@@ -251,37 +251,34 @@ class ChatMigrator:
 
         return dict(self.stats)
 
-    def _import_incomplete(self, source_space: str) -> bool:
-        """
-        Did this space get created but never leave import mode?
+    def _failed(self, source_space: str, kind: str) -> bool:
+        row = self.db.get_audit(self.source_user, source_space, kind)
+        return bool(row) and (row["status"] or "").startswith("FAILED")
 
-        Only ever true under `import`. A direct-mode space is live from the
-        moment it is created, so there is no completion to retry -- calling
-        completeImport on one is rejected, and treating that rejection as a
-        failure would mark a perfectly good space broken on every re-run.
-        """
-        if self.settings.chat_space_mode != "import":
-            return False
-        row = self.db.get_audit(self.source_user, source_space, "chat_space")
-        status = (row["status"] if row else "") or ""
-        return status.startswith("FAILED")
+    def _unfinished(self, source_space: str) -> bool:
+        """A mapped space whose end was never recorded, or recorded as failed."""
+        return (self.db.get_audit(self.source_user, source_space, "chat_space") is None
+                or self._failed(source_space, "chat_space"))
 
-    def _finish_import(self, source_space: str, target_space: str) -> None:
-        """Complete an import left half-done by an earlier run."""
+    def _finish_import(self, source_space: str, target_space: str, note: str = "") -> None:
+        """Release a filled space to its members. Until this lands it is invisible to them."""
         tgt = self.auth.target_chat(self.target_user)
         try:
             self._retry(lambda: tgt.spaces().completeImport(
                 name=target_space).execute())
         except OPTIONAL_PASS_ERRORS as exc:
-            self.db.log_audit(self.source_user, source_space, "chat_space",
-                              "FAILED", f"completeImport retry failed: {exc}")
-            self.stats["failed"] += 1
-            return
-        self.db.log_audit(self.source_user, source_space, "chat_space",
-                          "SUCCESS", "completed an import left half-done")
+            # A completion that landed while its answer was lost is refused ever after: ask the space itself.
+            try:
+                live = self._retry(lambda: tgt.spaces().get(name=target_space).execute()).get("importMode") is False
+            except Exception:      # noqa: BLE001 - unknown is not finished
+                live = False
+            if not live:
+                self.db.log_audit(self.source_user, source_space, "chat_space",
+                                  "FAILED", f"completeImport failed: {exc}")
+                self.stats["failed"] += 1
+                return
+        self.db.log_audit(self.source_user, source_space, "chat_space", "SUCCESS", note)
         self.stats["spaces"] += 1
-        log.info("[%s] finished a space left in import mode: %s",
-                 self.source_user, target_space)
 
     def _migrate_space(self, space: dict) -> None:
         name = space.get("name")
@@ -325,33 +322,32 @@ class ChatMigrator:
         self.db.record_mapping(self.source_user, name, target_space,
                                "chat_space", source_name=display)
 
+        self._fill_space(name, target_space)
+
+    def _fill_space(self, name: str, target_space: str) -> None:
+        """Members, then every message not yet there, then the release. Safe to repeat."""
         # Before the messages, not after. Under `direct` a user cannot post
         # into a space they are not a member of, so a late join would send
         # every one of their messages down the unattributed fallback path.
         self._sync_members(name, target_space)
-
-        replayed = self._replay_messages(name, target_space)
-
-        if not import_mode:
-            # Nothing to complete: the space has been live since it was made.
-            self.db.log_audit(self.source_user, name, "chat_space", "SUCCESS",
-                              f"direct mode, {replayed} message(s)")
-            self.stats["spaces"] += 1
-            return
-
-        # Until completeImport lands, the space stays invisible to members.
-        # A space left in import mode is worse than one never created.
         try:
-            self._retry(lambda: tgt.spaces().completeImport(
-                name=target_space).execute())
+            replayed, whole = self._replay_messages(name, target_space)
         except OPTIONAL_PASS_ERRORS as exc:
-            self.db.log_audit(self.source_user, name, "chat_space", "FAILED",
-                              f"imported {replayed} message(s) but "
-                              f"completeImport failed: {exc}")
+            self.db.log_audit(self.source_user, name, "chat_space", "FAILED", f"could not read every message: {exc}")
             self.stats["failed"] += 1
             return
-
-        self.db.log_audit(self.source_user, name, "chat_space", "SUCCESS")
+        if not whole:
+            # Stopped, or a sample's slice is spent. Released now, the rest could never keep its dates;
+            # with no end recorded, the next run fills it and releases it.
+            log.warning("[%s] %s is part-copied (%d message(s) this time); the next run finishes it",
+                        self.source_user, name, replayed)
+            return
+        if self.settings.chat_space_mode == "import":
+            self._finish_import(name, target_space, f"{replayed} message(s)")
+            return
+        # Nothing to complete: the space has been live since it was made.
+        self.db.log_audit(self.source_user, name, "chat_space", "SUCCESS",
+                          f"direct mode, {replayed} message(s)")
         self.stats["spaces"] += 1
 
     # -- membership -----------------------------------------------------------
@@ -370,9 +366,10 @@ class ChatMigrator:
         except OPTIONAL_PASS_ERRORS as exc:
             self.db.log_audit(self.source_user, source_space, "chat_member",
                               "FAILED", f"could not list members: {exc}")
+            self.stats["failed"] += 1
             return 0
 
-        tgt = self.auth.target_chat(self.target_user)
+        tgt, refused = self.auth.target_chat(self.target_user), 0
         for m in members:
             member = m.get("member") or {}
             if member.get("type") != "HUMAN":
@@ -397,13 +394,20 @@ class ChatMigrator:
             except OPTIONAL_PASS_ERRORS as exc:
                 # Already-a-member is the common case on a re-run, and is not
                 # a failure worth counting.
-                if "ALREADY_EXISTS" in str(exc) or "already a member" in str(exc):
+                if re.search(r"\b409\b|already.?exists|already a member", str(exc), re.I):
                     continue
-                self.db.log_audit(self.source_user, mapped, "chat_member",
-                                  "FAILED", str(exc))
+                refused += 1
+                log.warning("[%s] %s could not join %s: %s", self.source_user, mapped, target_space, exc)
+                why = f"{mapped}: {exc}"
                 self.stats["failed"] += 1
                 continue
             added += 1
+        # One row per space, so the next run knows to try again and a success clears it.
+        if refused:
+            self.db.log_audit(self.source_user, source_space, "chat_member", "FAILED",
+                              f"{refused} member(s) not added; last: {why}")
+        elif self._failed(source_space, "chat_member"):
+            self.db.log_audit(self.source_user, source_space, "chat_member", "SUCCESS", "members added on a later run")
         self.stats["members"] = self.stats.get("members", 0) + added
         return added
 
@@ -420,15 +424,16 @@ class ChatMigrator:
             if not token:
                 return out
 
-    def _replay_messages(self, source_space: str, target_space: str) -> int:
+    def _replay_messages(self, source_space: str, target_space: str) -> tuple[int, bool]:
+        """(messages copied now, whether the end of the space was reached)."""
         replayed = 0
         for msg in self._iter_messages(source_space):
-            if not self.budget.take():
-                break
             mid = msg.get("name")
             if self.db.get_target_id(self.source_user, mid, "chat_message"):
                 self.stats["skipped"] += 1
                 continue
+            if shutdown_requested() or not self.budget.take():
+                return replayed, False
 
             text = msg.get("text")
             if not text:
@@ -500,7 +505,7 @@ class ChatMigrator:
             self.db.log_audit(self.source_user, mid, "chat_message", "SUCCESS")
             self.stats["messages"] += 1
             replayed += 1
-        return replayed
+        return replayed, True
 
     def _with_time_fallback(self, send, body: dict):
         """send(body); if it fails while carrying a historical createTime, once
