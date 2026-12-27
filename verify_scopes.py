@@ -328,9 +328,10 @@ def required_scopes(settings: Settings, tenant: str,
         want |= set(scope_mod.oauth_scopes(base)[tenant])
     except TypeError:      # a stand-in settings object, not the dataclass
         pass
-    if tenant == "target":
-        # Accounts are created on the target only; creating test users on the
-        # source is the seeder's, with its own key.
+    if tenant == "target" and getattr(settings, "auto_provision_users", True):
+        # Accounts are created on the target only, and only by the pass that makes them and syncs their profiles
+        # (AUTO_PROVISION_USERS, main._ensure_target_accounts); with it off the line needs no write to the directory
+        # (narrowed 27 Dec 2026, lesson 148). Creating test users on the source is the seeder's, with its own key.
         want.add(DIRECTORY_WRITE_SCOPE)
     want.add("https://www.googleapis.com/auth/admin.directory.user.readonly")
     if include_seed and tenant == "source":

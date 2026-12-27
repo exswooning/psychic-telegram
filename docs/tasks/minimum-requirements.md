@@ -65,17 +65,17 @@ off, by name (`fidelity.drop_ungranted`). Old side = read; new side = write.
 | Service | Old side | New side | Optional | Without it |
 |---|---|---|---|---|
 | Drive | `drive` for a server-side copy (Bitport's guard lets it only copy into the run's holding drive), `drive.readonly` for a download-and-upload run | `drive` | no | nothing in Drive moves |
-| Native Docs, Sheets and Slides (the check, a rebuild past the export limit) | `documents.readonly`, `spreadsheets.readonly`, `presentations.readonly` | covered by `drive` | no | covered by `drive.readonly`/`drive` (narrowing candidate 2) |
+| Native Docs, Sheets and Slides (the check, a rebuild past the export limit) | none of their own: `drive.readonly`/`drive` authorize every read made there (narrowed: `spreadsheets.readonly`, `documents.readonly`, `presentations.readonly` are no longer asked) | covered by `drive` | - | - |
 | Forms | `forms.body.readonly` | `forms.body` | new side | Forms are not rebuilt; named |
-| Gmail | `gmail.readonly` | `gmail.modify`; also `gmail.insert`, `gmail.labels` | no | no mail; `gmail.insert` and `gmail.labels` are covered by `gmail.modify` (narrowing candidate 1) |
+| Gmail | `gmail.readonly` | `gmail.modify` (it covers inserting mail and making labels: `gmail.insert`, `gmail.labels` are no longer asked) | no | no mail |
 | Gmail settings: signatures, filters, forwarding, delegates | read with `gmail.readonly` | `gmail.settings.basic`, `gmail.settings.sharing` (forwarding and delegates) | yes | settings are not carried; named |
 | Calendar | `calendar.readonly` | `calendar` | no | no events |
 | Calendar sharing | `calendar.acls.readonly` (`calendar.readonly` cannot list a calendar's sharing) | `calendar` | yes | calendar shares are not carried |
 | Contacts | `contacts.readonly` | `contacts` | yes | contacts are not carried |
 | Other contacts (compose suggestions) | `contacts.other.readonly` | `contacts` | yes | compose suggests few addresses (designzgenius, lesson 89) |
 | Tasks | `tasks.readonly` | `tasks` | yes | tasks are not carried |
-| Directory | `admin.directory.user.readonly` | `admin.directory.user.readonly`; `admin.directory.user` to make accounts | making accounts is needed only when Bitport makes them (narrowing candidate 3) | nobody can be listed or made |
-| Groups, and shares with a group | `admin.directory.group.readonly` | `admin.directory.group` | new side | group shares cannot be translated (narrowing candidate 4 on the old side) |
+| Directory | `admin.directory.user.readonly` | `admin.directory.user.readonly`; `admin.directory.user` only while Bitport makes accounts and syncs profiles (`AUTO_PROVISION_USERS`, the default) | the write, when accounts are made elsewhere | nobody can be listed; with the write missing and `AUTO_PROVISION_USERS` on, the line is not ready |
+| Groups, and shares with a group | `admin.directory.group.readonly`, only while the groups pass or the SSO pass is on (SSO reads a group to carry a profile assigned to it) | `admin.directory.group` | new side | groups and group shares are not carried |
 | Shared contacts (the old m8 feed) | none: Google has no read-only scope for it | `feeds` | yes | shared contacts are not carried |
 | Rooms and resources | `admin.directory.resource.calendar.readonly` | `admin.directory.resource.calendar` | yes | rooms are not carried |
 | SSO profiles | `cloud-identity.inboundsso.readonly` | `cloud-identity.inboundsso` | yes | SSO is not carried |
@@ -83,19 +83,20 @@ off, by name (`fidelity.drop_ungranted`). Old side = read; new side = write.
 | Chat (off by default) | `chat.spaces.readonly`, `chat.messages.readonly`, `chat.memberships.readonly` | `chat.spaces`, `chat.messages`, `chat.memberships`, `chat.import` | yes | Chat is not carried |
 | Adminless: what each person allows | `openid`, `userinfo.email`, `drive`, `gmail.readonly`, `calendar.readonly`, `calendar.acls.readonly`, `contacts.readonly`, `tasks.readonly`; optional `chat.spaces.readonly`, `chat.messages.readonly`, `chat.memberships.readonly`, `directory.readonly`, `cloud-identity.groups.readonly` | - | the last five | an unticked optional one leaves out only that person's Chat or groups |
 
-### Narrowing candidates (they wait for the operator's go)
+### Narrowed (27 Dec 2026, the operator's go; lesson 148)
 
-The code asks for more than the minimum in four places. Narrowing changes only what a new setup asks for: an existing
+The code asked for more than the minimum in four places. Narrowing changes only what a new setup asks for: an existing
 delegation line keeps working, because a token may ask for fewer scopes than the line grants.
 
-1. **New side, `gmail.insert` and `gmail.labels`:** `gmail.modify` already authorizes `messages.insert` and
+1. **New side, `gmail.insert` and `gmail.labels`: dropped.** `gmail.modify` authorizes `messages.insert` and
    `labels.create` [6].
-2. **Old side, `spreadsheets.readonly`, `documents.readonly` and `presentations.readonly`:** `drive.readonly` (and
-   `drive`) already authorize `spreadsheets.get`, `documents.get` and `presentations.get` [6].
-3. **New side, `admin.directory.user`:** needed only when Bitport makes accounts. It could be asked only then (all
-   mapped accounts exist, or `AUTO_PROVISION_USERS` is off).
-4. **Old side, `admin.directory.group.readonly`:** in the baseline today. It could be optional with the groups pass,
-   at the cost of group shares named as not carried.
+2. **Old side, `spreadsheets.readonly`, `documents.readonly` and `presentations.readonly`: dropped.** `drive.readonly`
+   (and `drive`) authorize every read Bitport makes there: `spreadsheets.get`, `spreadsheets.values.batchGet`,
+   `documents.get`, `presentations.get`, `presentations.pages.getThumbnail` [6].
+3. **New side, `admin.directory.user`:** asked only while `AUTO_PROVISION_USERS` is on, the pass that makes accounts
+   and syncs their profiles.
+4. **Old side, `admin.directory.group.readonly`:** asked only while the groups pass or the SSO pass is on. Setup still
+   puts it on the line it writes, so both passes work from the start.
 
 ## Not needed to start
 
@@ -148,3 +149,5 @@ The smallest machine for one migration, from l3novo (27 Dec 2026) and the small-
    - Docs `documents.get`: https://developers.google.com/workspace/docs/api/reference/rest/v1/documents/get
    - Slides `presentations.get`: https://developers.google.com/workspace/slides/api/reference/rest/v1/presentations/get
    - Calendar `acl.list`: https://developers.google.com/workspace/calendar/api/v3/reference/acl/list
+   - Sheets `spreadsheets.values.batchGet`: https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/batchGet
+   - Slides `presentations.pages.getThumbnail`: https://developers.google.com/workspace/slides/api/reference/rest/v1/presentations.pages/getThumbnail

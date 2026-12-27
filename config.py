@@ -142,21 +142,16 @@ SOURCE_SCOPES = [
     "https://www.googleapis.com/auth/gmail.readonly",
     "https://www.googleapis.com/auth/calendar.readonly",
     "https://www.googleapis.com/auth/admin.directory.user.readonly",
-    "https://www.googleapis.com/auth/admin.directory.group.readonly",
-    # A document's own API, for a native file too large to export. All
-    # read-only, so they cost the source guarantee nothing -- and they have
-    # to be in the BASELINE grant rather than added on demand, because a
-    # missing one is only discovered when a delegated token request fails
-    # WHOLE, halfway through a run, on the one file that needed it.
-    "https://www.googleapis.com/auth/spreadsheets.readonly",
-    "https://www.googleapis.com/auth/documents.readonly",
-    "https://www.googleapis.com/auth/presentations.readonly",
+    # A native file's own API (Sheets, Docs, Slides) needs no scope of its own: Google's references accept
+    # drive.readonly and drive for every read Bitport makes there -- spreadsheets.get, spreadsheets.values.batchGet,
+    # documents.get, presentations.get, presentations.pages.getThumbnail. Narrowed 27 Dec 2026 with the operator's go
+    # (lesson 148, docs/tasks/minimum-requirements.md); the groups scope rides the passes that read groups.
 ]
 
 TARGET_SCOPES = [
     "https://www.googleapis.com/auth/drive",
-    "https://www.googleapis.com/auth/gmail.insert",
-    "https://www.googleapis.com/auth/gmail.labels",
+    # gmail.modify authorizes messages.insert, labels.create and messages.modify (Gmail's reference): gmail.insert and
+    # gmail.labels asked beside it added nothing. Narrowed 27 Dec 2026 (lesson 148).
     "https://www.googleapis.com/auth/gmail.modify",
     "https://www.googleapis.com/auth/calendar",
     "https://www.googleapis.com/auth/admin.directory.user.readonly",
@@ -184,6 +179,8 @@ DIRECTORY_WRITE_SCOPE = "https://www.googleapis.com/auth/admin.directory.user"
 # that names a group rather than a person -- so migrating files without them
 # lands sharing that points at addresses the target does not have.
 GROUP_WRITE_SCOPE = "https://www.googleapis.com/auth/admin.directory.group"
+# Read on the source by the groups pass, and by the SSO pass to translate a profile assigned to a group.
+GROUP_READONLY_SCOPE = "https://www.googleapis.com/auth/admin.directory.group.readonly"
 # Rooms and equipment (calendar_resources.py): read on the source, create on
 # the target, with the buildings and features a room names.
 RESOURCE_READONLY_SCOPE = "https://www.googleapis.com/auth/admin.directory.resource.calendar.readonly"
@@ -319,6 +316,8 @@ def source_scopes(settings: "Settings") -> list[str]:
     # Gmail settings need nothing more here: every settings READ (filters,
     # sendAs, vacation, forwarding, delegates) accepts gmail.readonly, already in
     # the baseline. They are written on the target, which asks for its own.
+    if settings.migrate_groups or settings.migrate_sso:
+        scopes.append(GROUP_READONLY_SCOPE)
     if settings.migrate_chat:
         # Read-only, like everything else the source is asked for.
         scopes.extend(CHAT_READONLY_SCOPES)

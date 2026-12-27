@@ -80,7 +80,11 @@ class TestRequiredScopesIsAUnion:
         import separate_credentials
         from provision import DIRECTORY_WRITE_SCOPE
         assert DIRECTORY_WRITE_SCOPE not in vs.required_scopes(settings, "source")
+        settings.auto_provision_users = True
         assert DIRECTORY_WRITE_SCOPE in vs.required_scopes(settings, "target")
+        # Only while Bitport makes the accounts (lesson 148): made elsewhere, the line needs no directory write.
+        settings.auto_provision_users = False
+        assert DIRECTORY_WRITE_SCOPE not in vs.required_scopes(settings, "target")
         assert DIRECTORY_WRITE_SCOPE in separate_credentials.seed_scopes()
 
     def test_source_includes_seed_scopes_only_when_asked(self, settings):

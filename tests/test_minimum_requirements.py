@@ -75,19 +75,31 @@ def test_the_document_names_every_scope_bitport_can_ask_for():
     assert missing == []
 
 
-NARROWING = {"target": {"gmail.insert": "gmail.modify", "gmail.labels": "gmail.modify"},
-             "source": {"spreadsheets.readonly": "drive.readonly", "documents.readonly": "drive.readonly",
-                        "presentations.readonly": "drive.readonly"}}
+NARROWED = {"target": {"gmail.insert": "gmail.modify", "gmail.labels": "gmail.modify"},
+            "source": {"spreadsheets.readonly": "drive.readonly", "documents.readonly": "drive.readonly",
+                       "presentations.readonly": "drive.readonly"}}
 
 
-def test_each_narrowing_candidate_is_still_asked_beside_the_scope_that_covers_it():
-    """Google's references (the document's sources) list the covering scope for each method; once a candidate is
-    narrowed with the operator's go, it leaves this table and the document."""
-    for side, pairs in NARROWING.items():
+def test_the_narrowed_scopes_are_no_longer_asked_and_the_scope_that_covers_them_is():
+    """Lesson 148, the operator's go (27 Dec 2026): Google's references (the document's sources) list the covering
+    scope for each method Bitport calls, so the others added nothing."""
+    import native_api
+    for side, pairs in NARROWED.items():
         asked = {short(s) for s in (SOURCE if side == "source" else TARGET)}
-        for extra, covering in pairs.items():
-            assert extra in asked and covering in asked, (side, extra)
-            assert f"`{extra}`" in DOC
+        for dropped, covering in pairs.items():
+            assert dropped not in asked and covering in asked, (side, dropped)
+    assert native_api.SOURCE_SCOPES == []
+
+
+def test_account_creation_and_groups_are_asked_only_while_their_passes_run():
+    import dataclasses
+    off = dataclasses.replace(REAL, auto_provision_users=False, migrate_groups=False, migrate_sso=False)
+    assert G + "admin.directory.user" in TARGET
+    assert G + "admin.directory.user" not in verify_scopes.required_scopes(off, "target")
+    assert G + "admin.directory.group.readonly" in config.source_scopes(REAL)
+    assert G + "admin.directory.group.readonly" not in config.source_scopes(off)
+    sso_only = dataclasses.replace(off, migrate_sso=True)       # SSO reads a group to carry a profile assigned to it
+    assert G + "admin.directory.group.readonly" in config.source_scopes(sso_only)
 
 
 # -- the new pre-flight rows ------------------------------------------------------------------------------------

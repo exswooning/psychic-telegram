@@ -203,16 +203,16 @@ https://www.googleapis.com/auth/admin.directory.group.readonly
 
 ```
 https://www.googleapis.com/auth/drive,
-https://www.googleapis.com/auth/gmail.insert,
-https://www.googleapis.com/auth/gmail.labels,
 https://www.googleapis.com/auth/gmail.modify,
 https://www.googleapis.com/auth/calendar,
 https://www.googleapis.com/auth/admin.directory.user.readonly
 ```
 
-The scope strings must match `config.py` **exactly**. A single missing or extra
-scope produces `unauthorized_client` at token-mint time, and DWD grants can take
-up to ~30 minutes to propagate.
+Every scope `config.py` requests must be on the line, as the exact string: one
+that is missing fails the whole token with `unauthorized_client`, and DWD grants
+can take up to ~30 minutes to propagate. A scope on the line that nothing asks
+for does no harm. `gmail.modify` covers inserting mail and creating labels, so
+`gmail.insert` and `gmail.labels` are not needed (docs/tasks/minimum-requirements.md).
 
 ### 1.3 Target-tenant settings to check first
 
