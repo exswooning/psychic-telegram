@@ -49,3 +49,13 @@ unticked. The source's box was done in the agent browser; the target's through t
   lost its file-upload question (no API creates one) and one pricing question reads differently.
 - Shared drive "DM Plans": the target admin info@i. is an organizer the source never had. Approving account 13
   removes it (lesson 116; previewed read-only: rohanbhandari@i. stays its organizer). Not approved yet.
+
+## 27 Dec 2026: chirag's "Infinex Sales&Cost" Sheet (lessons 149-153)
+
+- The catch-up's in-place re-import of the edited Sheet cut a merge, froze rows and lost cell formats. The repair put
+  the structure back (lesson 149), then rewrote the cells from the original (lessons 150-151) and the check was fixed
+  to stop misreading the padding (lesson 153). Parity gate: PARITY, 3 of 3, at 4:43 pm NPT; #968 and #969 resolved.
+- Three repair backups (".Repair backup - Infinex Sales&Cost") are in chirag@i.'s Drive, made at 4:04, 4:06 and
+  4:26 pm NPT. Only the first holds the copy as it was before the rewrites. Deleting them waits for the operator.
+- Automatic repairs were paused 4:08 pm (a rewrite loop, lesson 151) and turned back on at 4:45 pm once fixed.
+
