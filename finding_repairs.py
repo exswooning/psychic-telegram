@@ -863,8 +863,14 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                 realigned = native_styles.realign("sheets", auth.api("source", "sheets", user),
                                                   auth.api("target", "sheets", target), sid, tid)
                 if realigned and sm.get("modifiedTime"):
-                    tgt.files().update(fileId=tid, supportsAllDrives=True, fields="id",
-                                       body={"modifiedTime": sm["modifiedTime"]}).execute()
+                    # Google moves the time again minutes after a batchUpdate: the late check watches it, as a comment's.
+                    if dm is None:
+                        from drive_engine import DriveMigrator
+                        from resilience import DailyQuotaGuard
+                        dm = DriveMigrator(auth, db, settings, user, target,
+                                           DailyQuotaGuard(db, target, settings.effective_upload_cap()))
+                    dm._restore_modified_time(tid, {"id": sid, "modifiedTime": sm["modifiedTime"]}, realigned,
+                                              late_bump=True)
                 structure = _sheet_protection_editors(auth, db, settings, user, target, sid, tid)
                 out["changed"] += realigned + structure["changed"]
                 out["verified"] += structure["verified"]

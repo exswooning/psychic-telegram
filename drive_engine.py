@@ -3366,7 +3366,9 @@ class DriveMigrator:
         # (25 Nov 2026). The reply says what Drive kept, so a restore runs only when it disagrees.
         kept, want = (done or {}).get("modifiedTime"), item.get("modifiedTime")
         if want and kept and (restyled or kept[:19] != want[:19]):
-            self._restore_modified_time(target_id, item, 1)
+            # A restyle is a Sheets/Docs batchUpdate, and Google moves the file's time again minutes after one, over a
+            # restore made at once (infinexcreation.com's Sheet after the 10:06 am catch-up, lesson 149): watched.
+            self._restore_modified_time(target_id, item, 1, late_bump=restyled)
 
         self.db.log_audit(self.source_user, item["id"], "file", "SUCCESS",
                           modified_time=item.get("modifiedTime"), bytes_moved=size)

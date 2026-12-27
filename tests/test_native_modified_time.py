@@ -196,3 +196,20 @@ def test_an_edit_a_delta_already_carried_is_put_back_not_left_for_the_delta(auth
     out = repair.fix_modified_times(auth, db, settings, apply=True)
     assert (out["drifted"], out["fixed"], out["editedOnSource"]) == (1, 1, 0)
     assert tgt.store[tid]["modifiedTime"] == "2099-01-01T00:00:00Z"
+
+
+def test_a_restyled_re_import_has_its_time_watched_for_googles_late_move(auth, db, settings, identity, quota,
+                                                                        monkeypatch):
+    """infinexcreation.com (27 Dec 2026, lesson 149): after the catch-up's re-import and its restyle (a batchUpdate),
+    Google moved the Sheet's time again minutes later, over the restore -- "modified time not preserved"."""
+    import drive_engine
+    src, tgt = auth.source_drive(SRC_USER), auth.target_drive(TGT_USER)
+    sid = src.add_native("Infinex Sales&Cost", kind="spreadsheet", mtime="2026-12-27T04:06:34Z")
+    tid = tgt.add_native("Infinex Sales&Cost", kind="spreadsheet", mtime="2026-12-26T10:00:00Z")
+    m = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    monkeypatch.setattr(m, "_after_round_trip", lambda item, target_id: True)
+    assert m._replace_content(src.store[sid] | {"id": sid}, tid, is_native=True)
+    assert [c[:2] for c in m._mtime_checks] == [(tid, "2026-12-27T04:06:34Z")]
+    tgt.store[tid]["modifiedTime"] = "2026-12-27T04:23:08Z"                   # Google's late move
+    m._verify_modified_times()
+    assert tgt.store[tid]["modifiedTime"] == "2026-12-27T04:06:34Z"
