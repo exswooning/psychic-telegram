@@ -97,20 +97,14 @@ class TestTheModeIsExplicit:
         assert "--keep-ledger" not in blk[i:i + 1600]
 
 
-class TestTheChildIsNotToldToResolveAnAccount:
-    def test_account_id_is_not_passed(self):
-        """_account_env sets MIGRATION_DB, and its own docstring says a
-        child pointed there must not also get --account-id: it follows
-        MIGRATION_DB into the per-account ledger looking for tenant_configs,
-        a table that only exists in the control-plane database.
+class TestTheChildIsToldWhoseSetupItRemoves:
+    def test_account_id_is_passed(self):
+        """Without it the child found no project, grant or configuration, removed nothing and said ok (lesson 181).
+        The reason it was left out -- MIGRATION_DB hid the control plane -- went when control_plane_db._db_path
+        learned to look past an account's own ledger."""
+        assert '"--account-id", str(account_id)' in _block()
 
-        Live, on the first real call:
-            sqlite3.OperationalError: no such table: tenant_configs
-        """
-        blk = _block()
-        assert '"--account-id"' not in blk
-
-    def test_the_environment_carries_the_tenant_instead(self):
+    def test_the_environment_carries_the_tenant_too(self):
         blk = _block()
         assert "_account_env(account_id" in blk
 
@@ -136,7 +130,7 @@ class TestTheRemoveSetupMode:
         import remove_tenant_setup as rts
         src = inspect.getsource(rts.remove)
         # forget_tenant_config is gated on delete_setup, not wipe_data.
-        i = src.index("if delete_setup and account_id:")
+        i = src.index("elif delete_setup and account_id:")
         assert "forget_tenant_config" in src[i:i + 400]
 
     def test_the_wipe_is_the_thing_keep_data_turns_off(self):

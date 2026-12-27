@@ -1232,6 +1232,7 @@ from webui_processes import (
     _external_processes,  # noqa: F401
     _discover_env,  # noqa: F401
     _external_stop_targets,  # noqa: F401
+    stoppable_by,  # noqa: F401
     _reconcile_active_jobs,  # noqa: F401
     _external_job_snapshot,  # noqa: F401
     _job_snapshot,  # noqa: F401
@@ -2570,6 +2571,11 @@ class Handler(BaseHTTPRequestHandler):
         env["DWD_PASSWORD"] = body.get("admin_password") or ""
         argv = [PY, "remove_tenant_setup.py", "--side", side,
                 "--confirm-domain", configured]
+        if account_id is not None:
+            # Which setup to remove is on this account's row. Without it the child found no project, no grant and
+            # no configuration, removed nothing, and said ok. (MIGRATION_DB under data/accounts/ no longer hides
+            # the control plane from it: control_plane_db._db_path.)
+            argv += ["--account-id", str(account_id)]
         # "wipe" empties the tenant and leaves it usable; "remove" also
         # takes the project, the grant and the configuration. Two very
         # different intentions behind one confirmation dialog, so the
@@ -2607,17 +2613,6 @@ class Handler(BaseHTTPRequestHandler):
             # wipe a tenant. --keep-data skips step 1 (the data wipe) and
             # runs only the teardown + config-forget.
             argv.append("--keep-data")
-        # Deliberately NOT --account-id, exactly as wipe_target_argv
-        # explains: _account_env has already set MIGRATION_DB to this
-        # account's ledger, and a child told to resolve an account
-        # follows MIGRATION_DB there looking for tenant_configs, a table
-        # that only lives in the control-plane database.
-        #
-        #     sqlite3.OperationalError: no such table: tenant_configs
-        #
-        # Reproduced here on the first real call, in a file that already
-        # carried the warning. The env above carries this account's
-        # domain, admin and key, which is everything the child needs.
         # The side is in the name because the Jobs page takes a running
         # job's domain from its name: "wipe tenant data" against target2
         # was shown as the SOURCE domain for its whole run.
@@ -3060,6 +3055,10 @@ class Handler(BaseHTTPRequestHandler):
             # signalled EVERY listed process: with tally.py listed, one
             # account's tally Stop would have stopped another account's
             # migration too. A pid the scan does not list is never touched.
+            # Of this migration only; a superadmin may name any listed pid, or stop one nobody owns.
+            sup = self._caller()[1]
+            jobs = [j for j in jobs if j.get("account") == account_id
+                    or (sup and (j.get("account") is None or body.get("pid") is not None))]
             jobs = _external_stop_targets(jobs, body.get("pid"))
             if not jobs:
                 _note("done", "nothing running")

@@ -37,7 +37,7 @@ async def ai_save_key(body: core.SaveAiKey, op: core.Operator = core.Depends(cor
     def _save() -> tuple[bool, str]:
         ai_diagnostics.write_key(core._env_path(), body.key)
         return True, "Groq key saved to env.sh"
-    return await core._gated(op, "ai.save_key", body, "env.sh", _save)
+    return await core._gated(op, "ai.save_key", body, "env.sh", _save, extra_check=core.require_superadmin)
 
 
 @app.post("/api/v2/ai/context")
@@ -49,7 +49,7 @@ async def ai_context(body: core.AnalyzeRequest,
     and real file names, and an operator is entitled to read what leaves
     the building before it does.
     """
-    core.require_login(op)
+    core.require_superadmin(op)      # the box's newest log and its control plane: every client's, not the caller's
 
     def _c() -> dict:
         ctx = ai_diagnostics.gather_context(
@@ -62,7 +62,7 @@ async def ai_context(body: core.AnalyzeRequest,
 async def ai_analyze(body: core.AnalyzeRequest, op: core.Operator = core.Depends(core.operator)):
     """Read-only, so viewers may run it -- but it does ship log content to a
     third party, so who ran it is recorded."""
-    core.require_login(op)
+    core.require_superadmin(op)      # the box's newest log and its control plane: every client's, not the caller's
     def _run() -> dict:
         key = core._groq_key()
         ctx = ai_diagnostics.gather_context(

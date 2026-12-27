@@ -111,8 +111,17 @@ def _external_processes() -> list[dict]:
             continue
         # A run for chosen users (--user ...) is measured against those users, not
         # the tenant: live, 2 users of 300 read 0% for the whole of their run.
+        acct = re.search(r"--account-id[=\s]+(\d+)", args)
         found.append({"pid": int(pid), "elapsed": elapsed, "name": name,
-                      "users": re.findall(r"--user[=\s]+(\S+)", args)})
+                      "users": re.findall(r"--user[=\s]+(\S+)", args),
+                      "account": int(acct.group(1)) if acct else None})
+    if any(j["account"] is None for j in found):
+        try:
+            owners = {r["pid"]: r["account_id"] for r in job_admission.list_active() if r.get("pid")}
+        except Exception:  # noqa: BLE001 - unknown stays unknown, and only a superadmin may stop that
+            owners = {}
+        for j in found:
+            j["account"] = j["account"] if j["account"] is not None else owners.get(j["pid"])
     found.sort(key=lambda x: (x["name"] != "migrate", -x["elapsed"], x["pid"]))
     return found
 
@@ -132,6 +141,19 @@ def _discover_env(body: dict, env: dict) -> tuple[dict, str | None]:
     if not 1 <= n <= 64:
         return env, "workers must be 1-64"
     return {**env, "DISCOVERY_WORKERS": str(n)}, None
+
+
+def stoppable_by(pid: int, may_open) -> str:
+    """Why this pid may not be stopped by the caller, or "". It must be a job of Bitport's, and of a migration the
+    caller may open: any admin login could signal any process on the box, another client's run included."""
+    job = next((j for j in core._external_processes() if j["pid"] == pid), None)
+    owner = (job or {}).get("account")
+    if owner is None:
+        row = next((r for r in job_admission.list_active() if r.get("pid") == pid), None)
+        if not job and not row:
+            return f"pid {pid} is not a migration job"
+        owner = (row or {}).get("account_id")
+    return "" if may_open(owner) else "that job belongs to another account"
 
 
 def _external_stop_targets(jobs: list[dict], want) -> list[dict]:

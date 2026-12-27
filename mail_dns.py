@@ -32,9 +32,11 @@ def dig(name: str, rtype: str) -> list[str] | None:
                            capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    if p.returncode != 0 or ";; " in p.stdout:
+    said = [l.strip() for l in p.stdout.splitlines() if l.strip()]
+    lines = [l for l in said if not l.startswith(";;")]
+    # dig prints ";; communications error" for one lost packet and then answers: only a remark with no answer is a failure.
+    if p.returncode != 0 or (said and not lines):
         return None
-    lines = [l.strip() for l in p.stdout.splitlines() if l.strip()]
     if rtype == "TXT":     # "v=DKIM1; k=rsa; p=MIIB" "IjANBg..." -> one string
         lines = ["".join(re.findall(r'"((?:[^"\\]|\\.)*)"', l)) or l for l in lines]
     return lines

@@ -459,11 +459,24 @@ async def job_stop(pid: int, body: core.JobSignal, op: core.Operator = core.Depe
     """Stop a running job: the first press asks it to finish the item in hand and stop (SIGINT); a second press forces it."""
     force = body.force or await core._off_loop(job_admission.stop_asked, pid)
 
+    def _mine(owner: int | None) -> bool:
+        if owner is None:      # a job with no account: the box's own
+            return op.is_superadmin or op.account_id is None
+        try:
+            core._require_account_access(owner, op)
+        except core.HTTPException:
+            return False
+        return True
+
     def _stop() -> tuple[bool, str]:
         try:
             os.kill(pid, 0)
         except ProcessLookupError:      # it ended on its own: say so, not a 500 (a. -> b., 18 Nov 2026)
             return False, f"pid {pid} has already exited"
+        import webui
+        refused = webui.stoppable_by(pid, _mine)
+        if refused:
+            return False, refused
         if not force:
             # SIGINT, not SIGKILL: the engine handles it cooperatively, finishes
             # the item in flight and commits, so the ledger stays resumable.
@@ -473,12 +486,7 @@ async def job_stop(pid: int, body: core.JobSignal, op: core.Operator = core.Depe
         # The second resort, for a run that took the interrupt and is still
         # going: the engine only looks at its stop flag between items, so one
         # file with a hundred slow grants keeps a "stopped" run alive for an
-        # hour. Only a process this app runs is killable this way, because
-        # unlike SIGINT this cannot be shrugged off and the pid is the
-        # caller's word.
-        import webui
-        if pid not in {j["pid"] for j in webui._external_processes()}:
-            return False, f"pid {pid} is not a migration job"
+        # hour.
         os.kill(pid, 9)
         return True, f"SIGKILL -> {pid}" + ("" if body.force else " (second stop)")
     return await core._gated(op, "job.force-stop" if force else "job.stop",
@@ -545,4 +553,4 @@ async def revert_public(body: core.RevertPublic, op: core.Operator = core.Depend
             return False, ("unpublish_target.py is not present on this node -- "
                            "cannot revert; run the ACL audit and clear by hand")
         return core._spawn([core.PY, script, "--tenant", body.tenant, "--yes"])
-    return await core._gated(op, "acl.revert_public", body, body.tenant, _revert)
+    return await core._gated(op, "acl.revert_public", body, body.tenant, _revert, extra_check=core.require_superadmin)

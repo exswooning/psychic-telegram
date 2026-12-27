@@ -135,14 +135,33 @@ def remove(side: str, domain: str, admin_email: str, admin_password: str,
                 "credential now would strand whatever is left")
             return {"ok": False, "phases": phases}
 
-    torn_down = True
+    torn_down, shared_key, left = True, False, ""
+    if delete_setup and account_id:
+        # What to remove is named by the key on file; the dashboard's call passed neither, so nothing was removed.
+        import lifecycle
+        path = (accounts_auth.get_tenant_config(account_id, side) or {}).get("sa_key_path") or ""
+        k = lifecycle._key(path)
+        project, client_id = project or k.get("project_id", ""), client_id or k.get("client_id", "")
+        admin_email = admin_email or (st.source_admin if side == "source" else st.target_admin) or ""
+        others = [c for c in lifecycle._configs() if (c["account_id"], c["side"]) != (account_id, side)]
+        shared_key = bool(path) and any(c["sa_key_path"] == path for c in others)
+        if project or client_id:
+            left = lifecycle.key_in_use(project, client_id, exclude_account=account_id)
+        if left:
+            project = client_id = ""
+        elif project and any(c["account_id"] == account_id and lifecycle._key(c["sa_key_path"]).get("project_id") == project
+                             for c in others):
+            # Both sides on one project (designz): deleting it would cut the other side off too.
+            left, project = f"project {project} is also this migration's other side's", ""
+        if left:
+            add("Cloud project", True, f"left in place: {left}")
     if delete_setup and (project or client_id):
         res = teardown_tenant.run_teardown(project, client_id, admin_email,
                                            admin_password)
         for ph in res.get("phases", []):
             phases.append(ph)
         torn_down = bool(res.get("ok"))
-    elif delete_setup:
+    elif delete_setup and not left:
         add("remove Cloud setup", True,
             "nothing recorded to remove -- no project or client id on file")
 
@@ -159,7 +178,9 @@ def remove(side: str, domain: str, admin_email: str, admin_password: str,
             if side == "source":
                 n = len(oauth_store.forget_users(os.path.join(HERE, "keys", str(account_id), "user-tokens")))
                 removed = f", {n} personal sign-in(s) taken back" if n else ""
-            if key:
+            if key and shared_key:
+                removed += ", key file kept (in use elsewhere)"
+            elif key:
                 path = key if os.path.isabs(key) else os.path.join(HERE, key)
                 try:
                     os.remove(path)

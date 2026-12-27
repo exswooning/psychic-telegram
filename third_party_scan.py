@@ -127,6 +127,17 @@ def _params(e: dict) -> dict:
     return {q["name"]: q.get("value", q.get("multiValue", q.get("boolValue"))) for q in e.get("parameters", [])}
 
 
+# Google's own clients, in nearly every log: signing in to the new account is all they need. (infinex, 27 Dec 2026:
+# the cutover list told each person to sign back in to Chrome, their phone, Google's import and Bitport itself.)
+GOOGLES_OWN = frozenset({
+    "77185425430.apps.googleusercontent.com",                                  # Google Chrome
+    "1070009224336-sdh77n7uot3oc99ais00jmuft6sk2fg9.apps.googleusercontent.com",  # Android device
+    "936475272427.apps.googleusercontent.com",                                 # iOS Account Manager
+    "32555940559.apps.googleusercontent.com",                                  # Google Cloud SDK
+    "112848987052144057937",                                                   # Data Migration (New)
+})
+
+
 def google_apps(events) -> dict[str, dict]:
     """{app: {kind, client_id, users: {email: last_seen}}} from `token` and `saml` activities.
 
@@ -136,6 +147,8 @@ def google_apps(events) -> dict[str, dict]:
                                  ("saml", "uses Google as its login (SAML)", {"login_success"})):
         for act, e, p in events(app_name):
             if e.get("name") not in want:
+                continue
+            if p.get("client_id") in GOOGLES_OWN:
                 continue
             name = p.get("app_name") or p.get("application_name") or p.get("client_id") or "unknown app"
             user = ((act.get("actor") or {}).get("email") or "").lower()
@@ -161,6 +174,14 @@ def not_reconnected(source: dict[str, dict], target: dict[str, dict]) -> dict[st
             if any(a not in set(t.get(u, [])) for a in apps)}
 
 
+def _client_of(key_path: str) -> str:
+    try:
+        with open(key_path, encoding="utf-8") as fh:
+            return json.load(fh).get("client_id") or "-"
+    except (OSError, ValueError):
+        return "-"
+
+
 def _reports_events(settings, side: str, days: int):
     from google.oauth2 import service_account
     from googleapiclient.discovery import build
@@ -171,7 +192,9 @@ def _reports_events(settings, side: str, days: int):
         key, scopes=[verify_scopes.SOURCE_AUDIT_SCOPE], subject=admin)
     svc = build("admin", "reports_v1", credentials=creds, cache_discovery=False)
     since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return lambda app: source_guard._events(svc, app, since)
+    # Bitport's own service accounts sign in as each person too: not an app anyone reconnects.
+    own = {_client_of(getattr(settings, f"{s}_sa_key", "")) for s in ("source", "target")}
+    return lambda app: [(a, e, p) for a, e, p in source_guard._events(svc, app, since) if p.get("client_id") not in own]
 
 
 def main(argv=None) -> int:

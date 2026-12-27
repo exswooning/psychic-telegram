@@ -49,8 +49,8 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 | POST | `/api/v2/admin/accounts/{account_id}/pair-limit` | admin.set_pair_limit | api_routes_admin.py | How many migrations a login may hold, its own included. |
 | POST | `/api/v2/admin/accounts/{account_id}/seed` | admin.set_seed_enabled | api_routes_admin.py | Allow or refuse seeding for an account (superadmin). |
 | POST | `/api/v2/admin/accounts/{account_id}/subscription` | admin.set_subscription | api_routes_admin.py | Turn an account's subscription on or off (superadmin). |
-| POST | `/api/v2/ai/analyze` | login | api_routes_checks.py | Read-only, so viewers may run it -- but it does ship log content to a third party, so who ran it is recorded. |
-| POST | `/api/v2/ai/context` | login | api_routes_checks.py | The exact payload analyze would send, without sending it. |
+| POST | `/api/v2/ai/analyze` | superadmin | api_routes_checks.py | Read-only, so viewers may run it -- but it does ship log content to a third party, so who ran it is recorded. |
+| POST | `/api/v2/ai/context` | superadmin | api_routes_checks.py | The exact payload analyze would send, without sending it. |
 | POST | `/api/v2/ai/key` | ai.save_key | api_routes_checks.py | Writes a credential to env.sh, so admin-only and audited like any other write -- but it changes nothing in either tenant. |
 | GET | `/api/v2/ai/status` | reader | api_routes_checks.py | Whether the AI diagnostics key is configured, the model, and the log it would read. |
 | POST | `/api/v2/apis/enable` | apis.enable | api_routes_cloud.py | Turn on any Cloud API that is off, on both tenants. |

@@ -6,7 +6,9 @@ const fetchLogs = vi.fn()
 vi.mock('@/api/client', () => ({ fetchLogs: (...a: unknown[]) => fetchLogs(...a) }))
 // The page pulls in AiDiagnostics, which imports controlPlane, which reads
 // localStorage at module load. Nothing here is testing that panel.
-vi.mock('@/components/AiDiagnostics', () => ({ default: () => null }))
+vi.mock('@/components/AiDiagnostics', () => ({ default: () => <p>ask the AI</p> }))
+const me = vi.fn()
+vi.mock('@/api/controlPlane', () => ({ fetchMe: () => me() }))
 
 /**
  * A launched run's own stdout and stderr go to logs/jobs/{account}/{job}.log.
@@ -28,6 +30,7 @@ describe('Logs transcript picker', () => {
   beforeEach(() => {
     fetchLogs.mockReset()
     fetchLogs.mockResolvedValue(payload())
+    me.mockResolvedValue({ is_superadmin: false })
   })
 
   const openPicker = async () => {
@@ -38,6 +41,16 @@ describe('Logs transcript picker', () => {
       screen.getByTestId('log-picker').querySelector('[role="combobox"]')!)
     return within(await screen.findByRole('listbox'))
   }
+
+  it('offers the AI panel, which reads the whole box, to a superadmin only', async () => {
+    const { unmount } = render(<Logs />)
+    await screen.findByText('engine line one')
+    expect(screen.queryByText('ask the AI')).toBeNull()
+    unmount()
+    me.mockResolvedValue({ is_superadmin: true })
+    render(<Logs />)
+    expect(await screen.findByText('ask the AI')).toBeTruthy()
+  })
 
   it('offers the job transcripts alongside the engine log', async () => {
     render(<Logs />)

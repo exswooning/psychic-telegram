@@ -308,6 +308,7 @@ class TestEmergencyBrake:
         possible outcome for this particular button."""
         import api_server
         monkeypatch.setattr(os.path, "isfile", lambda p: False)
+        monkeypatch.setattr(api_server, "require_superadmin", lambda op: None)   # who may press it is tested elsewhere
         r = cp.post("/api/v2/emergency/revert-public",
                     json={"reason": "incident", "tenant": "target", "confirm": "REVERT"},
                     headers=ADMIN)
@@ -1065,7 +1066,11 @@ class TestSecretsNeverReachTheAuditLog:
         row = cp.get("/api/v2/actions", headers=ADMIN).json()[0]
         assert "correct-horse-battery-staple" not in json.dumps(row)
 
-    def test_ai_key_never_reaches_params_json(self, cp):
+    def test_ai_key_never_reaches_params_json(self, cp, monkeypatch):
+        import api_routes_checks
+        import api_server
+        monkeypatch.setattr(api_server, "require_superadmin", lambda op: None)
+        monkeypatch.setattr(api_routes_checks.ai_diagnostics, "write_key", lambda *a: None)
         cp.post("/api/v2/ai/key",
                 json={"reason": "test", "key": "gsk_live_secret_value_xyz"},
                 headers=ADMIN)
