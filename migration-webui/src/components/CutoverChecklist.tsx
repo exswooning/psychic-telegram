@@ -16,8 +16,27 @@ const ICON: Record<CutoverStatus, React.ReactElement> = {
 }
 const SHOWN_ROWS = 12
 
-/** The checklist after a recorded domain switch (cutover.py): the final Delta, mail DNS, signatures on the new
- *  addresses, apps to sign back into, approval. Nothing at all before a switch is recorded. */
+/** A message for the operator to send themselves. */
+const Message: React.FC<{ to: string[]; text: string }> = ({ to, text }) => {
+  const [copied, setCopied] = useState<string | null>(null)
+  const copy = (what: string, value: string) =>
+    navigator.clipboard?.writeText(value).then(() => setCopied(what)).catch(() => setCopied(null))
+  return (
+    <Box sx={{ mt: 1 }} data-testid="cutover-message">
+      <Box>Ask {to.length === 1 ? 'this person' : `these ${to.length} people`} to do it. Bitport does not send this:</Box>
+      <Box sx={{ whiteSpace: 'pre-wrap', bgcolor: 'action.hover', p: 1.5, my: 1, borderRadius: 1, maxHeight: 220, overflow: 'auto' }}>
+        {text}
+      </Box>
+      <Button size="small" onClick={() => copy('message', text)}>{copied === 'message' ? 'Copied' : 'Copy message'}</Button>
+      <Button size="small" onClick={() => copy('addresses', to.join(', '))}>
+        {copied === 'addresses' ? 'Copied' : 'Copy addresses'}
+      </Button>
+    </Box>
+  )
+}
+
+/** The checklist around a domain switch (cutover.py). Before it: does everything match, signatures, apps, mail DNS.
+ *  After it: the final Delta, mail DNS, signatures, apps to sign back into, approval. Nothing until something migrated. */
 const CutoverChecklist: React.FC<{ accountId: number }> = ({ accountId }) => {
   const [v, setV] = useState<Cutover | null>(null)
   const [busy, setBusy] = useState(false)
@@ -25,7 +44,7 @@ const CutoverChecklist: React.FC<{ accountId: number }> = ({ accountId }) => {
   useEffect(() => {
     Promise.resolve().then(() => fetchCutover(accountId)).then(setV).catch(() => {})
   }, [accountId])
-  if (!v?.switch) return null
+  if (!v?.items) return null
 
   const again = async () => {
     setBusy(true); setError(null)
@@ -38,22 +57,23 @@ const CutoverChecklist: React.FC<{ accountId: number }> = ({ accountId }) => {
     }
   }
   const sw = v.switch
-  const sides = Object.entries(sw.sides).map(([side, s]) => `${side} ${s.from} → ${s.to}`).join(', ')
+  const checked = v.checkedAt ? `Checked: ${spokenTime(v.checkedAt)}.` : 'Not checked yet.'
+  const sides = Object.entries(sw?.sides ?? {}).map(([side, s]) => `${side} ${s.from} → ${s.to}`).join(', ')
   return (
     <Paper variant="outlined" sx={{ p: 2, mb: 3 }} data-testid="cutover">
       <Stack direction="row" spacing={1} alignItems="center">
-        <Typography variant="subtitle2" sx={{ fontWeight: 600, flex: 1 }}>Cutover checklist</Typography>
-        {sw.appliedAt && (
+        <Typography variant="subtitle2" sx={{ fontWeight: 600, flex: 1 }}>{sw ? 'Cutover checklist' : 'Before the domain switch'}</Typography>
+        {(!sw || sw.appliedAt) && (
           <Button size="small" variant="outlined" disabled={busy} onClick={again} data-testid="cutover-check">
-            {busy ? 'Checking…' : 'Check again'}
+            {busy ? 'Checking…' : v.checkedAt || sw ? 'Check again' : 'Check now'}
           </Button>
         )}
       </Stack>
       <Typography variant="body2" color="text.secondary">
-        Domain switch: {sides}{sw.appliedAt ? `, applied ${spokenTime(sw.appliedAt)}. Checked: ${spokenTime(v.checkedAt)}.` : '.'}
+        {!sw ? checked : `Domain switch: ${sides}${sw.appliedAt ? `, applied ${spokenTime(sw.appliedAt)}. ${checked}` : '.'}`}
       </Typography>
       <List dense disablePadding>
-        {(v.items ?? []).map((it) => {
+        {v.items.map((it) => {
           const todo = (it.rows ?? []).filter((r) => r.status !== 'ok')
           return (
             <ListItem key={it.key} disableGutters alignItems="flex-start" data-testid={`cutover-${it.key}`}>
@@ -63,6 +83,7 @@ const CutoverChecklist: React.FC<{ accountId: number }> = ({ accountId }) => {
                   {it.detail}{it.at ? ` (${spokenTime(it.at)})` : ''}
                   {todo.slice(0, SHOWN_ROWS).map((r) => <Box key={r.label}>{r.label}: {r.detail}</Box>)}
                   {todo.length > SHOWN_ROWS && <Box>and {todo.length - SHOWN_ROWS} more</Box>}
+                  {it.message && <Message {...it.message} />}
                 </>
               } />
             </ListItem>

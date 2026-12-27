@@ -83,7 +83,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 | POST | `/api/v2/copy-safety/start` | copy_safety.start | api_routes_write.py | Does a server-side copy by this source user change anything on the source? An admitted job named `copy-safety`; it refuses a government source itself… |
 | POST | `/api/v2/coverage/start` | coverage.start | api_routes_checks.py | Start the coverage audit: which supported data types the source actually holds. |
 | GET | `/api/v2/coverage/status` | reader | api_routes_checks.py | The coverage audit: whether it is running, and its newest result. |
-| GET | `/api/v2/cutover` | login | api_routes_write.py | The checklist after a recorded domain switch (cutover.py): the final Delta, mail DNS, signatures on the new addresses, apps to sign back into, approv… |
+| GET | `/api/v2/cutover` | login | api_routes_write.py | The checklist before and after a domain switch (cutover.py): what to prepare, then the final Delta, mail DNS, signatures, apps to sign back into, app… |
 | POST | `/api/v2/cutover/check` | admin | api_routes_write.py | Read the checklist's DNS, signatures and apps again now (read-only on both Workspaces), then the checklist. |
 | POST | `/api/v2/deadman/checkin` | superadmin | api_routes_incidents.py | Prove you are alive by typing a current 2-Step code. |
 | GET | `/api/v2/deadman/enrol` | superadmin | api_routes_incidents.py | The QR and setup key for the check-in account. |
@@ -281,7 +281,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
   `--account/--account-id`; `--user`; `--per-type`; `--settle-min`; `--apply`
 - **coverage_audit.py** -- coverage_audit.py ================= Which supported data types does this source tenant actually contain?
   `--account-id` the Bitport account whose ledger and keys to use (default: the legacy…; `--user` limit to specific source user(s); `--json`; `--allow-absent` report gaps but still exit 0
-- **cutover.py** -- cutover.py -- the checklist after a recorded domain switch (the cutover assistant on the Migration page). Read-only.
+- **cutover.py** -- cutover.py -- the checklists before and after a domain switch (the cutover assistant on the Migration page). Read-only.
   `--account-id`
 - **cutover_readiness.py** -- cutover_readiness.py ==================== What survives downgrading the source tenant to Cloud Identity, and what does not, counted against…
   `--account-id`

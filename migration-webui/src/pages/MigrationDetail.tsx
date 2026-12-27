@@ -396,7 +396,7 @@ export const MigrationDetail: React.FC = () => {
               )}
           </Paper>
 
-          {/* After a recorded domain switch: what is left (cutover.py). Hides itself until then. */}
+          {/* Before a domain switch what to prepare, after it what is left (cutover.py). Hides itself until something migrated. */}
           {Number.isFinite(id) && id > 0 && <CutoverChecklist accountId={id} />}
 
           {/* What the last quick migration found when it checked its own work. Fetched

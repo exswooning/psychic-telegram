@@ -201,3 +201,51 @@ def test_the_domain_rename_sweep_checks_each_due_account(monkeypatch):
     monkeypatch.setattr(cutover, "check", check)
     asyncio.run(api_server._domain_rename_sweep())
     assert seen == [9407, 9408]                                        # one account's failure stops no other
+
+
+def test_before_a_switch_the_list_prepares_it_and_writes_to_the_addresses_people_use(settings, tmp_path):
+    """infinex, 27 Dec 2026: signatures, apps and DNS were read by hand before its switch (lesson 185)."""
+    with cpdb.rw() as c:
+        c.execute("INSERT OR IGNORE INTO accounts (id,email,password_hash,name) VALUES(9410,'b@example.test','f','b')")
+        for side, domain in (("source", "x.example"), ("target", "new.x.example")):
+            c.execute("INSERT INTO tenant_configs (account_id,side,domain,db_path) VALUES(9410,?,?,?)",
+                      (side, domain, settings.db_path))
+    with closing(MigrationDB(settings.db_path)) as ledger:
+        for u in "ab":
+            ledger.conn.execute("INSERT INTO identity_map (source_email,target_email,entity_type) VALUES(?,?,'user')",
+                                (f"{u}@x.example", f"{u}@new.x.example"))
+        ledger.conn.commit()
+    auth = FakeAuth(settings)
+    auth.target_gmail("a@new.x.example").set_signature("A")
+    read = dict(settings=settings, auth=auth, events=_events(LOG), lookup=_dns(GOOD_DNS))
+    assert "items" not in cutover.check(9410, **read)                  # nothing has migrated: no list, nothing read
+    _run(9410, "finished", "2026-12-17T10:00:00.000Z", rc=0)
+    v = cutover.view(9410)
+    assert v["switch"] is None and v["checkedAt"] is None and "message" not in _item(v, "signatures")
+    v = cutover.check(9410, **read)
+    assert {i["key"]: i["status"] for i in v["items"]} == {
+        "parity": "unknown", "signatures": "action", "apps": "action", "dns": "ok", "day": "waiting"}
+    assert _item(v, "dns")["title"] == "Mail DNS for x.example today"   # the domain that moves
+    assert _item(v, "apps")["rows"] == [{"label": "creative", "status": "action", "detail": "Canva, Slack"}]
+    m = _item(v, "signatures")["message"]
+    assert m["to"] == ["b@x.example"] and "keep a copy" in m["text"]    # not a@, whose signature is there
+    assert not cutover._path(9410).exists()                            # never read as the after-switch check
+    cutover._path(9410).with_name("parity-gate-latest.json").write_text(
+        '{"verdict": "PARITY", "users": 2, "usersAtParity": 2, "asOf": "2026-12-27T12:32:22Z"}')
+    assert _item(cutover.view(9410), "parity")["status"] == "ok"
+    lifecycle.approve(9410, "boss")
+    try:
+        assert "items" not in cutover.view(9410)
+    finally:
+        lifecycle.undo(9410)
+
+
+def test_after_the_switch_the_message_asks_to_add_the_signature_again():
+    _switch(9411)
+    cutover._path(9411).parent.mkdir(parents=True, exist_ok=True)
+    cutover._path(9411).write_text('{"signatures": {"status": "error", "detail": "", "rows": ['
+                                   '{"label": "a@x.example", "status": "ok", "detail": ""},'
+                                   '{"label": "b@x.example", "status": "error", "detail": "a Delta carries it"},'
+                                   '{"label": "c@x.example", "status": "action", "detail": "ask"}]}}')
+    m = _item(cutover.view(9411), "signatures")["message"]
+    assert m["to"] == ["c@x.example"] and "add it again" in m["text"]   # b@'s is Bitport's to carry, not theirs

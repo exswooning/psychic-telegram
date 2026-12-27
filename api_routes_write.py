@@ -682,8 +682,8 @@ async def catch_up_set(body: core.CatchUpSettings, op: core.Operator = core.Depe
 
 @app.get("/api/v2/cutover")
 async def cutover_view(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
-    """The checklist after a recorded domain switch (cutover.py): the final Delta, mail DNS, signatures on the new
-    addresses, apps to sign back into, approval. {"switch": null} before a switch is recorded."""
+    """The checklist before and after a domain switch (cutover.py): what to prepare, then the final Delta, mail DNS,
+    signatures, apps to sign back into, approval, with a message to send people whose signature only they can set."""
     core.require_login(op)
     aid = account_id if account_id is not None else op.account_id
     core._require_account_access(aid, op)

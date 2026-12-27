@@ -1,5 +1,9 @@
 """
-cutover.py -- the checklist after a recorded domain switch (the cutover assistant on the Migration page). Read-only.
+cutover.py -- the checklists before and after a domain switch (the cutover assistant on the Migration page). Read-only.
+
+Before a switch, once something has migrated: does everything match, whose signature has to be saved by hand, which
+apps people sign into with Google, the mail DNS of the domain that moves, and what to do on the day. Both lists carry
+a message for the people whose signature Google cannot show Bitport; the operator sends it, Bitport never does.
 
 A switch (domain_rename.py: the client moved its domain to the new Workspace) ends a migration. What is left:
 
@@ -40,6 +44,10 @@ def _path(account_id: int) -> Path:
     return HERE / "logs" / "reports" / str(account_id) / "cutover-latest.json"
 
 
+def _before_path(account_id: int) -> Path:
+    return _path(account_id).with_name("cutover-before.json")
+
+
 def _worst(statuses) -> str:
     s = set(statuses)
     return next((x for x in (ERROR, ACTION, UNKNOWN, WAITING) if x in s), OK)
@@ -65,6 +73,7 @@ def _config(account_id: int) -> dict:
     with cpdb.ro() as c:
         rows = c.execute("SELECT side, domain, db_path FROM tenant_configs WHERE account_id=?", (account_id,)).fetchall()
     return {"domain": next((r["domain"] for r in rows if r["side"] == "target"), None),
+            "source": next((r["domain"] for r in rows if r["side"] == "source"), None),
             "db_path": next((r["db_path"] for r in rows if r["db_path"]), None)}
 
 
@@ -177,6 +186,85 @@ def apps(events) -> dict:
             "detail": f"{len(used)} app(s), {len(rows)} person(s); {todo} still to sign back in" + after}
 
 
+SAVE_IT = """Hello,
+
+Your email will soon change over to your new Google Workspace. If your emails end with a signature, please keep a copy of it before then:
+
+1. Open Gmail on a computer, click the gear icon at the top right, then "See all settings".
+2. On the "General" tab, scroll down to "Signature".
+3. Copy your signature into a document and keep it.
+
+After the change we will ask you to add it again. If you don't use a signature, there is nothing to do.
+
+Thank you."""
+ADD_IT = """Hello,
+
+Your email has changed over to your new Google Workspace. If your emails used to end with a signature, please add it again:
+
+1. Open Gmail on a computer, click the gear icon at the top right, then "See all settings".
+2. On the "General" tab, scroll down to "Signature", click "Create new" and paste your signature.
+3. Under "Signature defaults", choose it for new emails and for replies.
+4. Click "Save Changes" at the bottom of the page.
+
+If you don't use a signature, there is nothing to do.
+
+Thank you."""
+
+
+def reminder(found: dict, text: str) -> dict:
+    """{"message": {to, text}} for the people whose signature only they can set, {} when there are none."""
+    to = [r["label"] for r in found.get("rows", []) if r["status"] == ACTION]
+    return {"message": {"to": to, "text": text}} if to else {}
+
+
+def _migrated(account_id: int) -> bool:
+    with cpdb.ro() as c:
+        return c.execute("SELECT 1 FROM run_events WHERE account_id=? AND job_name IN ('migrate', 'delta') "
+                         "AND event='finished' AND rc=0 LIMIT 1", (account_id,)).fetchone() is not None
+
+
+def _parity(account_id: int) -> dict:
+    try:
+        g = json.loads(_path(account_id).with_name("parity-gate-latest.json").read_text())
+    except (OSError, ValueError):
+        return {"status": UNKNOWN, "detail": "not checked yet: run the final checks"}
+    ok = g.get("verdict") == "PARITY"
+    return {"status": OK if ok else ACTION, "at": g.get("asOf"),
+            "detail": f"{g.get('usersAtParity')} of {g.get('users')} people match on both sides"
+                      + ("" if ok else ": finish the rest before the switch")}
+
+
+def apps_before(events) -> dict:
+    """Who signs into what with Google today. An app may know a person by their old Google account, not their address."""
+    import third_party_scan as tps
+    try:
+        used = tps.by_user(tps.google_apps(events("source")))
+    except Exception as exc:      # noqa: BLE001 - not read is never "nobody"
+        return {"status": UNKNOWN, "detail": f"the old Workspace's audit log could not be read: {str(exc)[:160]}",
+                "rows": []}
+    if not used:
+        return {"status": OK, "detail": "nobody signed into an app with Google in the last 180 days", "rows": []}
+    return {"status": ACTION, "detail": "each person checks, before the switch, that they can also get in without "
+                                        "Google (a password or an emailed code)",
+            "rows": [{"label": who, "status": ACTION, "detail": ", ".join(names)} for who, names in used.items()]}
+
+
+def before(account_id: int, domain: str | None) -> list[dict]:
+    try:
+        saved = json.loads(_before_path(account_id).read_text())
+    except (OSError, ValueError):
+        saved = {}
+    sig = saved.get("signatures", NOT_CHECKED)
+    return [
+        {"key": "parity", "title": "Everything matches", "rows": [], **_parity(account_id)},
+        {"key": "signatures", "title": "Signatures", **sig, **reminder(sig, SAVE_IT)},
+        {"key": "apps", "title": "Apps people sign into with Google", **saved.get("apps", NOT_CHECKED)},
+        {"key": "dns", "title": f"Mail DNS for {domain} today", **saved.get("dns", NOT_CHECKED)},
+        {"key": "day", "title": "On the day", "status": WAITING, "rows": [],
+         "detail": "record the switch on this page: the last Delta then starts by itself. Then start DKIM for the "
+                   "domain in the new Workspace's Admin console and publish its new key"}]
+
+
 def approval(account_id: int) -> dict:
     import lifecycle
     s = lifecycle.state(account_id)
@@ -187,11 +275,16 @@ def approval(account_id: int) -> dict:
 
 
 def view(account_id: int) -> dict:
-    """What the Migration page shows: nothing before a switch is recorded."""
+    """What the Migration page shows: before a switch the list to prepare it (once something has migrated), then the
+    list of what is left. Nothing once approved without one."""
     sw = switch(account_id)
     approved = approval(account_id)
     if not sw or (not sw["appliedAt"] and approved["status"] == OK):
-        return {"accountId": account_id, "switch": None}
+        if approved["status"] == OK or not _migrated(account_id):
+            return {"accountId": account_id, "switch": None}
+        path = _before_path(account_id)
+        return {"accountId": account_id, "switch": None, "items": before(account_id, _config(account_id)["source"]),
+                "checkedAt": json.loads(path.read_text()).get("checkedAt") if path.exists() else None}
     if not sw["appliedAt"]:
         return {"accountId": account_id, "switch": sw, "items": [
             {"key": "switch", "title": "Domain switch", "status": WAITING, "rows": [],
@@ -202,19 +295,21 @@ def view(account_id: int) -> dict:
     except (OSError, ValueError):
         saved = {}
     domain = (sw["sides"].get("target") or {}).get("to") or cfg["domain"]
+    sig = saved.get("signatures", NOT_CHECKED)
     return {"accountId": account_id, "switch": sw, "checkedAt": saved.get("checkedAt"), "items": [
         {"key": "finalDelta", "title": "Final Delta", "rows": [], **final_delta(account_id, sw["appliedAt"],
                                                                                 cfg["db_path"])},
         {"key": "dns", "title": f"Mail DNS for {domain}", **saved.get("dns", NOT_CHECKED)},
-        {"key": "signatures", "title": "Signatures on the new addresses", **saved.get("signatures", NOT_CHECKED)},
+        {"key": "signatures", "title": "Signatures on the new addresses", **sig, **reminder(sig, ADD_IT)},
         {"key": "apps", "title": "Apps people signed into with Google", **saved.get("apps", NOT_CHECKED)},
         {"key": "approval", "title": "Approval", "rows": [], **approved}]}
 
 
 def check(account_id: int, *, settings=None, auth=None, events=None, lookup=mail_dns.dig) -> dict:
-    """Read DNS, signatures and apps now and save them; then the page's view. Nothing before a switch is applied."""
+    """Read DNS, signatures and apps now and save them; then the page's view. Nothing while a recorded switch waits to
+    be applied, nor before a switch when the page has no list."""
     sw = switch(account_id)
-    if not sw or not sw["appliedAt"]:
+    if not view(account_id).get("items") or (sw and not sw["appliedAt"]):
         return view(account_id)
     if settings is None:
         from config import Settings
@@ -231,13 +326,21 @@ def check(account_id: int, *, settings=None, auth=None, events=None, lookup=mail
         pairs = [(r[0], r[1]) for r in db.identity_pairs()]
     finally:
         db.close()
-    domain = (sw["sides"].get("target") or {}).get("to") or _config(account_id)["domain"] or settings.target_domain
+    cfg = _config(account_id)
+    if sw:
+        domain = (sw["sides"].get("target") or {}).get("to") or cfg["domain"] or settings.target_domain
+    else:
+        domain = cfg["source"] or settings.source_domain
     # The control plane's own time format (run_events.at), so due() compares like with like.
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-    saved = {"checkedAt": now, "dns": dns(domain, lookup),
-             "signatures": signatures(auth, pairs), "apps": apps(events)}
-    _path(account_id).parent.mkdir(parents=True, exist_ok=True)
-    _path(account_id).write_text(json.dumps(saved, indent=1))
+    found = signatures(auth, pairs)
+    if not sw:      # people still work in the old Workspace: name them, and write to them, by the address they use
+        found["rows"] = [{**r, "label": src} for (src, _), r in zip(pairs, found["rows"])]
+    saved = {"checkedAt": now, "dns": dns(domain, lookup), "signatures": found,
+             "apps": apps(events) if sw else apps_before(events)}
+    path = _path(account_id) if sw else _before_path(account_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(saved, indent=1))
     return view(account_id)
 
 
@@ -263,14 +366,16 @@ def main(argv=None) -> int:
     ap.add_argument("--account-id", type=int, required=True)
     a = ap.parse_args(argv)
     v = check(a.account_id)
-    if not v.get("switch"):
-        print("no domain switch recorded for this migration")
+    if not v.get("items"):
+        print("nothing migrated yet, or already approved")
         return 0
     for it in v["items"]:
         print(f"{it['status']:8} {it['title']}: {it['detail']}")
         for r in it.get("rows", []):
             if r["status"] != OK:
                 print(f"           {r['status']:8} {r['label']}: {r['detail']}")
+        if it.get("message"):
+            print(f"\nTo: {', '.join(it['message']['to'])}\n\n{it['message']['text']}\n")
     return 0
 
 

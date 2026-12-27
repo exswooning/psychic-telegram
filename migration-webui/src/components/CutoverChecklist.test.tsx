@@ -16,7 +16,7 @@ const rows = (n: number) => Array.from({ length: n }, (_, i) => ({ label: `p${i}
 describe('CutoverChecklist', () => {
   beforeEach(() => { vi.clearAllMocks() })
 
-  it('shows nothing before a domain switch is recorded', async () => {
+  it('shows nothing until something has migrated', async () => {
     fetchCutover.mockResolvedValue({ accountId: 11, switch: null })
     const { container } = render(<CutoverChecklist accountId={11} />)
     await waitFor(() => expect(fetchCutover).toHaveBeenCalledWith(11))
@@ -42,6 +42,26 @@ describe('CutoverChecklist', () => {
     expect(screen.getByTitle('problem')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('cutover-check'))
     await waitFor(() => expect(checkCutover).toHaveBeenCalledWith(11))
+  })
+
+  it('prepares a switch: checks on request, and hands over the message without sending it', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.assign(navigator, { clipboard: { writeText } })
+    fetchCutover.mockResolvedValue({ accountId: 13, switch: null, checkedAt: null, items: [
+      { key: 'signatures', title: 'Signatures', status: 'unknown', detail: 'not checked yet', rows: [] }] })
+    checkCutover.mockResolvedValue({ accountId: 13, switch: null, checkedAt: '2026-12-27T16:31:00Z', items: [
+      { key: 'signatures', title: 'Signatures', status: 'action', detail: '2 to ask about', rows: [],
+        message: { to: ['a@x.example', 'b@x.example'], text: 'Please keep a copy' } }] })
+    render(<CutoverChecklist accountId={13} />)
+    expect(await screen.findByTestId('cutover')).toHaveTextContent('Before the domain switch')
+    expect(screen.getByTestId('cutover')).toHaveTextContent('Not checked yet.')
+    fireEvent.click(screen.getByText('Check now'))
+    expect(await screen.findByTestId('cutover-message')).toHaveTextContent('Bitport does not send this')
+    fireEvent.click(screen.getByText('Copy message'))
+    expect(await screen.findByText('Copied')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Copy addresses'))
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith('a@x.example, b@x.example'))
+    expect(writeText).toHaveBeenCalledWith('Please keep a copy')
   })
 
   it('waits for the switch to be applied before it offers a check', async () => {

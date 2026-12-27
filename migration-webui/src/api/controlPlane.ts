@@ -460,11 +460,13 @@ export const setCatchUp = (accountId: number, everyHours: number, reason: string
   cpFetch<ActionResult>('/api/v2/catch-up', {
     method: 'PUT', body: JSON.stringify({ reason, every_hours: everyHours, account_id: accountId }) })
 
-/** The checklist after a recorded domain switch (cutover.py). */
+/** The checklist before and after a domain switch (cutover.py). */
 export type CutoverStatus = 'ok' | 'waiting' | 'action' | 'error' | 'unknown'
 export interface CutoverRow { label: string; status: CutoverStatus; detail: string }
 export interface CutoverItem {
   key: string; title: string; status: CutoverStatus; detail: string; at?: string | null; rows?: CutoverRow[]
+  /** For a person to send; Bitport never does. */
+  message?: { to: string[]; text: string }
 }
 export interface Cutover {
   accountId: number
