@@ -77,8 +77,8 @@ def final_delta(account_id: int, since: str, db_path: str | None) -> dict:
     with cpdb.ro() as c:
         s = c.execute("SELECT id, pid, at FROM run_events WHERE account_id=? AND job_name='delta' AND event='started' "
                       "AND at>=? ORDER BY id LIMIT 1", (account_id, since)).fetchone()
-        f = s and c.execute("SELECT at, rc FROM run_events WHERE account_id=? AND job_name='delta' AND event='finished' "
-                            "AND COALESCE(pid,-1)=COALESCE(?,-1) AND id>? ORDER BY id LIMIT 1",
+        f = s and c.execute("SELECT at, rc, detail FROM run_events WHERE account_id=? AND job_name='delta' "
+                            "AND event='finished' AND COALESCE(pid,-1)=COALESCE(?,-1) AND id>? ORDER BY id LIMIT 1",
                             (account_id, s["pid"], s["id"])).fetchone()
     if not s:
         return {"status": ERROR, "detail": "not started, and none is owed: start a Delta of all services"}
@@ -86,6 +86,9 @@ def final_delta(account_id: int, since: str, db_path: str | None) -> dict:
         return {"status": WAITING, "detail": "running", "at": s["at"]}
     if f["rc"] == 0:
         return {"status": OK, "detail": "finished", "at": f["at"]}
+    if f["rc"] is None:      # the observer saw the process gone (designzgenius's final Delta, 17 Dec 2026)
+        return {"status": UNKNOWN, "detail": f"ended; {f['detail'] or 'no exit code was recorded'}: read the end of "
+                                             "its log", "at": f["at"]}
     return {"status": ERROR, "detail": f"ended with exit code {f['rc']}: read its log, then run a Delta again",
             "at": f["at"]}
 

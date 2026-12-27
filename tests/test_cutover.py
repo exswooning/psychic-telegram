@@ -84,6 +84,15 @@ def test_the_final_delta_reads_owed_running_done_and_failed(tmp_path):
     _run(9405, "started", "2026-12-17T15:48:00.000Z")
     _run(9405, "finished", "2026-12-17T16:30:00.000Z", rc=2)
     assert _item(cutover.view(9405), "finalDelta")["status"] == "error"
+    # designzgenius's final Delta (17 Dec): "the process ended and no exit code was observed" -- not known, not failed
+    _switch(9409)
+    _run(9409, "started", "2026-12-17T15:48:56.472Z", pid=17408)
+    with cpdb.rw() as c:
+        c.execute("INSERT INTO run_events(at, account_id, job_name, event, pid, rc, detail) VALUES (?,?,?,?,?,?,?)",
+                  ("2026-12-17T16:33:51.329Z", 9409, "delta", "finished", 17408, None,
+                   "the process ended and no exit code was observed"))
+    f = _item(cutover.view(9409), "finalDelta")
+    assert f["status"] == "unknown" and "no exit code was observed" in f["detail"]
 
 
 class _Auth(FakeAuth):
