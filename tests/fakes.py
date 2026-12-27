@@ -1368,6 +1368,17 @@ class _GmailLabels:
     def create(self, **kw):
         return _Call(self.s, "labels.create", self._create, kw)
 
+    def get(self, **kw):
+        return _Call(self.s, "labels.get", self._get, kw)
+
+    def _get(self, id: str, **_):
+        """With messagesTotal, as Gmail answers: how many messages carry the label."""
+        found = next((copy.deepcopy(l) for l in self.s.labels if l["id"] == id), None)
+        if found is None:
+            raise http_error(404, "notFound", f"label {id}")
+        found["messagesTotal"] = sum(1 for m in self.s.messages.values() if id in (m.get("labelIds") or []))
+        return found
+
     def delete(self, **kw):
         return _Call(self.s, "labels.delete", self._delete, kw)
 
