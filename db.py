@@ -93,6 +93,13 @@ CREATE TABLE IF NOT EXISTS mail_link_files (
     PRIMARY KEY (source_user, message_id, file_id)
 );
 CREATE INDEX IF NOT EXISTS ix_mail_link_files_file ON mail_link_files(file_id);
+-- Which version of an event each calendar's own copy carries (lesson 163).
+CREATE TABLE IF NOT EXISTS event_stamps (
+    source_user    TEXT NOT NULL,
+    event_key      TEXT NOT NULL,
+    updated        TEXT NOT NULL,
+    PRIMARY KEY (source_user, event_key)
+);
 
 CREATE TABLE IF NOT EXISTS mail_target_map (
     source_email   TEXT PRIMARY KEY,
@@ -1696,6 +1703,16 @@ class MigrationDB:
                WHERE source_user=? AND item_id=? AND item_type=?""",
             (source_user, item_id, item_type),
         ).fetchone()
+
+    def stamp_event(self, source_user: str, event_key: str, updated: Optional[str]) -> None:
+        if updated:
+            with self.write() as conn:
+                conn.execute("INSERT OR REPLACE INTO event_stamps VALUES (?,?,?)", (source_user, event_key, updated))
+
+    def event_stamp(self, source_user: str, event_key: str) -> Optional[str]:
+        r = self.conn.execute("SELECT updated FROM event_stamps WHERE source_user=? AND event_key=?",
+                              (source_user, event_key)).fetchone()
+        return r[0] if r else None
 
     def last_synced_modified_time(self, source_user: str, item_id: str,
                                   item_type: str) -> Optional[str]:

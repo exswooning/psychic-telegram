@@ -761,13 +761,20 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
         # A service this run can never move (Keep without an admin) cannot hold the user at FAILED forever.
         never = {"keep"} if getattr(settings, "source_auth", "admin") == "user" else set()
         standing = _standing_failures(db, source_user, set(result["services"]) | never) if track_status else {}
+        # A Delta reads only the last days of mail and calendar. For a person whose full copy of one never finished it
+        # finishes nothing: marked done, the next full run skipped them and their older mail never came (lesson 161).
+        unread = ({"gmail", "calendar"} & set(result["services"])) - db.services_done(source_user) if delta and \
+            prior_status not in ("DONE", "AWAITING_DMS", "") else set()
         if status == "DONE" and standing:
             status = "FAILED"
+        elif status in ("DONE", "AWAITING_DMS") and unread:
+            status = prior_status if prior_status != "RUNNING" else "INTERRUPTED"
         elif status == "DONE" and prior_status == "AWAITING_DMS" and "gmail" not in result["services"]:
             status = "AWAITING_DMS"
         note = "; ".join(
             [f"{n}: {'off for this person on the source' if n in off_at_source else 'no access'}"
              for n in sorted(no_access)]
+            + ([f"{n}: only the last {delta_days} day(s) read -- a full run copies the rest" for n in sorted(unread)])
             + ([f"{n}: failed in an earlier pass -- {why[:160]}" for n, why in sorted(standing.items())]
                if status == "FAILED" and not failures else [])
             # the reason too: "drive: failed" alone sent people to logs that a repair
@@ -809,6 +816,10 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
                 # this user back once the licence is there.
                 db.mark_services_done(source_user,
                                       _services_that_succeeded(result["services"]))
+            elif unread:
+                done = set(_services_that_succeeded(result["services"])) - unread
+                if done:
+                    db.mark_services_done(source_user, done)
             result["status"] = status
         else:
             result["status"] = status
@@ -1157,7 +1168,11 @@ def run_batch(auth: AuthManager, db: MigrationDB, settings: Settings,
             out = migrate_user(auth, db, settings, src, tgt,
                                services, delta, delta_days)
             progress.finish(src)
-            user_claims.finish(account_id, src, status="DONE")
+            # migrate_user never raises: its status says whether the user is finished. Claimed DONE, a failed or
+            # stopped one was "already migrated" to every later run (lesson 164).
+            ended = str((out or {}).get("status") or "")
+            user_claims.finish(account_id, src, detail=ended,
+                               status="DONE" if ended in ("DONE", "AWAITING_DMS", "NOOP") else "FAILED")
             memtrace.user_finished(src)
             return out
         except BaseException as exc:

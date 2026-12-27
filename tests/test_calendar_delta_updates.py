@@ -19,6 +19,8 @@ class _DB:
         self.seen, self.audits = seen, []
     def last_synced_modified_time(self, u, i, t): return self.seen
     def log_audit(self, *a, **k): self.audits.append((a, k))
+    def event_stamp(self, u, key): return None
+    def stamp_event(self, u, key, updated): pass
     def target_for_source_id(self, sid): return "TGTFILE"
     def resolve_identity(self, e): return e
 

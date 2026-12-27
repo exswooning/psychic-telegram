@@ -325,6 +325,18 @@ class TestCoordinatedDispatch:
         self._batch(monkeypatch, [("a@x.com", "a@y.com")])
         assert seen == [("a@x.com", "DONE")]
 
+    def test_a_user_whose_migration_failed_is_not_claimed_done(self, db, monkeypatch):
+        """migrate_user reports a failure, it never raises one (lesson 164)."""
+        import main
+        seen: list = []
+        monkeypatch.setattr(uc, "acquire", lambda *a, **k: (True, ""))
+        monkeypatch.setattr(uc, "finish", lambda acct, u, **k: seen.append(k.get("status")))
+        real = monkeypatch.setattr
+        monkeypatch.setattr = lambda t, n, v: real(t, n, (lambda *a: {"source": a[3], "status": "FAILED"})
+                                                   if (t, n) == (main, "migrate_user") else v)
+        self._batch(monkeypatch, [("a@x.com", "a@y.com")])
+        assert seen == ["FAILED"]
+
     def test_a_crashing_user_is_marked_failed_not_left_claimed(self, db, monkeypatch):
         """Otherwise it sits CLAIMED until the lease lapses and reads as a
         live node still working on it -- so nobody retries it and nobody

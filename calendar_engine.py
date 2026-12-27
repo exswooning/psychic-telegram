@@ -46,7 +46,9 @@ _COPY_KEYS = ("description", "location", "status", "recurrence", "reminders",
               # all dropped before because nothing named them.
               "guestsCanModify", "guestsCanInviteOthers", "guestsCanSeeOtherGuests",
               "anyoneCanAddSelf", "source")
-_PATCH_KEYS = ("summary", "description", "location", "start", "end", "status")
+_PATCH_KEYS = ("summary", "description", "location", "start", "end", "status",
+               # A changed repeat rule, reminder or colour reached no copy, and the event read as updated (lesson 163).
+               "recurrence", "reminders", "visibility", "transparency", "colorId")
 
 # Event types import turns into ordinary events. Each is created as itself with
 # events.insert (no attendees, so nothing to notify) and its own properties;
@@ -224,7 +226,13 @@ class CalendarMigrator:
             out.append({**a, "fileId": mapped})
         return out
 
-    def _is_stale(self, eid: str, item: dict) -> bool:
+    def _copied(self, eid: str, src_cal_id: str, item: dict) -> None:
+        """This calendar's copy carries this version of the event. The audit row is one per event id, and Google gives
+        one event the same id on every calendar: the first copy's stamp hid an edit from the others (lesson 163)."""
+        self.db.log_audit(self.source_user, eid, "event", "SUCCESS", modified_time=item.get("updated"))
+        self.db.stamp_event(self.source_user, self._event_key(src_cal_id, eid), item.get("updated"))
+
+    def _is_stale(self, eid: str, item: dict, src_cal_id: str = "primary") -> bool:
         """Has the source event changed since we copied it?
 
         Compares against the stamp recorded at copy time. No stamp means the
@@ -232,14 +240,16 @@ class CalendarMigrator:
         every pass would be a rewrite of the whole calendar -- so those are
         left alone and only events copied from here on are kept in step.
         """
-        seen = self.db.last_synced_modified_time(self.source_user, eid, "event")
+        seen = (self.db.event_stamp(self.source_user, self._event_key(src_cal_id, eid))
+                or self.db.last_synced_modified_time(self.source_user, eid, "event"))
         now = item.get("updated")
         return bool(seen and now and now > seen)
 
     def _patch_existing(self, eid: str, target_id: str, item: dict,
-                        tgt_cal_id: str) -> None:
+                        tgt_cal_id: str, src_cal_id: str = "primary") -> None:
         """Carry a source-side edit onto the copy we already made."""
-        body = {k: item[k] for k in _PATCH_KEYS if k in item}
+        # Google leaves an emptied text out: said as empty, or the old one stays on the copy.
+        body = {"description": "", "location": "", **{k: item[k] for k in _PATCH_KEYS if k in item}}
         self._rewrite_links(body)
         if item.get("attachments") is not None:
             body["attachments"] = self._map_attachments(item.get("attachments"))
@@ -251,8 +261,7 @@ class CalendarMigrator:
             self.db.log_audit(self.source_user, eid, "event", "FAILED", str(exc))
             self.stats["failed"] += 1
             return
-        self.db.log_audit(self.source_user, eid, "event", "SUCCESS",
-                          modified_time=item.get("updated"))
+        self._copied(eid, src_cal_id, item)
         self.stats["updated"] += 1
 
     def _reimport_existing(self, eid: str, target_id: str, item: dict,
@@ -270,8 +279,7 @@ class CalendarMigrator:
         if result.get("id") and result["id"] != target_id:
             self.db.record_mapping(self.source_user, self._event_key(src_cal_id, eid),
                                    result["id"], "event")
-        self.db.log_audit(self.source_user, eid, "event", "SUCCESS",
-                          modified_time=item.get("updated"))
+        self._copied(eid, src_cal_id, item)
         self.stats["updated"] += 1
 
     def _links_owed(self, item: dict) -> bool:
@@ -475,11 +483,13 @@ class CalendarMigrator:
                 if old:
                     if not old.get("etag"):
                         raise RuntimeError("Calendar ACL version is unavailable")
-                    request = self.tgt.acl().patch(calendarId=tgt_cal_id,
-                        ruleId=old["id"], body={"role": body["role"]},
-                        sendNotifications=False)
-                    request.headers["If-Match"] = old["etag"]
-                    request.execute()
+                    def change(old=old, role=body["role"]):
+                        request = self.tgt.acl().patch(calendarId=tgt_cal_id, ruleId=old["id"],
+                                                       body={"role": role}, sendNotifications=False)
+                        request.headers["If-Match"] = old["etag"]
+                        return request.execute()
+                    # Retried and classified like every other call: a raw refusal ended the person's calendar pass.
+                    self._retry(change)
                 else:
                     self._retry(lambda b=body: self.tgt.acl().insert(
                         calendarId=tgt_cal_id, body=b, sendNotifications=False,
@@ -557,8 +567,8 @@ class CalendarMigrator:
             # so this is the common case, not an edge one.
             if self._calendar_guest_owed(item):
                 self._reimport_existing(eid, existing, item, tgt_cal_id, src_cal_id)
-            elif self._is_stale(eid, item) or self._links_owed(item):
-                self._patch_existing(eid, existing, item, tgt_cal_id)
+            elif self._is_stale(eid, item, src_cal_id) or self._links_owed(item):
+                self._patch_existing(eid, existing, item, tgt_cal_id, src_cal_id)
             else:
                 self.stats["skipped"] += 1
             return
@@ -585,8 +595,7 @@ class CalendarMigrator:
         # that has changed from one that has not. Drive has always recorded
         # this; calendar logged SUCCESS with no stamp, which is why an event
         # edited after migration could never be recognised as stale.
-        self.db.log_audit(self.source_user, eid, "event", "SUCCESS",
-                          modified_time=item.get("updated"))
+        self._copied(eid, src_cal_id, item)
         self.stats["events"] += 1
 
     def _write_event(self, item: dict, body: dict, tgt_cal_id: str) -> dict:
@@ -716,15 +725,27 @@ class CalendarMigrator:
                         self.source_user, eid, exc)
             return None
 
+    def _occurrence(self, cal_id: str, master_id: str, original: dict, **kw) -> list[dict]:
+        """The target series' occurrence that originally started at `original` ({dateTime} or {date})."""
+        if original.get("dateTime"):
+            return self._retry(lambda: self.tgt.events().instances(
+                calendarId=cal_id, eventId=master_id, originalStart=original["dateTime"], **kw).execute()).get("items", [])
+        return [i for i in self._all_pages(lambda token: self.tgt.events().instances(
+                    calendarId=cal_id, eventId=master_id, maxResults=2500, pageToken=token, **kw))
+                if (i.get("originalStartTime") or {}).get("date") == original["date"]]
+
     # -- recurring exceptions --------------------------------------------------------
     def _handle_exception(self, item: dict, tgt_cal_id: str = "primary",
                           src_cal_id: str = "primary") -> None:
         eid = item["id"]
         recurring_parent = item["recurringEventId"]
 
-        if self.db.get_target_id(self.source_user,
-                                 self._event_key(src_cal_id, eid), "event"):
-            self.stats["skipped"] += 1
+        copied = self.db.get_target_id(self.source_user, self._event_key(src_cal_id, eid), "event")
+        if copied:
+            if self._is_stale(eid, item, src_cal_id):      # moved again since
+                self._patch_existing(eid, copied, item, tgt_cal_id, src_cal_id)
+            else:
+                self.stats["skipped"] += 1
             return
 
         # The master is looked up on the same calendar: a series and its
@@ -738,25 +759,28 @@ class CalendarMigrator:
             self.stats["skipped"] += 1
             return
 
-        original_start = (item.get("originalStartTime") or {}).get("dateTime")
+        # An all-day series has a date, not a time. Asked with neither, Google returned every occurrence and the first
+        # one was changed instead (lesson 162): its days are read and matched by their original date.
+        original = item.get("originalStartTime") or {}
+        original_start = original.get("dateTime")
+        if not original_start and not original.get("date"):
+            self.db.log_audit(self.source_user, eid, "event", "FAILED", "the changed occurrence names no original start")
+            self.stats["failed"] += 1
+            return
         try:
-            inst_resp = self._retry(lambda: self.tgt.events().instances(
-                calendarId=tgt_cal_id, eventId=target_master_id, originalStart=original_start,
-            ).execute())
+            instances = self._occurrence(tgt_cal_id, target_master_id, original)
         except (PermanentAPIError, RuntimeError) as exc:
             self.db.log_audit(self.source_user, eid, "event", "FAILED", str(exc))
             self.stats["failed"] += 1
             return
 
-        instances = inst_resp.get("items", [])
         if not instances and item.get("status") != "cancelled":
             # Re-importing a series the target already held cancels the exceptions it had (c06, a. -> b., 7 Dec 2026:
             # the moved 8 Dec meeting read cancelled from the second of the master's import). Instances leave cancelled
             # ones out; the patch below carries the source's live status back onto that same instance.
             try:
-                instances = [i for i in self._retry(lambda: self.tgt.events().instances(
-                    calendarId=tgt_cal_id, eventId=target_master_id, originalStart=original_start,
-                    showDeleted=True).execute()).get("items", []) if i.get("status") == "cancelled"]
+                instances = [i for i in self._occurrence(tgt_cal_id, target_master_id, original, showDeleted=True)
+                             if i.get("status") == "cancelled"]
             except (PermanentAPIError, RuntimeError):
                 instances = []
         if not instances:
@@ -784,6 +808,5 @@ class CalendarMigrator:
         # that has changed from one that has not. Drive has always recorded
         # this; calendar logged SUCCESS with no stamp, which is why an event
         # edited after migration could never be recognised as stale.
-        self.db.log_audit(self.source_user, eid, "event", "SUCCESS",
-                          modified_time=item.get("updated"))
+        self._copied(eid, src_cal_id, item)
         self.stats["exceptions"] += 1

@@ -108,6 +108,8 @@ SERVICE_TYPES: dict[str, tuple[str, ...]] = {
 SERVICE_SIDE_TABLES: dict[str, tuple[tuple[str, str], ...]] = {
     # service -> ((table, user_column), ...)
     "gmail": (("label_map", "source_user"), ("mail_link_files", "source_user")),
+    # A calendar copied afresh carries no earlier version (lesson 163).
+    "calendar": (("event_stamps", "source_user"),),
     # When the repair last checked this user's copied times: a reset Drive is copied
     # afresh, so its times are due a check again.
     # Objects the verifier could not read (verify_resilience): they describe items a Drive
