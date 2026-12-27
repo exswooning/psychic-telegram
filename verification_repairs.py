@@ -389,7 +389,9 @@ def enabled(db):
         return False
 
 
-REPAIR_CAPABILITY_VERSION = 11   # 11: gone drafts, contacts and task lists are copied again; oversized native duplicates by provenance
+REPAIR_CAPABILITY_VERSION = 12   # 12: a re-imported Sheet's merges, frozen rows and cell formats (lesson 149)
+# Bump it in the same commit that teaches a repair a new fix: a finding already tried waits for this number,
+# not for the code, so without a bump the new fix never reaches it (lesson 150: "unchanged findings already handled").
 
 
 def _newly_supported(rows):

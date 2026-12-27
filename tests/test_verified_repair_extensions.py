@@ -265,3 +265,26 @@ def test_label_repair_stops_between_messages_when_stop_is_asked(monkeypatch):
         repair.repair_verified_gmail_labels(None, db, SimpleNamespace(dry_run=False),
                                             {'users': {'u@source': {'gmail': {'differences': items}}}}, apply=True)
     assert touched == []
+
+
+def test_a_sheet_finding_tried_before_lesson_149_gets_one_more_attempt(db):
+    """infinex, 27 Dec 2026: the repair learned to rewrite a re-imported Sheet's merges and cell formats (lesson 149),
+    but a finding it had already tried kept its old key, so the run said "unchanged findings already handled" and the
+    new fix never reached it (lesson 150). Tried at 11, it gets one attempt at the current version, and only one."""
+    import verify_sample as V
+    R.enable(db)
+    r = V.Verifier._blank(); r.update(checked=1)
+    r["differences"] = [{"source": "sid", "target": "tid",
+                         "diffs": ["native Sheet cell content/style differs in 'Operation Cost '!A1:Z384"]}]
+    V.save_user_results(db, {"users": {"u@source": {"drive": r}}})
+    current = R.REPAIR_CAPABILITY_VERSION
+    R.REPAIR_CAPABILITY_VERSION = 11
+    try:
+        tried = R._key(db, "u@source", {"drive"})
+    finally:
+        R.REPAIR_CAPABILITY_VERSION = current
+    R._finish(db, "u@source", [tried], "NEEDS_ATTENTION", "no fix for it yet")
+    key = R._key(db, "u@source", {"drive"})
+    assert R._claim(db, "u@source", key, requested=True)
+    R._finish(db, "u@source", [key], "NEEDS_ATTENTION", "still differs")
+    assert not R._claim(db, "u@source", key, requested=True)
