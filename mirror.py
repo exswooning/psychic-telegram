@@ -53,6 +53,7 @@ from typing import Callable, Optional
 
 from googleapiclient.errors import HttpError
 
+from pagination import every_permission
 from resilience import shutdown_requested
 
 log = logging.getLogger(__name__)
@@ -60,7 +61,7 @@ log = logging.getLogger(__name__)
 FOLDER_MIME = "application/vnd.google-apps.folder"
 SHORTCUT_MIME = "application/vnd.google-apps.shortcut"
 NATIVE_PREFIX = "application/vnd.google-apps."
-PERM_FIELDS = ("permissions(id,type,role,emailAddress,domain,allowFileDiscovery,"
+PERM_FIELDS = ("nextPageToken,permissions(id,type,role,emailAddress,domain,allowFileDiscovery,"
                "permissionDetails,expirationTime)")
 TARGET_FIELDS = "id,name,parents,mimeType,md5Checksum,trashed,version,modifiedTime"
 
@@ -1473,9 +1474,8 @@ class DriveSync:
             f["_perms"], f["_share"] = [], share_hash([])
             return f["_share"]
         try:
-            perms = _call(lambda: self.dm.src.permissions().list(
-                fileId=f["id"], supportsAllDrives=True, fields=PERM_FIELDS).execute()
-            ).get("permissions", [])
+            perms = every_permission(lambda t: _call(lambda: self.dm.src.permissions().list(
+                fileId=f["id"], supportsAllDrives=True, pageToken=t, fields=PERM_FIELDS).execute()))
         except HttpError:
             f["_share"] = None
             return None
@@ -1495,9 +1495,8 @@ class DriveSync:
         want = {key(b): b for b, _k in self.dm._translate_grants(f["id"], perms)}
         have = {}
         tgt = self.dm.tgt
-        for p in _call(lambda: tgt.permissions().list(
-                fileId=tid, supportsAllDrives=True, fields=PERM_FIELDS).execute()
-                ).get("permissions", []):
+        for p in every_permission(lambda t: _call(lambda: tgt.permissions().list(
+                fileId=tid, supportsAllDrives=True, pageToken=t, fields=PERM_FIELDS).execute())):
             if p.get("role") in ("owner", "organizer", "fileOrganizer"):
                 continue
             details = p.get("permissionDetails") or []

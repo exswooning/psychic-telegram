@@ -65,6 +65,29 @@ ALREADY_RUNNING = "already running: "
 LEDGER_WRITERS = frozenset({"migrate", "delta"})
 
 
+CAPACITY_FULL = "capacity is full"
+EXCLUSIVE = frozenset({"verify", "user-profiles", "provision-users", "mirror"})
+
+
+def _account_refusal(running: list[str], job_name: str, exclusive=EXCLUSIVE) -> str:
+    """Why this account's running jobs keep `job_name` out, or "". One rule for a job the UI starts and one started
+    from a terminal: a terminal Delta was admitted beside the same account's migration (lesson 157)."""
+    # One job of a name per account: release() frees by (name, account), so a second copy's exit freed
+    # the first's slot. The hourly DMS retry started a pipeline every hour for 30 h (a. -> b., 11 Dec 2026),
+    # each waiting on the console lock the first held.
+    if job_name in running:
+        return f"{ALREADY_RUNNING}a {job_name} is already running for this account"
+    # Two runs that write this account's ledger and target never overlap: a double click on
+    # Run full migration started two full runs of account 3 72 s apart (2026-11-02), both
+    # creating the same 42 target accounts (23 x 409) and both walking the same Drive.
+    writer = next((r for r in running if r in LEDGER_WRITERS), None)
+    if writer and job_name in LEDGER_WRITERS:
+        return f"{ALREADY_RUNNING}a {writer} is already running for this account"
+    if running and (job_name in exclusive or any(r in exclusive for r in running)):
+        return "this account has a job running; verification and repairs wait for it"
+    return ""
+
+
 def try_admit(account_id: int | None, job_name: str, pid: int | None = None) -> tuple[bool, str]:
     """Reserve one of the MAX_CONCURRENT_TENANT_JOBS slots, or refuse.
 
@@ -81,23 +104,10 @@ def try_admit(account_id: int | None, job_name: str, pid: int | None = None) -> 
         # every other job for this account, atomically with admission.
         same_account = conn.execute(
             "SELECT job_name FROM active_jobs WHERE account_id IS ?", (account_id,)).fetchall()
-        # One job of a name per account: release() frees by (name, account), so a second copy's exit freed
-        # the first's slot. The hourly DMS retry started a pipeline every hour for 30 h (a. -> b., 11 Dec 2026),
-        # each waiting on the console lock the first held.
-        if any(r[0] == job_name for r in same_account):
+        why = _account_refusal([r[0] for r in same_account], job_name)
+        if why:
             conn.rollback()
-            return False, f"{ALREADY_RUNNING}a {job_name} is already running for this account"
-        # Two runs that write this account's ledger and target never overlap: a double click on
-        # Run full migration started two full runs of account 3 72 s apart (2026-11-02), both
-        # creating the same 42 target accounts (23 x 409) and both walking the same Drive.
-        if job_name in LEDGER_WRITERS and any(r[0] in LEDGER_WRITERS for r in same_account):
-            conn.rollback()
-            running = next(r[0] for r in same_account if r[0] in LEDGER_WRITERS)
-            return False, f"{ALREADY_RUNNING}a {running} is already running for this account"
-        exclusive = {"verify", "user-profiles", "provision-users", "mirror"}
-        if same_account and (job_name in exclusive or any(r[0] in exclusive for r in same_account)):
-            conn.rollback()
-            return False, "this account has a job running; verification and repairs wait for it"
+            return False, why
         count = conn.execute("SELECT COUNT(*) FROM active_jobs").fetchone()[0]
         if job_name == "mirror":
             import background_delta
@@ -107,7 +117,7 @@ def try_admit(account_id: int | None, job_name: str, pid: int | None = None) -> 
                 return False, "background delta waits for foreground migrations, verification and queued work"
         if count >= MAX_CONCURRENT_TENANT_JOBS:
             conn.rollback()
-            return False, ("capacity is full -- another job is already "
+            return False, (f"{CAPACITY_FULL} -- another job is already "
                            "running; try again shortly")
         conn.execute(
             "INSERT INTO active_jobs (account_id, job_name, pid) VALUES (?,?,?)",
@@ -300,15 +310,16 @@ def adopt_or_admit(account_id: int | None, job_name: str,
                          (pid, existing["id"]))
             return True, ""
         # A terminal-launched profile sync must obey the same account lock.
-        other = conn.execute("SELECT job_name FROM active_jobs WHERE account_id IS ?", (account_id,)).fetchall()
-        if other and (job_name in {"verify", "user-profiles", "provision-users"}
-                      or any(r[0] in {"verify", "user-profiles", "provision-users"} for r in other)):
+        other = conn.execute("SELECT job_name, pid FROM active_jobs WHERE account_id IS ?", (account_id,)).fetchall()
+        why = _account_refusal([r[0] for r in other if r["pid"] is None or _alive(r["pid"])], job_name,
+                               EXCLUSIVE - {"mirror"})      # a terminal run beside a mirror stays the operator's call
+        if why:
             conn.rollback()
-            return False, "this account has a job running; profile sync and verification wait for it"
+            return False, why
         count = conn.execute("SELECT COUNT(*) FROM active_jobs").fetchone()[0]
         if count >= MAX_CONCURRENT_TENANT_JOBS:
             conn.rollback()
-            return False, ("capacity is full -- another job is already "
+            return False, (f"{CAPACITY_FULL} -- another job is already "
                            "running; try again shortly")
         conn.execute(
             "INSERT INTO active_jobs (account_id, job_name, pid) VALUES (?,?,?)",

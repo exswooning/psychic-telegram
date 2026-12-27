@@ -31,6 +31,8 @@ import copy
 import sys
 import logging
 
+from pagination import every_permission
+
 log = logging.getLogger("repair")
 
 # The grantee-missing 400 is quoted verbatim by Drive. Matched on the stable
@@ -752,9 +754,9 @@ def reapply_owed_grants(auth, db, settings, apply: bool = False) -> dict:
             continue
         try:
             dm = migrators[user]
-            perms = dm._retry(lambda t=target_id: dm.tgt.permissions().list(
-                fileId=t, supportsAllDrives=True,
-                fields="permissions(emailAddress)").execute()).get("permissions", [])
+            perms = every_permission(lambda p, t=target_id: dm._retry(lambda: dm.tgt.permissions().list(
+                fileId=t, supportsAllDrives=True, pageToken=p,
+                fields="nextPageToken,permissions(emailAddress)").execute()))
         except Exception as exc:      # noqa: BLE001
             out["errors"].append(f"{user} {sid}: {str(exc)[:160]}")
             continue
@@ -1415,10 +1417,10 @@ def restore_direct_grants(auth, db, settings, apply: bool = False,
                     break
                 got["items"] += 1
                 try:
-                    perms = retry(lambda f=sid: src.permissions().list(
-                        fileId=f, supportsAllDrives=True,
-                        fields="permissions(type,role,emailAddress,domain,permissionDetails)"
-                    ).execute())().get("permissions", [])
+                    perms = every_permission(lambda t, f=sid: retry(lambda: src.permissions().list(
+                        fileId=f, supportsAllDrives=True, pageToken=t,
+                        fields="nextPageToken,permissions(type,role,emailAddress,domain,permissionDetails)"
+                    ).execute())())
                 except Exception:      # noqa: BLE001 - gone since the migration
                     got["unreadable"] += 1
                     continue

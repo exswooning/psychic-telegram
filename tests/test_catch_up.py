@@ -61,8 +61,30 @@ def test_zero_turns_it_off():
     assert catch_up.state(9305) == {"everyHours": 0}
 
 
-def test_the_look_back_covers_the_gap():
-    assert catch_up.window_days(4) == 2 and catch_up.window_days(24) == 2 and catch_up.window_days(72) == 4
+def _run(aid, job, at, rc, detail="", pid=7):
+    with cpdb.rw() as c:
+        for event, code in (("started", None), ("finished", rc)):
+            c.execute("INSERT INTO run_events(account_id, job_name, event, pid, rc, started_at, detail) "
+                      "VALUES (?,?,?,?,?,?,?)", (aid, job, event, pid, code, at.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                                                 detail if event == "started" else ""))
+
+
+def test_the_look_back_covers_the_gap_since_the_mail_was_last_read():
+    """Lesson 155: every 4 h always looked back 2 days, also after the box had been off for 5."""
+    import run_watch
+    assert catch_up.window_days(9307, now=T0) == 90                          # nothing recorded: all a Delta takes
+    _run(9307, "migrate", T0 - timedelta(days=5), 0)
+    _run(9307, "delta", T0 - timedelta(days=3), 1, pid=8)                    # failed
+    _run(9307, "delta", T0 - timedelta(days=2), 0, '{"users": ["a@x"]}', 9)   # one person's
+    _run(9307, "delta", T0 - timedelta(days=1), 0, '{"services": ["drive"]}', 10)      # no mail
+    assert catch_up.window_days(9307, now=T0) == 7
+    _run(9307, "delta", T0 - timedelta(hours=4), 0, pid=11)
+    assert catch_up.window_days(9307, now=T0) == 2
+    assert run_watch.partial_services(["main.py", "delta", "--services", "drive,contacts"]) == ["contacts", "drive"]
+    assert run_watch.partial_services('["main.py", "delta", "--services", "gmail,calendar"]') == []
+    run_watch.record_started(9307, "delta", 12, None, None, ["drive"])
+    run_watch.record_finished(9307, "delta", 0, 12)
+    assert catch_up.window_days(9307, now=T0 + timedelta(days=10)) == 12
 
 
 class _Response:

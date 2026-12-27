@@ -132,10 +132,48 @@ def chosen_users(argv) -> list[str]:
     return out + [a.partition("=")[2] for a in argv if str(a).startswith("--user=")]
 
 
-def record_started(account_id, job_name: str, pid=None, started_at=None, users=None) -> None:
+WINDOWED = {"gmail", "calendar"}      # what a Delta's --days decides; Drive, contacts and tasks compare everything
+
+
+def partial_services(argv) -> list[str]:
+    """The run's services when they leave mail or calendar out, else []."""
+    if isinstance(argv, str):
+        try:
+            argv = json.loads(argv)
+        except ValueError:
+            return []
+    argv = list(argv or [])
+    said = [argv[i + 1] for i, a in enumerate(argv) if a == "--services" and i + 1 < len(argv)]
+    names = {s.strip().lower() for s in ",".join(said).split(",") if s.strip()}
+    return [] if not names or "all" in names or WINDOWED <= names else sorted(names)
+
+
+def last_full_run(account_id) -> datetime | None:
+    """When the newest migrate or Delta of everyone's mail and calendar that exited 0 STARTED: everything older has
+    been read. None when none is recorded."""
+    with cpdb.ro() as c:
+        rows = c.execute(
+            "SELECT s.detail, COALESCE(s.started_at, s.at) began FROM run_events s WHERE s.event='started' "
+            "AND s.account_id=? AND s.job_name IN ('migrate','delta') AND 0=(SELECT f.rc FROM run_events f "
+            "WHERE f.event='finished' AND f.job_name=s.job_name AND f.account_id=s.account_id "
+            "AND COALESCE(f.pid,-1)=COALESCE(s.pid,-1) AND f.id>s.id ORDER BY f.id LIMIT 1) ORDER BY s.id DESC",
+            (account_id,)).fetchall()
+    for r in rows:
+        try:
+            scope = json.loads(r["detail"]) if r["detail"] else {}
+        except ValueError:
+            scope = {}
+        if not (isinstance(scope, dict) and (scope.get("users") or scope.get("services"))):
+            return datetime.fromtimestamp(_epoch(r["began"]), timezone.utc)
+    return None
+
+
+def record_started(account_id, job_name: str, pid=None, started_at=None, users=None, services=None) -> None:
     # The run's chosen users ride on its started row, so its report judges those users, not the whole ledger
     # (VM, 29 Nov 2026: every one-user scenario run read "users_failed 13%" from earlier runs' rows).
-    detail = json.dumps({"users": users}) if users else ""
+    # Its services too when it left mail or calendar out: such a run moves no look-back (last_full_run).
+    scope = {k: v for k, v in (("users", users), ("services", services)) if v}
+    detail = json.dumps(scope) if scope else ""
     with cpdb.rw() as c:
         c.execute("INSERT INTO run_events(account_id, job_name, event, pid, started_at, detail) "
                   "VALUES(?,?,?,?,?,?)", (account_id, job_name, "started", pid, started_at, detail))
@@ -730,7 +768,8 @@ class Watcher:
         opened = {(r["account_id"], r["job_name"], r["pid"]): r for r in open_runs()}
         for key, j in live.items():
             if key not in opened:
-                record_started(key[0], key[1], key[2], j.get("started_at"), chosen_users(j.get("argv")))
+                record_started(key[0], key[1], key[2], j.get("started_at"), chosen_users(j.get("argv")),
+                               partial_services(j.get("argv")))
         for key, r in opened.items():
             if key in live:
                 self._gone.pop(key, None)

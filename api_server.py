@@ -2990,7 +2990,7 @@ async def _start_due_catch_ups() -> None:
         op = Operator(name=f"catch-up schedule set by {s['setBy']}", role="admin",
                       account_id=aid, login_id=aid, is_superadmin=True)
         body = StartDelta(reason=f"scheduled catch-up, every {s['everyHours']} h", services=["all"],
-                          days=catch_up.window_days(s["everyHours"]), mail_mode="split", catch_up=True,
+                          days=await _off_loop(catch_up.window_days, aid), mail_mode="split", catch_up=True,
                           account_id=aid)
         try:
             res = await migrate_delta(body, op)

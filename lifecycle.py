@@ -123,11 +123,20 @@ def key_in_use(project: str, client_id: str, exclude_account: int | None = None)
     return ""
 
 
+def _unfinished(account_id: int) -> dict:
+    """{side: {project_id, client_id}} a teardown could not finish. It deletes the key files whatever happens, so its
+    record is all that still names them (lesson 154)."""
+    try:
+        return json.loads(state(account_id).get("last_result") or "{}").get("unfinished") or {}
+    except (ValueError, AttributeError):
+        return {}
+
+
 def plan(account_id: int) -> list[dict]:
     """What a teardown of this account would do, side by side -- shown before it runs."""
-    out = []
+    out, unfinished = [], _unfinished(account_id)
     for r in _configs(account_id):
-        k = _key(r["sa_key_path"])
+        k = _key(r["sa_key_path"]) or unfinished.get(r["side"]) or {}
         project, client = k.get("project_id", ""), k.get("client_id", "")
         email, password = admin_secrets.teardown_login(account_id, r["side"])
         out.append({"side": r["side"], "domain": r["domain"], "project": project,
@@ -145,7 +154,11 @@ def teardown(account_id: int, run_side: Callable[[str, str, str, str], dict]) ->
     Incomplete (a side that could not be torn down and was not left on purpose) keeps
     the account due, so the next sweep tries again.
     """
-    result = {"complete": True, "sides": {}, "keysDeleted": [], "signedOut": []}
+    result = {"complete": True, "sides": {}, "keysDeleted": [], "signedOut": [], "unfinished": {}}
+
+    def left_undone(side: dict) -> None:
+        result["complete"] = False
+        result["unfinished"][side["side"]] = {"project_id": side["project"], "client_id": side["clientId"]}
     for side in plan(account_id):
         if side["leftBecause"]:
             result["sides"][side["side"]] = f"left: {side['leftBecause']}"
@@ -155,14 +168,14 @@ def teardown(account_id: int, run_side: Callable[[str, str, str, str], dict]) ->
             continue
         email, password = admin_secrets.teardown_login(account_id, side["side"])
         if not password:
-            result["complete"] = False
+            left_undone(side)
             result["sides"][side["side"]] = ("no admin login kept -- project and delegation "
                                              "left; tear them down from GCP Teardown")
             continue
         r = run_side(side["project"], side["clientId"], email, password)
         result["sides"][side["side"]] = r.get("detail") or ("done" if r.get("ok") else "failed")
         if not r.get("ok"):
-            result["complete"] = False
+            left_undone(side)
     # The server's own access goes even when a console step must be retried: without
     # the key it cannot reach either tenant, whatever is left in Google's consoles.
     others = {r["sa_key_path"] for r in _configs() if r["account_id"] != account_id}

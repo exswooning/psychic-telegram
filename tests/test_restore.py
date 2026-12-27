@@ -185,3 +185,29 @@ def test_a_plan_writes_nothing_and_a_target_off_the_migration_is_refused(tmp_pat
         R.run(auth, db, settings, str(tmp_path / "one.eml"), "alice@elsewhere.example", apply=True)
     with pytest.raises(SystemExit, match="needs --to"):
         R.run(auth, db, settings, str(tmp_path / "one.eml"), None, apply=True)
+
+
+def test_a_vcard_a_calendar_and_yaml_are_counted_not_mailed(tmp_path):
+    """Lesson 159: "word:" opens each of them, and a Takeout's contact cards came back as emails."""
+    d = tmp_path / "Takeout"
+    d.mkdir()
+    (d / "all.vcf").write_bytes(b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:A B\r\nEND:VCARD\r\n")
+    (d / "me.ics").write_bytes(b"BEGIN:VCALENDAR\r\nX-WR-CALNAME:me\r\nEND:VCALENDAR\r\n")
+    (d / "x.yaml").write_bytes(b"domain: a.com\nuser: b\n")
+    (d / "m.eml").write_bytes(b"X-Odd: 1\r\nSubject: s\r\n\r\nhi")
+    counts = {}
+    assert [i.ref for i in R.read_backup(str(d), counts)] == ["m.eml"] and counts == {"other": 3}
+
+
+def test_a_message_kept_as_a_hard_link_is_restored_in_both_folders(tmp_path):
+    """Lesson 159: Dovecot keeps a message copied to a second folder as a hard link, and tar stores no bytes for it."""
+    import os
+    import tarfile
+    for p in ("mail/cur", "mail/.Work/cur"):
+        (tmp_path / p).mkdir(parents=True)
+    (tmp_path / "mail/cur/1:2,S").write_bytes(b"Message-ID: <1@x>\n\nhi")
+    os.link(tmp_path / "mail/cur/1:2,S", tmp_path / "mail/.Work/cur/1:2,S")
+    with tarfile.open(tmp_path / "b.tar.gz", "w:gz") as t:
+        t.add(tmp_path / "mail", arcname="mail")
+    got = {i.folder: i.raw for i in R.read_backup(str(tmp_path / "b.tar.gz"))}
+    assert set(got) == {"Inbox", "Work"} and len(set(got.values())) == 1

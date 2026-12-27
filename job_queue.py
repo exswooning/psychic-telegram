@@ -186,18 +186,28 @@ def dispatch_one(starter: Callable[[int | None, str, dict], tuple[bool, str]],
         # Only this process's own rows: the other launcher writes its
         # child's output where a different UI reads it, so starting its job
         # here would run the work correctly into a log nothing is watching.
-        row = conn.execute(
+        rows = conn.execute(
             "SELECT id, account_id, job_name, payload FROM job_queue "
-            "WHERE status='queued' AND runner=? ORDER BY " + _priority(conn) + ",id LIMIT 1",
-            (runner,)).fetchone()
-    if row is None:
-        return None
+            "WHERE status='queued' AND runner=? ORDER BY " + _priority(conn) + ",id",
+            (runner,)).fetchall()
 
     # Ask admission BEFORE claiming: a claimed row whose start is then
     # refused has to be un-claimed, and a crash in that window strands it
     # as 'running' forever with no process behind it.
-    ok, why = job_admission.try_admit(row["account_id"], row["job_name"])
-    if not ok:
+    #
+    # One account's job waiting for that account's own run holds back only that account (its later jobs too, so
+    # its order stands); the next account's starts. A full box holds everyone (lesson 156).
+    held: set = set()
+    for row in rows:
+        if row["account_id"] in held:
+            continue
+        ok, why = job_admission.try_admit(row["account_id"], row["job_name"])
+        if ok:
+            break
+        if why.startswith(job_admission.CAPACITY_FULL):
+            return None
+        held.add(row["account_id"])
+    else:
         return None
     with cpdb.rw() as conn:
         claimed = conn.execute(

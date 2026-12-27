@@ -134,3 +134,20 @@ def test_a_kept_login_file_is_private(world):
     admin_secrets.save_teardown_login(12, "source", "a@x", "pw")
     mode = os.stat(admin_secrets._login_path(12, "source")).st_mode & 0o777
     assert mode == 0o600
+
+
+def test_a_failed_teardown_is_really_retried_after_the_key_files_are_gone(world):
+    """Lesson 154: the keys go whatever happens, so the retry read "no key on file -- nothing to tear down" and called
+    the account torn down with the project and the delegation still live."""
+    key, config, ran = world
+    config(12, "target", "t12.example", key(12, "target", "p12", "1212"))
+    admin_secrets.save_teardown_login(12, "target", "a@t12.example", "pw")
+    lifecycle.approve(12, "boss", now=NOW)
+    due = NOW + timedelta(days=lifecycle.TEARDOWN_DAYS)
+    lifecycle.sweep(lambda a: False, lambda *a: {"ok": False, "detail": "2-Step prompt"}, now=due)
+    assert not os.path.exists(os.path.join(lifecycle.HERE, "keys", "12", "target-sa.json"))
+    calls, run_side = _sides()
+    lifecycle.sweep(lambda a: False, lambda *a: {"ok": False, "detail": "again"}, now=due + timedelta(days=1))
+    assert not lifecycle.state(12)["torn_down_at"]
+    lifecycle.sweep(lambda a: False, run_side, now=due + timedelta(days=2))
+    assert calls == [("p12", "1212", "a@t12.example", "pw")] and lifecycle.state(12)["torn_down_at"]

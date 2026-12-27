@@ -74,6 +74,11 @@ class Item:
 
 
 # -- reading ---------------------------------------------------------------------------------------------------------
+_MAIL_HEADER = re.compile(rb"^(?:from|to|cc|subject|date|message-id|received|x-received|return-path|delivered-to|"
+                          rb"mime-version|reply-to|sender|dkim-signature|arc-[a-z-]+|authentication-results|"
+                          rb"x-gm-thrid|x-gmail-labels|x-mozilla-status|x-original-to):", re.I | re.M)
+
+
 def sniff(head: bytes) -> str:
     if head.startswith(b"PK\x03\x04"):
         return "zip"
@@ -91,8 +96,8 @@ def sniff(head: bytes) -> str:
         return "mbox"
     if re.match(rb"\d+[ \t]*\r?\n", head):
         return "emlx"
-    if re.match(rb"[A-Za-z0-9-]+:", head):
-        return "eml"
+    if re.match(rb"[A-Za-z0-9-]+:", head) and _MAIL_HEADER.search(head):
+        return "eml"      # "word:" alone also opens a vCard, an iCalendar file and any YAML (lesson 159)
     return "other"
 
 
@@ -225,6 +230,22 @@ def _member(name: str, fh, counts: dict):
         counts[kind] = counts.get(kind, 0) + 1          # an index, a PST (phase 2), something else: counted, not read
 
 
+def _hard_links(path: str, links: dict, counts: dict):
+    """The files a tar holds as hard links (Dovecot keeps a message copied to a second folder as one): their bytes are
+    in another member, so the archive is streamed once more for those. Left out, the copy was dropped unsaid."""
+    if not links:
+        return
+    with tarfile.open(path, "r|*") as t:
+        for m in t:
+            names = links.pop(m.name, None) if m.isfile() else None
+            if names:
+                data = t.extractfile(m).read()
+                for name in names:
+                    yield from _member(name, io.BytesIO(data), counts)
+    for names in links.values():
+        counts["hard link to a missing file"] = counts.get("hard link to a missing file", 0) + len(names)
+
+
 def read_backup(path: str, counts: dict | None = None):
     """Every message of a backup: a file (mbox, EML, EMLX, a zip, a tar or a gzip of one) or a folder (Maildir,
     a folder of EML, an unpacked cPanel backup). `counts` gathers what was not mail, by kind."""
@@ -248,12 +269,15 @@ def read_backup(path: str, counts: dict | None = None):
         return
     if kind in ("tar", "gzip"):
         try:
-            seen = False
+            seen, links = False, {}
             with tarfile.open(path, "r|*") as t:          # a stream: one member at a time, in the archive's order
                 for m in t:
                     seen = True
                     if m.isfile():
                         yield from _member(m.name, t.extractfile(m), counts)
+                    elif m.islnk():
+                        links.setdefault(m.linkname, []).append(m.name)
+            yield from _hard_links(path, links, counts)
             return
         except tarfile.ReadError:
             if kind == "tar" or seen:                      # a broken tar is an error, never read as one file

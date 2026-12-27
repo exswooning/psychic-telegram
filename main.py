@@ -584,7 +584,8 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
                     again = GmailMigrator(auth, db, settings, source_user, mail_user).run(
                         delta=delta, since_epoch_days=delta_days, drive_in_scope="drive" in services)
                     stats["recopied_missing"] = reopened
-                    stats["inserted"] = stats.get("inserted", 0) + again.get("inserted", 0)
+                    for k in ("inserted", "failed"):      # a failure of the second pass was counted nowhere
+                        stats[k] = stats.get(k, 0) + again.get(k, 0)
                     check = mailbox_completion(auth, db, settings, source_user, mail_user)
             check.pop("missingItems", None)
             stats["coverage_check"] = check
@@ -1887,6 +1888,9 @@ def _registered(job_name: str, account_id):
         # then held both rows of a two-job cap.
         admitted, detail = job_admission.adopt_or_admit(account_id, job_name,
                                                         os.getpid())
+        if not admitted and detail.startswith(job_admission.ALREADY_RUNNING):
+            # Not the box's cap: another run is writing this account's ledger and target now (lesson 157).
+            raise SystemExit(f"refused: {detail[len(job_admission.ALREADY_RUNNING):]}; stop it or wait for it")
         if not admitted:
             log.warning("running anyway, but the machine is at its job "
                         "capacity (%s) -- worker pools are sized on the "

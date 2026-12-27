@@ -69,17 +69,21 @@ def _config(account_id: int) -> dict:
 
 
 def final_delta(account_id: int, since: str, db_path: str | None) -> dict:
-    """The first Delta started after the switch was applied, and how it ended."""
+    """How the final Delta ended: the first one after the switch that exited 0, else the newest one started. Reading
+    only the first kept the page on "run a Delta again" after a second had succeeded (lesson 158)."""
     import domain_rename
     if db_path and os.path.exists(domain_rename._final_path(db_path, account_id)):
         return {"status": WAITING, "detail": "owed: it starts by itself within ten minutes, once nothing else of "
                                              "this migration runs"}
     with cpdb.ro() as c:
-        s = c.execute("SELECT id, pid, at FROM run_events WHERE account_id=? AND job_name='delta' AND event='started' "
-                      "AND at>=? ORDER BY id LIMIT 1", (account_id, since)).fetchone()
-        f = s and c.execute("SELECT at, rc, detail FROM run_events WHERE account_id=? AND job_name='delta' "
-                            "AND event='finished' AND COALESCE(pid,-1)=COALESCE(?,-1) AND id>? ORDER BY id LIMIT 1",
-                            (account_id, s["pid"], s["id"])).fetchone()
+        s = f = None
+        for row in c.execute("SELECT id, pid, at FROM run_events WHERE account_id=? AND job_name='delta' "
+                             "AND event='started' AND at>=? ORDER BY id", (account_id, since)).fetchall():
+            s, f = row, c.execute("SELECT at, rc, detail FROM run_events WHERE account_id=? AND job_name='delta' "
+                                  "AND event='finished' AND COALESCE(pid,-1)=COALESCE(?,-1) AND id>? ORDER BY id "
+                                  "LIMIT 1", (account_id, row["pid"], row["id"])).fetchone()
+            if f and f["rc"] == 0:
+                break
     if not s:
         return {"status": ERROR, "detail": "not started, and none is owed: start a Delta of all services"}
     if not f:

@@ -433,7 +433,7 @@ def _final_path(db_path: str, account_id: int) -> str:
 
 def owe_final_run(account_id: int, db_path: str, by: str) -> dict:
     owed = {"accountId": account_id, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "by": by,
-            "days": final_run_days(db_path)}
+            "days": final_run_days(db_path, account_id)}
     try:
         import verification_repairs
         from db import MigrationDB
@@ -450,8 +450,17 @@ def owe_final_run(account_id: int, db_path: str, by: str) -> dict:
     return owed
 
 
-def final_run_days(db_path: str, now: datetime | None = None) -> int:
-    """The Delta's window: back to the ledger's newest recorded item plus a day, 1 to 90 (7 when unknown)."""
+def final_run_days(db_path: str, account_id: int, now: datetime | None = None) -> int:
+    """The Delta's window: back to the last run that read everyone's mail and calendar plus a day, 1 to 90. With no
+    such run recorded, back to the ledger's newest item (7 when unknown) -- only then: a repair's or a check's row
+    from yesterday says nothing about when the mail was last read (lesson 155)."""
+    try:
+        import run_watch
+        last_run = run_watch.last_full_run(account_id)
+        if last_run:
+            return max(1, min(90, ((now or datetime.now(timezone.utc)) - last_run).days + 2))
+    except Exception:      # noqa: BLE001 - no run history: the ledger says what it can
+        pass
     try:
         with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30) as c:
             last = c.execute("SELECT MAX(timestamp) FROM audit_log").fetchone()[0]

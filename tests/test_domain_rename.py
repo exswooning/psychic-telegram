@@ -509,7 +509,7 @@ def test_a_hand_applied_switch_owes_the_final_delta_and_pauses_repairs(cp, incid
     assert [i["fingerprint"].rsplit(":", 1)[1] for i in incidents] == ["final-run-not-started", "final-run"]
 
 
-def test_final_run_window_reaches_back_to_the_last_recorded_item(tmp_path):
+def test_final_run_window_reaches_back_to_the_last_recorded_item(tmp_path, monkeypatch):
     from datetime import datetime, timezone
     path = str(tmp_path / "m.db")
     db.MigrationDB(path).close()
@@ -517,8 +517,12 @@ def test_final_run_window_reaches_back_to_the_last_recorded_item(tmp_path):
         c.execute("INSERT INTO audit_log (source_user, item_id, item_type, status, timestamp) "
                   "VALUES ('a@x', 'i', 'file', 'SUCCESS', '2026-12-10T08:00:00Z')")
     now = datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc)
-    assert domain_rename.final_run_days(path, now) == 9          # 7 days back, plus a day, plus the day begun
-    assert domain_rename.final_run_days(str(tmp_path / "none.db"), now) == 7
+    assert domain_rename.final_run_days(path, 9399, now) == 9          # 7 days back, plus a day, plus the day begun
+    assert domain_rename.final_run_days(str(tmp_path / "none.db"), 9399, now) == 7
+    # A repair's row from yesterday is not a mail read (lesson 155): the last full run decides once one is recorded.
+    import run_watch
+    monkeypatch.setattr(run_watch, "last_full_run", lambda aid: datetime(2026, 12, 7, 8, 0, tzinfo=timezone.utc))
+    assert domain_rename.final_run_days(path, 9399, now) == 12
 
 
 def test_the_sweep_starts_each_owed_final_delta_once(monkeypatch):

@@ -88,6 +88,10 @@ def note(account_id: int, result: str, started: bool = False, now: datetime | No
             c.execute("UPDATE catch_up_schedules SET last_result=? WHERE account_id=?", (result[:300], account_id))
 
 
-def window_days(every_hours: int) -> int:
-    """The Delta's look-back: the gap since the last catch-up and a day to spare."""
-    return max(2, -(-every_hours // 24) + 1)
+def window_days(account_id: int, now: datetime | None = None) -> int:
+    """The Delta's look-back: back to the start of the last run that read everyone's mail and calendar and exited 0,
+    and a day to spare; 2 to 90 (what a Delta takes), 90 when none is recorded. Counted from the schedule it was 2
+    days however long the box had been off or the runs had failed (lesson 155)."""
+    import run_watch
+    last = run_watch.last_full_run(account_id)
+    return 90 if last is None else max(2, min(90, (_now(now) - last).days + 2))

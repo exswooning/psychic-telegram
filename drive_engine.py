@@ -43,7 +43,7 @@ DOC_RTF_FOR = "application/vnd.google-apps.document"
 from config import (EXPORT_MIME_MAP, FOLDER_MIME, MOVE_PENDING, OVER_DAILY_CAP, OWED_GRANT, PLACE_PENDING,
                     SHORTCUT_MIME, STAGING_MODES, Settings)
 from sample_budget import Budget
-from pagination import next_page_token
+from pagination import every_permission, next_page_token
 from resilience import (AdaptiveRateLimiter, DailyQuotaGuard, PermanentAPIError,
                         QuotaExhausted, RateLimiter, retry_on_google_error,
                         shutdown_requested)
@@ -3232,17 +3232,16 @@ class DriveMigrator:
         return self._tgt_shared
 
     def _delta_drop_removed_shares(self, item: dict, target_id: str) -> None:
-        fields = "permissions(id,type,role,emailAddress,domain,allowFileDiscovery,permissionDetails)"
-        src = self._retry(lambda: self.src.permissions().list(fileId=item["id"], fields=fields,
-                                                              supportsAllDrives=True).execute(),
-                          write=False, tenant="source").get("permissions", [])
+        fields = "nextPageToken,permissions(id,type,role,emailAddress,domain,allowFileDiscovery,permissionDetails)"
+        src = every_permission(lambda t: self._retry(lambda: self.src.permissions().list(
+            fileId=item["id"], fields=fields, supportsAllDrives=True, pageToken=t).execute(),
+            write=False, tenant="source"))
         wanted = {(b.get("emailAddress") or "").lower() for b, _k in self._translate_grants(item["id"], src)}
         migrated = getattr(self, "_migrated_targets", None)
         if migrated is None:
             migrated = self._migrated_targets = {(r["target_email"] or "").lower() for r in self.db.all_identities()}
-        tgt = self._retry(lambda: self.tgt.permissions().list(fileId=target_id, fields=fields,
-                                                              supportsAllDrives=True).execute(),
-                          write=False).get("permissions", [])
+        tgt = every_permission(lambda t: self._retry(lambda: self.tgt.permissions().list(
+            fileId=target_id, fields=fields, supportsAllDrives=True, pageToken=t).execute(), write=False))
         for p in tgt:
             who = (p.get("emailAddress") or "").lower()
             details = p.get("permissionDetails") or []
@@ -3555,13 +3554,12 @@ class DriveMigrator:
         if shared is False and self.shared_drive is None and not moved:
             return 0
         try:
-            perms = self._retry(lambda: (self.tgt if moved else self.src).permissions().list(
+            perms = every_permission(lambda t: self._retry(lambda: (self.tgt if moved else self.src).permissions().list(
                 fileId=source_id,
-                fields="permissions(id,type,role,emailAddress,domain,"
+                fields="nextPageToken,permissions(id,type,role,emailAddress,domain,"
                        "allowFileDiscovery,permissionDetails)",
-                supportsAllDrives=True,
-            ).execute(), label="drive.permissions.list", write=False,
-                               tenant="source").get("permissions", [])
+                supportsAllDrives=True, pageToken=t,
+            ).execute(), label="drive.permissions.list", write=False, tenant="source"))
         except (PermanentAPIError, RuntimeError) as exc:
             # Record it, do not merely warn. A warning scrolls past and leaves
             # nothing for `report` or resolve_failures to act on, so a file
@@ -3603,10 +3601,10 @@ class DriveMigrator:
         if not moved and skip_present:
             # A Delta reads the file's sharing again: grants the target already holds are not made twice.
             try:
-                held = self._retry(lambda: self.tgt.permissions().list(
-                    fileId=target_id, supportsAllDrives=True,
-                    fields="permissions(id,type,role,emailAddress,domain)").execute(),
-                    label="drive.permissions.list", write=False).get("permissions", [])
+                held = every_permission(lambda t: self._retry(lambda: self.tgt.permissions().list(
+                    fileId=target_id, supportsAllDrives=True, pageToken=t,
+                    fields="nextPageToken,permissions(id,type,role,emailAddress,domain)").execute(),
+                    label="drive.permissions.list", write=False))
             except (PermanentAPIError, RuntimeError):
                 held = []
             have = {_grant_key(p) for p in held}
@@ -3629,10 +3627,9 @@ class DriveMigrator:
         src_dom = (self.settings.source_domain or "").lower()
         tgt_dom = (self.settings.target_domain or "").lower()
         try:
-            perms = self._retry(lambda: self.tgt.permissions().list(
-                fileId=fid, supportsAllDrives=True,
-                fields="permissions(id,type,role,emailAddress,domain)").execute(),
-                write=False).get("permissions", [])
+            perms = every_permission(lambda t: self._retry(lambda: self.tgt.permissions().list(
+                fileId=fid, supportsAllDrives=True, pageToken=t,
+                fields="nextPageToken,permissions(id,type,role,emailAddress,domain)").execute(), write=False))
         except (PermanentAPIError, RuntimeError) as exc:
             log.warning("[%s] could not re-read %s's sharing to drop source access: %s",
                         self.source_user, fid, exc)
