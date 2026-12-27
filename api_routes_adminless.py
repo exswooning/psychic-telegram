@@ -153,7 +153,7 @@ def _status(aid: int, d) -> dict:
         gate = None          # never gated: the page keeps its spot-check stage
     return status_view.build(d, runs=run_watch.list_runs(aid, limit=60),
                              approved_at=lifecycle.state(aid).get("approved_at"),
-                             domains=(domain("source"), domain("target")), gate=gate)
+                             domains=(domain("source"), domain("target")), gate=gate, active=bool(core._account_jobs(aid)))
 
 
 @app.get("/api/v2/status")

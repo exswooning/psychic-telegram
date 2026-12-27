@@ -126,10 +126,12 @@ def _check(gate: dict | None) -> dict | None:
 
 
 def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, str] = ("", ""),
-          now: datetime | None = None, gate: dict | None = None) -> dict:
+          now: datetime | None = None, gate: dict | None = None, active: bool = True) -> dict:
     now = now or datetime.now(timezone.utc)
     users = _q(db, "SELECT source_email, target_email, status, notes, services_done FROM identity_map "
                    "WHERE entity_type='user' ORDER BY source_email")
+    if not active:          # a run that died leaves its people RUNNING: with no job, nobody is being migrated now
+        users = [(e, t, "PENDING" if st in ("RUNNING", "INTERRUPTED") else st, nt, sd) for e, t, st, nt, sd in users]
     # A complete one-to-one check that found a service identical is stronger evidence than a count marker or a pass
     # note: a. -> b. read "Email 295 of 300" from 5 stale count verdicts while all 5 mailboxes were identical (13 Dec 2026).
     clean_svc = {(u, s) for u, s, v in _q(db, "SELECT source_user, service, verdict FROM user_verification")

@@ -13,7 +13,7 @@ A switch (domain_rename.py: the client moved its domain to the new Workspace) en
      signature; a named one with the defaults on "No signature" is invisible to Google's API (designzgenius,
      lesson 92), so a signature blank on both sides is a question for the person, never a pass
   4. the apps people signed into with Google, from both audit logs (third_party_scan.py): who has not signed back in
-  5. approval -- the operator's click on the Lifecycle page, never automatic
+  5. approval -- the operator's click on the final report page, never automatic
 
 Items 2-4 read Google and are saved (logs/reports/<account>/cutover-latest.json): the API's domain-rename sweep
 checks once the final Delta has finished, and "Check again" on the page checks on demand. Items 1 and 5 are read
@@ -270,8 +270,8 @@ def approval(account_id: int) -> dict:
     s = lifecycle.state(account_id)
     if s.get("approved_at"):
         return {"status": OK, "detail": f"approved by {s.get('approved_by')}", "at": s["approved_at"]}
-    return {"status": ACTION, "detail": "once the client confirms, approve it on the Lifecycle page: Bitport then "
-                                        "stops watching and removes its own access 30 days later"}
+    return {"status": ACTION, "detail": "once the client confirms, approve it on the final report page: Bitport "
+                                        "then stops watching and removes its own access 30 days later"}
 
 
 def view(account_id: int) -> dict:

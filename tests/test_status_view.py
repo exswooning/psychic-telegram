@@ -40,6 +40,15 @@ def test_the_counts_and_headline_are_the_ledgers_own(sdb):
     assert by["u1"]["status"] == "Migrated" and by["u3"]["note"] == "Being migrated now" and by["u5"]["status"] == "Waiting"
 
 
+def test_with_no_job_running_nobody_is_being_migrated_now(sdb):
+    """A run that died leaves its people RUNNING: an approved migration read '2 being migrated now' weeks later (28 Dec 2026)."""
+    out = S.build(sdb, active=False)
+    assert out["accounts"] == {"total": 5, "moved": 2, "running": 0, "secondPass": 1, "waiting": 2}
+    assert out["headline"]["state"] == "attention"
+    u3 = next(r for r in out["accountList"] if r["user"] == "u3")
+    assert u3["status"] == "Waiting" and u3["note"] != "Being migrated now"
+
+
 def test_progress_counts_a_user_when_their_last_file_landed_not_when_a_later_pass_touched_them(sdb):
     pts = S.build(sdb)["progress"]
     assert pts == [{"at": "2026-12-01T10:00:00Z", "done": 1}, {"at": "2026-12-02T09:00:00Z", "done": 2}]   # u3 is not DONE
@@ -120,6 +129,9 @@ def test_only_a_superadmin_gets_the_operator_panel(sdb, monkeypatch):
     assert "internal" not in plain and plain["source"] == "source.test"
     assert full["internal"]["jobs"][0]["pid"] == 9 and full["internal"]["incidents"][0]["id"] == 7
     assert full["internal"]["capSchedule"]["batches"] == []
+    assert full["accounts"]["running"] == 1
+    monkeypatch.setattr(A, "_account_jobs", lambda aid: [])
+    assert asyncio.run(A.migration_status(5, client))["accounts"]["running"] == 0
 
 
 def test_a_finished_account_with_file_records_counts_as_moved_even_with_no_service_note(sdb):

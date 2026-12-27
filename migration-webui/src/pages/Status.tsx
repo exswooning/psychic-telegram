@@ -193,7 +193,7 @@ export const Status: React.FC = () => {
 
       {view.check && <CheckPanel c={view.check} onAccounts={() => { setOnly('Needs a look'); setAll(true) }} />}
 
-      {view.attention.length > 0 && (
+      {view.attention.length > 0 && view.headline.state !== 'approved' && (
         <Alert severity="warning" sx={{ mb: 2 }} data-testid="attention">
           {view.attention.length} account{view.attention.length === 1 ? '' : 's'} need a second pass:{' '}
           {view.attention.slice(0, 10).map((a) => a.user).join(', ')}

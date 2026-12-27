@@ -91,9 +91,9 @@ export default function WorkspaceHome() {
   if (!view && id && rows) return <NotStarted rows={rows} id={id} />
   if (!view || !id) return <>{problem}{!error && <Stack spacing={3} aria-busy="true" aria-label="Opening your migration"><Skeleton variant="text" width="50%" height={56} /><Skeleton variant="rounded" height={150} /><Skeleton variant="rounded" height={220} /></Stack>}</>
 
-  const needs = needsYou(view, cutover, id), next = nextStep(view, needs.length, id)
+  const needs = needsYou(view, cutover, id), next = nextStep(view, needs, id)
   const { moved, total, running } = view.accounts
-  const empty = view.headline.state === 'empty'
+  const empty = view.headline.state === 'empty', approved = view.headline.state === 'approved'
   return <Stack spacing={4}>
     {problem}
     <Box>
@@ -104,17 +104,20 @@ export default function WorkspaceHome() {
 
     {!empty && <Paper variant="outlined" sx={{ p: 3 }}>
       <Stack direction="row" justifyContent="space-between" alignItems="baseline" flexWrap="wrap" useFlexGap gap={1}>
-        <Typography variant="h5" component="h2">{n(moved)} of {plural(total, 'person', 'people')} migrated</Typography>
+        <Typography variant="h5" component="h2">{approved ? '' : `${n(moved)} of `}{plural(total, 'person', 'people')}{approved ? '' : ' migrated'}</Typography>
         <Typography variant="body2" color="text.secondary">{running ? `${n(running)} being migrated now` : `Updated ${spokenTime(view.generatedAt)}`}</Typography>
       </Stack>
-      <LinearProgress variant="determinate" value={total ? (moved / total) * 100 : 0} aria-label={`${moved} of ${total} people migrated`} sx={{ height: 10, borderRadius: 5, my: 2 }} />
+      {!approved && <LinearProgress variant="determinate" value={total ? (moved / total) * 100 : 0} aria-label={`${moved} of ${total} people migrated`} sx={{ height: 10, borderRadius: 5, my: 2 }} />}
       <Typography variant="body2" color="text.secondary">
         {plural(view.counts.files, 'file', 'files')} · {plural(view.counts.folders, 'folder', 'folders')} · {plural(view.counts.emails, 'email', 'emails')}
         {view.check ? ` · ${n(view.check.atParity)} of ${n(view.check.users)} people checked and matching` : ''}
       </Typography>
+      {approved && moved < total && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+        {plural(total - moved, 'person', 'people')} had something left when it was approved. The final report says what.
+      </Typography>}
     </Paper>}
 
-    {!empty && <Section title={needs.length ? `Needs you (${needs.length})` : 'Needs you'}>
+    {!empty && !approved && <Section title={needs.length ? `Needs you (${needs.length})` : 'Needs you'}>
       {needs.length
         ? <Paper variant="outlined"><List disablePadding>{needs.slice(0, 5).map((x, i) =>
             <ListItemButton key={`${x.title}-${i}`} component={RouterLink} to={x.to} divider={i < Math.min(needs.length, 5) - 1} sx={{ py: 1.5, borderRadius: 0 }}>
@@ -124,7 +127,7 @@ export default function WorkspaceHome() {
         : <Typography color="text.secondary">Nothing right now. Anything that needs a person will show here.</Typography>}
     </Section>}
 
-    {!empty && view.stages.length > 0 && <Section title="Steps">
+    {!empty && !approved && view.stages.length > 0 && <Section title="Steps">
       <Box component="ol" sx={{ m: 0, p: 0, listStyle: 'none', display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))' }}>
         {view.stages.map((s) => <Box component="li" key={s.key} aria-current={s.state === 'active' ? 'step' : undefined} sx={{ display: 'flex', gap: 1.5 }}>
           {stateIcon[s.state]}<Box><Typography sx={{ fontWeight: 500 }}>{s.title}</Typography>
