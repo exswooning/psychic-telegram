@@ -74,18 +74,24 @@ def sheet_requests(source: dict, target: dict) -> list:
                 "properties": {"sheetId": ts["properties"]["sheetId"], "gridProperties": {k: sg.get(k, 0) for k in keys}},
                 "fields": ",".join("gridProperties." + k for k in keys)}})
         reqs += _merge_requests(ss, ts)          # after the grid: a merge may reach past the columns the import kept
-    # The import drops the spreadsheet's default top/bottom padding (2 -> 0: every cell's text sits ~2 px lower,
-    # measured on rendered PDFs) and the API will not take it back as a default, so the source's padding is
-    # repeated over each sheet. Whole sheets, so nothing is read to find where the data is: reading every cell
-    # of a 20,000 x 120 sheet on both sides, in several shards at once, swapped out 5 GB and the memory watchdog
-    # paused P3.7 run 6 (21 Nov 2026). The check folds a format equal to the default away (native_repair).
-    pad = (sp.get("defaultFormat") or {}).get("padding")
-    if pad and pad != ((tp.get("defaultFormat") or {}).get("padding")):
-        for ts in target.get("sheets") or []:
-            reqs.append({"repeatCell": {"range": {"sheetId": ts["properties"]["sheetId"]},
-                                        "cell": {"userEnteredFormat": {"padding": pad}},
-                                        "fields": "userEnteredFormat.padding"}})
-    return reqs
+    return reqs + padding_requests(source, target)
+
+
+def padding_requests(source: dict, target: dict) -> list:
+    """The import drops the spreadsheet's default top/bottom padding (2 -> 0: every cell's text sits ~2 px lower,
+    measured on rendered PDFs) and the API will not take it back as a default, so the source's padding is
+    repeated over each sheet. Whole sheets, so nothing is read to find where the data is: reading every cell
+    of a 20,000 x 120 sheet on both sides, in several shards at once, swapped out 5 GB and the memory watchdog
+    paused P3.7 run 6 (21 Nov 2026). The check folds a format equal to the default away (native_repair).
+    Also after the cell repair's rewrite, which clears it with every other cell format (lesson 151)."""
+    # ponytail: whole sheets also overwrite a cell's own padding; the Sheets UI cannot set one, and the check names any.
+    pad = ((source.get("properties") or {}).get("defaultFormat") or {}).get("padding")
+    if not pad or pad == ((target.get("properties") or {}).get("defaultFormat") or {}).get("padding"):
+        return []
+    return [{"repeatCell": {"range": {"sheetId": ts["properties"].get("sheetId", 0)},      # Google leaves a 0 out
+                            "cell": {"userEnteredFormat": {"padding": pad}},
+                            "fields": "userEnteredFormat.padding"}}
+            for ts in target.get("sheets") or [] if ts["properties"].get("sheetType", "GRID") == "GRID"]
 
 
 # Only what doc_requests reads: a full get of a Doc past the 10 MB export limit held 4 GB in one shard and

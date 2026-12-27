@@ -389,7 +389,8 @@ def enabled(db):
         return False
 
 
-REPAIR_CAPABILITY_VERSION = 12   # 12: a re-imported Sheet's merges, frozen rows and cell formats (lesson 149)
+REPAIR_CAPABILITY_VERSION = 13   # 13: the cell repair keeps an imported Sheet's padding and its time; one rewrite a release (151)
+                                 # 12: a re-imported Sheet's merges, frozen rows and cell formats (lesson 149)
 # Bump it in the same commit that teaches a repair a new fix: a finding already tried waits for this number,
 # not for the code, so without a bump the new fix never reaches it (lesson 150: "unchanged findings already handled").
 

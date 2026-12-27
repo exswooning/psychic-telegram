@@ -350,7 +350,7 @@ def repair_sheet_cells(auth, db, settings, user, target, sid, tid, sm, tm, backu
             )
         # Use the whole range with sparse blocks. Clearing/updateCells affects
         # only these writable cell fields; charts, protections and tab IDs stay.
-        gid = tp["sheetId"]
+        gid = tp.get("sheetId", 0)      # Google leaves a 0 out (lesson 149)
         requests.append(
             {"updateCells": {"range": {"sheetId": gid}, "fields": CELL_FIELDS}}
         )
@@ -373,6 +373,10 @@ def repair_sheet_cells(auth, db, settings, user, target, sid, tid, sm, tm, backu
         raise RuntimeError(
             "No supported native cell correction applies to these differences"
         )
+    # The rewrite clears every cell format, the padding the re-import's realignment put on each cell too: put the
+    # source's back after it, or every cell of an imported copy reads 2 px lower (infinexcreation.com, lesson 151).
+    import native_styles
+    requests += native_styles.padding_requests(source, before)
     # Every request is validated by Sheets as one atomic batch. The backup is
     # retained; Sheets has no Docs-style requiredRevisionId write control.
     # A fresh Drive version check detects edits since planning. Release remains

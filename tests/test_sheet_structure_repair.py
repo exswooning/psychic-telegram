@@ -43,3 +43,82 @@ def test_a_sheets_cell_difference_is_classified_and_sent_to_the_cell_repair(auth
     out = F.repair_drive(auth, db, settings, SRC_USER, {"differences": [{"source": sid, "target": tid, "diffs": [diff]}]},
                          apply=True)
     assert called == [(sid, tid)] and out["changed"] == 12 and not out["errors"]
+
+
+def test_the_cell_repair_puts_the_padding_back_after_its_rewrite(auth, db, settings, identity, monkeypatch):
+    """The cell repair cleared every cell format and wrote the source's, which carry no padding (a native Sheet's
+    default has it): on infinexcreation.com's imported copy every cell then read 2 px lower, and the repair's own
+    check failed on every tab (lesson 151). Google leaves the first tab's id 0 out of its properties."""
+    import copy
+    from types import SimpleNamespace
+    import native_repair
+    src, tgt = auth._get("source", "drive", SRC_USER), auth.target_drive(TGT_USER)
+    sid = src.add_native("Infinex Sales&Cost", kind="spreadsheet", mtime="2026-12-27T05:52:49Z")
+    tid = tgt.add_native("Infinex Sales&Cost", kind="spreadsheet", mtime="2026-12-27T05:52:49Z")
+    native = {"top": 2, "right": 3, "bottom": 2, "left": 3}
+
+    def doc(pad, fmt):
+        return {"properties": {"title": "Infinex Sales&Cost", "defaultFormat": {"padding": pad}},
+                "sheets": [{"properties": {"title": "Operation Cost ", "gridProperties": {"rowCount": 2, "columnCount": 1}},
+                            "data": [{"rowData": [{"values": [{"userEnteredValue": {"stringValue": "Total"},
+                                                               "userEnteredFormat": fmt}]}]}]}]}
+    sheets = {sid: doc(native, {"textFormat": {"bold": True}}),
+              tid: doc({"left": 3, "right": 3}, {})}           # the import's default; the bold lost
+    sent = []
+
+    class Sheets:
+        def spreadsheets(self):
+            return self
+
+        def batchUpdate(self, spreadsheetId, body):
+            def run():
+                tab = sheets[spreadsheetId]["sheets"][0]
+                for r in body["requests"]:
+                    sent.append(r)
+                    (kind, req), = r.items()
+                    assert req.get("range", req.get("start"))["sheetId"] == 0
+                    if kind == "updateCells" and "rows" not in req:
+                        tab["data"] = []
+                    elif kind == "updateCells":
+                        tab["data"].append({"rowData": copy.deepcopy(req["rows"])})
+                    else:
+                        for row in (row for block in tab["data"] for row in block["rowData"]):
+                            for value in row.get("values", []):
+                                value.setdefault("userEnteredFormat", {}).update(req["cell"]["userEnteredFormat"])
+            return SimpleNamespace(execute=run)
+    monkeypatch.setattr(auth, "api", lambda side, kind, user: Sheets(), raising=False)
+    monkeypatch.setattr(native_repair, "read_sheet", lambda svc, fid, *a, **k: copy.deepcopy(sheets[fid]))
+    sm, tm = F._meta(src, sid)[0], F._meta(tgt, tid)[0]
+    out = native_repair.repair_sheet_cells(auth, db, settings, SRC_USER, TGT_USER, sid, tid, sm, tm, lambda: "backup")
+    assert out["changed"] == 1 and any("repeatCell" in r for r in sent)
+    assert sheets[tid]["sheets"][0]["data"][0]["rowData"][0]["values"][0]["userEnteredFormat"] == {
+        "textFormat": {"bold": True}, "padding": native}
+
+
+def test_a_rewrite_that_still_differs_keeps_its_time_and_is_not_tried_again(auth, db, settings, identity, monkeypatch):
+    """Each pass rewrote infinexcreation.com's Sheet again: the write moved its modified time, the time was in the
+    finding, so every pass read a new finding, made a new backup in the person's Drive and rewrote it (lesson 151)."""
+    settings.source_read_only = True
+    src, tgt = auth._get("source", "drive", SRC_USER), auth.target_drive(TGT_USER)
+    sid = src.add_native("Infinex Sales&Cost", kind="spreadsheet", mtime="2026-12-27T05:52:49Z")
+    tid = tgt.add_native("Infinex Sales&Cost", kind="spreadsheet", mtime="2026-12-27T05:52:49Z")
+    tgt.store[tid]["ownedByMe"] = True
+    db.record_mapping(SRC_USER, sid, tid, "file", source_name="Infinex Sales&Cost")
+    rewrites = []
+
+    def rewrite(*a):
+        rewrites.append(1)
+        tgt.store[tid]["modifiedTime"] = "2026-12-27T10:19:01Z"
+        tgt._mark(tid)
+        raise RuntimeError("native Sheet entered values, formatting, or structures differ; original target backup retained")
+    monkeypatch.setattr(F, "_content_repair", rewrite)
+    result = {"differences": [{"source": sid, "target": tid,
+                               "diffs": ["native Sheet cell content/style differs in 'Operation Cost '!A1:Z384"]}]}
+    out = F.repair_drive(auth, db, settings, SRC_USER, result, apply=True)
+    assert rewrites == [1] and out["errors"]
+    assert tgt.store[tid]["modifiedTime"] == "2026-12-27T05:52:49Z"          # the rewrite moved it; put back
+    out = F.repair_drive(auth, db, settings, SRC_USER, result, apply=True)
+    assert rewrites == [1] and "lesson 151" in str(out["errors"][0])           # no second backup and rewrite
+    src._mark(sid)                                                              # a new source version may be tried
+    F.repair_drive(auth, db, settings, SRC_USER, result, apply=True)
+    assert rewrites == [1, 1]

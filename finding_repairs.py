@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import re
+import sqlite3
 
 from db import utc_now
 from verification_reads import error_detail
@@ -543,6 +544,34 @@ def _content_repair(auth, db, settings, user, target, sid, tid, sm, tm, etag):
     return {"changed": 1, "verified": 1, "scope": "full binary bytes"}
 
 
+def _rewrite_once(auth, db, settings, user, target, sid, tid, sm, tm, etag, migrator):
+    """_content_repair at most once per file, source version and release. A rewrite whose own check still failed was
+    tried again on every pass: the time the write moved was in the finding, so each pass read a new finding and made a
+    new backup in the person's Drive and a new rewrite (infinexcreation.com, 27 Dec 2026: two in three minutes, lesson
+    151). Whatever the outcome, a native file the rewrite wrote gets the source's modified time back, watched late."""
+    from verification_repairs import REPAIR_CAPABILITY_VERSION
+    seen = [REPAIR_CAPABILITY_VERSION, sm.get("version")]
+    try:
+        last = db.conn.execute("SELECT detail FROM finding_repair_actions WHERE source_user=? AND service='drive-rewrite' "
+                               "AND item_id=?", (user, sid)).fetchone()
+    except sqlite3.OperationalError:     # no repair recorded yet: no table
+        last = None
+    if last and json.loads(last[0]).get("seen") == seen:
+        raise RuntimeError("rewritten once by this release from this source version and it still differs: its backup is "
+                           "kept, and a person or a new fix decides (lesson 151)")
+    done = False
+    try:
+        out = _content_repair(auth, db, settings, user, target, sid, tid, sm, tm, etag)
+        done = True
+        return out
+    finally:
+        if _meta(auth.target_drive(target), tid)[0].get("version") != tm.get("version"):      # it wrote
+            if sm.get("mimeType", "").startswith("application/vnd.google-apps.") and sm.get("modifiedTime"):
+                migrator()._restore_modified_time(tid, {"id": sid, "modifiedTime": sm["modifiedTime"]}, 1, late_bump=True)
+            if not done:
+                record(db, user, "drive-rewrite", sid, "STILL_DIFFERS", {"target": tid, "seen": seen})
+
+
 def _repair_grants(auth, db, settings, user, target, sid, tid):
     """Add only freshly missing grants. Never remove target grants or mutate source ACLs."""
     from acl_audit import _grant_key
@@ -781,6 +810,14 @@ def repair_drive(auth, db, settings, user, result, apply=False):
     out = {"candidates": 0, "changed": 0, "verified": 0, "errors": [], "needsPerson": []}
     repaired_structures = set()
     dm = None      # one Drive migrator for every comment repair, so the late modifiedTime check runs once at the end
+
+    def migrator():
+        nonlocal dm
+        if dm is None:
+            from drive_engine import DriveMigrator
+            from resilience import DailyQuotaGuard
+            dm = DriveMigrator(auth, db, settings, user, target, DailyQuotaGuard(db, target, settings.effective_upload_cap()))
+        return dm
     for item in result.get("differences", []):
         sid, tid = item.get("source"), item.get("target")
         diffs = item.get("diffs", [])
@@ -825,17 +862,13 @@ def repair_drive(auth, db, settings, user, result, apply=False):
             if not apply or settings.dry_run:
                 continue
             if comments:
-                from drive_engine import DriveMigrator
-                from resilience import DailyQuotaGuard
-                if dm is None:
-                    dm=DriveMigrator(auth,db,settings,user,target,DailyQuotaGuard(db,target,settings.effective_upload_cap()))
-                n = dm._sync_comments(sid,tid)
+                n = migrator()._sync_comments(sid, tid)
                 if n:
                     # A comment moves the file's modifiedTime (at once, and again minutes later): put the source's
                     # back and have the late check watch it. Left out, F-suspend's acceptance repair wrote 5 comments
                     # and its own re-check then failed the user on 5 moved times (VM, 28 Nov 2026).
-                    dm._restore_modified_time(tid, {"id": sid, "modifiedTime": db.last_synced_modified_time(user, sid, "file")},
-                                              n, late_bump=True)
+                    migrator()._restore_modified_time(tid, {"id": sid, "modifiedTime": db.last_synced_modified_time(user, sid, "file")},
+                                                      n, late_bump=True)
                 out["changed"]+=n
                 out["verified"]+=1
                 record(db,user,"drive",sid,"RECHECK_REQUIRED",{"scope":"comment threads"})
@@ -867,13 +900,8 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                                                   auth.api("target", "sheets", target), sid, tid)
                 if realigned and sm.get("modifiedTime"):
                     # Google moves the time again minutes after a batchUpdate: the late check watches it, as a comment's.
-                    if dm is None:
-                        from drive_engine import DriveMigrator
-                        from resilience import DailyQuotaGuard
-                        dm = DriveMigrator(auth, db, settings, user, target,
-                                           DailyQuotaGuard(db, target, settings.effective_upload_cap()))
-                    dm._restore_modified_time(tid, {"id": sid, "modifiedTime": sm["modifiedTime"]}, realigned,
-                                              late_bump=True)
+                    migrator()._restore_modified_time(tid, {"id": sid, "modifiedTime": sm["modifiedTime"]}, realigned,
+                                                      late_bump=True)
                 structure = _sheet_protection_editors(auth, db, settings, user, target, sid, tid)
                 out["changed"] += realigned + structure["changed"]
                 out["verified"] += structure["verified"]
@@ -881,9 +909,7 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                 record(db, user, "drive-native-structure", sid, "VERIFIED", {"target": tid,
                        "scope": "target-only protected-range editors"})
             if sheet_cells or any(d.startswith("content differs") for d in diffs):
-                changes = _content_repair(
-                    auth, db, settings, user, target, sid, tid, sm, tm, etag
-                )
+                changes = _rewrite_once(auth, db, settings, user, target, sid, tid, sm, tm, etag, migrator)
                 out["changed"] += changes.get("changed", 0)
                 out["verified"] += changes.get("verified", 0)
             if any(d.startswith("grant missing on the target:") for d in diffs):
