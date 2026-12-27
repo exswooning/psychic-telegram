@@ -8,6 +8,8 @@ import {
   Checkbox,
   FormControlLabel,
   Collapse,
+  Tab,
+  Tabs,
 } from '@mui/material'
 import {
   Refresh as RefreshIcon, ArrowBack as BackIcon,
@@ -40,6 +42,8 @@ import CopySafetyCard from '@/components/CopySafetyCard'
 import { itemTypeLabel } from '@/utils/itemTypeLabel'
 import DmsMetrics from '@/components/DmsMetrics'
 import DmsUserProgress from '@/components/DmsUserProgress'
+import { workspaceUI } from '@/workspace'
+import { setFullView, useFullView } from '@/components/WorkspaceContext'
 
 /**
  * One migration in full: what moved, what failed, and why.
@@ -74,6 +78,13 @@ const Stat: React.FC<{ id: string; label: string; value: number; tone?: 'error' 
       <Typography variant="caption" color="text.secondary">{label}</Typography>
     </Box>
   )
+
+const TABS = [['overview', 'Overview'], ['migrate', 'Migrate'], ['people', 'People'], ['checks', 'Checks and problems']] as const
+type TabKey = typeof TABS[number][0]
+/** One tab's share of the page. Hidden, not unmounted: a half-typed choice or a running fetch survives a tab change. The
+ *  current interface shows everything on one page, as before. */
+const Part: React.FC<{ on: boolean; inline?: boolean; children: React.ReactNode }> = ({ on, inline, children }) =>
+  workspaceUI ? <Box sx={{ display: on ? (inline ? 'contents' : 'block') : 'none' }}>{children}</Box> : <>{children}</>
 
 export const MigrationDetail: React.FC = () => {
   const { accountId } = useParams()
@@ -111,8 +122,10 @@ export const MigrationDetail: React.FC = () => {
   const [picked, setPicked] = useState<string[]>([])
   const [redoLinks, setRedoLinks] = useState(false)
   // ?run=full -- the Migrate button on the Migrations list -- opens the dialog here.
-  const [params] = useSearchParams()
+  const [params, setParams] = useSearchParams()
   const wantCard = params.get('run') === 'full'
+  const full = useFullView()
+  const tab: TabKey = TABS.find(([k]) => k === params.get('tab'))?.[0] ?? (wantCard ? 'migrate' : 'overview')
   const loaded = d !== null
   useEffect(() => {
     if (wantCard && loaded) document.getElementById('migrate-card')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
@@ -186,14 +199,16 @@ export const MigrationDetail: React.FC = () => {
 
   return (
     <Box sx={{ p: 3 }}>
-      <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 2 }}>
+      <Stack direction="row" alignItems="center" spacing={1} flexWrap={workspaceUI ? 'wrap' : undefined} useFlexGap={workspaceUI} sx={{ mb: 2 }}>
         <Button size="small" startIcon={<BackIcon />}
                 onClick={() => navigate('/migrations')}
                 data-testid="back">
           Migrations
         </Button>
+        {workspaceUI && d && <Typography variant="h5" component="h1">{d.sourceDomain || 'Old Workspace'} to {d.targetDomain || 'new Workspace'}</Typography>}
         {loading && <CircularProgress size={16} />}
         <Box sx={{ flex: 1 }} />
+        <Part inline on={tab === 'migrate' && full}>
         <TextField size="small" type="number" label="days"
                    value={deltaDays} sx={{ width: 90 }}
                    onChange={(e) => setDeltaDays(Math.max(1, Number(e.target.value) || 1))}
@@ -241,6 +256,7 @@ export const MigrationDetail: React.FC = () => {
                 onClick={() => setAskFull(true)}>
           {(d?.writing ?? d?.running) ? 'migration running' : 'Run full migration'}
         </Button>
+        </Part>
         <IconButton size="small" onClick={refresh} aria-label="refresh">
           <RefreshIcon fontSize="small" />
         </IconButton>
@@ -254,13 +270,23 @@ export const MigrationDetail: React.FC = () => {
       {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
       {d?.error && <Alert severity="warning" sx={{ mb: 2 }}>{d.error}</Alert>}
 
+      {workspaceUI && (
+        <Tabs value={tab} variant="scrollable" aria-label="Migration sections" sx={{ mb: 3, borderBottom: 1, borderColor: 'divider' }}
+              onChange={(_, v) => setParams((p) => { p.set('tab', v); p.delete('run'); return p }, { replace: true })}>
+          {TABS.map(([k, label]) => <Tab key={k} value={k} label={label} />)}
+        </Tabs>
+      )}
+
       {/* Outside the `d &&` block on purpose: the saved reports are the answer
           to "how did it go" and must not depend on the live detail loading. */}
+          <Part on={tab === 'checks'}>
       {Number.isFinite(id) && id > 0 && <RunReports accountId={id} />}
+          </Part>
 
       {d && (
         <>
           <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 2 }}>
+            {!workspaceUI && <>
             <Typography variant="h5" sx={{ fontWeight: 700 }}>
               {d.sourceDomain || '—'}
             </Typography>
@@ -268,6 +294,7 @@ export const MigrationDetail: React.FC = () => {
             <Typography variant="h5" sx={{ fontWeight: 700 }}>
               {d.targetDomain || '—'}
             </Typography>
+            </>}
             <Chip size="small" label={d.running ? 'running' : 'idle'}
                   color={d.running ? 'primary' : 'default'}
                   variant={d.running ? 'filled' : 'outlined'} />
@@ -290,11 +317,18 @@ export const MigrationDetail: React.FC = () => {
           {/* Who to migrate, on the page rather than inside a dialog: the choice is the
               first thing anyone migrating a few users needs, and ?run=full (the Migrate...
               button on the Migrations list) lands here, highlighted. */}
+          <Part on={tab === 'people'}>
           {id > 0 && <SigninsPanel accountId={id} />}
           {id > 0 && <MigrationMapPanel accountId={id} />}
+          </Part>
+          <Part on={tab === 'checks'}>
           <SourceGuardPanel accountId={Number(accountId) || undefined} sourceDomain={d.sourceDomain} />
+          </Part>
+          <Part on={tab === 'people'}>
           <UserProfilesPanel accountId={id} busy={d.writing ?? d.running} />
+          </Part>
 
+          <Part on={tab === 'migrate'}>
           <Paper variant="outlined" id="migrate-card" data-testid="migrate-card"
                  data-highlighted={wantCard ? 'true' : 'false'}
                  sx={{ p: 2, mb: 2, borderColor: wantCard ? 'primary.main' : undefined,
@@ -396,9 +430,13 @@ export const MigrationDetail: React.FC = () => {
               )}
           </Paper>
 
+          </Part>
+          <Part on={tab === 'overview'}>
           {/* Before a domain switch what to prepare, after it what is left (cutover.py). Hides itself until something migrated. */}
           {Number.isFinite(id) && id > 0 && <CutoverChecklist accountId={id} />}
 
+          </Part>
+          <Part on={tab === 'checks'}>
           {/* What the last quick migration found when it checked its own work. Fetched
               again when a run starts or ends. */}
           <QuickVerification accountId={Number(accountId)} refreshKey={d.running} />
@@ -406,17 +444,30 @@ export const MigrationDetail: React.FC = () => {
           {/* Every user's own one-to-one verdict, rolled up -- distinct from the quick
               migration's single self-check above: this fills in continuously as each
               user's migration finishes. Hides itself until there is something to say. */}
+          </Part>
+          <Part on={tab === 'overview'}>
           <RunPhasesCard accountId={Number(accountId)} />
+          </Part>
+          <Part on={tab === 'checks'}>
           <ParityGateCard accountId={Number(accountId)} />
           <OneToOneSummary accountId={Number(accountId)} />
           {Number.isFinite(id) && id > 0 && <SharingPanel accountId={id} />}
 
           <CopySafetyCard accountId={Number(accountId)} users={(d?.users ?? []).map((u) => u.sourceUser)} />
 
+          </Part>
+          <Part on={tab === 'migrate'}>
           <ScheduledRuns accountId={Number(accountId)} />
           {Number.isFinite(id) && id > 0 && <CatchUpSchedule accountId={id} />}
+          </Part>
+          <Part on={tab === 'overview'}>
           {Number.isFinite(id) && id > 0 && <ClientLink accountId={id} />}
+          </Part>
+          {workspaceUI && tab === 'migrate' && !full && <Button onClick={() => setFullView(true)}>Show more ways to run</Button>}
+          <Part on={tab === 'migrate' && full}>
           <ExperimentPanel accountId={Number(accountId)} />
+          </Part>
+          <Part on={tab === 'overview'}>
           {p && (
             <Paper variant="outlined" sx={{ p: 2, mb: 3 }}>
               <Stack direction="row" spacing={4} sx={{ flexWrap: 'wrap', gap: 2 }}>
@@ -545,6 +596,8 @@ export const MigrationDetail: React.FC = () => {
             </Paper>
           )}
 
+          </Part>
+          <Part on={tab === 'checks'}>
           {/* Repair also puts back modified times a copy did not keep -- drift no
               failure row records -- so it stays reachable with nothing failed. */}
           {repair && repair.total === 0 && (
@@ -743,9 +796,11 @@ export const MigrationDetail: React.FC = () => {
             </Paper>
           )}
 
+          </Part>
+          <Part on={tab === 'overview'}>
           <Paper variant="outlined" sx={{ p: 2, mb: 3 }}>
             <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
-              What moved
+              What was migrated
             </Typography>
             {d.items.length === 0 ? (
               <Typography variant="body2" color="text.secondary"
@@ -777,6 +832,8 @@ export const MigrationDetail: React.FC = () => {
             )}
           </Paper>
 
+          </Part>
+          <Part on={tab === 'checks'}>
           {d.failedUsers.length > 0 && (
             <Paper variant="outlined" sx={{ p: 2, mb: 3 }}
                    data-testid="failed-users">
@@ -827,6 +884,8 @@ export const MigrationDetail: React.FC = () => {
             </Paper>
           )}
 
+          </Part>
+          <Part on={tab === 'people'}>
           <Paper variant="outlined" sx={{ p: 2, mb: 3 }} data-testid="users-table">
             <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
               Users ({d.users.length.toLocaleString()})
@@ -876,6 +935,8 @@ export const MigrationDetail: React.FC = () => {
             </Box>
           </Paper>
 
+          </Part>
+          <Part on={tab === 'checks'}>
           <Paper variant="outlined" sx={{ p: 2 }}>
             <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
               Errors, grouped by cause
@@ -919,6 +980,7 @@ export const MigrationDetail: React.FC = () => {
               </Box>
             )}
           </Paper>
+          </Part>
         </>
       )}
       <ReasonCodeDialog

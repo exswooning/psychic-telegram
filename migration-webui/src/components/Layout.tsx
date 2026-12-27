@@ -200,10 +200,6 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
          icon: <AdminIconNav />, group: 'Admin' },
        { path: '/approvals', label: 'Approvals', icon: <AdminIconNav />, group: 'Admin' }]
     : [...NAV_ITEMS, ...seedItem]
-  if (workspaceUI) {
-    navItems.unshift({ path: '/overview', label: 'Overview', icon: <HomeOutlined />, group: 'Set up' })
-    navItems.push({ path: '/users', label: 'People', icon: <PeopleIcon />, group: 'Check' }, { path: '/settings', label: 'Settings', icon: <SettingsIcon />, group: 'Admin' })
-  }
   const [notifAnchor, setNotifAnchor] = useState<null | HTMLElement>(null)
   const [profileAnchor, setProfileAnchor] = useState<null | HTMLElement>(null)
 
@@ -338,7 +334,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
     stopJob()
   }
 
-  if (workspaceUI) return <WorkspaceShell account={account} config={cfg} host={host} job={job} owed={owed} navItems={navItems} progress={progressIndeterminate ? null : progressPct} onSignOut={handleSignOut} onInterrupt={handleInterrupt}>{children}</WorkspaceShell>
+  if (workspaceUI) return <WorkspaceShell account={account} config={cfg} host={host} job={job} owed={owed} progress={progressIndeterminate ? null : progressPct} onSignOut={handleSignOut} onInterrupt={handleInterrupt}>{children}</WorkspaceShell>
 
   const drawerContent = (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
