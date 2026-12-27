@@ -880,7 +880,7 @@ def start(source_domain: str, source_admin: str, timeout: int,
                 delta.click()
                 page.wait_for_timeout(5000)
                 result["ok"] = True
-                result["started"] = True
+                result["started"] = result["delta"] = True
                 result["detail"] = "delta import started (continues the mail)"
                 result["did"].append("pressed Run delta import")
                 return result
@@ -1165,22 +1165,29 @@ def delivery_blocked(users: list[str] | None) -> int:
     st = Settings()
     db = MigrationDB(st.db_path)
     try:
+        blocked, by_id = 0, None
         if users:
-            owed = [u for u in users if owes_mail(db, [u])]
+            owed = {u for u in users if owes_mail(db, [u])}
             if owed:
-                return record_deliveries(st, db, owed)
+                # Then everyone else by counts: returning here called a person short of mail the ledger never saw
+                # delivered (lesson 168).
+                blocked = record_deliveries(st, db, [u for u in users if u in owed])
+                users = [u for u in users if u not in owed]
+                if not users:
+                    return blocked
+                by_id = False      # by totals: every mailbox by Message-ID outran the pipeline's watchdog (8 Dec 2026)
         elif full_mail_check(st):
             return record_deliveries(st, db, users)
         checked = compare_mail_counts(AuthManager(st), db, st, progress=log, source_users=users or (),
-                                      repair_max=int(os.getenv("MAIL_GAP_REPAIR_MAX", "25")))
+                                      repair_max=int(os.getenv("MAIL_GAP_REPAIR_MAX", "25")), by_id=by_id)
         log("DMS count completion (not 1:1): " + json.dumps(checked))
-        return checked["blocked"]
+        return blocked + checked["blocked"]
     finally:
         db.close()
 
 
 def wait_then_tally(minutes: int, timeout: int, headful: bool, tally: bool = True,
-                    users: list[str] | None = None) -> int:
+                    users: list[str] | None = None, pressed_delta: bool = False) -> int:
     """Read the import's status until Google says it has stopped running, then
     tally both tenants (tally.py, every user) so the result is counted without
     anyone asking. Each read also refreshes the cached metrics the UI shows.
@@ -1189,7 +1196,9 @@ def wait_then_tally(minutes: int, timeout: int, headful: bool, tally: bool = Tru
     import subprocess
 
     deadline = time.time() + minutes * 60
-    ran = False         # this watch saw the import running: its "complete" is this import's own
+    # A delta this process pressed itself is this run's import even when it ends before the first reading: with fewer
+    # users touched than mapped, a quick one was refused as "another import's result" (lesson 168).
+    ran = pressed_delta         # this watch saw the import running: its "complete" is this import's own
     while time.time() < deadline:
         time.sleep(min(DONE_POLL_SEC, max(deadline - time.time(), 0)))
         got = status(timeout, headful)
@@ -1237,9 +1246,10 @@ def wait_then_tally(minutes: int, timeout: int, headful: bool, tally: bool = Tru
                     db.close()
             if not tally:      # the caller judges the result itself (ab_transfer's own 1:1 check), on a reconciled ledger
                 return 0
-            log("the import has finished -- tallying both tenants")
-            return subprocess.call([sys.executable, "tally.py"],
-                                   cwd=os.path.dirname(os.path.abspath(__file__)))
+            log("the import has finished -- tallying both tenants" if state == "complete" else
+                "the import was STOPPED before it finished -- tallying what did arrive")
+            rc = subprocess.call([sys.executable, "tally.py"], cwd=os.path.dirname(os.path.abspath(__file__)))
+            return rc or (0 if state == "complete" else 1)      # stopped is never a success (lesson 168)
     log(f"gave up after {minutes} minutes; the import had not finished")
     return 1
 
@@ -1391,7 +1401,7 @@ def _main(argv: list[str] | None = None) -> int:
             print(out["manual"])
     if args.until_done and out.get("started"):
         return wait_then_tally(args.until_done, args.timeout, args.headful, tally=not args.no_tally,
-                               users=identity_sources(args.identities))
+                               users=identity_sources(args.identities), pressed_delta=bool(out.get("delta")))
     if args.apply and args.until_done:
         # Asked to see it through and nothing started: not a success. Exiting 0 here made the A/B
         # record an arm's mail import "done" when Start import had stayed disabled.

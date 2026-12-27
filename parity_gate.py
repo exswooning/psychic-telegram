@@ -78,6 +78,16 @@ REMAINDER = {
     "SKIPPED_UNMAPPED_IDENTITY": "a sharing grant to a deleted account (no email to map)",
     "SKIPPED_GRANTEE_NOT_ON_GOOGLE": "a share with someone who has no Google account",
     "SKIPPED_RESHARE_BY_OWNER": "an outsider's file: the user has a copy; only its owner can share the original again",
+    "SKIPPED_NO_PERMISSION": "an outsider's file whose sharing this person may not read",
+    "SKIPPED_OTHER_ORG_SHARED_DRIVE": "in another organisation's shared drive; stays there",
+    "SKIPPED_NO_DOWNLOAD": "its owner does not allow a copy",
+    "SKIPPED_EXPORT_TOO_LARGE": "over Google's export limit and not copyable; download it by hand",
+    "SKIPPED_UNRESOLVED_TARGET": "a shortcut to a file that has no copy",
+    "SKIPPED_PARENT_NOT_MIGRATED": "copied, but its folder was not: it sits at the top of the Drive",
+    "SKIPPED_ORPHAN_EXCEPTION": "a changed day of a repeating event whose series is not on the target",
+    "SKIPPED_NO_ACCESS": "the person has no licence or mailbox for that service",
+    "SKIPPED_SERVICE_UNAVAILABLE": "the service is off for that person on the target",
+    "OWED_STORAGE": "waits for storage on the target",
     "LINK_SCAN_ENCRYPTED": "an encrypted email: its links cannot be read, so it went through Google's import as it is",
 }
 
@@ -189,6 +199,11 @@ def assess(conn, accepted: list[dict] | None = None, dms_failed: int | None = No
         differs.append({"user": f["source_user"], "service": f["item_type"], "kind": "run.failed", "how": "auto",
                         "detail": f["error"] or f["status"]})
 
+    # No person's own check covers a shared drive nobody could read: it was in no verdict at all (lesson 167).
+    for r in _rows(conn, "SELECT source_user, item_id, status, error_message FROM audit_log "
+                         "WHERE item_type='shared_drive' AND status LIKE 'SKIPPED%'") or []:
+        differs.append({"user": r["source_user"], "service": "drive", "kind": "shared_drive.not_copied", "how": "person",
+                        "item": r["item_id"], "detail": f"{r['status']}: {r['error_message'] or ''}"[:300]})
     verdict = ("UNVERIFIED" if unverified or not users else "NOT_PARITY" if differs else "PARITY")
     return {"verdict": verdict, "users": len(users),
             "usersAtParity": sum(1 for s in per_user.values() if s == "PARITY"),

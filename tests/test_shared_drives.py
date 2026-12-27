@@ -242,6 +242,14 @@ class TestReadingADriveTheAdminIsNotIn:
             "SELECT status FROM audit_log WHERE item_type='shared_drive'").fetchone()
         assert row["status"] == "SKIPPED_NO_READABLE_MEMBER"
 
+        # Somebody can read it on a later pass: the parity gate must not keep the old skip (lesson 167).
+        sd._members = lambda drive_id: [{"type": "user", "role": "organizer", "emailAddress": "o@tenanta.com"}]
+        sd._can_act = lambda e: True
+        sd._sync_members = sd._copy_contents = lambda *a, **k: None
+        db.record_mapping(SRC_USER, "drv-1", "t-1", "shared_drive")
+        sd._migrate_one({"id": "drv-1", "name": "Finance"})
+        assert db.get_audit(SRC_USER, "drv-1", "shared_drive")["status"] == "SUCCESS"
+
     def test_nothing_is_written_to_the_source_tenant(self, sd):
         """The whole point of the redesign: the source credential is
         read-only by construction and must stay that way."""

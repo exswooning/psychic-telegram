@@ -375,7 +375,10 @@ def reconcile_dms(auth, db, settings, progress=None, users=None):
     verified_items = []
     reused = 0
     wanted = {u.lower() for u in users} if users else None
-    users = [dict(r) for r in db.all_identities() if r["entity_type"] == "user"
+    from db import mail_account
+    # target_email: the account this person's MAIL goes to (User map), or the wrong mailbox is read (lesson 168).
+    users = [{**dict(r), "target_email": mail_account(db, r["source_email"], r["target_email"])}
+             for r in db.all_identities() if r["entity_type"] == "user"
              and (wanted is None or r["source_email"].lower() in wanted)]
     out = {
         "checked": 0,

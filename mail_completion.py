@@ -123,7 +123,7 @@ def compare_mail_counts(auth, db, settings, progress=print, source_users=(), rep
     Absolute totals include drafts/spam/trash and existing target mail. Extras
     are reported, not silently subtracted: equal counts can still hide gaps.
     """
-    from db import utc_now
+    from db import mail_account, utc_now
     from resilience import retry_on_google_error
     if by_id is None:
         by_id = os.getenv("MAIL_CHECK_BY_ID", "1") != "0"
@@ -132,7 +132,8 @@ def compare_mail_counts(auth, db, settings, progress=print, source_users=(), rep
     for row in db.all_identities():
         if row["entity_type"] != "user":
             continue
-        source, target = row["source_email"], row["target_email"]
+        source = row["source_email"]
+        target = mail_account(db, source, row["target_email"])      # a split person's mail account (User map)
         if source_users and source not in source_users:
             continue
         if (source.rsplit("@", 1)[-1].lower() != settings.source_domain.lower()
@@ -187,6 +188,10 @@ def compare_mail_counts(auth, db, settings, progress=print, source_users=(), rep
                                 note=f"the totals read {item['verdict']}, but {len(miss)} source message(s) are on no target "
                                      "message by Message-ID")
                     _copy_missing(item, miss, sids, auth, db, settings, source, target, repair_max, count)
+            elif by_id and s > DUP_SCAN_MAX and item["verdict"] in OK_VERDICTS:
+                # Said, not silent: equal totals can hide equal gaps and extras, and this one was judged by totals only.
+                item["note"] = ((item["note"] + "; ") if item.get("note") else "") + (
+                    f"totals only: over {DUP_SCAN_MAX:,} messages, not read by Message-ID (the 1:1 check does)")
             if item["verdict"] not in OK_VERDICTS:
                 out["blocked"] += 1
         except Exception as exc:  # missing access is unknown, never zero

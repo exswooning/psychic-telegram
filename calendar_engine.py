@@ -618,7 +618,8 @@ class CalendarMigrator:
                             "importing it as an ordinary event", self.source_user,
                             item["eventType"], item.get("id"), exc)
         return self._retry(lambda b=body: failpoints.hit("calendar.imported", self.tgt.events().import_(
-            calendarId=tgt_cal_id, body=b, conferenceDataVersion=0,
+            # Without supportsAttachments Google drops the event's attachments and says nothing (lesson 167).
+            calendarId=tgt_cal_id, body=b, conferenceDataVersion=0, supportsAttachments=True,
         ).execute(), user=self.source_user))
 
     def _give_future_meeting_a_meet(self, item: dict, target_id: str,

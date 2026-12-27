@@ -507,6 +507,9 @@ def test_a_complete_for_another_imports_users_is_not_accepted(db, settings, monk
     monkeypatch.setattr(dms_migrate, "record_deliveries", lambda *a: recorded.append(1) or 0)
     monkeypatch.setattr(dms_migrate, "status", lambda *a, **k: {"status": "complete", "metrics": {"Users processed": 1}})
     assert dms_migrate.wait_then_tally(1, 10, False, tally=False, users=None) == 2
+    # A quick delta this process pressed touches whoever has new mail, and is over before the first reading (lesson 168).
+    monkeypatch.setattr("mail_completion.compare_mail_counts", lambda *a, **k: {"blocked": 0})
+    assert dms_migrate.wait_then_tally(1, 10, False, tally=False, users=None, pressed_delta=True) == 0
     monkeypatch.setattr(dms_migrate, "status", lambda *a, **k: {"status": "complete", "metrics": {"Users processed": 3}})
     monkeypatch.setattr("mail_completion.compare_mail_counts", lambda *a, **k: {"blocked": 0})
     assert dms_migrate.wait_then_tally(1, 10, False, tally=False, users=None) == 0

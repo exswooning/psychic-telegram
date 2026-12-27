@@ -1045,7 +1045,8 @@ def recopy_gone_items(auth, db, settings, user, per) -> dict:
               for m in (per.get("gmail") or {}).get("missing", [])
               if "draft not on the target" in str(m.get("why"))]
     jobs = []
-    if any("task list" in str(e) and "404" in str(e) for e in tasks.get("errors", [])):
+    if (any("task list" in str(e) and "404" in str(e) for e in tasks.get("errors", []))
+            or any(i.get("status") == "UNMAPPED_SOURCE" for i in tasks.get("notCopied", []))):
         jobs.append(("tasks", lambda: __import__("tasks_engine").TasksMigrator(auth, db, settings, user, target).run()))
     # A contact deleted on the target, or one added on the source after the run (unmappedSource: the check cannot
     # match it, so it reads INCOMPLETE and no gate lists it -- err:contacts.unmapped_source, VM, 29 Nov 2026): the
@@ -1421,7 +1422,10 @@ def repair_calendar(auth, db, settings, user, result, apply=False):
     missing = [
         i for i in result.get("notCopied", []) if i.get("type") in ("calendar", "event")
     ]
-    out["candidates"] = len(work) + len(missing)
+    # An event's copy without its files (imported before lesson 167): the engine's own update attaches them.
+    attach = [i for i in result.get("differences", []) if not i.get("scope")
+              and any(str(d).startswith("attachments missing") for d in i.get("diffs", []))]
+    out["candidates"] = len(work) + len(missing) + len(attach)
     guests = readd_cancelled_guests(auth, db, settings, user, result, apply)
     if guests["candidates"]:
         out["guests"] = guests
@@ -1431,6 +1435,21 @@ def repair_calendar(auth, db, settings, user, result, apply=False):
         return out
     gm = CalendarMigrator(auth, db, settings, user, target)
     reader = SimpleNamespace(_x=lambda fn: gm._retry(fn))
+    for item in attach:
+        _stop_check()
+        try:
+            row = db.conn.execute("SELECT source_id FROM id_mapping WHERE source_user=? AND type='event' AND target_id=? "
+                                  "AND source_id LIKE '%::%'", (user, item["target"])).fetchone()
+            if not row:
+                raise RuntimeError("Event mapping changed before its attachments were repaired")
+            cal, _, eid = row[0].partition("::")
+            before = gm.stats["updated"]
+            gm._patch_existing(eid, item["target"], gm._retry(
+                lambda: gm.src.events().get(calendarId=cal, eventId=eid).execute()),
+                "primary" if cal == "primary" else db.get_target_id(user, cal, "calendar"), cal)
+            out["changed"] += gm.stats["updated"] - before
+        except Exception as exc:      # noqa: BLE001 - one event failing never stops the rest
+            out["errors"].append(error_detail(exc))
     for item in missing:
         _stop_check()
         try:

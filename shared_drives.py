@@ -366,6 +366,10 @@ class SharedDriveMigrator:
                                    "shared_drive", source_name=name)
             self._bump("drives", 1)
 
+        # An earlier pass's "nobody could read it" or refused listing is settled: the gate reads it (lesson 167).
+        if (self.db.get_audit(self.admin_user, src_id, "shared_drive") or {"status": "SUCCESS"})["status"] != "SUCCESS":
+            self.db.log_audit(self.admin_user, src_id, "shared_drive", "SUCCESS", f"{name}: read and being copied")
+
         # Members before files: an interrupted run must not leave a drive that
         # nobody on the target can administer.
         self._sync_members(src_id, tgt_id, name)

@@ -507,7 +507,19 @@ def compare_event(src: dict, tgt: dict, translate, lookup=None, notes: list | No
                 if e in a or not x.get("self")})
     if a != b:
         out.append(f"attendees: {a} -> {b}")
+    if lookup:
+        # Each attached file that has a copy must be attached as that copy; one with none is left out on purpose.
+        there = {x.get("fileId") for x in tgt.get("attachments") or []}
+        lost = [x for x in src.get("attachments") or [] if x.get("fileId") and lookup(x["fileId"])
+                and not {lookup(x["fileId"]), x["fileId"]} & there]
+        if lost:
+            out.append(f"attachments missing on the target: {len(lost)}")
     return out
+
+
+def _birthdays(person: dict) -> list:
+    return sorted(tuple((b.get("date") or {}).get(k) or 0 for k in ("year", "month", "day"))
+                  for b in person.get("birthdays") or [] if b.get("date"))
 
 
 def _vals(person: dict, key: str, sub: str) -> list[str]:
@@ -555,6 +567,8 @@ def compare_contact(src: dict, tgt: dict, translate) -> list[str]:
                    sorted({v.lower() for v in _vals(tgt, "emailAddresses", "value")})),
         ("phones", digits(_vals(src, "phoneNumbers", "value")), digits(_vals(tgt, "phoneNumbers", "value"))),
         ("organisations", _vals(src, "organizations", "name"), _vals(tgt, "organizations", "name")),
+        ("job titles", _vals(src, "organizations", "title"), _vals(tgt, "organizations", "title")),
+        ("birthdays", _birthdays(src), _birthdays(tgt)),
         ("addresses", _vals(src, "addresses", "formattedValue"), _vals(tgt, "addresses", "formattedValue")),
         ("notes", _vals(src, "biographies", "value"), _vals(tgt, "biographies", "value")),
         ("urls", _vals(src, "urls", "value"), _vals(tgt, "urls", "value")),
@@ -2826,6 +2840,22 @@ class Verifier:
         keep = {s for s, _, _ in self._pairs("task", sample=True)}
         lists = seen = 0
         task_lists = self._pairs("task_list")
+        decided = {r[0] for r in self.db.conn.execute(
+            "SELECT item_id FROM audit_log WHERE source_user=? AND item_type IN ('task','task_list') "
+            "AND status LIKE 'SKIPPED%'", (self.src_user,))}
+        try:
+            token, mapped_lists = None, {s for s, _, _ in task_lists}
+            while True:
+                page = self._x(lambda t=token: src.tasklists().list(maxResults=100, pageToken=t).execute(),
+                               operation="Tasks source lists")
+                res["notCopied"] += [{"type": "task_list", "id": tl["id"], "status": "UNMAPPED_SOURCE",
+                                      "error": f"Live source task list {tl.get('title')!r} has no migration mapping"}
+                                     for tl in page.get("items", []) if tl["id"] not in mapped_lists | decided]
+                token = page.get("nextPageToken")
+                if not token:
+                    break
+        except Exception as exc:      # noqa: BLE001 - unread is INCOMPLETE, never "nothing missed"
+            res["errors"].append(f"the source's task lists could not be read: {error_detail(exc)}")
         self._report_progress("Tasks read lists", 0, len(task_lists))
         for list_index, (slist, tlist, title) in enumerate(task_lists):
             self._report_progress("Tasks read lists", list_index, len(task_lists), title)
@@ -2845,7 +2875,13 @@ class Verifier:
                                   for tid, tt in sorted(tts.items()) if tid not in mapped and tt.get("title") in named]
             for sid, st in sts.items():
                 tid = task_map.get(sid)
-                if not tid or sid not in keep:
+                if not tid:
+                    # Read as "not in the sample" before: a task the copy missed was named by nothing (lesson 167).
+                    if sid not in decided:
+                        res["notCopied"].append({"type": "task", "id": sid, "status": "UNMAPPED_SOURCE",
+                                                 "error": f"Live source task in {title!r} has no migration mapping"})
+                    continue
+                if sid not in keep:
                     continue            # not in the sample
                 res["checked"] += 1
                 tt = tts.get(tid)
@@ -2864,7 +2900,8 @@ class Verifier:
         self._report_progress("Tasks read lists", len(task_lists), len(task_lists))
         self._report_progress("Tasks compare tasks", res["checked"], len(keep))
         self._note_sample(res, "task")
-        res["notCopied"] = self._failed(("task", "task_list", "tasks"))
+        found = {i["id"] for i in res["notCopied"]}
+        res["notCopied"] += [i for i in self._failed(("task", "task_list", "tasks")) if i.get("id") not in found]
         # Every list read and none held a task: nothing to copy is 1:1, not unchecked.
         if lists and not seen and not res["errors"]:
             res["emptySource"] = True

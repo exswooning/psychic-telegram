@@ -1910,7 +1910,9 @@ class _CalEvents:
     def import_(self, **kw):
         return _Call(self.s, "events.import", self._import, kw)
 
-    def _import(self, body: dict, calendarId: str = "primary", **_):
+    def _import(self, body: dict, calendarId: str = "primary", supportsAttachments: bool = False, **_):
+        if not supportsAttachments:      # Google ignores them without the flag
+            body = {k: v for k, v in body.items() if k != "attachments"}
         if "iCalUID" not in body:
             raise http_error(400, "required", "iCalUID is required for import")
         if "organizer" not in body:

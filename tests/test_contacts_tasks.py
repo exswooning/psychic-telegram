@@ -363,8 +363,10 @@ def test_the_tasks_check_names_an_unrecorded_second_copy():
     lists = {"S": [{"id": "s1", "title": "Pay rent"}],
              "T": [{"id": "t1", "title": "Pay rent"}, {"id": "t9", "title": "Pay rent"}, {"id": "t7", "title": "Mine"}]}
     svc = SimpleNamespace(tasks=lambda: SimpleNamespace(list=lambda tasklist, **kw: SimpleNamespace(
-        execute=lambda: {"items": lists[tasklist]})))
+        execute=lambda: {"items": lists[tasklist]})),
+        tasklists=lambda: SimpleNamespace(list=lambda **kw: SimpleNamespace(execute=lambda: {"items": [{"id": "S"}]})))
     v = V.Verifier.__new__(V.Verifier)
+    v.db = SimpleNamespace(conn=SimpleNamespace(execute=lambda *a: []))
     v.src_user, v.tgt_user, v.evidence = SRC_USER, TGT_USER, []
     v.auth = SimpleNamespace(source_tasks=lambda u: svc, target_tasks=lambda u: svc)
     v._x = lambda fn, **kw: fn()
