@@ -97,6 +97,7 @@ _ERRORS = {
                     "run.google_unavailable": "Google's own 5xx through every retry; nothing on our side causes it",
                     "run.shared_drive_5xx": "Google's own 500 on a shared drive lookup; nothing on our side causes it",
                     "gmail.dms_copy_unrewritten": "needs a rewritten email that Gmail reads back differently; the unit test fakes it",
+                    "gmail.old_drive_links": "Google's import decides which email it moves as it was; the unit test fakes it",
                     "gmail.dms_reconcile_mismatch": "Google's DMS import decides it; split mail reconciles what it finds",
                     "drive.external_copy": "needs a file an outside account owns, shared in -- only that person can make "
                                            "one (c02's outside_folder waits on the same upload); seen live on dharan",
@@ -191,6 +192,7 @@ UNIT_TESTS = {
     "run.google_unavailable": "tests/test_known_issues_run_kinds_dns.py",   # named (incident #255, 22 Nov 2026)
     "run.shared_drive_5xx": "tests/test_owe_dms_stale_snapshot.py",      # named (incident #444, 7 Dec 2026)
     "gmail.dms_copy_unrewritten": "tests/test_split_mail_safety.py",     # the pass replaces DMS copies (7 Dec 2026)
+    "gmail.old_drive_links": "tests/test_setup_review.py",             # lesson 169
     "gmail.dms_reconcile_mismatch": "tests/test_split_mail_safety.py",   # named (fp2 run 15, t03; 24 Nov 2026)
     "drive.external_copy": "tests/test_known_issues_run_kinds_dns.py",   # accepted by the operator, 24 Nov 2026
     "drive.content_export": "tests/test_verify_sample.py",       # test_native_documents_are_exported_and_compared

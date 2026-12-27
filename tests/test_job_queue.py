@@ -14,7 +14,6 @@ process behind it.
 
 from __future__ import annotations
 
-import json
 
 import pytest
 
@@ -185,7 +184,6 @@ def test_one_accounts_blocked_job_does_not_hold_the_next_accounts(tmp_path, monk
 
 def test_a_terminal_delta_is_refused_beside_the_accounts_running_migration(tmp_path, monkeypatch):
     """Lesson 157: the run started from a terminal wrote the same ledger and target beside the UI's."""
-    import os
     import pytest
     import control_plane_db as cpdb
     import job_admission as J
@@ -195,7 +193,7 @@ def test_a_terminal_delta_is_refused_beside_the_accounts_running_migration(tmp_p
     MigrationDB(str(tmp_path / "cp.db"))
     cpdb.apply_migrations()
     monkeypatch.setattr(J, "MAX_CONCURRENT_TENANT_JOBS", 1)
-    assert J.try_admit(1, "migrate", os.getppid())[0]
+    assert J.try_admit(1, "migrate", 1)[0]          # alive, and not what started this process
     with pytest.raises(SystemExit, match="migrate is already running"):
         with main._registered("delta", 1):
             raise AssertionError("ran")

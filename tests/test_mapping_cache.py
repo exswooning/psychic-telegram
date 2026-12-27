@@ -99,7 +99,9 @@ class TestItIsAReadThroughCacheNotASnapshot:
 
         def writer():
             try:
-                for i in range(WRITES):
+                # Goes on until the preloads overlap: on a loaded machine 300 writes ended before six of them (27 Dec).
+                i = -1
+                while (i := i + 1) < WRITES or (preloads <= 5 and i < 100 * WRITES):
                     key = f"race-{i}"
                     ledger.record_mapping(USER, key, f"tgt-{i}", "file")
                     written.append(key)
@@ -108,16 +110,16 @@ class TestItIsAReadThroughCacheNotASnapshot:
             finally:
                 done.set()
 
+        preloads = 0
         t = threading.Thread(target=writer)
         t.start()
-        preloads = 0
         while not done.is_set():
             ledger.preload_mappings(USER)
             preloads += 1
         t.join(timeout=30)
 
         assert not errors, f"writer died: {errors[0]!r}"
-        assert len(written) == WRITES
+        assert len(written) >= WRITES
         assert preloads > 5, f"only {preloads} preloads overlapped the writer"
         missing = [k for k in written
                    if ledger.get_target_id(USER, k, "file") is None]
