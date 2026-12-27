@@ -56,3 +56,13 @@ info@'s 115 emails in the new Trash are the import's extra copies of its drafts,
 - Customer: DNS fixes in `designzgenius-dns-fixes.md` (SPF, DKIM, DMARC; DNS on Cloudflare); fix the declined card
   or let the old Workspace lapse (nothing left only there); change both admin passwords.
 - Operator: say when to remove the grants above and the BrowserOS sessions.
+
+## 27 Dec 2026: emails whose Drive links still open the old Workspace (lesson 169)
+
+- Read-only check of all 3,666 candidate emails, attached messages included: 12 emails (not the 14 first counted)
+  link to a file that has a copy here. 143 were rewritten earlier. Nothing was written.
+- Source ids, creative@: 1821f48708de1abe 195d590a1f464417 195d74b9c8014eec 19daaaa8d74160e6 19db91fdc1f6b423
+- Source ids, info@: 16a0548887c574d0 18c5330c802beab3 18c571cbbafc751c 18c57c64e89f495a 195d74bd4cc9afa4
+  19daaaa8c1f3686e 19db91fdda32ef44
+- Replacing them needs https://mail.google.com/ added to client 101008343632481500584 on designzgenius.com, and
+  removed again afterwards. Waits for the operator's answer on 12 instead of 14.

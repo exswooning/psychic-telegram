@@ -59,3 +59,13 @@ unticked. The source's box was done in the agent browser; the target's through t
   4:26 pm NPT. Only the first holds the copy as it was before the rewrites. Deleting them waits for the operator.
 - Automatic repairs were paused 4:08 pm (a rewrite loop, lesson 151) and turned back on at 4:45 pm once fixed.
 
+## Before the domain switch (read-only check, 27 Dec 2026)
+
+- Signatures: Google shows none for the 3 people on either side. A named signature is invisible to the API, so ask
+  each person; one they used must be set again.
+- Outside apps signed into with Google: OpenAI (1 person) and an "Untitled project" (1 person) to ask about. Who
+  signs back in can't be read until the new Workspace grants admin.reports.audit.readonly (operator's go).
+- DNS: infinexcreation.com has MX, SPF and DKIM; no DMARC record. After the switch, generate and start DKIM in the
+  new Workspace's Admin console and publish the new key.
+- No groups or aliases on either side. No switch recorded yet; record it on the Migration page the day it happens, so
+  the last Delta runs.
