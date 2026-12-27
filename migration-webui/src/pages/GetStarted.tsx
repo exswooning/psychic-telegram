@@ -98,6 +98,27 @@ export const AdminConnect: React.FC<{ side: 'source' | 'target'; label: string; 
   )
 }
 
+/** The least a migration needs, in plain words for the person setting up (docs/tasks/minimum-requirements.md). Bitport
+ *  checks each before it starts and names what is missing. */
+const NEEDS: Record<Route, string[]> = {
+  admin: [
+    'Someone who can sign in to admin.google.com as a super administrator, once for the old Workspace and once for the ' +
+      'new one, with 2-Step Verification turned on.',
+    'An account with a licence for each person on the new Workspace, or free licences so Bitport can create them.',
+    'Enough storage on the new Workspace for everything on the old one.',
+    'To move email with Google\'s own tool: a super administrator of the old Workspace approves one request from Google, once.',
+    'Nothing from the people themselves.',
+  ],
+  adminless: [
+    'Each person on the old Workspace signs in once and clicks Allow. Anyone who doesn\'t is not migrated.',
+    'The old Workspace lets its people use outside apps. It does unless someone turned that off.',
+    'Someone who can sign in to admin.google.com for the new Workspace as a super administrator, once, with 2-Step ' +
+      'Verification turned on.',
+    'An account with a licence for each person on the new Workspace, or free licences so Bitport can create them.',
+    'Enough storage on the new Workspace for everything on the old one.',
+  ],
+}
+
 const KNOW: [string, string][] = [
   ['What is migrated', 'Email, Drive files and folders (with their sharing), calendars, contacts and tasks, from the client\'s old ' +
     'Google Workspace to their new one. Chat is not migrated unless asked for.'],
@@ -343,6 +364,19 @@ export const GetStarted: React.FC = () => {
             </Stack>
           )}
         </Step>
+
+        {r && (
+          <Paper variant="outlined" sx={{ p: 2 }} data-testid="needs">
+            <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>What this needs</Typography>
+            <Box component="ul" sx={{ m: 0, pl: 2.5 }}>
+              {NEEDS[r].map((t) => <li key={t}><Typography variant="body2">{t}</Typography></li>)}
+            </Box>
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+              Nothing about the domain or its email settings changes before the migration; that comes at the very end.
+              Bitport checks all of this before it starts and says what is missing.
+            </Typography>
+          </Paper>
+        )}
 
         {r === 'admin' && (
           <Step n={2} title="Connect the client's old Workspace" done={!!oldSide}>

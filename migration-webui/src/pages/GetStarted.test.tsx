@@ -139,10 +139,20 @@ describe('GetStarted', () => {
     metrics.throughput = { etaSeconds: 7200, expectedBytes: 3 * 1024 ** 3 }; estimateResult = { accountId: 7, scan: null }
   })
 
+  it('says what each route needs, in plain words', async () => {
+    cfg.source = { hasKey: true, domain: 'old.com' }; cfg.target = { hasKey: true, domain: 'new.com' }
+    show()
+    const needs = await screen.findByTestId('needs')
+    expect(needs).toHaveTextContent('as a super administrator, once for the old Workspace and once for the new one')
+    expect(needs).toHaveTextContent('Nothing from the people themselves.')
+    expect(needs).not.toHaveTextContent('clicks Allow')
+  })
+
   it('adminless is ready once the new side is connected and someone signed in', async () => {
     cfg.target = { hasKey: true, domain: 'new.com' }; signins.adminless = true; signins.signedIn = 1
     show()
     expect(await screen.findByText("No: each of the client's people will sign in once instead.")).toBeInTheDocument()
+    expect(screen.getByTestId('needs')).toHaveTextContent('Each person on the old Workspace signs in once and clicks Allow')
     await waitFor(() => expect(screen.getByTestId('start')).toBeEnabled())
   })
 })

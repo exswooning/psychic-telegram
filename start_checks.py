@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import socket
+import sys
 
 log = logging.getLogger(__name__)
 
@@ -160,6 +161,109 @@ def check_shared_target(settings, accounts=None, ledger_of=None) -> dict:
                                         "copies would be overwritten. Set BITPORT_ALLOW_SHARED_TARGET=1 if that is meant")
 
 
+def _mapped(settings, column: str) -> set | None:
+    """The mapped people's addresses on one side (lower case); None when the ledger cannot be read."""
+    import sqlite3
+    path = getattr(settings, "db_path", "") or ""
+    if not os.path.isfile(path):
+        return set()
+    try:
+        with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as c:
+            return {r[0].lower() for r in c.execute(f"SELECT {column} FROM identity_map WHERE entity_type='user' "
+                                                    f"AND COALESCE({column},'')<>''")}
+    except sqlite3.Error:
+        return None
+
+
+def _target_users(settings) -> set:
+    import tenant_capacity
+    svc = tenant_capacity._service(getattr(settings, "target_sa_key", ""), getattr(settings, "target_admin", ""),
+                                   "admin", "directory_v1", ("admin.directory.user.readonly", "admin.directory.user"))
+    out, token = set(), None
+    while True:
+        r = svc.users().list(domain=settings.target_domain, maxResults=500, pageToken=token,
+                             fields="nextPageToken,users(primaryEmail)").execute()
+        out |= {u["primaryEmail"].lower() for u in r.get("users", [])}
+        token = r.get("nextPageToken")
+        if not token:
+            return out
+
+
+def check_target_accounts(settings, listed=None) -> dict:
+    """Every mapped person has an account on the target, or Bitport may create it (AUTO_PROVISION_USERS, the default):
+    a missing one fails every service of that person, and each one created takes a licence seat."""
+    want = _mapped(settings, "target_email")
+    if want is None:
+        return _row("target accounts", None, "could not read the user map")
+    if not want:
+        return _row("target accounts", True, "nobody mapped yet")           # the user map row refuses that
+    try:
+        have = listed() if listed else _target_users(settings)
+    except Exception as exc:      # noqa: BLE001 - unknown, not a refusal
+        return _row("target accounts", None, f"could not list the target's accounts: {str(exc)[:160]}")
+    missing = sorted(want - have)
+    if not missing:
+        return _row("target accounts", True, f"all {len(want)} exist")
+    names = ", ".join(missing[:8]) + (" ..." if len(missing) > 8 else "")
+    if getattr(settings, "auto_provision_users", False):
+        return _row("target accounts", True, f"{len(missing)} will be created, each taking a licence seat: {names}")
+    return _row("target accounts", False, f"{len(missing)} mapped people have no account on the target, and Bitport "
+                                          f"may not create them (AUTO_PROVISION_USERS is off): {names}")
+
+
+def _signin_works(settings, email: str) -> None:
+    import oauth_store
+    from google.auth.transport.requests import Request
+    oauth_store.credentials_from_dict(oauth_store.load_user(settings.user_token_dir, email)).refresh(Request())
+
+
+def check_signins(settings, works=_signin_works) -> dict | None:
+    """Adminless source (each person signs in): who is mapped with no sign-in, or one that no longer works -- withdrawn,
+    a changed password, a Testing app's 7 days (lesson 45). They are left out by name; nobody working refuses."""
+    if getattr(settings, "source_auth", "admin") != "user":
+        return None
+    import oauth_store
+    from concurrent.futures import ThreadPoolExecutor
+    mapped = _mapped(settings, "source_email")
+    if mapped is None:
+        return _row("sign-ins", None, "could not read the user map")
+    have = set(oauth_store.signed_in(getattr(settings, "user_token_dir", "") or ""))
+    absent = sorted(mapped - have)
+
+    def ok(email):
+        try:
+            works(settings, email)
+            return None
+        except Exception:      # noqa: BLE001 - this person's sign-in is the result
+            return email
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        broken = sorted(filter(None, pool.map(ok, sorted(mapped & have))))
+    working = len(mapped & have) - len(broken)
+    said = [f"{working} of {len(mapped)} signed in and working"]
+    if absent:
+        said.append(f"no sign-in yet: {', '.join(absent[:6])}" + (" ..." if len(absent) > 6 else ""))
+    if broken:
+        said.append(f"signed in, no longer works (send their link again): {', '.join(broken[:6])}"
+                    + (" ..." if len(broken) > 6 else ""))
+    return _row("sign-ins", working > 0 if mapped else None, "; ".join(said))
+
+
+def check_box(probe=None, version=None) -> list[dict]:
+    """The machine: Python 3.12 or later (lesson 96), and the memory one job needs beside what already runs
+    (resources: a process and a worker)."""
+    v = tuple((version or sys.version_info)[:2])
+    rows = [_row("python", v >= (3, 12), f"Python {v[0]}.{v[1]}" + ("" if v >= (3, 12) else ": Bitport needs 3.12 or later"))]
+    try:
+        import resources
+        r = probe() if probe else resources.probe()
+        have, need = int(r.ram_usable_gb * 1024), resources._process_mb()
+        rows.append(_row("memory", have >= need, f"{have:,} MB free; a job needs about {need:,} MB"
+                                                 + ("" if have >= need else ": stop another job or add memory")))
+    except Exception as exc:      # noqa: BLE001 - unknown, not a refusal
+        rows.append(_row("memory", None, f"could not read the memory: {exc}"))
+    return rows
+
+
 def check_ready(settings) -> list[dict]:
     """Both tenants, as readiness asks Google (delegation, one real read per service, ownership of the ledger)."""
     import readiness
@@ -187,8 +291,13 @@ def check(settings, *, needs_dms: bool = False, ready=check_ready) -> list[dict]
                                     account_id=getattr(settings, "account_id", None)))
     rows.append(check_user_map(settings))
     rows.append(check_shared_target(settings))
-    # Readiness needs the network; with none it only repeats the same cause.
+    rows += check_box()
+    # Google's own answers need the network; with none they only repeat the same cause.
     if rows[0]["ok"] is not False:
+        rows.append(check_target_accounts(settings))
+        signins = check_signins(settings)
+        if signins:
+            rows.append(signins)
         rows += ready(settings)
     return rows
 
