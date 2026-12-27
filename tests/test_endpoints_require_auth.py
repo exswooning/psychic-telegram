@@ -58,6 +58,10 @@ PUBLIC = {
         "an address of the source domain that allowed every permission (user_signin.finish). "
         "tests/test_adminless_api.py checks both"),
     "/oauth/user-callback": "the same callback at the path the sign-in app's localhost redirect URI names",
+    "/api/v2/client-status/{token}": (
+        "the client's read-only status page, opened with no Bitport account: the token stands in for one -- 32 random "
+        "bytes, only its SHA-256 kept, turned off from the Migration page -- and the page shows progress only, no "
+        "address, domain, name or technical detail (client_link.py, tests/test_client_link.py)"),
 }
 
 
@@ -173,7 +177,10 @@ class TestEveryRouteEnforces:
         # so the signature carries the protection -- checked by test_the_whatsapp_webhook_actually_checks_its_caller.
         # Raised to 11 for the adminless sign-in (14 Dec 2026), deliberately and once: a person with no Bitport account
         # signs in to Google; the state and the domain check carry the protection (tests/test_adminless_api.py).
-        assert len(PUBLIC) <= 11
+        # Raised to 12 for the client's status page (27 Dec 2026), deliberately and once: a client has no Bitport
+        # account; the random token, kept only as its hash and turned off on the Migration page, carries the
+        # protection, and the page shows progress only (tests/test_client_link.py checks both).
+        assert len(PUBLIC) <= 12
         for path, reason in PUBLIC.items():
             assert reason and len(reason) > 15, path
 

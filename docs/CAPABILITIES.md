@@ -37,7 +37,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 
 ## API endpoints (api_server.py + api_routes_*.py, port 8090, `/api/v2`)
 
-190 endpoints. `needs` is the gated action (RBAC, a reason, an audit line) or superadmin; blank = any signed-in user of that account.
+194 endpoints. `needs` is the gated action (RBAC, a reason, an audit line) or superadmin; blank = any signed-in user of that account.
 
 | method | path | needs | file | what it does |
 |---|---|---|---|---|
@@ -71,6 +71,10 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 | POST | `/api/v2/claims/finish` | node token | api_routes_claims.py | A node reports a user done or failed, which ends its claim. |
 | POST | `/api/v2/claims/release` | node token | api_routes_claims.py | A node gives a user back unfinished, so another node may take it. |
 | POST | `/api/v2/claims/renew` | node token | api_routes_claims.py | A node extends its lease on a user it is migrating. |
+| GET | `/api/v2/client-link` | admin | api_routes_adminless.py | The migration's client status links that are on (client_link.py): when and by whom each was made. A link itself is shown only once, when it is made. |
+| POST | `/api/v2/client-link` | client_link.create | api_routes_adminless.py | Make a read-only status link for the client: the migration's progress in plain words, with no account, no addresses and no technical detail. The link… |
+| POST | `/api/v2/client-link/revoke` | client_link.revoke | api_routes_adminless.py | Turn off every client status link of the migration. |
+| GET | `/api/v2/client-status/{token}` |  | api_routes_adminless.py | The client's read-only status page, opened with no Bitport account: the token stands in for one (see client_link.py and tests/test_endpoints_require_… |
 | GET | `/api/v2/consent` | login | api_routes_consent.py | The newest checklist sent for this migration, or null. |
 | POST | `/api/v2/consent` | login | api_routes_consent.py | Send the ticked checklist to a supervisor. Every item must be ticked; a pending one is replaced. |
 | GET | `/api/v2/consent/requests` | superadmin | api_routes_consent.py | For a supervisor: the requests to decide (status=pending), or all of them (status empty). |
@@ -520,7 +524,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 | `BITPORT_NODE_TOKEN` | '' | api_routes_incidents.py, api_server.py, fleet_agent.py, node_agent.py |
 | `BITPORT_OPERATOR_TOKEN` | '' | api_server.py, webui.py |
 | `BITPORT_PREFLIGHT` | '1' | start_checks.py |
-| `BITPORT_PUBLIC_ORIGIN` | '' | api_routes_incidents.py, ui_check.py |
+| `BITPORT_PUBLIC_ORIGIN` | '' | api_routes_incidents.py, client_link.py, ui_check.py |
 | `BITPORT_READINESS_GATE` | '1' | readiness.py |
 | `BITPORT_SESSION` |  | ui_check.py |
 | `BITPORT_SIGNIN_ORIGIN` | '' | api_routes_adminless.py, api_server.py |

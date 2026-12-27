@@ -476,6 +476,17 @@ export const fetchCutover = (accountId: number) => cpFetch<Cutover>(`/api/v2/cut
 export const checkCutover = (accountId: number) =>
   cpFetch<Cutover>(`/api/v2/cutover/check?account_id=${accountId}`, { method: 'POST' })
 
+/** The client's read-only status link (client_link.py): the link itself comes back once, when it is made. */
+export interface ClientLinks { accountId: number; links: { id: number; created_by: string; created_at: string }[] }
+export const fetchClientLinks = (accountId: number) =>
+  cpFetch<ClientLinks>(`/api/v2/client-link?account_id=${accountId}`)
+export const makeClientLink = (accountId: number, reason: string) =>
+  cpFetch<ActionResult & { url?: string }>('/api/v2/client-link', {
+    method: 'POST', body: JSON.stringify({ reason, account_id: accountId }) })
+export const revokeClientLinks = (accountId: number, reason: string) =>
+  cpFetch<ActionResult>('/api/v2/client-link/revoke', {
+    method: 'POST', body: JSON.stringify({ reason, account_id: accountId }) })
+
 export const fetchScheduledRuns = (accountId?: number) =>
   cpFetch<{ runs: ScheduledRun[] }>(`/api/v2/migrate/schedule${accountId ? `?account_id=${accountId}` : ''}`)
 export const cancelScheduledRun = (id: number, accountId?: number) =>

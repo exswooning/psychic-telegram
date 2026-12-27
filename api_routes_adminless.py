@@ -138,6 +138,24 @@ async def adminless_client(body: dict, account_id: int | None = None, op: core.O
     return await core._off_loop(work)
 
 
+def _status(aid: int, d) -> dict:
+    """status_view's answer for one migration, from its ledger `d` (the Migration page's and the client link's)."""
+    import lifecycle
+    import parity_gate
+    import run_watch
+    import status_view
+
+    def domain(side: str) -> str:
+        return (accounts_auth.get_tenant_config(aid, side) or {}).get("domain") or ""
+    try:
+        gate = json.loads((parity_gate.HERE / "logs" / "reports" / str(aid) / "parity-gate-latest.json").read_text())
+    except (OSError, ValueError):
+        gate = None          # never gated: the page keeps its spot-check stage
+    return status_view.build(d, runs=run_watch.list_runs(aid, limit=60),
+                             approved_at=lifecycle.state(aid).get("approved_at"),
+                             domains=(domain("source"), domain("target")), gate=gate)
+
+
 @app.get("/api/v2/status")
 async def migration_status(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
     """Where this migration stands, in plain words (status_view.py). Anyone who may see the migration gets the progress; a
@@ -152,23 +170,11 @@ async def migration_status(account_id: int | None = None, op: core.Operator = co
 
     def work() -> dict:
         import cap_schedule
-        import lifecycle
         import run_watch
-        import status_view
         from db import MigrationDB
-
-        def domain(side: str) -> str:
-            return (accounts_auth.get_tenant_config(aid, side) or {}).get("domain") or ""
-        import parity_gate
-        try:
-            gate = json.loads((parity_gate.HERE / "logs" / "reports" / str(aid) / "parity-gate-latest.json").read_text())
-        except (OSError, ValueError):
-            gate = None          # never gated: the page keeps its spot-check stage
         d = MigrationDB(path)
         try:
-            out = status_view.build(d, runs=run_watch.list_runs(aid, limit=60),
-                                    approved_at=lifecycle.state(aid).get("approved_at"),
-                                    domains=(domain("source"), domain("target")), gate=gate)
+            out = _status(aid, d)
             if op.is_superadmin:
                 out["internal"] = {
                     "jobs": [{"name": j.get("job_name"), "pid": j.get("pid"), "startedAt": j.get("started_at")}
@@ -182,6 +188,66 @@ async def migration_status(account_id: int | None = None, op: core.Operator = co
         finally:
             d.close()
     return await core._off_loop(work)
+
+
+@app.get("/api/v2/client-link")
+async def client_link_list(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
+    """The migration's client status links that are on (client_link.py): when and by whom each was made. A link itself
+    is shown only once, when it is made."""
+    core.require_admin(op)
+    aid = account_id if account_id is not None else op.account_id
+    core._require_account_access(aid, op)
+    import client_link
+    return {"accountId": aid, "links": await core._off_loop(client_link.links, aid)}
+
+
+@app.post("/api/v2/client-link")
+async def client_link_make(body: core.ClientLinkAction, op: core.Operator = core.Depends(core.operator)):
+    """Make a read-only status link for the client: the migration's progress in plain words, with no account, no
+    addresses and no technical detail. The link is in this answer only -- never in the audit log or the broadcast."""
+    aid = core._resolve_account(body, op)
+    import client_link
+    made: dict = {}
+
+    def _make() -> tuple[bool, str]:
+        made["url"] = client_link.url(client_link.create(aid, op.name))
+        return True, f"client status link made for account {aid}"
+    resp = await core._gated(op, "client_link.create", body, f"account:{aid}", _make)
+    return core.JSONResponse({**json.loads(resp.body), **made})
+
+
+@app.post("/api/v2/client-link/revoke")
+async def client_link_revoke(body: core.ClientLinkAction, op: core.Operator = core.Depends(core.operator)):
+    """Turn off every client status link of the migration."""
+    aid = core._resolve_account(body, op)
+    import client_link
+
+    def _off() -> tuple[bool, str]:
+        return True, f"{client_link.revoke(aid)} client status link(s) turned off for account {aid}"
+    return await core._gated(op, "client_link.revoke", body, f"account:{aid}", _off)
+
+
+@app.get("/api/v2/client-status/{token}")
+async def client_status_page(token: str):
+    """The client's read-only status page, opened with no Bitport account: the token stands in for one (see
+    client_link.py and tests/test_endpoints_require_auth.PUBLIC)."""
+    import client_link
+    from db import MigrationDB
+
+    def work() -> tuple[int, str]:
+        aid = client_link.account_for(token)
+        path = core._account_db_path(aid) if aid else None
+        if not path or not os.path.isfile(path):
+            return 404, client_link.page(None)
+        d = MigrationDB(path)
+        try:
+            return 200, client_link.page(_status(aid, d))
+        finally:
+            d.close()
+    code, text = await core._off_loop(work)
+    return core.HTMLResponse(text, status_code=code, headers={
+        "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"})
 
 
 @app.get("/api/v2/cap-schedule")

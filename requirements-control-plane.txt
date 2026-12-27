@@ -9,3 +9,4 @@ uvicorn[standard]>=0.27
 pydantic>=2.6
 websockets>=12.0
 httpx>=0.27.0  # Starlette TestClient used by the control-plane suite.
+httpx2>=2.0  # what Starlette 1.6's TestClient prefers: without it 12 API test files skip and the suite reads green (lesson 142).

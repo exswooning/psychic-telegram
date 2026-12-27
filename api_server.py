@@ -3236,6 +3236,10 @@ def _signin_origin(s) -> str:
         user_signin._client(s)).split("/api/v2/", 1)[0].split("/oauth/", 1)[0]
 
 
+class ClientLinkAction(WriteAction):
+    account_id: int | None = None
+
+
 class CapScheduleAction(WriteAction):
     account_id: int | None = None
     action: Literal["plan", "pause", "resume", "clear"]

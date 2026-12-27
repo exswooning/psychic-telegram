@@ -53,6 +53,7 @@ FASTAPI_PUBLIC = {
     "/api/v2/whatsapp/webhook",   # Meta: verify token / HMAC signature (test_endpoints_require_auth)
     "/api/v2/signin",             # adminless: redirects to Google only (test_adminless_api)
     "/api/v2/signin/callback",    # adminless: single-use state, source domain only (test_adminless_api)
+    "/api/v2/client-status/{token}",   # the client's read-only page: a hashed random token (test_client_link)
 }
 
 
@@ -95,8 +96,10 @@ class TestTheFastApiServer:
     def test_the_public_list_has_not_quietly_grown(self):
         """Every entry costs a deliberate decision. Signup, logout and login, and (11 Dec 2026) Meta's WhatsApp
         webhook, whose caller proves itself by an HMAC signature instead of a session
-        (test_endpoints_require_auth::test_the_whatsapp_webhook_actually_checks_its_caller)."""
-        assert len(FASTAPI_PUBLIC) == 6
+        (test_endpoints_require_auth::test_the_whatsapp_webhook_actually_checks_its_caller). Then the adminless
+        sign-in and its callback, and (27 Dec 2026) the client's status page, whose random token -- kept only as
+        its hash, turned off from the Migration page -- stands in for a session (test_client_link)."""
+        assert len(FASTAPI_PUBLIC) == 7
 
 
 class TestTheStdlibServer:

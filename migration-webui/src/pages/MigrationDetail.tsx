@@ -28,6 +28,7 @@ import ReasonCodeDialog from '@/components/ReasonCodeDialog'
 import ScheduledRuns from '@/components/ScheduledRuns'
 import CatchUpSchedule from '@/components/CatchUpSchedule'
 import CutoverChecklist from '@/components/CutoverChecklist'
+import ClientLink from '@/components/ClientLink'
 import ExperimentPanel from '@/components/ExperimentPanel'
 import RunReports from '@/components/RunReports'
 import QuickVerification from '@/components/QuickVerification'
@@ -414,6 +415,7 @@ export const MigrationDetail: React.FC = () => {
 
           <ScheduledRuns accountId={Number(accountId)} />
           {Number.isFinite(id) && id > 0 && <CatchUpSchedule accountId={id} />}
+          {Number.isFinite(id) && id > 0 && <ClientLink accountId={id} />}
           <ExperimentPanel accountId={Number(accountId)} />
           {p && (
             <Paper variant="outlined" sx={{ p: 2, mb: 3 }}>
