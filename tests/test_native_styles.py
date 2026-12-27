@@ -79,6 +79,25 @@ def test_the_check_compares_displayed_padding_and_one_font_in_two_spellings():
     assert nr.canonical_sheet(src) != nr.canonical_sheet(bold)         # a real format is never folded away
 
 
+
+def test_empty_cells_and_cells_hidden_under_a_merge_show_no_padding():
+    """infinexcreation.com's copy after the cell repair (lesson 151): the whole-sheet padding repeat leaves each empty
+    cell holding only the source's padding, and Sheets leaves a cell hidden under a merge out of it. Both read as
+    differences ("values: length differs", "rowData: extra on target") on a copy that looks the same."""
+    import copy
+    import native_repair as nr
+    value, pad = {"userEnteredValue": {"stringValue": "Remaining Collection"}}, {"userEnteredFormat": {"padding": NATIVE}}
+    merge = [{"startRowIndex": 0, "endRowIndex": 1, "endColumnIndex": 2}]          # A1:B1; Google leaves a 0 out
+    src = _sheet(NATIVE, [dict(value)])
+    tgt = _sheet(IMPORTED, [{**value, **pad}, {}, dict(pad), dict(pad)])          # B1 hidden: no padding
+    for doc, window in ((src, {"startRow": 384}), (tgt, {"startRow": 384, "rowData": [{"values": [dict(pad)] * 3}]})):
+        doc["sheets"][0]["merges"] = copy.deepcopy(merge)
+        doc["sheets"][0]["data"].append(window)                                    # a window past the data
+    assert nr.compare_sheets(src, tgt, lambda f: None) == []
+    del tgt["sheets"][0]["data"][0]["rowData"][0]["values"][0]["userEnteredFormat"]
+    assert nr.compare_sheets(src, tgt, lambda f: None)                            # the value's text sits lower: still one
+
+
 def _png(color):
     import io
     from PIL import Image

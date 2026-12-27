@@ -141,8 +141,8 @@ class PaddedSheets(Sheets):
     """A native source (default padding 2/3/2/3) against an Office import repaired by native_styles: the import's
     default lacks top/bottom padding, its cells carry the source's padding and the default text style Sheets
     stamps with it (a. -> b., 21 Nov 2026)."""
-    def __init__(self, fid, imported=False, stamped=True):
-        super().__init__(fid, height=50); self.imported=imported; self.stamped=stamped
+    def __init__(self, fid, imported=False, stamped=True, padded_empty=False):
+        super().__init__(fid, height=50); self.imported=imported; self.stamped=stamped; self.padded_empty=padded_empty
     def get(self, **kw):
         props={'sheetId':self.fid,'title':'Data','gridProperties':{'rowCount':self.height,'columnCount':100}}
         default={'padding':{'right':3,'left':3} if self.imported else {'top':2,'right':3,'bottom':2,'left':3},
@@ -154,7 +154,9 @@ class PaddedSheets(Sheets):
         if self.imported and self.stamped:
             cell['userEnteredFormat']={'padding':{'top':2,'right':3,'bottom':2,'left':3},'textFormat':{
                 'foregroundColor':{},'fontFamily':'Arial','foregroundColorStyle':{'themeColor':'TEXT'}}}
-        return SimpleNamespace(execute=lambda:{'sheets':[{'properties':props,'data':[{'rowData':[{'values':[cell]}]}]}]})
+        # The whole-sheet padding repeat leaves every empty cell holding only the source's padding (lesson 151).
+        cells=[cell]+[{'userEnteredFormat':{'padding':{'top':2,'right':3,'bottom':2,'left':3}}}]*2*self.padded_empty
+        return SimpleNamespace(execute=lambda:{'sheets':[{'properties':props,'data':[{'rowData':[{'values':cells}]}]}]})
 
 
 def test_streamed_sheet_compares_cells_as_displayed():
@@ -162,3 +164,10 @@ def test_streamed_sheet_compares_cells_as_displayed():
     assert compare_sheets_streamed(PaddedSheets(1),PaddedSheets(2,imported=True),'a','b')==[]
     # Not repaired: the text really sits ~2 px lower, and the check says so.
     assert compare_sheets_streamed(PaddedSheets(1),PaddedSheets(2,imported=True,stamped=False),'a','b')
+
+
+def test_streamed_sheet_skips_cells_that_hold_only_the_repeated_padding():
+    """infinexcreation.com, 27 Dec 2026 (lesson 151): after the whole-sheet padding repeat every empty cell of the copy
+    holds the source's padding, and every window of the copy read "cell content/style differs", empty ones too."""
+    from native_repair import compare_sheets_streamed
+    assert compare_sheets_streamed(PaddedSheets(1), PaddedSheets(2, imported=True, padded_empty=True), 'a', 'b') == []

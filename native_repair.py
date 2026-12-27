@@ -137,7 +137,10 @@ def _display_cell(cell, default, default_text):
     """One cell's format as displayed, in place (see _displayed_formats)."""
     fmt = cell.get("userEnteredFormat")
     shown = _pad(fmt.pop("padding")) if isinstance(fmt, dict) and "padding" in fmt else default
-    if shown != NATIVE_PADDING:
+    # Padding moves only a value's text. An empty cell shows none, nor one hidden under a merge, which Sheets leaves out of
+    # a whole-sheet padding repeat: read as the import's default, those failed infinexcreation.com's copy (lesson 151).
+    # ponytail: a value hidden under a merge is still compared with its padding; drop it if one ever differs there.
+    if "userEnteredValue" in cell and shown != NATIVE_PADDING:
         cell.setdefault("userEnteredFormat", {})["padding"] = shown
     fmt = cell.get("userEnteredFormat")
     if isinstance(fmt, dict) and isinstance(fmt.get("textFormat"), dict):
@@ -183,6 +186,8 @@ def _displayed_formats(doc):
                     del row["values"]
             while rows and rows[-1] == {}:
                 rows.pop()
+            if "rowData" in data and not rows:
+                del data["rowData"]      # a window left empty, as Sheets leaves it out of the source's
 
 
 _GRID_RANGE = ("startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex")
@@ -683,7 +688,9 @@ def compare_sheets_streamed(source, target, sid, tid, lookup=lambda fid: None,
                         continue
                     if shown:
                         cell=_display_cell(copy.deepcopy(cell),*shown)
-                    yield (row0+ri,col0+ci),_same_display(cell)
+                    cell=_same_display(cell)
+                    if cell:     # a cell that holds only the default (padding put back on every cell) is no cell (lesson 151)
+                        yield (row0+ri,col0+ci),cell
 
     def content_differs(xr, yr, source_sheet_id, target_sheet_id):
         # Ordered sparse iterators avoid million-entry dictionaries for dense windows.
