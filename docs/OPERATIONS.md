@@ -27,6 +27,11 @@ Times on the boxes and in logs are UTC; report to the operator in Nepal time (UT
   All of that is `scripts/ops/deploy_patch.sh BASE "files" ["units"]` (26 Dec 2026): it refuses while a job is active
   (exit 2) or when a box file is not BASE's version (exit 3), and writes the deploys.jsonl line. Never hand-type the
   idle check: piped into grep, its refusal was lost (lesson 121).
+- **The web page**: commit, then `scripts/ops/deploy_web.sh`. It builds, keeps the page it replaces in `/root/rollback-<time>/dist`,
+  copies without deleting old chunks (open tabs keep working), checks what `/app/` serves and logs it; it restarts nothing and
+  refuses while a job is active. **Going back:** `scripts/ops/deploy_web.sh --back` puts back the page the last deploy replaced;
+  `VITE_WORKSPACE_UI=0 scripts/ops/deploy_web.sh` builds the interface from before 28 Dec 2026. `/next/` is a November copy
+  of the new one, out of date.
 - A process check that greps for script names must not match its own command line: use
   `ps -eo args | grep -E "^[^ ]*python[^ ]* .*main[.]py ..."`, not `pgrep -f` over a heredoc that names the files.
 

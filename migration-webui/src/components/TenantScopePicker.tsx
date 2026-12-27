@@ -115,7 +115,7 @@ export const TenantScopePicker: React.FC<{
         ) : null}
 
         {configured ? (
-          <Stack direction="row" spacing={1} alignItems="center">
+          <Stack direction="row" spacing={1} alignItems="center" useFlexGap flexWrap="wrap">
             {chip(source, 'source')}
             <ToIcon fontSize="small" color="disabled" />
             {chip(target, 'target')}

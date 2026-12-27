@@ -63,6 +63,7 @@ import {
 } from '@mui/icons-material'
 import { useMigrationStore } from '@/store'
 import MigrationSwitcher from './MigrationSwitcher'
+import { useAddressMigration } from '@/api/migration'
 import { fetchConfig, fetchJob, ConfigPayload, HostInfo, JobStatus, stopJob } from '@/api/client'
 import ViewingAccountSelect from '@/components/ViewingAccountSelect'
 import { fetchMe, fetchOwedGrants, logout, Account, OwedGrants } from '@/api/controlPlane'
@@ -175,6 +176,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   const theme = useTheme()
   const navigate = useNavigate()
   const location = useLocation()
+  useAddressMigration()
   const { sidebarOpen, darkMode, toggleSidebar, toggleDarkMode, metrics, users } = useMigrationStore()
   const [mobileOpen, setMobileOpen] = useState(false)
   const [host, setHost] = useState<HostInfo | null>(null)
@@ -334,7 +336,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
     stopJob()
   }
 
-  if (workspaceUI) return <WorkspaceShell account={account} config={cfg} host={host} job={job} owed={owed} progress={progressIndeterminate ? null : progressPct} onSignOut={handleSignOut} onInterrupt={handleInterrupt}>{children}</WorkspaceShell>
+  if (workspaceUI) return <WorkspaceShell account={account} config={cfg} host={host} job={job} owed={owed} progress={progressIndeterminate ? null : progressPct} eta={job?.etaSeconds != null && showJobEta ? formatEta(job.etaSeconds) : null} onSignOut={handleSignOut} onInterrupt={handleInterrupt}>{children}</WorkspaceShell>
 
   const drawerContent = (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>

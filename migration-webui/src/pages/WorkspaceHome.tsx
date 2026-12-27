@@ -1,15 +1,17 @@
 import { ReactNode, useEffect, useState } from 'react'
 import { Link as RouterLink, useSearchParams } from 'react-router-dom'
-import { Alert, Box, Button, LinearProgress, List, ListItem, ListItemButton, ListItemText, Paper, Skeleton, Stack, Typography } from '@mui/material'
+import { Alert, Box, Button, Chip, LinearProgress, List, ListItem, ListItemButton, ListItemText, Paper, Skeleton, Stack, Typography } from '@mui/material'
 import { CheckCircle, ChevronRight, RadioButtonUnchecked, Timelapse } from '@mui/icons-material'
-import { Cutover, fetchCutover, fetchMe, fetchStatus, migrationOf, StatusView } from '@/api/controlPlane'
+import { Cutover, fetchCutover, fetchMe, fetchMigrations, fetchStatus, migrationOf, MigrationRow, StatusView } from '@/api/controlPlane'
 import { useFullView } from '@/components/WorkspaceContext'
 import { ToolIcon } from '@/components/WorkspaceIcons'
+import { chooseMigration } from '@/api/migration'
+import { appLink } from '@/workspace'
 import { n, needsYou, nextStep, plural } from './WorkspaceHome.model'
 import { spokenTime } from '@/utils/formatters'
 
 const tasks: [string, string, string][] = [
-  ['/start', 'Set up a migration', 'Answer one question, then follow the steps'],
+  ['?new=1', 'New migration', 'Name the client, then follow the steps'],
   ['/migrations', 'See all migrations', 'Every pair and how far it is'],
   ['/users', 'Find a person', 'Their files, email and what is left'],
   ['/verification', 'Check the result', 'Compare the old and new Workspace'],
@@ -23,6 +25,40 @@ const Section = ({ title, children }: { title: string; children: ReactNode }) =>
 const stateIcon = { done: <CheckCircle color="success" />, active: <Timelapse color="primary" />, next: <RadioButtonUnchecked color="disabled" /> }
 const stateWord = { done: 'Done', active: 'In progress', next: 'Up next' }
 
+const Tasks = () => <Section title="What do you want to do?">
+  <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))' }}>
+    {tasks.map(([to, label, detail]) => <Paper key={to} variant="outlined" component={RouterLink} to={to} sx={{ p: 2, display: 'flex', gap: 2, alignItems: 'center', color: 'inherit', textDecoration: 'none', '&:hover': { bgcolor: 'action.hover' } }}>
+      <Box sx={{ color: 'primary.main', display: 'flex' }}><ToolIcon path={to} size={26} /></Box>
+      <Box><Typography sx={{ fontWeight: 500 }}>{label}</Typography><Typography variant="body2" color="text.secondary">{detail}</Typography></Box>
+    </Paper>)}
+  </Box>
+</Section>
+
+/** Nothing has run for the migration in hand: carry on setting it up, or, for a login that has none of its own (an operator's),
+ *  choose one of the others. */
+const NotStarted = ({ rows, id }: { rows: MigrationRow[]; id: number }) => {
+  const mine = rows.find((r) => r.accountId === id)
+  const others = rows.filter((r) => r.sourceDomain && r.targetDomain).sort((a, b) => Number(b.running) - Number(a.running) || b.accountId - a.accountId)
+  if (mine || !others.length) return <Stack spacing={4}>
+    <Box>
+      <Typography variant="h2" component="h1">{mine ? (mine.sourceDomain && mine.targetDomain ? `${mine.sourceDomain} to ${mine.targetDomain}` : mine.accountName) : 'Welcome to Bitport'}</Typography>
+      <Typography color="text.secondary" sx={{ mt: 1, maxWidth: '70ch' }}>Nothing has been migrated yet. The guided setup asks one question, then shows only the steps you need.</Typography>
+      <Button component={RouterLink} to="/start" variant="contained" size="large" sx={{ mt: 2.5 }}>{mine ? 'Carry on with the setup' : 'Start guided setup'}</Button>
+    </Box>
+    <Tasks />
+  </Stack>
+  const open = (m: MigrationRow) => { chooseMigration(m.accountId); window.location.assign(appLink(`/overview?account=${m.accountId}`)) }
+  return <Stack spacing={4}>
+    <Box><Typography variant="h2" component="h1">Your migrations</Typography><Typography color="text.secondary" sx={{ mt: 1 }}>Choose one to see how far it is and what it needs.</Typography></Box>
+    <Paper variant="outlined"><List disablePadding>{others.map((m, i) =>
+      <ListItemButton key={m.accountId} onClick={() => open(m)} divider={i < others.length - 1} sx={{ py: 1.5, borderRadius: 0 }}>
+        <ListItemText primary={`${m.sourceDomain} to ${m.targetDomain}`} secondary={`${n(m.progress.done)} of ${plural(m.progress.users, 'person', 'people')} migrated`} primaryTypographyProps={{ fontWeight: 500 }} />
+        {m.running && <Chip size="small" color="primary" label="Running" sx={{ mr: 1 }} />}<ChevronRight color="action" />
+      </ListItemButton>)}</List></Paper>
+    <Tasks />
+  </Stack>
+}
+
 export default function WorkspaceHome() {
   const [params] = useSearchParams()
   const asked = Number(params.get('account')) || undefined
@@ -30,6 +66,7 @@ export default function WorkspaceHome() {
   const [id, setId] = useState(asked)
   const [view, setView] = useState<StatusView | null>(null)
   const [cutover, setCutover] = useState<Cutover | null>(null)
+  const [rows, setRows] = useState<MigrationRow[] | null>(null)
   const [error, setError] = useState('')
   useEffect(() => {
     if (asked) setId(asked)
@@ -39,15 +76,19 @@ export default function WorkspaceHome() {
     if (!id) return
     let live = true
     const load = () => {
-      fetchStatus(id).then((v) => { if (live) { setView(v); setError('') } }).catch((e) => { if (live) setError(e instanceof Error ? e.message : String(e)) })
+      fetchStatus(id).then((v) => { if (live) { setView(v); setRows(null); setError('') } })
+        // 404 is "nothing has run here yet", which every operator's own login answers: not a failure.
+        .catch((e) => { if (e?.status !== 404) throw e; return fetchMigrations().then((r) => { if (live) { setRows(r.migrations); setError('') } }) })
+        .catch((e) => { if (live) setError(e instanceof Error ? e.message : String(e)) })
       fetchCutover(id).then((c) => { if (live) setCutover(c) }).catch(() => {})
     }
-    setView(null); setCutover(null); load()
+    setView(null); setCutover(null); setRows(null); load()
     const t = setInterval(load, 30_000)
     return () => { live = false; clearInterval(t) }
   }, [id])
 
   const problem = error && <Alert severity={view ? 'warning' : 'error'} sx={{ mb: 3 }}>{view ? 'These numbers may be out of date: ' : 'Could not open this migration: '}{error}</Alert>
+  if (!view && id && rows) return <NotStarted rows={rows} id={id} />
   if (!view || !id) return <>{problem}{!error && <Stack spacing={3} aria-busy="true" aria-label="Opening your migration"><Skeleton variant="text" width="50%" height={56} /><Skeleton variant="rounded" height={150} /><Skeleton variant="rounded" height={220} /></Stack>}</>
 
   const needs = needsYou(view, cutover, id), next = nextStep(view, needs.length, id)
@@ -92,14 +133,7 @@ export default function WorkspaceHome() {
       </Box>
     </Section>}
 
-    <Section title="What do you want to do?">
-      <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))' }}>
-        {tasks.map(([to, label, detail]) => <Paper key={to} variant="outlined" component={RouterLink} to={to} sx={{ p: 2, display: 'flex', gap: 2, alignItems: 'center', color: 'inherit', textDecoration: 'none', '&:hover': { bgcolor: 'action.hover' } }}>
-          <Box sx={{ color: 'primary.main', display: 'flex' }}><ToolIcon path={to} size={26} /></Box>
-          <Box><Typography sx={{ fontWeight: 500 }}>{label}</Typography><Typography variant="body2" color="text.secondary">{detail}</Typography></Box>
-        </Paper>)}
-      </Box>
-    </Section>
+    <Tasks />
 
     {full && view.activity.length > 0 && <Section title="Recent activity">
       <List disablePadding>{view.activity.slice(0, 8).map((a, i) => <ListItem key={i} disableGutters divider><ListItemText primary={a.text} secondary={a.at ? spokenTime(a.at) : ''} /></ListItem>)}</List>

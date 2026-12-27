@@ -19,9 +19,12 @@
  * anyway, so handing them one response changes nothing they could observe.
  * GET only, by construction -- coalescing writes would drop them.
  */
+import { chosenMigration } from './migration'
+
 const inflight = new Map<string, Promise<unknown>>()
 
-export function coalesce<T>(key: string, start: () => Promise<T>): Promise<T> {
+export function coalesce<T>(path: string, start: () => Promise<T>): Promise<T> {
+  const key = `${chosenMigration()} ${path}`      // the same path about another migration is another question
   const hit = inflight.get(key) as Promise<T> | undefined
   if (hit) return hit
   const p = start().finally(() => { inflight.delete(key) })

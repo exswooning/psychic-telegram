@@ -33,6 +33,8 @@ export const workspaceTheme = (dark: boolean) => createTheme(dark ? darkTheme : 
       '*:focus-visible': { outline: '2px solid #4285f4', outlineOffset: 3 },
       'html': { scrollPaddingTop: 150 },
       'body': { fontSynthesis: 'none' },
+      // A table wider than a phone scrolls by itself. It was cut off at the page's edge, with nothing to say there was more.
+      '@media (max-width: 899.95px)': { ':not(.MuiTableContainer-root) > .MuiTable-root': { display: 'block', overflowX: 'auto' } },
       'button, a, input': { WebkitTapHighlightColor: 'transparent' },
       ...workspaceMotion,
     } },

@@ -42,9 +42,8 @@ const CatchUpSchedule: React.FC<{ accountId: number }> = ({ accountId }) => {
       </Stack>
       {!on && (
         <Typography variant="body2" color="text.secondary">
-          Off. Set a number of hours to copy what changes in the old Workspace until the cutover: a delta with
-          split mail, then Google's import. It stops by itself once the migration is approved or a domain switch
-          is recorded.
+          Off. Set a number of hours to keep migrating what changes in the old Workspace until the domain switch.
+          It stops by itself once the migration is approved or the switch is recorded.
         </Typography>
       )}
       {on && s?.stopped && <Alert severity="info" data-testid="catch-up-stopped">Stopped: {s.stopped}.</Alert>}

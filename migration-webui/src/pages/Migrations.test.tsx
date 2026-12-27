@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import Migrations from './Migrations'
 
 const navigate = vi.hoisted(() => vi.fn())
@@ -69,6 +69,21 @@ describe('Migrations', () => {
     const ids = screen.getAllByTestId(/^migration-\d$/).map((e) => e.getAttribute('data-testid'))
     expect(ids).toEqual(['migration-3', 'migration-2'])
     expect(screen.getByText('1 user done')).toBeInTheDocument()
+  })
+
+  it('keeps a migration that was opened but never set up findable, and opens the setup on it', async () => {
+    const assign = vi.fn()
+    vi.stubGlobal('location', { assign })
+    try {
+      show([row({ accountId: 1, accountName: 'Admin login', ownerId: null, sourceDomain: '', targetDomain: '' }),
+            row({ accountId: 20, accountName: 'Client B', ownerId: 1, sourceDomain: '', targetDomain: '' }),
+            row({ accountId: 3, ownerId: 1 })])
+      const list = await screen.findByTestId('not-set-up')
+      expect(within(list).getAllByRole('button').map((b) => b.textContent)).toEqual(['Client B'])
+      fireEvent.click(within(list).getByRole('button', { name: 'Client B' }))
+      expect(sessionStorage.getItem('bitport.migration')).toBe('20')
+      expect(assign).toHaveBeenCalledWith('/app/start?account=20')
+    } finally { vi.unstubAllGlobals(); sessionStorage.clear() }
   })
 
   it('shows the tenant pair as source -> target', async () => {
@@ -144,12 +159,16 @@ describe('Migrations', () => {
   it('explains an empty list instead of showing a blank page', async () => {
     show([])
     await waitFor(() => expect(screen.getByTestId('no-migrations')).toBeTruthy())
-    expect(screen.getByTestId('no-migrations')).toHaveTextContent('Setup Wizard')
+    expect(screen.getByTestId('no-migrations')).toHaveTextContent('Press New migration')
   })
 
-  it('offers to start a new migration', async () => {
-    show([row()])
-    await waitFor(() => expect(screen.getByTestId('new-migration')).toBeTruthy())
+  it('starts a new migration in its own dialog, not by pairing over the one being viewed', async () => {
+    const Where = () => <div data-testid="where">{useLocation().search}</div>
+    fetchMigrations.mockResolvedValue({ migrations: [row()], maxConcurrent: 2, activeTotal: 1 })
+    render(<MemoryRouter><Migrations /><Where /></MemoryRouter>)
+    fireEvent.click(await screen.findByTestId('new-migration'))
+    expect(screen.getByTestId('where')).toHaveTextContent('?new=1')
+    expect(screen.queryByTestId('link-connect')).toBeNull()
   })
 
   it('handles a pair set up on only one side', async () => {
@@ -164,8 +183,7 @@ describe('Migrations', () => {
 describe('connecting two set-up domains', () => {
   const open = async () => {
     fetchMigrations.mockResolvedValue({ migrations: [], maxConcurrent: 2, activeTotal: 0 })
-    render(<MemoryRouter><Migrations /></MemoryRouter>)
-    fireEvent.click(await screen.findByTestId('new-migration'))
+    render(<MemoryRouter initialEntries={['/migrations?link=1']}><Migrations /></MemoryRouter>)
     await screen.findByTestId('link-connect')
   }
 
@@ -235,8 +253,7 @@ describe('the picker offers overwritten domains too', () => {
         replacedBy: 'now.saraf.com' },
     ] })
     fetchMigrations.mockResolvedValue({ migrations: [], maxConcurrent: 2, activeTotal: 0 })
-    render(<MemoryRouter><Migrations /></MemoryRouter>)
-    fireEvent.click(await screen.findByTestId('new-migration'))
+    render(<MemoryRouter initialEntries={['/migrations?link=1']}><Migrations /></MemoryRouter>)
     await screen.findByTestId('link-connect')
     await waitFor(() => expect(fetchAllDomains).toHaveBeenCalled())
     const src = screen.getByTestId('link-source') as HTMLSelectElement

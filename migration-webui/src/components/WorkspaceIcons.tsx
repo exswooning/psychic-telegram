@@ -1,5 +1,5 @@
 import {
-  AccountTreeOutlined, AppsOutlined, AssignmentTurnedInOutlined, BarChartOutlined, BuildOutlined, CableOutlined, CloudOffOutlined,
+  AccountTreeOutlined, AddCircleOutline, AppsOutlined, AssignmentTurnedInOutlined, BarChartOutlined, BuildOutlined, CableOutlined, CloudOffOutlined,
   CompareArrowsOutlined, DnsOutlined, ErrorOutline, FactCheckOutlined, FlagOutlined, GroupOutlined, HelpOutline, HistoryOutlined,
   HomeOutlined, ManageAccountsOutlined, PlayCircleOutline, RocketLaunchOutlined, ScienceOutlined, SettingsOutlined, SpeedOutlined,
   SummarizeOutlined, SwapHorizOutlined, SyncOutlined, TerminalOutlined, TimelineOutlined, TuneOutlined, WidgetsOutlined,
@@ -8,6 +8,7 @@ import type { SvgIconComponent } from '@mui/icons-material'
 
 /** One picture per tool, used by the menu, the search and All tools, so a tool looks the same wherever it is found. */
 const icons: Record<string, SvgIconComponent> = {
+  '?new=1': AddCircleOutline,
   '/overview': HomeOutlined, '/tools': AppsOutlined, '/start': FlagOutlined, '/wizard': CableOutlined, '/migrations': SwapHorizOutlined,
   '/jobs': PlayCircleOutline, '/mirror': SyncOutlined, '/users': GroupOutlined, '/verification': FactCheckOutlined,
   '/one-to-one': CompareArrowsOutlined, '/tally': BarChartOutlined, '/errors': ErrorOutline, '/error-resolution': BuildOutlined,

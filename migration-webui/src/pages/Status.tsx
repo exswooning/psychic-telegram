@@ -25,12 +25,12 @@ export const Ring: React.FC<{ done: number; total: number }> = ({ done, total })
   const c = 2 * Math.PI * 54
   return (
     <svg width="132" height="132" viewBox="0 0 132 132" role="img"
-         aria-label={`${done} of ${total} accounts have all their files moved`}>
+         aria-label={`${done} of ${total} accounts have all their files migrated`}>
       <circle cx="66" cy="66" r="54" fill="none" stroke="#e2e8f0" strokeWidth="12" />
       <circle cx="66" cy="66" r="54" fill="none" stroke="#0f766e" strokeWidth="12" strokeLinecap="round"
               strokeDasharray={`${(c * pct) / 100} ${c}`} transform="rotate(-90 66 66)" />
       <text x="66" y="64" textAnchor="middle" fontSize="28" fontWeight="700" fill="#0f172a">{pct}%</text>
-      <text x="66" y="84" textAnchor="middle" fontSize="11" fill="#475569">files moved</text>
+      <text x="66" y="84" textAnchor="middle" fontSize="11" fill="#475569">files migrated</text>
     </svg>
   )
 }
@@ -92,7 +92,7 @@ const Chart: React.FC<{ points: StatusView['progress']; total: number }> = ({ po
   const y = (v: number) => 170 - (v / Math.max(1, total)) * 150
   return (
     <svg viewBox="0 0 580 205" style={{ width: '100%', height: 'auto' }} role="img"
-         aria-label={`Accounts with all files moved rose to ${points[points.length - 1].done} of ${total}`}>
+         aria-label={`Accounts with all files migrated rose to ${points[points.length - 1].done} of ${total}`}>
       <g stroke="#e2e8f0"><line x1="40" y1="20" x2="560" y2="20" /><line x1="40" y1="170" x2="560" y2="170" /></g>
       <g fill="#475569" fontSize="11"><text x="6" y="24">{total}</text><text x="6" y="174">0</text>
         <text x="40" y="195">{new Date(t0).toLocaleDateString()}</text>
@@ -170,8 +170,8 @@ export const Status: React.FC = () => {
             </Typography>
             <Typography>{view.headline.text}</Typography>
             <Typography variant="body2" color="text.secondary">
-              {n(view.accounts.moved)} of {n(view.accounts.total)} accounts moved
-              {view.accounts.running ? `, ${n(view.accounts.running)} being moved now` : ''}.
+              {n(view.accounts.moved)} of {n(view.accounts.total)} accounts migrated
+              {view.accounts.running ? `, ${n(view.accounts.running)} being migrated now` : ''}.
             </Typography>
           </Box>
         </Stack>
@@ -182,7 +182,7 @@ export const Status: React.FC = () => {
       </Box>
 
       <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', mb: 2 }}>
-        {([['Files moved', view.counts.files], ['Folders moved', view.counts.folders],
+        {([['Files migrated', view.counts.files], ['Folders migrated', view.counts.folders],
            ['Emails in the new mailboxes', view.counts.emails]] as const).map(([label, v]) => (
           <Paper key={label} variant="outlined" sx={{ p: 1.5 }}>
             <Typography variant="caption" color="text.secondary">{label}</Typography>
@@ -203,7 +203,7 @@ export const Status: React.FC = () => {
 
       <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, mb: 2 }}>
         <Paper variant="outlined" sx={{ p: 2, flex: '2 1 420px', minWidth: 0 }}>
-          <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>Accounts moved over time</Typography>
+          <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>Accounts migrated over time</Typography>
           <Chart points={view.progress} total={view.accounts.total} />
         </Paper>
         <Paper variant="outlined" sx={{ p: 2, flex: '1 1 280px', minWidth: 0 }}>

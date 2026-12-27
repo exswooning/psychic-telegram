@@ -584,6 +584,7 @@ describe('MigrationDetail: who to migrate', () => {
 
   it('can repair the links in mail and events already copied for the chosen users', async () => {
     await card()
+    fireEvent.click(screen.getByRole('tab', { name: 'Migrate' }))
     fireEvent.click(radio('who-some'))
     fireEvent.click(screen.getByTestId('pick-failed'))
     fireEvent.click(within(screen.getByTestId('redo-links')).getByRole('checkbox'))

@@ -8,7 +8,7 @@
 import React, { useEffect, useState } from 'react'
 import { MenuItem, TextField } from '@mui/material'
 import { fetchMe, fetchMigrations, MigrationRow } from '@/api/controlPlane'
-import { chooseMigration, CHANGED } from '@/api/migration'
+import { CHANGED, switchMigration } from '@/api/migration'
 
 const label = (m: MigrationRow) =>
   m.sourceDomain || m.targetDomain
@@ -40,8 +40,7 @@ export const MigrationSwitcher: React.FC = () => {
                data-testid="migration-switcher" sx={{ flex: '1 1 200px', minWidth: 200, maxWidth: 420 }}
                onChange={(e) => {
                  const id = Number(e.target.value)
-                 chooseMigration(id === login ? null : id)
-                 window.location.reload()
+                 switchMigration(id === login ? null : id)
                }}>
       {rows.map((r) => (
         <MenuItem key={r.accountId} value={r.accountId}>{label(r)}</MenuItem>

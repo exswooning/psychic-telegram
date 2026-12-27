@@ -94,9 +94,9 @@ const Users: React.FC = () => {
 
   return (
     <Box>
-      <Typography variant="h4" sx={{ fontWeight: 700, mb: 0.5 }}>Users</Typography>
+      <Typography variant="h4" sx={{ fontWeight: 700, mb: 0.5 }}>People</Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
-        Manage and monitor individual migration progress
+        Everyone in this migration, and how far each one is.
       </Typography>
 
       {error && (
@@ -117,9 +117,8 @@ const Users: React.FC = () => {
           }>
           <strong>{activeJob.label}</strong> is running right now ({activeJob.detail}).
           {activeJob.writesToLedger
-            ? ' The rows below are updating live as it writes to the ledger, not a stale snapshot.'
-            : ` ${activeJob.label === 'seed' ? 'Seed writes directly to the tenant via Google’s APIs'
-                : 'It does not write to this ledger'}, so the rows below won't move for it -- see the users it's actually touching on Running Now.`}
+            ? ' The numbers below update while it runs.'
+            : " The numbers below don't change for this job. Jobs shows who it is on."}
         </Alert>
       )}
 
@@ -127,7 +126,7 @@ const Users: React.FC = () => {
         <Grid item xs={12} sm={4}>
           <Card elevation={0} sx={{ borderRadius: 2, border: '1px solid', borderColor: 'divider' }}>
             <CardContent sx={{ p: 2 }}>
-              <Typography variant="caption" color="text.secondary">Total Users</Typography>
+              <Typography variant="caption" color="text.secondary">People</Typography>
               <Typography variant="h4" sx={{ fontWeight: 700 }}>{users.length}</Typography>
             </CardContent>
           </Card>
@@ -158,8 +157,8 @@ const Users: React.FC = () => {
         <TextField
           fullWidth
           variant="outlined"
-          placeholder="Search users by name or email..."
-          inputProps={{ 'aria-label': 'Search users by name or email' }}
+          placeholder="Search by name or email"
+          inputProps={{ 'aria-label': 'Search people by name or email' }}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           InputProps={{

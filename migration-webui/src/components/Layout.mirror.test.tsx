@@ -22,6 +22,9 @@ vi.mock('@/api/controlPlane', () => ({
   fetchOwedGrants: vi.fn().mockResolvedValue({ migrations: [] }),
 }))
 
+// The previous interface's menu (VITE_WORKSPACE_UI=0); in the new one Mirror is under All tools (workspaceFeatures.test.ts).
+vi.mock('@/workspace', () => ({ workspaceUI: false, appLink: (p: string) => p }))
+
 import Layout from './Layout'
 
 describe('the Mirror sidebar entry', () => {

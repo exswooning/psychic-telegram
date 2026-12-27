@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Alert, Box, Button, Chip, CircularProgress, IconButton, LinearProgress,
   Paper, Stack, Typography,
@@ -10,6 +10,8 @@ import {
 } from '@mui/icons-material'
 import { fetchMigrations, MigrationRow } from '@/api/controlPlane'
 import LinkDomainsDialog from '@/components/LinkDomainsDialog'
+import { appLink, workspaceUI } from '@/workspace'
+import { chooseMigration } from '@/api/migration'
 
 /**
  * Migrations — every tenant pair, and what each one is doing.
@@ -50,7 +52,10 @@ export const Migrations: React.FC = () => {
   const [activeTotal, setActiveTotal] = useState(0)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
-  const [linkOpen, setLinkOpen] = useState(false)
+  // The pair lands on the migration this browser is on, so New migration (NewMigrationDialog) opens an empty one first and
+  // comes back here with ?link=1. From this button it replaced the pair of whichever client was being viewed.
+  const [params, setParams] = useSearchParams()
+  const [linkOpen, setLinkOpen] = useState(params.get('link') === '1')
 
   const refresh = useCallback(() => {
     setLoading(true)
@@ -76,52 +81,49 @@ export const Migrations: React.FC = () => {
   const atCapacity = activeTotal >= maxConcurrent
   const pairs = rows.filter((r) => r.sourceDomain || r.targetDomain)
     .sort((a, b) => Number(b.running) - Number(a.running) || b.progress.users - a.progress.users)
+  // Opened for a client, never set up (an admin's login has no owner). Not a row, but findable: New migration makes one first.
+  const unset = rows.filter((r) => r.ownerId && !r.sourceDomain && !r.targetDomain)
 
   return (
     <Box sx={{ p: 3 }}>
-      <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 0.5 }}>
+      <Stack direction="row" alignItems="center" spacing={1} useFlexGap flexWrap="wrap" sx={{ mb: 0.5 }}>
         <Typography variant="h5" sx={{ fontWeight: 700 }}>Migrations</Typography>
         {loading && <CircularProgress size={16} />}
         <Box sx={{ flex: 1 }} />
         <Button size="small" variant="contained" startIcon={<NewIcon />}
                 data-testid="new-migration"
-                onClick={() => setLinkOpen(true)}>
-          Start a new migration
+                onClick={() => (workspaceUI ? setParams((p) => { p.set('new', '1'); return p }) : setLinkOpen(true))}>
+          New migration
         </Button>
         <Button size="small" variant="outlined" data-testid="other-services"
                 onClick={() => navigate('/services')}>
           Other services
         </Button>
-        <LinkDomainsDialog title="Start a migration" open={linkOpen}
-                           onClose={() => setLinkOpen(false)} onLinked={refresh} />
+        <LinkDomainsDialog title="Pair two Workspaces" open={linkOpen}
+                           onClose={() => { setLinkOpen(false); setParams((p) => { p.delete('link'); return p }, { replace: true }) }}
+                           onLinked={refresh} />
         <IconButton size="small" onClick={refresh} aria-label="refresh">
           <RefreshIcon fontSize="small" />
         </IconButton>
       </Stack>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
-        One row per tenant pair. Up to {maxConcurrent} can run at once —
-        each running migration gets a share of the machine&apos;s memory, so
-        two at a time is two half-size pools, not two full ones.
+        Every migration and how far it is. Up to {maxConcurrent} can run at once.
       </Typography>
 
       {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
 
       {atCapacity && (
         <Alert severity="info" sx={{ mb: 2 }} data-testid="at-capacity">
-          {activeTotal} of {maxConcurrent} slots in use. A new migration will
-          be refused until one finishes — the cap exists because every worker
-          costs real memory, and oversubscribing it stalls both runs rather
-          than slowing them.
+          {activeTotal} of {maxConcurrent} slots in use. Another can start when one finishes: more at once
+          would stall them all.
         </Alert>
       )}
 
-      {pairs.length === 0 && !loading && (
+      {pairs.length + unset.length === 0 && !loading && (
         <Paper variant="outlined" sx={{ p: 3 }}>
           <Typography variant="body2" color="text.secondary"
                       data-testid="no-migrations">
-            No tenant pairs set up yet. Run the Setup Wizard to point at a
-            source and a target — an account with neither configured is not a
-            migration, so nothing is listed for it.
+            No migrations yet. Press New migration to set up the first one.
           </Typography>
         </Paper>
       )}
@@ -138,7 +140,7 @@ export const Migrations: React.FC = () => {
                    sx={{ p: 2, cursor: 'pointer',
                          '&:hover': { borderColor: 'primary.main' } }}
                    onClick={() => navigate(`/migrations/${row.accountId}`)}>
-              <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1 }}>
+              <Stack direction="row" alignItems="center" spacing={1} useFlexGap flexWrap="wrap" sx={{ mb: 1 }}>
                 <Typography sx={{ fontWeight: 700, fontSize: 15 }}>
                   {row.sourceDomain || '—'}
                 </Typography>
@@ -207,6 +209,20 @@ export const Migrations: React.FC = () => {
           )
         })}
       </Stack>
+
+      {unset.length > 0 && (
+        <Box sx={{ mt: 3 }} data-testid="not-set-up">
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>Not set up yet. Open one to carry on with it.</Typography>
+          <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1 }}>
+            {unset.map((r) => (
+              <Button key={r.accountId} size="small" variant="outlined"
+                      onClick={() => { chooseMigration(r.accountId); window.location.assign(appLink(`/start?account=${r.accountId}`)) }}>
+                {r.accountName || `Migration ${r.accountId}`}
+              </Button>
+            ))}
+          </Stack>
+        </Box>
+      )}
     </Box>
   )
 }

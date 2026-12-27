@@ -108,7 +108,7 @@ async function cpFetchRaw<T>(path: string, init?: RequestInit): Promise<T> {
       const body = await res.json()
       detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail)
     } catch { /* non-JSON error body -- keep the status */ }
-    throw new Error(detail)
+    throw Object.assign(new Error(detail), { status: res.status })
   }
   return res.json() as Promise<T>
 }
@@ -844,11 +844,9 @@ export interface FullSetupStatus {
  * gcloud and a real browser -- it cannot run on a headless VPS, and fails
  * cleanly there rather than hanging (see full_setup.py's own docstring).
  *
- * `adminPassword` is used exactly once by the server to fill dwd_helper's
- * sign-in form and is never stored: not in this client, not in
- * localStorage, not in the audit log (the API schema excludes it from
- * serialization at the type level specifically so no future write endpoint
- * can forget and log it in plaintext).
+ * `adminPassword` fills dwd_helper's sign-in form. The server then keeps the login, root-only, for the teardown unless
+ * `keepLogin` is false (admin_secrets.py; never for a government domain). It is not kept in this client, in localStorage
+ * or in the audit log (the API schema excludes it from serialization, so no write endpoint can log it).
  */
 /** The code Google showed after a sign-in finished on this device, for the setup waiting on it. */
 export const sendFullSetupCode = (side: 'source' | 'target', code: string) =>

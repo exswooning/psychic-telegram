@@ -272,11 +272,11 @@ const GoogleStyleAuth: React.FC<{
  * happens here: that only ever needed a Workspace admin's password and a
  * real (virtual) display, both of which this control plane does have.
  *
- * The password is never kept. It is sent once in this request, the server
+ * The password is kept only with "Keep this admin login" on (the default). It is sent once in this request, the server
  * schema excludes it from the audit log at the type level (see
  * StartFullSetup.admin_password in api_server.py), and this component
- * clears its own input the moment the request is sent -- there is no
- * "remember password" anywhere in this tool.
+ * clears its own input the moment the request is sent: the browser
+ * remembers nothing.
  */
 const gb = (b: number) => `${(b / 1e9).toFixed(1)} GB`
 
@@ -306,11 +306,8 @@ const QuickTenantSetup: React.FC<{
    *  open and is never written anywhere. */
   initialEmail?: string
   initialPassword?: string
-  /** A superadmin viewing another account (useViewedAccount): every read asks about
-   *  that account, and every action is disabled -- they would act on the caller's own. */
-  viewedAccount?: number
 }> = ({ side, view, showSeedOptions, showProvisionUsers, onRequestManual,
-        initialDomain, initialEmail, initialPassword, viewedAccount }) => {
+        initialDomain, initialEmail, initialPassword }) => {
   const [domain, setDomain] = useState(initialDomain ?? '')
   const [email, setEmail] = useState(initialEmail ?? '')
   const [password, setPassword] = useState(initialPassword ?? '')
@@ -371,11 +368,11 @@ const QuickTenantSetup: React.FC<{
   const [readinessErr, setReadinessErr] = useState('')
   const checkReadiness = useCallback(() => {
     setReadinessBusy(true); setReadinessErr('')
-    fetchReadiness(side, purpose, viewedAccount)
+    fetchReadiness(side, purpose)
       .then(setReadiness)
       .catch((e) => setReadinessErr(e instanceof Error ? e.message : String(e)))
       .finally(() => setReadinessBusy(false))
-  }, [side, purpose, viewedAccount])
+  }, [side, purpose])
 
   // How big the tenant is, and what it can hold -- shown under the verdict.
   const [capacity, setCapacity] = useState<TenantCapacity | null>(null)
@@ -385,8 +382,8 @@ const QuickTenantSetup: React.FC<{
   const [reuseErr, setReuseErr] = useState('')
 
   const refreshTenantCfg = useCallback(() => {
-    fetchTenantConfigStatus(side, viewedAccount).then(setTenantCfg).catch(() => {})
-  }, [side, viewedAccount])
+    fetchTenantConfigStatus(side).then(setTenantCfg).catch(() => {})
+  }, [side])
 
   useEffect(() => { refreshTenantCfg() }, [refreshTenantCfg])
 
@@ -470,8 +467,8 @@ const QuickTenantSetup: React.FC<{
   const [redoMsg, setRedoMsg] = useState('')
 
   const poll = useCallback(() => {
-    return fetchFullSetupStatus(side, viewedAccount).then(setStatus).catch(() => {})
-  }, [side, viewedAccount])
+    return fetchFullSetupStatus(side).then(setStatus).catch(() => {})
+  }, [side])
 
   useEffect(() => {
     poll()
@@ -554,8 +551,8 @@ const QuickTenantSetup: React.FC<{
   useEffect(() => { if (readinessKey) checkReadiness() }, [readinessKey, checkReadiness])
   useEffect(() => {
     if (!readinessKey) return
-    Promise.resolve().then(() => fetchCapacity(side, viewedAccount)).then(setCapacity).catch(() => setCapacity(null))
-  }, [readinessKey, side, viewedAccount])
+    Promise.resolve().then(() => fetchCapacity(side)).then(setCapacity).catch(() => setCapacity(null))
+  }, [readinessKey, side])
   // No key -- or a key with no admin on record, which readiness cannot check as anyone.
   const noKey = !!tenantCfg && (!tenantCfg.hasKey || !tenantCfg.adminEmail)
   useEffect(() => {
@@ -866,19 +863,6 @@ const QuickTenantSetup: React.FC<{
 
   return (
     <Paper variant="outlined" sx={{ borderRadius: 2, p: 2 }}>
-      {viewedAccount !== undefined && (
-        <Alert severity="info" sx={{ mb: 1 }} data-testid="qts-readonly"
-               action={
-                 // Outside the disabled fieldset: asking Google again changes nothing.
-                 <Button size="small" onClick={checkReadiness} disabled={readinessBusy}
-                         data-testid="qts-readonly-recheck">Check again</Button>
-               }>
-          Viewing account {viewedAccount}: read-only here. Sign-in, upload and setup act on your
-          own account, so they are switched off. Choose your own account to change anything.
-        </Alert>
-      )}
-      <Box component="fieldset" disabled={viewedAccount !== undefined}
-           sx={{ border: 0, p: 0, m: 0, minWidth: 0 }}>
       <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1, flexWrap: 'wrap', gap: 1 }}>
         <QuickIcon color="action" />
         <Typography variant="h6" sx={{ flexGrow: 1 }}>
@@ -1615,7 +1599,7 @@ const QuickTenantSetup: React.FC<{
               already on file — no new Cloud project is created.{' '}
               {showSeedOptions && seed && 'Also seeds this tenant with test data. '}
               {showProvisionUsers && provisionUsers && 'Also creates target accounts. '}
-              The password is used once and never stored.
+              {keepLogin ? 'The login is kept on the server until the teardown.' : 'The password is used once and not kept.'}
             </>
           ) : (
             <>
@@ -1626,7 +1610,7 @@ const QuickTenantSetup: React.FC<{
               to run or upload separately.{' '}
               {showSeedOptions && seed && 'Also seeds this tenant with test data. '}
               {showProvisionUsers && provisionUsers && 'Also creates target accounts. '}
-              The password is used once and never stored.
+              {keepLogin ? 'The login is kept on the server until the teardown.' : 'The password is used once and not kept.'}
             </>
           )
         }
@@ -1676,7 +1660,6 @@ const QuickTenantSetup: React.FC<{
         onCancel={() => { setPostAction(null); setPostError(null) }}
         onConfirm={runPostAction}
       />
-      </Box>
     </Paper>
   )
 }

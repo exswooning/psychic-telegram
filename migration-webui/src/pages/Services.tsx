@@ -89,8 +89,7 @@ const Services: React.FC = () => {
 
       {scopeAccount !== undefined && pair && (
         <Alert severity="info" sx={{ mb: 2 }} data-testid="acting-on">
-          Everything on this page acts on <strong>{pair}</strong> — the migration chosen in the header's
-          Migration box, not the Viewing account box beside it.
+          Everything on this page acts on <strong>{pair}</strong>, the migration chosen at the top of the page.
         </Alert>
       )}
       {scopeAccount !== undefined && <TenantScopePicker accountId={scopeAccount}
