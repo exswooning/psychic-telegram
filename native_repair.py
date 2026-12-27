@@ -193,6 +193,11 @@ def canonical_sheet(document, lookup=lambda fid: None):
     doc = _rewrite(document, lookup)
     _displayed_formats(doc)
     sheets = doc.get("sheets", [])
+    for s in sheets:
+        # A sheet's merges are a set: after the repair put infinexcreation.com's cut merge back, Google listed the
+        # copy's two merges the other way round and the check read "merges[0] differs" (lesson 149).
+        if s.get("merges"):
+            s["merges"] = sorted(s["merges"], key=lambda m: tuple(m.get(k) or 0 for k in _GRID_RANGE))
     sheet_ids = {s["properties"].get("sheetId", 0): i for i, s in enumerate(sheets)}      # 0 is left out too
     generated = {
         k: {}

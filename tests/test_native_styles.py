@@ -226,3 +226,6 @@ def test_a_merge_on_the_sheet_google_numbers_0_is_the_same_as_its_renumbered_cop
     tgt = {"sheets": [_sales(906879699, 24)]}
     assert native_repair.canonical_sheet(src) == native_repair.canonical_sheet(tgt)
     assert native_repair.canonical_sheet(src) != native_repair.canonical_sheet({"sheets": [_sales(906879699, 6)]})
+    listed_the_other_way = _sales(906879699, 24)
+    listed_the_other_way["merges"].reverse()                  # how Google listed the repaired copy's merges
+    assert native_repair.canonical_sheet(src) == native_repair.canonical_sheet({"sheets": [listed_the_other_way]})
