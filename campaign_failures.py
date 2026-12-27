@@ -203,11 +203,11 @@ ROWS = {
         "named with the reason (absent on the source), not left FAILED; the twin's counts differ from t01 by exactly "
         "the file and the message deleted"),
     "F-source-edit": ("A source file changes after its copy", 1, [
-        start(), IDLE, {"do": "change", "kind": "drive.content_changed", "user": TWIN},
+        start(), IDLE, {"do": "change", "kind": "drive.edited_on_source", "user": TWIN},
         api("/api/v2/one-to-one/run", {"users": [TWIN], "services": ["drive"], "limit": 0, "repair": True}), IDLE,
         api("/api/v2/migrate/delta", {"users": [TWIN], "services": ["drive"], "days": 3}), IDLE, *FINISH],
-        {**BASE, "finding_classified": "drive.content_changed", "fixed": "drive.content_changed", "service": "drive"},
-        "the check names drive.content_changed; the delta brings the edit over; the twin ends equal to the control"),
+        {**BASE, "finding_classified": "drive.edited_on_source", "fixed": "drive.edited_on_source", "service": "drive"},
+        "the check names drive.edited_on_source; the delta brings the edit over; the twin ends equal to the control"),
     "F-tamper": ("b. is changed after the run", 1, [
         start(), IDLE,
         {"do": "change", "kind": "drive.missing_on_target", "user": TWIN}, {"do": "change", "kind": "contacts.missing_on_target", "user": TWIN},

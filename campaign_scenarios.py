@@ -62,7 +62,8 @@ _ERRORS = {
     "arm": ({"drive.native_structure": "a twin's Drive moved by download_upload"}, "download_upload arm only"),
     "changed_after": ({
         "gmail.labels_missing": "change a label on b.", "gmail.unmapped_source": "new mail on a.",
-        "drive.mtime": "touch a file on b.", "drive.content_changed": "edit a file on a.",
+        "drive.mtime": "touch a file on b.", "drive.edited_on_source": "edit a file on a.",
+        "drive.content_changed": "rewrite a copy's bytes on b. (no later edit on a.)",
         "drive.missing_on_target": "delete a copy on b.", "drive.grant_missing": "remove a grant on b.",
         "contacts.unmapped_source": "add a contact on a.", "contacts.missing_on_target": "delete a contact on b.",
         "tasks.list_missing": "delete a task list on b.",
@@ -309,7 +310,7 @@ _ACT = {
 _CHANGED_AFTER_ACTS = {
     "gmail.labels_missing", "drive.mtime", "drive.missing_on_target", "drive.grant_missing",
     "contacts.missing_on_target", "tasks.list_missing", "gmail.unmapped_source",
-    "drive.content_changed", "contacts.unmapped_source",
+    "drive.edited_on_source", "contacts.unmapped_source", "drive.content_changed",
 }
 # Kinds a failure scenario causes: this one reads what that one left on its twin (so that one runs first).
 _VIA_FAILURE = {"run.disk_full": "fail:F-disk", "run.db_rollback": "fail:F-disk", "run.dns": "fail:F-net-12",

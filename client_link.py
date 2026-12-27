@@ -34,8 +34,11 @@ def create(account_id: int, by: str) -> str:
 
 
 def url(token: str) -> str:
-    """The link to hand the client: on the box's public address (BITPORT_PUBLIC_ORIGIN) when one is set."""
-    return os.getenv("BITPORT_PUBLIC_ORIGIN", "").strip().rstrip("/") + PATH + token
+    """The link to hand the client, on the box's public address: BITPORT_CLIENT_ORIGIN (on l3novo the Funnel address,
+    set once its client-status path is public), else BITPORT_PUBLIC_ORIGIN. With neither, only the path: the page
+    cannot be opened from outside yet, and the Migration page says so."""
+    origin = os.getenv("BITPORT_CLIENT_ORIGIN", "").strip() or os.getenv("BITPORT_PUBLIC_ORIGIN", "").strip()
+    return origin.rstrip("/") + PATH + token
 
 
 def account_for(token: str) -> int | None:

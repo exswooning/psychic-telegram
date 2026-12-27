@@ -17,6 +17,12 @@ import json
 
 # id, service, matches(text) on the finding's own words, title, cause, fix, auto
 ISSUES = [
+    # First: everything else about such a file (its bytes, time, native structure) is its newer version.
+    ("drive.edited_on_source", "drive", lambda t: "edited on the source after the copy" in t,
+     "Edited in the old Workspace since the last copy",
+     "The client still works in the old Workspace: the file changed after Bitport copied it (infinexcreation.com, "
+     "27 Dec 2026, lesson 144).",
+     "None to repair: the next catch-up (a Delta) copies the new version.", True),
     ("gmail.labels_added", "gmail", lambda t: "labels added on the target" in t,
      "Gmail added a label the source email does not have",
      "Inserted as SENT only, Gmail on the new tenant filed it as received mail (INBOX, "
@@ -185,8 +191,10 @@ ISSUES = [
     # (campaign, 19 Nov 2026: an edited file read 'Modified time differs', so its fix was the wrong one).
     ("drive.content_changed", "drive", lambda t: "MD5 differs" in t or "size differs" in t,
      "File bytes differ",
-     "Edited on the source after it was copied (live: an xlsx edited 10-21, copied 10-17).",
-     "The delta (Mirror) copies the new version.", True),
+     "The bytes differ and the ledger has no later version of the source on record: a copy that went wrong, or an "
+     "edit it cannot date (live: an xlsx edited 10-21, copied 10-17). An edit it can date is drive.edited_on_source.",
+     "A person: delete the wrong copy on the target, and repair copies the file again (drive.missing_on_target); a "
+     "delta copies only what changed on the source.", False),
     ("drive.mtime", "drive", lambda t: "modified time not preserved" in t,
      "Modified time differs",
      "A later write on the target moved it, or the source was edited after the copy.",

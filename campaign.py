@@ -917,10 +917,12 @@ def judge(expect: dict, facts: dict) -> tuple:
     return "PASS", ""
 
 
-CHANGES_KNOWN = ("drive.mtime", "drive.missing_on_target", "drive.grant_missing", "drive.content_changed",
+CHANGES_KNOWN = ("drive.mtime", "drive.missing_on_target", "drive.grant_missing", "drive.edited_on_source",
                  "gmail.labels_missing", "gmail.unmapped_source", "contacts.unmapped_source",
-                 "contacts.missing_on_target", "tasks.list_missing", "drive.grant_extra", "calendar.cancelled_on_source")      # = campaign_changes.CHANGES (a test keeps them equal)
-FIXED_BY_DELTA = ("drive.content_changed",)
+                 "contacts.missing_on_target", "tasks.list_missing", "drive.grant_extra", "calendar.cancelled_on_source",
+                 "drive.content_changed")      # = campaign_changes.CHANGES (a test keeps them equal)
+# An edit on a. after the copy is named drive.edited_on_source since lesson 144 (it was drive.content_changed).
+FIXED_BY_DELTA = ("drive.edited_on_source",)
 READS_THE_RUN = ("check_only", "seeded", "must_not_happen")
 
 

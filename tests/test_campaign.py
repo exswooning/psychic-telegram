@@ -373,10 +373,10 @@ def test_a_change_found_but_not_fixed_fails():
 
 
 def test_an_edit_on_the_source_is_followed_by_a_delta_and_a_second_check():
-    d = _ChangeDriver(facts={"findings": {"drive.content_changed"}, "fixed": {"drive.content_changed"}})
-    s = S.Scenario("err:drive.content_changed", "errors", "t", "changed_after",
+    d = _ChangeDriver(facts={"findings": {"drive.edited_on_source"}, "fixed": {"drive.edited_on_source"}})
+    s = S.Scenario("err:drive.edited_on_source", "errors", "t", "changed_after",
                    act=_CHANGE_ACT,
-                   expect={"finding_classified": "drive.content_changed", "service": "drive", "fixed": "drive.content_changed"})
+                   expect={"finding_classified": "drive.edited_on_source", "service": "drive", "fixed": "drive.edited_on_source"})
     assert C.run_scenario(s, d, "t", set())["status"] == "PASS"
     kinds = [c[0] for c in d.calls if isinstance(c, tuple)]
     assert kinds.count("verify") == 2 and "delta" in kinds and kinds.index("delta") < len(kinds) - 1

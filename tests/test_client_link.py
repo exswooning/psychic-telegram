@@ -25,6 +25,14 @@ def test_a_link_is_kept_only_as_its_hash_and_turns_off():
     assert client_link.links(9501) == []
 
 
+def test_the_link_is_on_the_public_address_when_one_is_set(monkeypatch):
+    monkeypatch.delenv("BITPORT_CLIENT_ORIGIN", raising=False)
+    monkeypatch.setenv("BITPORT_PUBLIC_ORIGIN", "")                   # l3novo's node.env: empty (fleet nodes read it)
+    assert client_link.url("abc") == "/api/v2/client-status/abc"
+    monkeypatch.setenv("BITPORT_CLIENT_ORIGIN", "https://box.example.ts.net/")
+    assert client_link.url("abc") == "https://box.example.ts.net/api/v2/client-status/abc"
+
+
 def test_the_page_shows_progress_and_nothing_that_names_anyone():
     html = client_link.page(VIEW)
     assert "Files and folders" in html and "2 of 3" in html and "1,234 files and folders, 5,600 emails" in html

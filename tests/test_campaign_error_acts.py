@@ -207,7 +207,7 @@ class _ErrorActDriver(C.Driver):
 
 IMPLEMENTED = ("err:gmail.labels_missing", "err:drive.mtime", "err:drive.missing_on_target",
               "err:drive.grant_missing", "err:contacts.missing_on_target", "err:tasks.list_missing",
-              "err:gmail.unmapped_source", "err:drive.content_changed", "err:contacts.unmapped_source")
+              "err:gmail.unmapped_source", "err:drive.edited_on_source", "err:contacts.unmapped_source")
 SEEDED_IMPLEMENTED = (
     "err:gmail.no_message_id", "err:drive.embedded_images", "err:tasks.untitled",
     "err:drive.shortcut_target", "err:drive.comments", "err:run.comment_differs",

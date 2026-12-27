@@ -391,3 +391,22 @@ def test_a_recopied_contact_or_task_list_counts_as_a_repair_and_is_rechecked(db,
                           lambda f: f, lambda m: None)
     assert calls and set(calls[0]) == {'contacts', 'gmail'} and got["verdict"] == "IDENTICAL"
     assert db.conn.execute('SELECT state FROM verification_repairs').fetchone()[0] == 'VERIFIED'
+
+
+def test_a_user_left_only_with_files_edited_in_the_old_workspace_starts_no_repair(db, settings, monkeypatch):
+    """infinexcreation.com, 27 Dec 2026: a Sheet edited in the old Workspace after the catch-up is the next catch-up's
+    to copy; a repair has nothing to change (lesson 144)."""
+    import api_server as api
+    R.enable(db)
+    store(db)
+    with db.write() as conn:
+        conn.execute("UPDATE verification_repair_queue SET issue='drive.edited_on_source' WHERE source_user='u@src'")
+    monkeypatch.setattr(api.accounts_auth,'list_accounts',lambda:[{'id':9107}])
+    monkeypatch.setattr(api,'_account_db_path',lambda aid:settings.db_path)
+    monkeypatch.setattr(api.job_queue,'waiting',lambda:[])
+    monkeypatch.setattr(api,'_REPAIR_THREADS',{})
+    monkeypatch.setattr(api.job_admission,'try_admit',lambda *a:(True,''))
+    launches=[]
+    monkeypatch.setattr(api,'_start_admitted',lambda *a:launches.append(a) or (True,'started'))
+    api._dispatch_verification_repairs()
+    assert not launches

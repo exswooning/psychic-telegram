@@ -31,7 +31,7 @@ class RecDriver(C.Driver):
         self.calls, self.exit_code, self.running, self.n = [], exit_code, False, 1
         self._facts = facts or {"equal_to_control": True, "duplicates": 0, "incidents": {"disk_full": {"opens", "closes"}, "dms_not_started": {"opens", "closes"}},
                                 "exits": {"stopped": 5, "crashed": 0}, "audit_counts": {},
-                                "findings": {"drive.content_changed"}, "fixed": {"drive.content_changed"}}
+                                "findings": {"drive.edited_on_source"}, "fixed": {"drive.edited_on_source"}}
         self.refuse = refuse_start_while_running
 
     def sleep(self, seconds): self.calls.append(("sleep",))

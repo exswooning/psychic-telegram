@@ -483,7 +483,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 
 ## Settings (environment variables)
 
-241 settings read from the environment (root modules). An empty default means unset unless the systemd unit or `/etc/bitport/*.env` sets it.
+242 settings read from the environment (root modules). An empty default means unset unless the systemd unit or `/etc/bitport/*.env` sets it.
 
 | setting | default | read in |
 |---|---|---|
@@ -507,6 +507,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 | `BITPORT_ALLOW_SHARED_TARGET` |  | start_checks.py |
 | `BITPORT_CAMPAIGN_LOG` |  | autopilot.py |
 | `BITPORT_CLIENTS_DIR` | '/etc/bitport/clients' | client_update.py |
+| `BITPORT_CLIENT_ORIGIN` | '' | client_link.py |
 | `BITPORT_COOKIE_SECURE` | '' | api_server.py |
 | `BITPORT_COORDINATOR` | '' | node_agent.py |
 | `BITPORT_DB_BUSY_MS` | '120000' | db.py |

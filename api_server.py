@@ -2351,7 +2351,8 @@ def _only_accepted(conn, user: str) -> bool:
                                             "AND state NOT IN ('RESOLVED','OUT_OF_SCOPE')", (user,))}
     except sqlite3.Error:
         return False
-    return bool(kinds) and kinds <= parity_gate.ACCEPTED_KINDS
+    # A file edited in the old Workspace after its copy: the next catch-up copies it, nothing to repair (lesson 144).
+    return bool(kinds) and kinds <= parity_gate.ACCEPTED_KINDS | parity_gate.CATCH_UP_KINDS
 
 
 def _dispatch_verification_repairs():

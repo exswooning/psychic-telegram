@@ -909,6 +909,26 @@ class Verifier:
         out["notOwner"] = bool(getattr(w, "_not_owner", False))
         return out
 
+    # A source edit explains a file's new bytes, size, time, name and native content -- never its sharing, place or type.
+    _EDIT_EXPLAINS = ("MD5 differs", "size differs", "modified time not preserved", "name differs")
+
+    def _edited_on_source(self, sid, sm, diffs, content) -> str | None:
+        """While the client still works in the old Workspace, a file it edits after the copy reads as differing until
+        the next catch-up copies it (infinexcreation.com's "Infinex Sales&Cost" Sheet, 27 Dec 2026, lesson 144).
+        Named for what it is when the source is newer than the version the ledger says was carried and every
+        difference is one an edit makes; a grant, a folder or a type that differs stays a finding of its own."""
+        if not diffs or any(d not in content and not d.startswith(self._EDIT_EXPLAINS) for d in diffs):
+            return None
+        carried = self.__dict__.setdefault("_carried_versions", {})
+        if self.src_user not in carried:
+            carried[self.src_user] = dict(self.db.conn.execute(
+                "SELECT item_id, MAX(modified_time) FROM audit_log WHERE source_user=? AND item_type='file' "
+                "AND status='SUCCESS' AND modified_time IS NOT NULL GROUP BY item_id", (self.src_user,)).fetchall())
+        was, now = carried[self.src_user].get(sid), sm.get("modifiedTime") or ""
+        if not was or now[:19] <= was[:19]:
+            return None
+        return f"edited on the source after the copy: {now} > carried {was}; the next catch-up copies it"
+
     def _drive_merge(self, kind, sid, tid, sm, tm, r, res, target_keys) -> None:
         """Fold one item's reads into the result, in order, on the caller's thread."""
         local = r["local"]
@@ -958,6 +978,9 @@ class Verifier:
         record = {"service": "drive", **ev}
         self.evidence.append(record)
         entry = None
+        edited = self._edited_on_source(sid, sm, diffs, content)
+        if edited:
+            diffs.insert(0, edited)
         if diffs:
             entry = {"item": sm.get("name"), "path": sp, "source": sid, "target": tid, "diffs": diffs}
             res["differences"].append(entry)

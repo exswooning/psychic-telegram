@@ -50,6 +50,12 @@ const ClientLink: React.FC<{ accountId: number }> = ({ accountId }) => {
         <TextField fullWidth size="small" sx={{ mt: 1 }} value={made} onFocus={(e) => e.target.select()}
                    inputProps={{ readOnly: true, 'data-testid': 'client-link-url' }} />
       )}
+      {made?.startsWith('/') && (
+        <Alert severity="warning" sx={{ mt: 1 }} data-testid="client-link-local">
+          This link cannot be opened from outside yet: the box has no public address for it (BITPORT_CLIENT_ORIGIN),
+          and its path is not public.
+        </Alert>
+      )}
       {error && <Alert severity="error" sx={{ mt: 1 }}>{error}</Alert>}
     </Paper>
   )

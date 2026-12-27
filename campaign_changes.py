@@ -225,13 +225,26 @@ def calendar_cancelled_on_source(ctx):
 
 
 # what the `directory` and `source` steps call
+def copy_bytes_changed(ctx):
+    """A copy whose bytes differ while its source is unchanged since the copy: a copy gone wrong (drive.content_changed;
+    an edit on a. is drive.edited_on_source since lesson 144)."""
+    from googleapiclient.http import MediaIoBaseUpload
+    _guard(ctx.tgt, ctx.settings.target_domain, "changes files on")
+    drive = ctx.auth.target_drive(ctx.tgt)
+    _, tid, f = _plain_file(drive, _mapped(ctx.db, ctx.src, "file"))
+    drive.files().update(fileId=tid, media_body=MediaIoBaseUpload(
+        io.BytesIO(f"a copy gone wrong {time.time()}".encode()), mimetype=f["mimeType"]), supportsAllDrives=True).execute()
+    return f"rewrote the bytes of the copy of {f['name']!r} on b."
+
+
 DIRECTORY = {"suspend": lambda ctx: suspend(ctx, True), "unsuspend": lambda ctx: suspend(ctx, False)}
 SOURCE = {"delete_file": source_delete_file, "delete_message": source_delete_message}
 
 # kind -> (what it does, the service its check is for)
 CHANGES = {
     "drive.mtime": (mtime, "drive"), "drive.missing_on_target": (missing_on_target, "drive"),
-    "drive.grant_missing": (grant_missing, "drive"), "drive.content_changed": (content_changed, "drive"),
+    "drive.grant_missing": (grant_missing, "drive"), "drive.edited_on_source": (content_changed, "drive"),
+    "drive.content_changed": (copy_bytes_changed, "drive"),
     "gmail.labels_missing": (labels_missing, "gmail"), "gmail.unmapped_source": (unmapped_source, "gmail"),
     "contacts.unmapped_source": (contacts_unmapped_source, "contacts"),
     "contacts.missing_on_target": (contacts_missing_on_target, "contacts"),

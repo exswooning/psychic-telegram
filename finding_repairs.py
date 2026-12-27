@@ -784,6 +784,8 @@ def repair_drive(auth, db, settings, user, result, apply=False):
     for item in result.get("differences", []):
         sid, tid = item.get("source"), item.get("target")
         diffs = item.get("diffs", [])
+        if diffs and diffs[0].startswith("edited on the source after the copy"):
+            continue      # its newer version is the next catch-up's to copy, not a repair's (lesson 144)
         comments = item.get("scope")=="drive-comments"
         script_project = any("script project differs:" in d.lower() for d in diffs)
         upload_question = any("file-upload question" in d.lower() and "not carried" in d.lower()

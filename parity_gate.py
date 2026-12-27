@@ -53,6 +53,25 @@ ACCEPTED_KINDS = {"chat.attributed", "chat.space_type", "chat.members", "chat.se
                   "drive.form_relinked", "drive.ab_test_residue", "gmail.link_scan_encrypted",
                   # operator, 24 Nov 2026: an outsider's file reaches the user as their own copy, the original stays
                   "drive.external_copy"}
+# Differences the next catch-up resolves by itself: a file the client edited in the old Workspace after its copy. Not
+# accepted (the copies differ until then), but while a catch-up schedule runs a gate finding only these opens no
+# incident -- every edit of a client still at work there opened one (infinexcreation.com, 27 Dec 2026, lesson 144).
+CATCH_UP_KINDS = {"drive.edited_on_source"}
+
+
+def waiting_for_catch_up(result: dict, account_id) -> bool:
+    """Every difference left is one the next scheduled catch-up copies (CATCH_UP_KINDS), and one is scheduled."""
+    left = result.get("differences") or []
+    if result.get("verdict") != "NOT_PARITY" or not left or any(d.get("kind") not in CATCH_UP_KINDS for d in left):
+        return False
+    try:
+        import catch_up
+        s = catch_up.state(account_id)
+    except Exception:      # noqa: BLE001 - no schedule to read: nothing will copy them by itself
+        return False
+    return bool(s.get("everyHours")) and not s.get("stopped")
+
+
 # Audit statuses that are a decision with a reason, not a failure.
 REMAINDER = {
     "SKIPPED_UNEXPORTABLE": "no API can copy it (Sites, My Maps, Jamboards); listed for a person",
@@ -240,13 +259,17 @@ def record(account_id: int, db_path: str) -> dict:
     (out / f"parity-gate-{result['asOf'].replace(':', '')}.json").write_text(text)
     (out / "parity-gate-latest.json").write_text(text)
     fingerprint = f"parity_gate:{account_id}"
-    if result["verdict"] == "PARITY":
+    waiting = waiting_for_catch_up(result, account_id)
+    if result["verdict"] == "PARITY" or waiting:
+        why = (f"the parity gate read PARITY at {result['asOf']}" if not waiting else
+               f"at {result['asOf']} only {len(result['differences'])} file(s) edited in the old Workspace since the "
+               "last copy differ; the next scheduled catch-up copies them")
         # Every open or acknowledged one: the newest 100 open missed an older or acknowledged gate incident,
         # which then never closed (lesson 118).
         for inc in (run_watch.list_incidents("open", account_id=account_id, limit=None)
                     + run_watch.list_incidents("acknowledged", account_id=account_id, limit=None)):
             if inc.get("fingerprint") == fingerprint:
-                run_watch.resolve(inc["id"], f"the parity gate read PARITY at {result['asOf']}")
+                run_watch.resolve(inc["id"], why)
     else:
         run_watch.open_incident(
             kind="parity_gate", title=f"Not at parity: {result['verdict']}",

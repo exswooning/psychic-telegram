@@ -24,6 +24,13 @@ describe('ClientLink', () => {
     expect(makeClientLink).toHaveBeenCalledWith(13, 'client status link (Migration page)')
   })
 
+  it('says when the link cannot be opened from outside yet', async () => {
+    makeClientLink.mockResolvedValue({ ok: true, detail: 'made', url: '/api/v2/client-status/abc' })
+    render(<ClientLink accountId={13} />)
+    fireEvent.click(await screen.findByTestId('client-link-make'))
+    expect(await screen.findByTestId('client-link-local')).toHaveTextContent('cannot be opened from outside yet')
+  })
+
   it('turns every link of the migration off', async () => {
     fetchClientLinks.mockResolvedValue({ accountId: 13, links: [{ id: 1, created_by: 'boss', created_at: 'x' },
       { id: 2, created_by: 'boss', created_at: 'y' }] })
