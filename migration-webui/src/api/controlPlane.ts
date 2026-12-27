@@ -460,6 +460,22 @@ export const setCatchUp = (accountId: number, everyHours: number, reason: string
   cpFetch<ActionResult>('/api/v2/catch-up', {
     method: 'PUT', body: JSON.stringify({ reason, every_hours: everyHours, account_id: accountId }) })
 
+/** The checklist after a recorded domain switch (cutover.py). */
+export type CutoverStatus = 'ok' | 'waiting' | 'action' | 'error' | 'unknown'
+export interface CutoverRow { label: string; status: CutoverStatus; detail: string }
+export interface CutoverItem {
+  key: string; title: string; status: CutoverStatus; detail: string; at?: string | null; rows?: CutoverRow[]
+}
+export interface Cutover {
+  accountId: number
+  switch: { recordedAt: string; appliedAt: string | null; sides: Record<string, { from: string; to: string }> } | null
+  checkedAt?: string | null
+  items?: CutoverItem[]
+}
+export const fetchCutover = (accountId: number) => cpFetch<Cutover>(`/api/v2/cutover?account_id=${accountId}`)
+export const checkCutover = (accountId: number) =>
+  cpFetch<Cutover>(`/api/v2/cutover/check?account_id=${accountId}`, { method: 'POST' })
+
 export const fetchScheduledRuns = (accountId?: number) =>
   cpFetch<{ runs: ScheduledRun[] }>(`/api/v2/migrate/schedule${accountId ? `?account_id=${accountId}` : ''}`)
 export const cancelScheduledRun = (id: number, accountId?: number) =>

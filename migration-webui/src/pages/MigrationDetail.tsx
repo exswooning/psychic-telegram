@@ -27,6 +27,7 @@ import UserProfilesPanel from '@/components/UserProfilesPanel'
 import ReasonCodeDialog from '@/components/ReasonCodeDialog'
 import ScheduledRuns from '@/components/ScheduledRuns'
 import CatchUpSchedule from '@/components/CatchUpSchedule'
+import CutoverChecklist from '@/components/CutoverChecklist'
 import ExperimentPanel from '@/components/ExperimentPanel'
 import RunReports from '@/components/RunReports'
 import QuickVerification from '@/components/QuickVerification'
@@ -393,6 +394,9 @@ export const MigrationDetail: React.FC = () => {
               </Box>
               )}
           </Paper>
+
+          {/* After a recorded domain switch: what is left (cutover.py). Hides itself until then. */}
+          {Number.isFinite(id) && id > 0 && <CutoverChecklist accountId={id} />}
 
           {/* What the last quick migration found when it checked its own work. Fetched
               again when a run starts or ends. */}

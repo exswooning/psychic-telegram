@@ -1,0 +1,189 @@
+"""The cutover checklist after a recorded domain switch (cutover.py, lesson 140): the final Delta, mail DNS, signatures
+on the new addresses, apps to sign back into, approval. For designzgenius (17-21 Dec 2026) each was checked by hand,
+and its client found the blank signature before anything in Bitport did."""
+import asyncio
+import os
+from contextlib import closing
+
+import pytest
+
+import control_plane_db as cpdb
+import cutover
+import domain_rename
+import lifecycle
+from db import MigrationDB
+from tests.fakes import FakeAuth
+from tests.test_client_issue_gaps import GOOD_KEY, _dns
+from tests.test_control_plane import cp  # noqa: F401 - the fixture
+from tests.test_ui_for_ssh_ops import _signed_in
+
+APPLIED = "2026-12-17T15:40:00.000Z"
+GOOD_DNS = {("x.example", "MX"): ["1 smtp.google.com."],
+            ("x.example", "TXT"): ["v=spf1 include:_spf.google.com ~all"],
+            ("google._domainkey.x.example", "TXT"): [f"v=DKIM1; k=rsa; p={GOOD_KEY}"],
+            ("_dmarc.x.example", "TXT"): ["v=DMARC1; p=none"]}
+
+
+@pytest.fixture(autouse=True)
+def _reports(tmp_path, monkeypatch):
+    monkeypatch.setattr(cutover, "HERE", tmp_path)
+
+
+def _switch(aid, applied=APPLIED, db_path=None):
+    with cpdb.rw() as c:
+        c.execute("INSERT OR IGNORE INTO accounts (id,email,password_hash,name) VALUES(?,?,?,?)",
+                  (aid, f"cutover-{aid}@example.test", "fixture", f"account {aid}"))
+        for side, frm, to in (("source", "x.example", "old.x.example"), ("target", "new.x.example", "x.example")):
+            c.execute("INSERT INTO domain_renames(account_id, side, from_domain, to_domain, admin_local, recorded_by, "
+                      "recorded_at, applied_at) VALUES (?,?,?,?,?,?,?,?)",
+                      (aid, side, frm, to, "admin", "boss", "2026-12-17T15:30:00.000Z", applied))
+        if db_path:
+            c.execute("INSERT INTO tenant_configs (account_id,side,domain,db_path) VALUES(?,?,?,?)",
+                      (aid, "target", "x.example", db_path))
+
+
+def _run(aid, event, at, pid=5, rc=None):
+    with cpdb.rw() as c:
+        c.execute("INSERT INTO run_events(at, account_id, job_name, event, pid, rc) VALUES (?,?,?,?,?,?)",
+                  (at, aid, "delta", event, pid, rc))
+
+
+def _item(view, key):
+    return next(i for i in view["items"] if i["key"] == key)
+
+
+def test_nothing_shows_before_a_switch_and_a_recorded_one_waits_to_be_applied():
+    assert cutover.view(9401)["switch"] is None
+    _switch(9402, applied=None)
+    v = cutover.view(9402)
+    assert [(i["key"], i["status"]) for i in v["items"]] == [("switch", "waiting")]
+    _switch(9403, applied=None)        # account 2: a rename the watch planned, then the migration was approved
+    lifecycle.approve(9403, "boss")
+    try:
+        assert cutover.view(9403)["switch"] is None
+    finally:
+        lifecycle.undo(9403)
+
+
+def test_the_final_delta_reads_owed_running_done_and_failed(tmp_path):
+    ledger = str(tmp_path / "ledger.db")
+    _switch(9404, db_path=ledger)
+    owed = domain_rename._final_path(ledger, 9404)
+    open(owed, "w").write("{}")
+    assert _item(cutover.view(9404), "finalDelta")["status"] == "waiting"
+    os.remove(owed)
+    _run(9404, "started", "2026-12-17T15:00:00.000Z", pid=4)          # before the switch: not the final one
+    _run(9404, "finished", "2026-12-17T15:20:00.000Z", pid=4, rc=0)
+    assert _item(cutover.view(9404), "finalDelta")["detail"].startswith("not started")
+    _run(9404, "started", "2026-12-17T15:48:00.000Z")
+    assert _item(cutover.view(9404), "finalDelta")["detail"] == "running"
+    _run(9404, "finished", "2026-12-17T16:30:00.000Z", rc=0)
+    f = _item(cutover.view(9404), "finalDelta")
+    assert (f["status"], f["at"]) == ("ok", "2026-12-17T16:30:00.000Z")
+    _switch(9405)
+    _run(9405, "started", "2026-12-17T15:48:00.000Z")
+    _run(9405, "finished", "2026-12-17T16:30:00.000Z", rc=2)
+    assert _item(cutover.view(9405), "finalDelta")["status"] == "error"
+
+
+class _Auth(FakeAuth):
+    def target_gmail(self, user):
+        if user.startswith("e@"):
+            raise RuntimeError("403 forbidden")
+        return super().target_gmail(user)
+
+
+def test_signatures_name_what_is_missing_and_where(settings):
+    auth = _Auth(settings)
+    pairs = [(f"{u}@old.x.example", f"{u}@x.example") for u in "abcde"]
+    auth.target_gmail("a@x.example").set_signature("<b>A</b>")                 # carried
+    auth.source_gmail("b@old.x.example").set_signature("<b>B</b>")             # not carried
+    auth.target_gmail("d@x.example").add_send_as_alias("d@new.x.example", "<b>D</b>")   # left on the old address
+    s = cutover.signatures(auth, pairs)
+    got = {r["label"].split("@")[0]: r["status"] for r in s["rows"]}
+    assert got == {"a": "ok", "b": "error", "c": "action", "d": "action", "e": "unknown"}
+    rows = {r["label"].split("@")[0]: r["detail"] for r in s["rows"]}
+    assert "named Gmail signature" in rows["c"] and "d@new.x.example" in rows["d"]
+    assert s["status"] == "error" and s["detail"] == "1 set, 1 not carried, 2 to ask about or move, 1 not read"
+
+
+def test_mail_dns_a_stop_is_an_error_and_a_missing_dmarc_something_to_do():
+    assert cutover.dns("x.example", _dns(GOOD_DNS))["status"] == "ok"
+    no_dmarc = cutover.dns("x.example", _dns({k: v for k, v in GOOD_DNS.items() if k[0] != "_dmarc.x.example"}))
+    assert (no_dmarc["status"], no_dmarc["detail"]) == ("action", "No DMARC record")
+    elsewhere = cutover.dns("x.example", _dns({**GOOD_DNS, ("x.example", "MX"): ["1 smtp.google.com.", "5 mx.old."]}))
+    assert elsewhere["status"] == "error"
+
+
+def _event(who, kind, app):
+    return ({"actor": {"email": who}, "id": {"time": "2026-12-01T00:00:00Z"}}, {"name": kind}, {"app_name": app})
+
+
+LOG = {"source": {"token": [_event("creative@x.example", "authorize", "Canva")],
+                  "saml": [_event("creative@x.example", "login_success", "Slack")]},
+       "target": {"token": [_event("creative@x.example", "authorize", "Canva")]}}
+
+
+def _events(log):
+    def side(name):
+        if log.get(name) is None:
+            raise RuntimeError("unauthorized_client")
+        return lambda app: log[name].get(app, [])
+    return side
+
+
+def test_apps_name_who_has_not_signed_back_in():
+    a = cutover.apps(_events(LOG))
+    assert a["status"] == "action" and a["rows"] == [
+        {"label": "creative", "status": "action", "detail": "not signed back in yet: Slack"}]
+    blind = cutover.apps(_events({"source": LOG["source"]}))            # no audit scope on the new Workspace
+    assert blind["rows"][0]["detail"] == "used Canva, Slack: sign back in" and "could not be read" in blind["detail"]
+    assert cutover.apps(_events({}))["status"] == "unknown"
+    assert cutover.apps(_events({"source": {}, "target": {}}))["status"] == "ok"
+
+
+def test_check_saves_what_it_read_and_the_sweep_checks_once_after_the_final_delta(settings):
+    _switch(9406, db_path=settings.db_path)
+    with closing(MigrationDB(settings.db_path)) as ledger:
+        ledger.conn.execute("INSERT INTO identity_map (source_email,target_email,entity_type) VALUES(?,?,'user')",
+                            ("a@old.x.example", "a@x.example"))
+        ledger.conn.commit()
+    assert 9406 not in cutover.due()                                   # no final Delta has ended yet
+    _run(9406, "started", "2026-12-17T15:48:00.000Z")
+    _run(9406, "finished", "2026-12-17T16:30:00.000Z", rc=0)
+    assert 9406 in cutover.due()
+    auth = FakeAuth(settings)
+    auth.target_gmail("a@x.example").set_signature("A")
+    v = cutover.check(9406, settings=settings, auth=auth, events=_events(LOG), lookup=_dns(GOOD_DNS))
+    assert {i["key"]: i["status"] for i in v["items"]} == {
+        "finalDelta": "ok", "dns": "ok", "signatures": "ok", "apps": "action", "approval": "action"}
+    assert v["checkedAt"] > "2026-12-17T16:30:00.000Z" and 9406 not in cutover.due()
+    assert _item(cutover.view(9406), "signatures")["rows"] == [
+        {"label": "a@x.example", "status": "ok", "detail": "set on a@x.example"}]
+
+
+def test_the_page_reads_and_rechecks_through_the_api(cp, monkeypatch):
+    me = _signed_in(cp, "cutover-boss@example.com", superadmin=True)
+    assert cp.get(f"/api/v2/cutover?account_id={me}").json()["switch"] is None
+    _switch(me)
+    v = cp.get(f"/api/v2/cutover?account_id={me}").json()
+    assert [i["key"] for i in v["items"]] == ["finalDelta", "dns", "signatures", "apps", "approval"]
+    assert _item(v, "dns")["detail"] == "not checked yet"
+    monkeypatch.setattr(cutover, "check", lambda aid: {"accountId": aid, "checked": True})
+    assert cp.post(f"/api/v2/cutover/check?account_id={me}").json() == {"accountId": me, "checked": True}
+
+
+def test_the_domain_rename_sweep_checks_each_due_account(monkeypatch):
+    import api_server
+    for name in ("watched_accounts", "accounts_pending", "final_runs_owed"):
+        monkeypatch.setattr(domain_rename, name, lambda: [])
+    monkeypatch.setattr(cutover, "due", lambda: [9407, 9408])
+    seen = []
+
+    def check(aid):
+        seen.append(aid)
+        if aid == 9407:
+            raise RuntimeError("Google unreachable")
+    monkeypatch.setattr(cutover, "check", check)
+    asyncio.run(api_server._domain_rename_sweep())
+    assert seen == [9407, 9408]                                        # one account's failure stops no other

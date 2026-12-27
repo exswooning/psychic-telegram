@@ -680,6 +680,27 @@ async def catch_up_set(body: core.CatchUpSettings, op: core.Operator = core.Depe
     return await core._gated(op, "catch_up.settings", body, f"account:{aid}", _set)
 
 
+@app.get("/api/v2/cutover")
+async def cutover_view(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
+    """The checklist after a recorded domain switch (cutover.py): the final Delta, mail DNS, signatures on the new
+    addresses, apps to sign back into, approval. {"switch": null} before a switch is recorded."""
+    core.require_login(op)
+    aid = account_id if account_id is not None else op.account_id
+    core._require_account_access(aid, op)
+    import cutover
+    return await core._off_loop(cutover.view, aid)
+
+
+@app.post("/api/v2/cutover/check")
+async def cutover_check(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
+    """Read the checklist's DNS, signatures and apps again now (read-only on both Workspaces), then the checklist."""
+    core.require_admin(op)
+    aid = account_id if account_id is not None else op.account_id
+    core._require_account_access(aid, op)
+    import cutover
+    return await core._off_loop(cutover.check, aid)
+
+
 @app.post("/api/v2/migrate/schedule")
 async def schedule_add(body: core.ScheduleMigration, op: core.Operator = core.Depends(core.operator)):
     """Start a migration at a chosen hour. Stores the body the Start dialog would have sent;
