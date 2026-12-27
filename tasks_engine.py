@@ -270,6 +270,22 @@ class TasksMigrator:
                     emit(t["id"], new_id)
 
         emit("", None)
+        # A subtask whose parent was not listed (or could not be copied) was left out with no record: it goes to the
+        # top of the list, named, rather than nowhere (lesson 165).
+        listed = {t["id"] for t in tasks}
+        sample = getattr(self.settings, "sample_limit", None) is not None      # a sample leaves tasks out on purpose
+        for parent, children in by_parent.items():
+            if not parent or sample or shutdown_requested() or self.settings.dry_run:
+                continue
+            if parent not in listed:
+                for t in children:
+                    new_id = self._create_task(t, tgt_list, None)
+                    if new_id:
+                        emit(t["id"], new_id)
+            elif not self.db.get_target_id(self.source_user, parent, "task"):
+                for t in children:
+                    self.db.log_audit(self.source_user, t["id"], "task", "FAILED", "its parent task was not copied")
+                    self.stats["failed"] += 1
 
     def _unmapped_targets(self, tgt_list: str) -> dict:
         """The list's target tasks no ledger row names, by content: a run killed between tasks.insert and
@@ -299,10 +315,8 @@ class TasksMigrator:
     def _patch_existing(self, src_id: str, target_id: str, task: dict,
                         tgt_list: str) -> None:
         """Carry a source-side edit onto the copy already made."""
-        body = {f: task[f] for f in TASK_FIELDS if f in task and task[f] is not None}
-        if not body:
-            self.stats["skipped"] += 1
-            return
+        # Google leaves an emptied note or due date out: said as empty, or the old one stays on the copy (lesson 165).
+        body = {"notes": "", "due": None, **{f: task[f] for f in TASK_FIELDS if task.get(f) is not None}}
         try:
             self.limiter.acquire()
             self._retry(lambda: self.tgt.tasks().patch(

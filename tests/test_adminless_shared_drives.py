@@ -7,7 +7,7 @@ import shared_drives
 
 def _migrator(tmp_path, seen):
     (tmp_path / "ann@src.example.json").write_text(json.dumps({}))
-    settings = NS(source_auth="user", user_token_dir=str(tmp_path), shared_drive_workers=1)
+    settings = NS(max_retries=0, base_backoff=0, max_backoff=0, source_auth="user", user_token_dir=str(tmp_path), shared_drive_workers=1)
     m = shared_drives.SharedDriveMigrator.__new__(shared_drives.SharedDriveMigrator)
     m.settings, m.admin_user = settings, "ann@src.example"
     perms = [{"type": "user", "role": "organizer", "emailAddress": "bob@src.example"},

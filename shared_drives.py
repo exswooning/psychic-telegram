@@ -138,6 +138,11 @@ class SharedDriveMigrator:
         import oauth_store
         return email.lower() in {u.lower() for u in oauth_store.signed_in(self.settings.user_token_dir)}
 
+    def _retry(self, fn, label: str):
+        from resilience import retry_on_google_error
+        return retry_on_google_error(max_retries=self.settings.max_retries, base_delay=self.settings.base_backoff,
+                                     max_delay=self.settings.max_backoff, label=label)(fn)()
+
     # -- reading -------------------------------------------------------------
     def list_source_drives(self, all_drives: bool) -> list[dict]:
         out, token = [], None
@@ -146,7 +151,7 @@ class SharedDriveMigrator:
                   "fields": "nextPageToken,drives(id,name,createdTime)"}
             if all_drives and not self._adminless():
                 kw["useDomainAdminAccess"] = True
-            resp = self.src.drives().list(**kw).execute()
+            resp = self._retry(lambda kw=kw: self.src.drives().list(**kw).execute(), "drive.drives.list")
             out.extend(resp.get("drives", []))
             token = resp.get("nextPageToken")
             if not token:
@@ -210,6 +215,9 @@ class SharedDriveMigrator:
         except Exception as exc:      # noqa: BLE001 - one drive must not lose the rest
             log.warning("cannot list members of %r: %s", name or drive_id,
                         str(exc)[:120])
+            # On the record: one refused listing skipped a whole drive with a log line only (lesson 165).
+            self.db.log_audit(self.admin_user, drive_id, "shared_drive", "FAILED",
+                              f"{name}: its members could not be listed, so nothing was copied: {str(exc)[:200]}")
             return None
         users = [p for p in members if p.get("type") == "user"
                  and p.get("emailAddress") and self._can_act(p["emailAddress"])]
@@ -251,11 +259,11 @@ class SharedDriveMigrator:
     def _members(self, drive_id: str, svc=None) -> list[dict]:
         out, token = [], None
         while True:
-            resp = (svc or self.src).permissions().list(
+            resp = self._retry(lambda t=token: (svc or self.src).permissions().list(
                 fileId=drive_id, supportsAllDrives=True,
-                useDomainAdminAccess=not self._adminless(), pageSize=100, pageToken=token,
+                useDomainAdminAccess=not self._adminless(), pageSize=100, pageToken=t,
                 fields=("nextPageToken,permissions(id,type,role,"
-                        "emailAddress,domain)")).execute()
+                        "emailAddress,domain)")).execute(), "drive.members.list")
             out.extend(resp.get("permissions", []))
             token = resp.get("nextPageToken")
             if not token:
@@ -482,21 +490,23 @@ class SharedDriveMigrator:
             if (grantee.lower(), p.get("role", "reader")) in present:
                 self._bump("members_present", 1)
                 self._supersede_skip(p, grantee, name)
+                self._clear_member_failure(src_id, grantee, name)
                 continue
             if self.settings.dry_run:
                 self._bump("members", 1)
                 continue
             try:
-                self.tgt.permissions().create(
+                self._retry(lambda: self.tgt.permissions().create(
                     fileId=tgt_id, supportsAllDrives=True,
                     sendNotificationEmail=False,
                     body={"type": "user", "role": p.get("role", "reader"),
-                          "emailAddress": grantee}).execute()
+                          "emailAddress": grantee}).execute(), "drive.members.create")
             except Exception as exc:  # noqa: BLE001
                 if "already" in str(exc).lower():
                     continue
-                self.db.log_audit(self.admin_user, grantee,
-                                  "shared_drive_member", "FAILED", str(exc))
+                # Under this drive: keyed by the person alone, their next drive's success hid it (lesson 165).
+                self.db.log_audit(self.admin_user, f"{src_id}:{grantee}",
+                                  "shared_drive_member", "FAILED", f"{p.get('role', 'reader')} on {name}: {exc}")
                 self._bump("failed", 1)
                 continue
             # Audited, not just counted. Only failures and skips were recorded
@@ -508,6 +518,12 @@ class SharedDriveMigrator:
                               "SUCCESS", f"{p.get('role', 'reader')} on {name}")
             self._bump("members", 1)
             self._supersede_skip(p, grantee, name)
+            self._clear_member_failure(src_id, grantee, name)
+
+    def _clear_member_failure(self, src_id: str, grantee: str, name: str) -> None:
+        row = self.db.get_audit(self.admin_user, f"{src_id}:{grantee}", "shared_drive_member")
+        if row and row["status"] == "FAILED" and not self.settings.dry_run:
+            self.db.log_audit(self.admin_user, f"{src_id}:{grantee}", "shared_drive_member", "SUCCESS", f"on {name}")
 
     def _non_user_body(self, p: dict) -> tuple[dict | None, str]:
         """The target's grant for a group or domain member of a source drive, or why there is none. A domain member
