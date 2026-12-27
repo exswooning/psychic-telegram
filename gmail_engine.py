@@ -1624,8 +1624,18 @@ class GmailMigrator:
                         "%s", self.source_user, exc)
             return
         if not v or not v.get("enableAutoReply"):
-            # Off is the default on a new mailbox, so there is nothing to do
-            # and nothing worth reporting.
+            # Off is the default on a new mailbox. But one an earlier pass switched on, off on the source since, would
+            # go on answering after the cutover: the same text still on there is ours, and goes off (lesson 166).
+            try:
+                have = self._retry(lambda: self.tgt.users().settings().getVacation(userId="me").execute()) or {}
+                same = [k for k in ("responseSubject", "responseBodyHtml", "responseBodyPlainText") if (v or {}).get(k)]
+                if have.get("enableAutoReply") and same and all(have.get(k) == v[k] for k in same) \
+                        and not self.settings.dry_run:
+                    self._retry(lambda: self.tgt.users().settings().updateVacation(
+                        userId="me", body={**have, "enableAutoReply": False}).execute())
+                    self.stats["vacation_switched_off"] = 1
+            except (*OPTIONAL_PASS_ERRORS, AttributeError) as exc:
+                log.warning("[%s] could not see whether the vacation responder is still on: %s", self.source_user, exc)
             return
         try:
             self._retry(lambda: self.tgt.users().settings().updateVacation(
@@ -1727,8 +1737,11 @@ class GmailMigrator:
         if not self._settings_has(self.tgt, "updateAutoForwarding"):
             return
         try:
+            # To the address created above: a colleague's old one is unknown on the target, and was refused (lesson 166).
+            to = auto.get("emailAddress") or ""
+            body = {**auto, "emailAddress": self.db.resolve_identity(to) or to}
             self._retry(lambda: self.tgt.users().settings()
-                        .updateAutoForwarding(userId="me", body=auto).execute())
+                        .updateAutoForwarding(userId="me", body=body).execute())
             self.stats["auto_forwarding"] = 1
         except OPTIONAL_PASS_ERRORS as exc:
             # Expected until the address is verified. Logged at info, not

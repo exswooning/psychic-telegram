@@ -671,8 +671,11 @@ class Cycle:
                 if self.db.get_target_id(src, m["id"], "message"):
                     continue
                 gm._migrate_one_message({"id": m["id"]})
+                row = self.db.get_audit(src, m["id"], "message")
                 if self.db.get_target_id(src, m["id"], "message"):
                     self.count("gmail", "new")
+                elif row and str(row["status"]).startswith(("SKIPPED", "SOURCE_GONE")):
+                    continue        # a Chat line in the mailbox: decided, not owed; it held the cursor for good (166)
                 else:
                     raise RuntimeError("Changed message has no confirmed target mapping; history cursor retained")
             for kind, add in (("labelsAdded", True), ("labelsRemoved", False)):

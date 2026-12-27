@@ -1057,7 +1057,10 @@ def recopy_gone_items(auth, db, settings, user, per) -> dict:
         def run_drafts():
             from migration_checks import reopen_missing_messages
             if reopen_missing_messages(db, auth.target_gmail(target), user, drafts):
-                return __import__("gmail_engine").GmailMigrator(auth, db, settings, user, target).run()
+                # The drafts only: the whole mail pass also copied whatever mail was unmapped, the import's too (166).
+                gm = __import__("gmail_engine").GmailMigrator(auth, db, settings, user, target)
+                gm._migrate_drafts()
+                return dict(gm.stats)
             return {}
         jobs.append(("drafts", run_drafts))
     for name, job in jobs:
@@ -1065,7 +1068,7 @@ def recopy_gone_items(auth, db, settings, user, per) -> dict:
         try:
             stats = job() or {}
             out["recopied"].append(name)
-            out["changed"] += int(stats.get("recopied_missing", 0) or 0) + int(stats.get("drafts", 0) or 0) \
+            out["changed"] += int(stats.get("recopied_missing", 0) or 0) + int(stats.get("drafts_inserted", 0) or 0) \
                 + int(stats.get("tasks", 0) or 0) + int(stats.get("contacts", 0) or 0)
         except Exception as exc:      # noqa: BLE001 - one service failing must not stop the others
             out["errors"].append(f"{name}: {error_detail(exc)}")
