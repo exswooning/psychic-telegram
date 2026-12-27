@@ -856,8 +856,17 @@ def repair_drive(auth, db, settings, user, result, apply=False):
             if sheet_structure:
                 if sm.get("mimeType") != "application/vnd.google-apps.spreadsheet":
                     raise RuntimeError("Protected-range structure finding does not map to a Sheet")
+                # First what an export and re-import loses and Sheets can write back -- the grid, merges, frozen rows,
+                # time zone, padding (a catch-up's in-place update of an edited Sheet: infinexcreation.com, lesson
+                # 149); then target-only protected-range editors, which refuse while any other structure differs.
+                import native_styles
+                realigned = native_styles.realign("sheets", auth.api("source", "sheets", user),
+                                                  auth.api("target", "sheets", target), sid, tid)
+                if realigned and sm.get("modifiedTime"):
+                    tgt.files().update(fileId=tid, supportsAllDrives=True, fields="id",
+                                       body={"modifiedTime": sm["modifiedTime"]}).execute()
                 structure = _sheet_protection_editors(auth, db, settings, user, target, sid, tid)
-                out["changed"] += structure["changed"]
+                out["changed"] += realigned + structure["changed"]
                 out["verified"] += structure["verified"]
                 repaired_structures.add(sid)
                 record(db, user, "drive-native-structure", sid, "VERIFIED", {"target": tid,

@@ -185,12 +185,15 @@ def _displayed_formats(doc):
                 rows.pop()
 
 
+_GRID_RANGE = ("startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex")
+
+
 def canonical_sheet(document, lookup=lambda fid: None):
     """Compare entered values/formulas and native structures, not volatile recalculation results."""
     doc = _rewrite(document, lookup)
     _displayed_formats(doc)
     sheets = doc.get("sheets", [])
-    sheet_ids = {s["properties"]["sheetId"]: i for i, s in enumerate(sheets)}
+    sheet_ids = {s["properties"].get("sheetId", 0): i for i, s in enumerate(sheets)}      # 0 is left out too
     generated = {
         k: {}
         for k in (
@@ -210,6 +213,10 @@ def canonical_sheet(document, lookup=lambda fid: None):
             return [clean(v) for v in value]
         if not isinstance(value, dict):
             return value
+        if "sheetId" not in value and any(k in value for k in _GRID_RANGE):
+            # Google leaves a sheet id of 0 out of the JSON: a source merge on that sheet read "sheetId: extra on
+            # target" beside its copy's renumbered one (infinexcreation.com, 27 Dec 2026, lesson 149).
+            value = {**value, "sheetId": 0}
         out = {}
         for k, v in value.items():
             if k == "sheetId":

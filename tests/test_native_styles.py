@@ -191,3 +191,38 @@ def test_realign_reads_only_the_fields_it_uses():
     api = NS(documents=lambda: NS(get=lambda **kw: seen.append(kw) or NS(execute=lambda: doc)))
     assert ns.realign("docs", api, api, "S", "T") == 0
     assert seen and all(kw.get("fields") == ns.DOC_FIELDS for kw in seen)
+
+
+# -- lesson 149: a catch-up re-imports an edited Sheet into its copy; the import cut a merge and froze rows ---------
+def _sales(gid, end_col, frozen=None, sheet_id_in_merges=True):
+    merges = [{"startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": end_col},
+              {"startRowIndex": 46, "endRowIndex": 47, "startColumnIndex": 4, "endColumnIndex": 6}]
+    if sheet_id_in_merges:
+        merges = [{"sheetId": gid, **m} for m in merges]
+    grid = {"rowCount": 1000, "columnCount": 26, **({"frozenRowCount": frozen} if frozen else {})}
+    return {"properties": {"sheetId": gid, "gridProperties": grid}, "merges": merges}
+
+
+def test_a_cut_merge_and_a_frozen_row_the_source_lacks_are_put_back_after_a_re_import():
+    """infinexcreation.com's "Sales Sheet" (27 Dec 2026): its header merge A1:X1 came back A1:F1 from a catch-up's
+    re-import, and another tab came back with frozen rows. The source's sheet id 0 is left out of its merges."""
+    src = {"sheets": [_sales(0, 24, sheet_id_in_merges=False)]}
+    tgt = {"sheets": [_sales(906879699, 6, frozen=1)]}
+    reqs = ns.sheet_requests(src, tgt)
+    assert reqs == [
+        {"updateSheetProperties": {"properties": {"sheetId": 906879699, "gridProperties": {"frozenRowCount": 0}},
+                                   "fields": "gridProperties.frozenRowCount"}},
+        {"unmergeCells": {"range": {"sheetId": 906879699, "startRowIndex": 0, "endRowIndex": 1,
+                                    "startColumnIndex": 0, "endColumnIndex": 6}}},
+        {"mergeCells": {"range": {"sheetId": 906879699, "startRowIndex": 0, "endRowIndex": 1,
+                                  "startColumnIndex": 0, "endColumnIndex": 24}, "mergeType": "MERGE_ALL"}}]
+    assert ns.sheet_requests(src, {"sheets": [_sales(906879699, 24)]}) == []       # put back: nothing left to do
+    assert "merges" in ns.SHEET_FIELDS
+
+
+def test_a_merge_on_the_sheet_google_numbers_0_is_the_same_as_its_renumbered_copy():
+    import native_repair
+    src = {"sheets": [_sales(0, 24, sheet_id_in_merges=False)]}
+    tgt = {"sheets": [_sales(906879699, 24)]}
+    assert native_repair.canonical_sheet(src) == native_repair.canonical_sheet(tgt)
+    assert native_repair.canonical_sheet(src) != native_repair.canonical_sheet({"sheets": [_sales(906879699, 6)]})

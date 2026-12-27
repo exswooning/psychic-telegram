@@ -39,6 +39,25 @@ def doc_requests(source: dict, target: dict) -> list:
     return reqs
 
 
+_SPAN = ("startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex")
+
+
+def _merge_requests(ss: dict, ts: dict) -> list:
+    """The import cuts a merge to the columns that hold data (infinexcreation.com's "Sales Sheet": A1:X1 came back
+    A1:F1 after a catch-up's re-import, 27 Dec 2026, lesson 149): unmerge what only the target has, then merge what
+    only the source has. Ranges compared without their sheet's id, which the import renumbers."""
+    def span(m):
+        return tuple(m.get(k, 0 if k.startswith("start") else None) for k in _SPAN)
+    src = {span(m) for m in ss.get("merges") or []}
+    tgt = {span(m) for m in ts.get("merges") or []}
+    gid = ts["properties"].get("sheetId", 0)
+
+    def grid(s):
+        return {"sheetId": gid, **{k: v for k, v in zip(_SPAN, s) if v is not None}}
+    return ([{"unmergeCells": {"range": grid(s)}} for s in sorted(tgt - src, key=str)]
+            + [{"mergeCells": {"range": grid(s), "mergeType": "MERGE_ALL"}} for s in sorted(src - tgt, key=str)])
+
+
 def sheet_requests(source: dict, target: dict) -> list:
     reqs = []
     sp, tp = source.get("properties") or {}, target.get("properties") or {}
@@ -48,10 +67,13 @@ def sheet_requests(source: dict, target: dict) -> list:
         sg = (ss.get("properties") or {}).get("gridProperties") or {}
         tg = (ts.get("properties") or {}).get("gridProperties") or {}
         keys = [k for k in ("rowCount", "columnCount") if sg.get(k) and sg[k] != tg.get(k)]
+        # The import can freeze rows the source does not (the API leaves a 0 out): infinexcreation.com, lesson 149.
+        keys += [k for k in ("frozenRowCount", "frozenColumnCount") if sg.get(k, 0) != tg.get(k, 0)]
         if keys:
             reqs.append({"updateSheetProperties": {
-                "properties": {"sheetId": ts["properties"]["sheetId"], "gridProperties": {k: sg[k] for k in keys}},
+                "properties": {"sheetId": ts["properties"]["sheetId"], "gridProperties": {k: sg.get(k, 0) for k in keys}},
                 "fields": ",".join("gridProperties." + k for k in keys)}})
+        reqs += _merge_requests(ss, ts)          # after the grid: a merge may reach past the columns the import kept
     # The import drops the spreadsheet's default top/bottom padding (2 -> 0: every cell's text sits ~2 px lower,
     # measured on rendered PDFs) and the API will not take it back as a default, so the source's padding is
     # repeated over each sheet. Whole sheets, so nothing is read to find where the data is: reading every cell
@@ -70,7 +92,7 @@ def sheet_requests(source: dict, target: dict) -> list:
 # the memory watchdog drained P3.7 run 10 (22 Nov 2026).
 DOC_FIELDS = ("tabs(tabProperties(tabId),documentTab(documentStyle,"
               "body(content(startIndex,endIndex,paragraph(paragraphStyle(spacingMode))))))")
-SHEET_FIELDS = "properties(timeZone,defaultFormat(padding)),sheets.properties(sheetId,gridProperties)"
+SHEET_FIELDS = "properties(timeZone,defaultFormat(padding)),sheets(properties(sheetId,gridProperties),merges)"
 
 
 def realign(kind: str, src_api, tgt_api, sid: str, tid: str, execute=lambda fn: fn()) -> int:
