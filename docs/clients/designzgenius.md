@@ -70,10 +70,12 @@ info@'s 115 emails in the new Trash are the import's extra copies of its drafts,
   after; the entry is back to its five permissions.
 
 ## 28 Dec 2026: the old Workspace is still being used (read-only check, headers only)
-- info@ sent 4 emails from the old mailbox after the switch (22 Dec, 23 Dec twice, 27 Dec). They exist only there, and replies to them go
-  there; none had come in by 28 Dec, 8:40 am NPT. creative@ sent nothing from the old one. OpenAI mail also still goes to both old addresses.
-- Not migrated yet: it needs a temporary Gmail write permission on the new Workspace, as on 27 Dec, and the operator's yes. Do it
-  once info@ has stopped using the old mailbox, or it has to be done again.
+- info@ sent 4 emails from the old mailbox after the switch (22 Dec, 23 Dec twice, 27 Dec). They existed only there, and replies to them still
+  go there; none had come in by 28 Dec, 8:40 am NPT. creative@ sent nothing from the old one. OpenAI mail also still goes to both old addresses.
+- Migrated 28 Dec, 11:39 am NPT, on the operator's yes: 4 of 4 in the new Sent folder, content, date and label checked, one copy each
+  (new mailbox 7,737 -> 7,741). Source ids: 1a29c34472d8c3f8 1a2a1b6a8a4c4893 1a2a2070ee24e44e 1a2b5ec0ad81723d. gmail.insert was added to
+  client 101008343632481500584 on designzgenius.com for about 3 minutes and removed; Google refuses it again and the entry is back to its
+  five permissions. Anything info@ sends from the old mailbox after 27 Dec, 10:59 am NPT needs the same again.
 - New mailboxes: creative@ 16,757 emails, info@ 7,736; mail is arriving; no bounces in 7 days on either side.
 - DNS unchanged: SPF still without Google, no DKIM key, no DMARC. Google mails the old admin "Pooled storage limit exceeded" daily.
 - Bitport's 7 open alerts for account 11 date from 11 to 25 Dec; #959 (source refuses every read) is Bitport's own removed access, not an outage.
