@@ -34,16 +34,16 @@ const CatchUpSchedule: React.FC<{ accountId: number }> = ({ accountId }) => {
   return (
     <Paper variant="outlined" sx={{ p: 2, mb: 3 }} data-testid="catch-up">
       <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: on ? 1 : 0 }}>
-        <Typography variant="subtitle2" sx={{ fontWeight: 600, flex: 1 }}>Catch-up</Typography>
-        <TextField size="small" type="number" label="every N hours (0 = off)" value={hours} sx={{ width: 190 }}
+        <Typography variant="subtitle2" sx={{ fontWeight: 600, flex: 1 }}>Keep the new Workspace up to date</Typography>
+        <TextField size="small" type="number" label="Hours between (0 is off)" value={hours} sx={{ width: 190 }}
                    onChange={(e) => setHours(e.target.value)}
                    inputProps={{ min: 0, max: 168, 'data-testid': 'catch-up-hours' }} />
         <Button size="small" variant="outlined" disabled={busy} onClick={save} data-testid="catch-up-save">Save</Button>
       </Stack>
       {!on && (
         <Typography variant="body2" color="text.secondary">
-          Off. Set a number of hours to keep migrating what changes in the old Workspace until the domain switch.
-          It stops by itself once the migration is approved or the switch is recorded.
+          Off. People keep working in the old Workspace until the domain switch. Set 4, for example, and Bitport
+          brings over what is new every 4 hours. It stops by itself after the domain switch or your approval.
         </Typography>
       )}
       {on && s?.stopped && <Alert severity="info" data-testid="catch-up-stopped">Stopped: {s.stopped}.</Alert>}

@@ -60,7 +60,7 @@ describe('Migrations', () => {
     linkDomains.mockResolvedValue({ ok: true, detail: 'source.rohit.com -> target.rohit.com' })
   })
 
-  it('leaves out an account with no pair, puts the running one first, and says "1 user"', async () => {
+  it('leaves out an account with no pair, puts the running one first, and says "1 person"', async () => {
     show([row({ accountId: 1, sourceDomain: '', targetDomain: '', running: false, jobs: [] }),
           row({ accountId: 2, running: false, jobs: [], progress: { users: 2, done: 1, running: 0, failed: 0, pending: 1, items: 9, itemsFailed: 0 } }),
           row({ accountId: 3 })])
@@ -68,7 +68,7 @@ describe('Migrations', () => {
     expect(screen.queryByTestId('migration-1')).toBeNull()
     const ids = screen.getAllByTestId(/^migration-\d$/).map((e) => e.getAttribute('data-testid'))
     expect(ids).toEqual(['migration-3', 'migration-2'])
-    expect(screen.getByText('1 user done')).toBeInTheDocument()
+    expect(screen.getByText('1 migrated')).toBeInTheDocument()
   })
 
   it('keeps a migration that was opened but never set up findable, and opens the setup on it', async () => {
@@ -98,16 +98,16 @@ describe('Migrations', () => {
     show([row()])
     await waitFor(() => expect(screen.getByTestId('migration-7')).toBeTruthy())
     const card = screen.getByTestId('migration-7')
-    expect(card).toHaveTextContent('19 users done')
-    expect(card).toHaveTextContent('9 users running')
-    expect(card).toHaveTextContent('171 pending')
-    expect(card).toHaveTextContent('2 failed')
+    expect(card).toHaveTextContent('19 migrated')
+    expect(card).toHaveTextContent('9 being migrated')
+    expect(card).toHaveTextContent('171 waiting')
+    expect(card).toHaveTextContent('2 not finished')
   })
 
   it('counts users against the real total, not the finished ones', async () => {
     show([row()])
     await waitFor(() => expect(screen.getByTestId('users-7')).toBeTruthy())
-    expect(screen.getByTestId('users-7')).toHaveTextContent('19 of 201 users')
+    expect(screen.getByTestId('users-7')).toHaveTextContent('19 of 201 people')
   })
 
   it('surfaces failed items rather than only the successful count', async () => {
@@ -136,10 +136,14 @@ describe('Migrations', () => {
     expect(Number.parseInt(getComputedStyle(count).fontWeight, 10)).toBeGreaterThanOrEqual(600)
   })
 
-  it('marks a pair with no running job as idle', async () => {
-    show([row({ running: false, jobs: [] })])
-    await waitFor(() => expect(screen.getByTestId('migration-7')).toBeTruthy())
-    expect(screen.getByTestId('migration-7')).toHaveTextContent('idle')
+  // "idle" was the word for a finished migration and for one that stopped halfway, both with a "Migrate..." button.
+  it('says whether a migration that is not running stopped or finished', async () => {
+    show([row({ running: false, jobs: [], accountName: 'Everest Foods' }), row({ accountId: 8, running: false, jobs: [], approvedAt: '2026-12-25T00:00:00Z' })])
+    expect(await screen.findByTestId('state-7')).toHaveTextContent('Stopped, 182 people left')
+    expect(screen.getByTestId('migrate-7')).toHaveTextContent('Carry on…')
+    expect(screen.getByText('Everest Foods')).toBeInTheDocument()
+    expect(screen.getByTestId('state-8')).toHaveTextContent('Finished')
+    expect(screen.queryByTestId('migrate-8')).toBeNull()
   })
 
   it('says when the concurrency cap is full, and why', async () => {
@@ -147,7 +151,7 @@ describe('Migrations', () => {
        worker costs real memory. */
     show([row()], { maxConcurrent: 2, activeTotal: 2 })
     await waitFor(() => expect(screen.getByTestId('at-capacity')).toBeTruthy())
-    expect(screen.getByTestId('at-capacity')).toHaveTextContent('2 of 2 slots in use')
+    expect(screen.getByTestId('at-capacity')).toHaveTextContent('2 of 2 are running')
   })
 
   it('does not claim capacity trouble when there is room', async () => {

@@ -18,6 +18,7 @@ const when = (iso: string | null | undefined) => spokenTime(iso)
 const n = (v: number) => v.toLocaleString()
 
 const HEADLINE_COLOR = { approved: 'success', all_moved: 'success', attention: 'warning', on_track: 'info', empty: 'default' } as const
+const HEADLINE_WORD = { approved: 'Finished', all_moved: 'Everyone is migrated', attention: 'Stopped', on_track: 'Under way', empty: 'Not started' } as const
 const STAGE_WORD = { done: 'Done', active: 'In progress', next: 'Up next' } as const
 
 export const Ring: React.FC<{ done: number; total: number }> = ({ done, total }) => {
@@ -25,7 +26,7 @@ export const Ring: React.FC<{ done: number; total: number }> = ({ done, total })
   const c = 2 * Math.PI * 54
   return (
     <svg width="132" height="132" viewBox="0 0 132 132" role="img"
-         aria-label={`${done} of ${total} accounts have all their files migrated`}>
+         aria-label={`${done} of ${total} people have all their files migrated`}>
       <circle cx="66" cy="66" r="54" fill="none" stroke="#e2e8f0" strokeWidth="12" />
       <circle cx="66" cy="66" r="54" fill="none" stroke="#0f766e" strokeWidth="12" strokeLinecap="round"
               strokeDasharray={`${(c * pct) / 100} ${c}`} transform="rotate(-90 66 66)" />
@@ -55,7 +56,7 @@ const CheckPanel: React.FC<{ c: StatusCheck; onAccounts: () => void }> = ({ c, o
   <Paper variant="outlined" sx={{ p: 2, mb: 2 }} data-testid="check-panel">
     <Stack direction="row" alignItems="baseline" spacing={1} flexWrap="wrap" useFlexGap>
       <Typography variant="subtitle1" sx={{ fontWeight: 600, flexGrow: 1 }}>
-        One-to-one check: {n(c.atParity)} of {n(c.users)} accounts match exactly
+        {n(c.atParity)} of {n(c.users)} people match exactly
       </Typography>
       <Typography variant="caption" color="text.secondary">Compared {when(c.asOf)}</Typography>
     </Stack>
@@ -68,7 +69,7 @@ const CheckPanel: React.FC<{ c: StatusCheck; onAccounts: () => void }> = ({ c, o
     {c.left.length > 0 && (
       <Table size="small" aria-label="What is left">
         <TableHead><TableRow><TableCell>What is left</TableCell><TableCell align="right">Items</TableCell>
-          <TableCell>Accounts</TableCell><TableCell>Who acts</TableCell></TableRow></TableHead>
+          <TableCell>People</TableCell><TableCell>Who acts</TableCell></TableRow></TableHead>
         <TableBody>
           {c.left.map((k) => (
             <TableRow key={k.kind}>
@@ -81,7 +82,7 @@ const CheckPanel: React.FC<{ c: StatusCheck; onAccounts: () => void }> = ({ c, o
         </TableBody>
       </Table>
     )}
-    {c.left.length > 0 && <Chip size="small" clickable label="Show these accounts" onClick={onAccounts} sx={{ mt: 1 }} />}
+    {c.left.length > 0 && <Chip size="small" clickable label="Show these people" onClick={onAccounts} sx={{ mt: 1 }} />}
   </Paper>
 )
 
@@ -92,7 +93,7 @@ const Chart: React.FC<{ points: StatusView['progress']; total: number }> = ({ po
   const y = (v: number) => 170 - (v / Math.max(1, total)) * 150
   return (
     <svg viewBox="0 0 580 205" style={{ width: '100%', height: 'auto' }} role="img"
-         aria-label={`Accounts with all files migrated rose to ${points[points.length - 1].done} of ${total}`}>
+         aria-label={`People with all files migrated rose to ${points[points.length - 1].done} of ${total}`}>
       <g stroke="#e2e8f0"><line x1="40" y1="20" x2="560" y2="20" /><line x1="40" y1="170" x2="560" y2="170" /></g>
       <g fill="#475569" fontSize="11"><text x="6" y="24">{total}</text><text x="6" y="174">0</text>
         <text x="40" y="195">{new Date(t0).toLocaleDateString()}</text>
@@ -139,9 +140,9 @@ export const Status: React.FC = () => {
   if (view.headline.state === 'empty') {
     return (
       <Paper variant="outlined" sx={{ p: 3 }} data-testid="status-empty">
-        <Typography variant="h6" sx={{ fontWeight: 700 }}>No migration on this account yet</Typography>
+        <Typography variant="h6" sx={{ fontWeight: 700 }}>Nothing has been migrated for this client yet</Typography>
         <Typography color="text.secondary" sx={{ mb: 2 }}>
-          Pick a migration in &quot;Viewing account&quot; at the top, or open the list of migrations.
+          Pick a client at the top, or open the list of migrations.
         </Typography>
         <Button component={RouterLink} to="/migrations" variant="contained">Open migrations</Button>
       </Paper>
@@ -163,14 +164,13 @@ export const Status: React.FC = () => {
         <Stack direction="row" spacing={3} alignItems="center" flexWrap="wrap" useFlexGap>
           <Ring done={files?.done ?? 0} total={files?.total ?? 0} />
           <Box sx={{ flex: '1 1 320px', minWidth: 0 }}>
-            <Chip size="small" color={HEADLINE_COLOR[view.headline.state]} label={view.headline.state.replace('_', ' ')}
-                  sx={{ mb: 1, textTransform: 'capitalize' }} />
+            <Chip size="small" color={HEADLINE_COLOR[view.headline.state]} label={HEADLINE_WORD[view.headline.state]} sx={{ mb: 1 }} />
             <Typography variant="h6" sx={{ fontWeight: 700 }}>
               {view.source && view.target ? `${view.source} to ${view.target}` : 'This migration'}
             </Typography>
             <Typography>{view.headline.text}</Typography>
             <Typography variant="body2" color="text.secondary">
-              {n(view.accounts.moved)} of {n(view.accounts.total)} accounts migrated
+              {n(view.accounts.moved)} of {n(view.accounts.total)} people migrated
               {view.accounts.running ? `, ${n(view.accounts.running)} being migrated now` : ''}.
             </Typography>
           </Box>
@@ -195,15 +195,14 @@ export const Status: React.FC = () => {
 
       {view.attention.length > 0 && view.headline.state !== 'approved' && (
         <Alert severity="warning" sx={{ mb: 2 }} data-testid="attention">
-          {view.attention.length} account{view.attention.length === 1 ? '' : 's'} need a second pass:{' '}
-          {view.attention.slice(0, 10).map((a) => a.user).join(', ')}
-          {view.attention.length > 10 ? `, and ${view.attention.length - 10} more` : ''}. They are retried automatically in the final pass.
+          {view.attention.slice(0, 10).map((a) => <Typography key={a.user} variant="body2"><b>{a.user}</b>: {a.note}</Typography>)}
+          {view.attention.length > 10 && <Typography variant="body2">and {n(view.attention.length - 10)} more</Typography>}
         </Alert>
       )}
 
       <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, mb: 2 }}>
         <Paper variant="outlined" sx={{ p: 2, flex: '2 1 420px', minWidth: 0 }}>
-          <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>Accounts migrated over time</Typography>
+          <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>People migrated over time</Typography>
           <Chart points={view.progress} total={view.accounts.total} />
         </Paper>
         <Paper variant="outlined" sx={{ p: 2, flex: '1 1 280px', minWidth: 0 }}>
@@ -219,9 +218,9 @@ export const Status: React.FC = () => {
 
       <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
         <Stack direction="row" alignItems="center" spacing={1} flexWrap="wrap" useFlexGap sx={{ mb: 1 }}>
-          <Typography variant="subtitle1" sx={{ fontWeight: 600, flexGrow: 1 }}>Accounts</Typography>
-          <TextField size="small" placeholder="Search accounts" value={q} onChange={(e) => setQ(e.target.value)}
-                     inputProps={{ 'aria-label': 'Search accounts' }} />
+          <Typography variant="subtitle1" sx={{ fontWeight: 600, flexGrow: 1 }}>People</Typography>
+          <TextField size="small" placeholder="Search people" value={q} onChange={(e) => setQ(e.target.value)}
+                     inputProps={{ 'aria-label': 'Search people' }} />
         </Stack>
         <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ mb: 1 }}>
           {statuses.map((s) => (
@@ -231,7 +230,7 @@ export const Status: React.FC = () => {
         </Stack>
         <Box sx={{ overflowX: 'auto' }}>
           <Table size="small">
-            <TableHead><TableRow><TableCell>Account</TableCell><TableCell>Status</TableCell>
+            <TableHead><TableRow><TableCell>Person</TableCell><TableCell>Status</TableCell>
               {view.check && <TableCell>Check</TableCell>}<TableCell>Note</TableCell></TableRow></TableHead>
             <TableBody>
               {rows.slice(0, all ? rows.length : PAGE).map((a) => (
@@ -242,7 +241,7 @@ export const Status: React.FC = () => {
                   <TableCell sx={{ color: 'text.secondary' }}>{a.checkNote || a.note || '—'}</TableCell>
                 </TableRow>
               ))}
-              {rows.length === 0 && <TableRow><TableCell colSpan={4}>No accounts match.</TableCell></TableRow>}
+              {rows.length === 0 && <TableRow><TableCell colSpan={4}>Nobody matches.</TableCell></TableRow>}
             </TableBody>
           </Table>
         </Box>

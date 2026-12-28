@@ -8,10 +8,13 @@ import { Accordion, AccordionDetails, AccordionSummary, Alert, Button, Chip, Pap
   TableHead, TableRow, Typography } from '@mui/material'
 import { ExpandMore as ExpandIcon } from '@mui/icons-material'
 import { fetchSignins, Signins, uploadSigninClient } from '@/api/signins'
+import { useFullView } from './WorkspaceContext'
+import { workspaceUI } from '@/workspace'
 
 const copy = (text: string) => navigator.clipboard?.writeText(text)
 
 export const SigninsPanel: React.FC<{ accountId: number }> = ({ accountId }) => {
+  const full = useFullView()
   const [s, setS] = useState<Signins | null>(null)
   const [msg, setMsg] = useState('')
   const [checking, setChecking] = useState(false)
@@ -31,6 +34,8 @@ export const SigninsPanel: React.FC<{ accountId: number }> = ({ accountId }) => 
   }
 
   if (!s) return null
+  // With an admin nobody signs in by themselves (operator, 17 Dec 2026): offering it first made a beginner ask everyone.
+  if (!s.adminless && workspaceUI && !full) return null
   if (!s.adminless) {
     return (
       <Accordion variant="outlined" disableGutters sx={{ mb: 2 }} data-testid="signins-setup">
@@ -39,7 +44,7 @@ export const SigninsPanel: React.FC<{ accountId: number }> = ({ accountId }) => 
           <Typography variant="body2" sx={{ mb: 1 }}>
             In the source organisation's Google Cloud, make an OAuth client (Internal app, type Web) whose redirect URI
             ends in <code>/api/v2/signin/callback</code>, download its JSON and upload it here. Bitport then sends no
-            admin requests to the source: each person opens a link and presses Allow. All mail moves by Bitport (no
+            admin requests to the source: each person opens a link and presses Allow. All email is migrated by Bitport (no
             Google import without an admin).
           </Typography>
           <Button component="label" variant="outlined" size="small">Upload sign-in app JSON
@@ -61,7 +66,7 @@ export const SigninsPanel: React.FC<{ accountId: number }> = ({ accountId }) => 
       </Stack>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
         Send each person their link yourself (Bitport never emails anyone). They sign in with their {s.domain} account and
-        press Allow; nothing else is needed from them. Only people who signed in are moved.
+        press Allow; nothing else is needed from them. Only people who signed in are migrated.
       </Typography>
       {s.localOnly && (
         <Alert severity="warning" sx={{ mb: 1 }}>

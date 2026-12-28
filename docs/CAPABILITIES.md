@@ -74,7 +74,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 | GET | `/api/v2/client-status/{token}` |  | api_routes_adminless.py | The client's read-only status page, opened with no Bitport account: the token stands in for one (see client_link.py and tests/test_endpoints_require_… |
 | GET | `/api/v2/consent` | login | api_routes_consent.py | The newest checklist sent for this migration, or null. |
 | POST | `/api/v2/consent` | login | api_routes_consent.py | Send the ticked checklist to a supervisor. Every item must be ticked; a pending one is replaced. |
-| GET | `/api/v2/consent/requests` | superadmin | api_routes_consent.py | For a supervisor: the requests to decide (status=pending), or all of them (status empty). |
+| GET | `/api/v2/consent/requests` | superadmin | api_routes_consent.py | For a supervisor: the requests to decide (status=pending), or all of them (status empty). Each names its client, and says when the caller sent it the… |
 | POST | `/api/v2/consent/{request_id}/decide` | superadmin | api_routes_consent.py | Approve or disapprove. Refused for the person who sent it: a supervisor never signs off their own request. |
 | GET | `/api/v2/copy-safety/latest` | login | api_routes_write.py | The newest copy-safety report of this account, or null. |
 | POST | `/api/v2/copy-safety/start` | copy_safety.start | api_routes_write.py | Does a server-side copy by this source user change anything on the source? An admitted job named `copy-safety`; it refuses a government source itself… |

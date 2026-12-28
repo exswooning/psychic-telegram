@@ -76,7 +76,7 @@ def test_mail_and_checks_come_from_their_own_records(sdb):
     sdb.conn.commit()
     out = S.build(sdb)
     st = {s["key"]: s for s in out["stages"]}
-    assert (st["mail"]["done"], st["mail"]["total"]) == (2, 5) and out["counts"]["emails"] == 15
+    assert (st["mail"]["done"], st["mail"]["total"]) == (2, 5) and out["counts"]["emails"] == 16     # the short one has 1 there
     assert (st["checks"]["done"], st["checks"]["total"]) == (1, 5)                 # u2 has a difference
 
 
@@ -98,8 +98,8 @@ def test_all_moved_and_approved_headlines(sdb):
 def test_a_failure_in_the_ledger_never_reaches_the_page_as_technical_text(sdb):
     blob = json.dumps(S.build(sdb))
     assert "acceptance" not in blob and "findings" not in blob
-    assert S.plain_note("drive: no access; acceptance: failed", "FAILED") == "The new account was not ready; it is retried in the final pass"
-    assert S.plain_note("anything", "BLOCKED") == "Waiting on something outside the migration"
+    assert S.plain_note("drive: no access; acceptance: failed", "FAILED") == "The new account was not ready; the next run tries it again"
+    assert "switched on and has a licence" in S.plain_note("anything", "BLOCKED")          # what to do, not "something outside"
 
 
 def test_activity_names_only_the_plain_kinds_of_run():
@@ -116,22 +116,27 @@ def test_only_a_superadmin_gets_the_operator_panel(sdb, monkeypatch):
     monkeypatch.setattr(A, "_account_db_path", lambda aid: sdb.path if hasattr(sdb, "path") else sdb.db_path)
     monkeypatch.setattr(A, "_account_jobs", lambda aid: [{"job_name": "migrate", "pid": 9, "started_at": "t"}])
     monkeypatch.setattr(A.accounts_auth, "get_tenant_config", lambda aid, side: {"domain": f"{side}.test"})
+    monkeypatch.setattr(A.accounts_auth, "get_account", lambda aid: {"name": "Himal Traders"})
     import lifecycle
     import run_watch
     monkeypatch.setattr(lifecycle, "state", lambda aid: {})
     monkeypatch.setattr(run_watch, "list_runs", lambda aid, limit=60: [])
     monkeypatch.setattr(run_watch, "list_incidents", lambda st=None, account_id=None, limit=100:
                         [{"id": 7, "kind": "x", "title": "T", "severity": "warn", "status": st}] if st == "open" else [])
+    import estimate
+    monkeypatch.setattr(estimate, "for_account", lambda aid, path: {
+        "scan": {"files": 10, "folders": 0, "messages": 0}, "hours": {"drive": 10.0, "mail": 0.0}})
     client = A.Operator(name="client", role="viewer", account_id=5)
     boss = A.Operator(name="boss", role="admin", account_id=5, is_superadmin=True)
     plain = asyncio.run(A.migration_status(5, client))
     full = asyncio.run(A.migration_status(5, boss))
-    assert "internal" not in plain and plain["source"] == "source.test"
+    assert "internal" not in plain and plain["source"] == "source.test" and plain["client"] == "Himal Traders"
     assert full["internal"]["jobs"][0]["pid"] == 9 and full["internal"]["incidents"][0]["id"] == 7
     assert full["internal"]["capSchedule"]["batches"] == []
-    assert full["accounts"]["running"] == 1
+    assert full["accounts"]["running"] == 1 and full["hoursLeft"] == 6.0       # 4 of the 10 scanned are over
     monkeypatch.setattr(A, "_account_jobs", lambda aid: [])
-    assert asyncio.run(A.migration_status(5, client))["accounts"]["running"] == 0
+    stopped = asyncio.run(A.migration_status(5, client))
+    assert stopped["accounts"]["running"] == 0 and "hoursLeft" not in stopped
 
 
 def test_a_finished_account_with_file_records_counts_as_moved_even_with_no_service_note(sdb):
@@ -150,7 +155,7 @@ def test_each_accounts_newest_mail_check_wins_across_every_report(sdb):
     sdb.conn.commit()
     out = S.build(sdb)
     st = {s["key"]: s for s in out["stages"]}
-    assert (st["mail"]["done"], st["mail"]["total"]) == (4, 5) and out["counts"]["emails"] == 8
+    assert (st["mail"]["done"], st["mail"]["total"]) == (4, 5) and out["counts"]["emails"] == 9
 
 
 def test_a_complete_identical_check_counts_a_mailbox_with_a_stale_count_as_moved(sdb):
@@ -171,12 +176,25 @@ def test_the_check_stage_and_each_account_come_from_the_parity_gate(sdb):
             "differences": [{"user": "u2@a.test", "kind": "drive.native_structure", "how": "person"}] * 2}
     out = S.build(sdb, gate=gate)
     st = {s["key"]: s for s in out["stages"]}["checks"]
-    assert (st["title"], st["done"], st["total"]) == ("One-to-one check", 4, 5) and "3 difference(s) you accepted" in st["detail"]
+    assert (st["title"], st["done"], st["total"]) == ("Checking that both sides match", 4, 5) and "3 difference(s) you accepted" in st["detail"]
     left = out["check"]["left"]
     assert left[0]["accounts"] == ["u2"] and left[0]["items"] == 2 and left[0]["who"] == "Needs you"
     assert left[0]["title"] != "drive.native_structure"                       # the plain title, not the id
+    assert "Compare the old and the new version" in left[0]["todo"]           # and what to do about it
     by = {r["user"]: r for r in out["accountList"]}
     assert by["u1"]["check"] == "Matches" and by["u2"]["check"] == "Needs a look" and by["u2"]["checkNote"] == left[0]["title"]
+
+
+def test_every_kind_only_a_person_can_clear_says_what_to_do_in_plain_words():
+    """They showed "The target already holds this Message-ID with other content" and no way on (lesson 191)."""
+    import known_issues as k
+    by_hand = {row[0] for row in [*k.ISSUES, *k.RUN_KINDS] if not row[-1]}
+    assert by_hand and by_hand == set(k.PLAIN), "a kind with auto=False needs a PLAIN entry (and only those have one)"
+    for kind, (title, todo) in k.PLAIN.items():
+        said = f"{title}. {todo}".lower()
+        assert len(todo) > 10 and not title.endswith("."), kind
+        assert not [w for w in ("dms", " api", "ledger", "target", "source", "mapping", "scope", "engine", "delta", "message-id",
+                                "repair", "operator", ".py") if w in said], (kind, said)
 
 
 def test_an_empty_ledger_is_not_on_track(tmp_path):
@@ -186,3 +204,94 @@ def test_an_empty_ledger_is_not_on_track(tmp_path):
     finally:
         d.close()
 
+
+def _all_done(d):
+    for u in USERS:
+        d.set_identity_status(u, "DONE", "")
+        d.mark_services_done(u, {"drive", "contacts", "tasks", "calendar"})
+
+
+def _mail(d, users):
+    d.conn.execute("CREATE TABLE IF NOT EXISTS mail_count_checks (checked_at TEXT NOT NULL, report TEXT NOT NULL)")
+    d.conn.execute("INSERT INTO mail_count_checks VALUES (?,?)", ("2026-12-18T00:00:00Z", json.dumps({"users": users})))
+    d.conn.commit()
+
+
+PARITY = {"verdict": "PARITY", "users": 5, "usersAtParity": 5, "asOf": "2026-12-27T00:00:00Z"}
+
+
+def test_a_stopped_migration_never_reads_as_under_way(sdb):
+    """A beginner could not tell a stopped migration from a running one (28 Dec 2026, lesson 191)."""
+    out = S.build(sdb, active=False)
+    assert out["running"] is False and out["headline"]["state"] == "attention"
+    assert out["headline"]["text"] == "Nothing is running now. 2 of 5 people are migrated; 1 could not be finished."
+    out = S.build(sdb)
+    assert out["running"] is True and out["headline"]["text"] == "The migration is under way. 1 person will need another try."
+
+
+def test_a_schedule_asleep_at_the_daily_limit_is_a_pause_not_a_stop(sdb):
+    import cap_schedule
+    cap_schedule.ensure_tables(sdb)
+    cap_schedule._put(sdb, "wake_at", "2026-12-28T10:00:00Z")
+    out = S.build(sdb, active=False)
+    assert out["headline"] == {"state": "on_track", "text": "The migration is taking a planned pause. It carries on by itself."}
+    assert out["wakeAt"] == "2026-12-28T10:00:00Z"
+    cap_schedule._put(sdb, "paused", "1")                       # a person paused it: it does not carry on by itself
+    assert S.build(sdb, active=False)["headline"]["state"] == "attention"
+
+
+def test_the_domain_switch_comes_before_the_approval(sdb):
+    """Approving ends the catch-ups and starts the clock on Bitport's access: never named as next while the domain has
+    still to change over (infinex, 28 Dec 2026)."""
+    _all_done(sdb)
+    _mail(sdb, [{"source": u, "verdict": "COUNTS_MATCH", "targetMessages": 1} for u in USERS])
+    due = S.build(sdb, gate=PARITY, active=False, switch="due")
+    assert due["headline"]["text"].endswith("Next: the domain switch, then your approval.")
+    assert [s["key"] for s in due["stages"]][-2:] == ["switch", "signoff"] and due["stages"][-2]["state"] == "next"
+    done = S.build(sdb, gate=PARITY, active=False, switch="done")
+    assert done["headline"]["text"].endswith("Next: your approval.") and done["stages"][-2]["state"] == "done"
+    assert "switch" not in [s["key"] for s in S.build(sdb, gate=PARITY, active=False)["stages"]]      # it keeps its domain
+    assert "switch" not in [s["key"] for s in S.build(sdb, approved_at="x", switch="due")["stages"]]
+
+
+def test_everyone_migrated_but_email_not_confirmed_is_said_so(sdb):
+    _all_done(sdb)
+    _mail(sdb, [{"source": u, "verdict": "COUNTS_MATCH" if u != USERS[0] else "TARGET_SHORT", "targetMessages": 1} for u in USERS])
+    head = S.build(sdb, active=False)["headline"]
+    assert head == {"state": "all_moved", "text": "Everyone is migrated. Not confirmed yet: email for 1 person."}
+
+
+def test_new_mail_on_top_is_migrated_mail_all_the_same_and_never_counted_as_it(sdb):
+    """creative@designzgenius had 9 new emails after the switch: Home dropped all 16,641 and said "Email 1 of 2"."""
+    _mail(sdb, [{"source": USERS[0], "verdict": "TARGET_HAS_EXTRAS", "sourceMessages": 16632, "targetMessages": 16641}])
+    out = S.build(sdb)
+    assert {s["key"]: s for s in out["stages"]}["mail"]["done"] == 1 and out["counts"]["emails"] == 16632
+
+
+def test_before_a_first_count_the_emails_are_what_the_ledger_says_arrived(sdb):
+    from config import DELIVERED_BY_DMS
+    for i, st in enumerate(("SUCCESS", DELIVERED_BY_DMS, DELIVERED_BY_DMS, "FAILED", "SKIPPED_NO_DRIVE_LINK")):
+        sdb.log_audit(USERS[1], f"m{i}", "message", st, "")
+    _mail(sdb, [{"source": USERS[0], "verdict": "COUNTS_MATCH", "sourceMessages": 10, "targetMessages": 10}])
+    assert S.counts(sdb)["emails"] == 13 == S.counts(sdb.conn)["emails"]       # the report hands over a bare connection
+
+
+def test_the_page_says_a_domain_switch_is_due_for_a_new_workspace_on_a_subdomain(sdb, monkeypatch):
+    import cutover
+    import lifecycle
+    import run_watch
+    monkeypatch.setattr(A, "_require_account_access", lambda aid, op: None)
+    monkeypatch.setattr(A, "_account_db_path", lambda aid: sdb.path)
+    monkeypatch.setattr(A, "_account_jobs", lambda aid: [])
+    monkeypatch.setattr(lifecycle, "state", lambda aid: {})
+    monkeypatch.setattr(run_watch, "list_runs", lambda aid, limit=60: [])
+    monkeypatch.setattr(cutover, "switch", lambda aid: None)
+    me = A.Operator(name="c", role="viewer", account_id=5)
+
+    def stages(source, target):
+        monkeypatch.setattr(A.accounts_auth, "get_tenant_config", lambda aid, side: {"domain": source if side == "source" else target})
+        return {s["key"]: s["state"] for s in asyncio.run(A.migration_status(5, me))["stages"]}
+    assert stages("x.example", "i.x.example")["switch"] == "next"
+    assert "switch" not in stages("x.example", "y.example")
+    monkeypatch.setattr(cutover, "switch", lambda aid: {"appliedAt": "2026-12-17T15:40:00Z"})
+    assert stages("old.x.example", "x.example")["switch"] == "done"

@@ -1,6 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import MigrationDetail from './MigrationDetail'
+import { setFullView } from '@/components/WorkspaceContext'
 
 const fetchMigrationDetail = vi.fn()
 const runRepair = vi.fn()
@@ -267,7 +268,7 @@ describe('MigrationDetail reports what was skipped', () => {
     }))
     render(<MigrationDetail />)
     const panel = await screen.findByTestId('uncopyable-panel')
-    expect(panel).toHaveTextContent("Bitport can't move these — do them by hand (3)")
+    expect(panel).toHaveTextContent("Bitport can't migrate these: do them by hand (3)")
     expect(panel).toHaveTextContent('Team site — f@tenanta.com — no export mapping')
     // Only the first sentence: the account's address has full stops in it.
     expect(panel).toHaveTextContent('disk.vmdk — f@tenanta.com — 800 GB, more than one account may '
@@ -325,7 +326,8 @@ describe('MigrationDetail reports what was skipped', () => {
 })
 
 describe('MigrationDetail says how old its numbers are', () => {
-  beforeEach(() => { fetchMigrationDetail.mockReset() })
+  beforeEach(() => { fetchMigrationDetail.mockReset(); setFullView(true) })
+  afterEach(() => setFullView(false))
 
   it('shows the age of a cached payload', async () => {
     // The payload is served from a 15s server cache. On a run moving 40

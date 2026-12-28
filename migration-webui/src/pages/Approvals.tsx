@@ -20,8 +20,8 @@ const Request: React.FC<{ r: ConsentRequest; onDone: () => void }> = ({ r, onDon
   return (
     <Paper variant="outlined" sx={{ p: 2.5 }} data-testid={`request-${r.id}`}>
       <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
-        <Typography variant="h6" sx={{ fontWeight: 600, flexGrow: 1 }}>Migration {r.account_id}</Typography>
-        <Chip size="small" label={r.status} color={r.status === 'approved' ? 'success' : r.status === 'disapproved' ? 'error' : 'warning'} />
+        <Typography variant="h6" sx={{ fontWeight: 600, flexGrow: 1 }}>{r.client || `Migration ${r.account_id}`}</Typography>
+        <Chip size="small" label={{ pending: 'Waiting', approved: 'Approved', disapproved: 'Not approved' }[r.status]} color={r.status === 'approved' ? 'success' : r.status === 'disapproved' ? 'error' : 'warning'} />
       </Stack>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>Sent by {r.requested_by}, {when(r.requested_at)}</Typography>
       <Stack spacing={0.75} sx={{ mb: 1.5 }}>
@@ -34,17 +34,17 @@ const Request: React.FC<{ r: ConsentRequest; onDone: () => void }> = ({ r, onDon
         ))}
       </Stack>
       {r.note && <Alert severity="info" sx={{ mb: 1.5 }}>Operator's note: {r.note}</Alert>}
-      {r.status === 'pending' ? (
+      {r.status === 'pending' && r.mine ? <Alert severity="info">You sent this one, so another supervisor decides it.</Alert> : r.status === 'pending' ? (
         <Stack spacing={1}>
-          <TextField size="small" label="Note (needed to disapprove)" value={note} onChange={(e) => setNote(e.target.value)} multiline />
+          <TextField size="small" label="Note (needed if you do not approve)" value={note} onChange={(e) => setNote(e.target.value)} multiline />
           <Stack direction="row" spacing={1}>
             <Button variant="contained" color="success" disabled={busy} onClick={() => decide(true)} data-testid={`approve-${r.id}`}>Approve</Button>
-            <Button variant="outlined" color="error" disabled={busy || !note.trim()} onClick={() => decide(false)} data-testid={`disapprove-${r.id}`}>Disapprove</Button>
+            <Button variant="outlined" color="error" disabled={busy || !note.trim()} onClick={() => decide(false)} data-testid={`disapprove-${r.id}`}>Do not approve</Button>
           </Stack>
           {err && <Alert severity="error">{err}</Alert>}
         </Stack>
       ) : (
-        <Typography variant="body2">{r.status === 'approved' ? 'Approved' : 'Disapproved'} by {r.decided_by}, {when(r.decided_at)}
+        <Typography variant="body2">{r.status === 'approved' ? 'Approved' : 'Not approved'} by {r.decided_by}, {when(r.decided_at)}
           {r.decision_note ? `: ${r.decision_note}` : ''}</Typography>
       )}
     </Paper>
@@ -64,10 +64,11 @@ export const Approvals: React.FC = () => {
     <Box sx={{ maxWidth: 820, mx: 'auto', p: { xs: 2, sm: 3 } }}>
       <Stack direction="row" alignItems="center" sx={{ mb: 2 }}>
         <Typography variant="h4" sx={{ fontWeight: 700, flexGrow: 1 }}>Approvals</Typography>
-        <FormControlLabel control={<Switch checked={all} onChange={(e) => setAll(e.target.checked)} />} label="Show decided" />
+        <FormControlLabel control={<Switch checked={all} onChange={(e) => setAll(e.target.checked)} />} label="Show the ones already decided" />
       </Stack>
       <Typography color="text.secondary" sx={{ mb: 2 }}>
-        Consent checklists operators sent before starting a migration. The operator cannot connect anything until one is approved.
+        Before a new migration starts, the operator goes through a checklist with the client and sends it here. Read what was agreed,
+        then approve it or say what is missing. Nothing can be connected until it is approved.
       </Typography>
       {err && <Alert severity="error" sx={{ mb: 2 }}>{err}</Alert>}
       {rows && rows.length === 0 && <Typography color="text.secondary">Nothing waiting.</Typography>}

@@ -37,7 +37,7 @@ import mail_dns
 HERE = Path(__file__).resolve().parent
 OK, WAITING, ACTION, ERROR, UNKNOWN = "ok", "waiting", "action", "error", "unknown"
 _DNS_STATUS = {mail_dns.OK: OK, mail_dns.WARN: ACTION, mail_dns.STOP: ERROR, mail_dns.UNKNOWN: UNKNOWN}
-NOT_CHECKED = {"status": UNKNOWN, "detail": "not checked yet", "rows": []}
+NOT_CHECKED = {"status": UNKNOWN, "detail": "Not checked yet.", "rows": []}
 
 
 def _path(account_id: int) -> Path:
@@ -82,8 +82,8 @@ def final_delta(account_id: int, since: str, db_path: str | None) -> dict:
     only the first kept the page on "run a Delta again" after a second had succeeded (lesson 158)."""
     import domain_rename
     if db_path and os.path.exists(domain_rename._final_path(db_path, account_id)):
-        return {"status": WAITING, "detail": "owed: it starts by itself within ten minutes, once nothing else of "
-                                             "this migration runs"}
+        return {"status": WAITING, "detail": "It starts by itself within ten minutes, once nothing else of this "
+                                             "migration is running."}
     with cpdb.ro() as c:
         s = f = None
         for row in c.execute("SELECT id, pid, at FROM run_events WHERE account_id=? AND job_name='delta' "
@@ -94,16 +94,16 @@ def final_delta(account_id: int, since: str, db_path: str | None) -> dict:
             if f and f["rc"] == 0:
                 break
     if not s:
-        return {"status": ERROR, "detail": "not started, and none is owed: start a Delta of all services"}
+        return {"status": ERROR, "detail": "It has not started. Start a catch-up of everything on the Migrate tab."}
     if not f:
-        return {"status": WAITING, "detail": "running", "at": s["at"]}
+        return {"status": WAITING, "detail": "Running now.", "at": s["at"]}
     if f["rc"] == 0:
-        return {"status": OK, "detail": "finished", "at": f["at"]}
+        return {"status": OK, "detail": "Finished.", "at": f["at"]}
     if f["rc"] is None:      # the observer saw the process gone (designzgenius's final Delta, 17 Dec 2026)
-        return {"status": UNKNOWN, "detail": f"ended; {f['detail'] or 'no exit code was recorded'}: read the end of "
-                                             "its log", "at": f["at"]}
-    return {"status": ERROR, "detail": f"ended with exit code {f['rc']}: read its log, then run a Delta again",
-            "at": f["at"]}
+        return {"status": UNKNOWN, "detail": f"It ended, but not how: {f['detail'] or 'no exit code was recorded'}. "
+                                             "Read the end of its log.", "at": f["at"]}
+    return {"status": ERROR, "detail": f"It stopped with a problem (code {f['rc']}). Read its log, then start a "
+                                       "catch-up again on the Migrate tab.", "at": f["at"]}
 
 
 def dns(domain: str, lookup=mail_dns.dig) -> dict:
@@ -111,7 +111,8 @@ def dns(domain: str, lookup=mail_dns.dig) -> dict:
             for r in mail_dns.assess(domain, lookup)]
     bad = [r["label"] for r in rows if r["status"] != OK]
     return {"status": _worst(r["status"] for r in rows),
-            "detail": "; ".join(bad) or "MX, SPF, DKIM and DMARC are right for Google", "rows": rows}
+            "detail": f"To fix where the domain is managed: {'; '.join(bad)}." if bad else
+                      "All right for Google (MX, SPF, DKIM and DMARC).", "rows": rows}
 
 
 def _send_as(svc) -> list[dict]:
@@ -126,23 +127,23 @@ def _signature(auth, src: str, tgt: str) -> tuple[str, str]:
     try:
         have = _send_as(auth.target_gmail(tgt))
     except Exception as exc:      # noqa: BLE001 - named per person, never a pass
-        return UNKNOWN, f"the new mailbox's addresses could not be read: {str(exc)[:160]}"
+        return UNKNOWN, f"The new mailbox could not be read: {str(exc)[:160]}"
     primary = next((e for e in have if e.get("isPrimary")), {})
     new = primary.get("sendAsEmail") or tgt
     if _signed(primary):
-        return OK, f"set on {new}"
+        return OK, f"Set on {new}"
     elsewhere = [e.get("sendAsEmail") for e in have if not e.get("isPrimary") and _signed(e)]
     if elsewhere:
-        return ACTION, f"set on {', '.join(elsewhere)}, not on the new address {new}: copy it there in Gmail's settings"
+        return ACTION, f"Set on {', '.join(elsewhere)}, not on the new address {new}. In Gmail's settings, choose it there too."
     try:
         old = any(_signed(e) for e in _send_as(auth.source_gmail(src)) if e.get("isPrimary"))
     except Exception as exc:      # noqa: BLE001
-        return UNKNOWN, f"none on {new}; the old account could not be read: {str(exc)[:120]}"
+        return UNKNOWN, f"None on {new}, and the old mailbox could not be read: {str(exc)[:120]}"
     if old:
-        return ERROR, (f"the old account has one, {new} has none: a Delta of Gmail carries it "
-                       "(needs gmail.settings.basic on both Workspaces)")
-    return ACTION, ("none on either side: ask whether they used one -- a named Gmail signature is invisible to "
-                    "Google's API (lesson 92), so it was never carried; they set it again in Gmail's settings")
+        return ERROR, ("The old mailbox has one, the new one has none. A catch-up of Gmail brings it, if Bitport may "
+                       "change Gmail settings in both Workspaces.")
+    # A named signature with the defaults on "No signature" is invisible to Google's API (designzgenius, lesson 92).
+    return ACTION, "Google shows Bitport no signature here. Ask whether they use one: only they can bring it over."
 
 
 def signatures(auth, pairs) -> dict:
@@ -151,9 +152,9 @@ def signatures(auth, pairs) -> dict:
         st, why = _signature(auth, src, tgt)
         rows.append({"label": tgt, "status": st, "detail": why})
     n = {s: sum(r["status"] == s for r in rows) for s in (OK, ACTION, ERROR, UNKNOWN)}
-    said = [f"{n[OK]} set", f"{n[ERROR]} not carried", f"{n[ACTION]} to ask about or move", f"{n[UNKNOWN]} not read"]
+    said = [f"{n[OK]} set", f"{n[ERROR]} not there yet", f"{n[ACTION]} to ask about", f"{n[UNKNOWN]} not read"]
     return {"status": _worst(r["status"] for r in rows) if rows else OK,
-            "detail": ", ".join(s for s in said if not s.startswith("0 ")) or "nobody mapped", "rows": rows}
+            "detail": ", ".join(s for s in said if not s.startswith("0 ")) or "Nobody is mapped yet.", "rows": rows}
 
 
 def apps(events) -> dict:
@@ -162,28 +163,28 @@ def apps(events) -> dict:
     try:
         used = tps.google_apps(events("source"))
     except Exception as exc:      # noqa: BLE001
-        return {"status": UNKNOWN, "detail": f"the old Workspace's audit log could not be read: {str(exc)[:160]}",
+        return {"status": UNKNOWN, "detail": f"The old Workspace's sign-in records could not be read: {str(exc)[:160]}",
                 "rows": []}
     if not used:
-        return {"status": OK, "detail": "nobody signed into an app with Google in the last 180 days", "rows": []}
+        return {"status": OK, "detail": "Nobody signed into an app with Google in the last 180 days.", "rows": []}
     try:
         missing = tps.not_reconnected(used, tps.google_apps(events("target")))
         after = ""
     except Exception as exc:      # noqa: BLE001 - the list still stands; who signed back in is not known
-        missing, after = None, ("; who signed back in is not known: the new Workspace's audit log could not be read "
-                                f"({str(exc)[:120]}) -- it needs admin.reports.audit.readonly, the operator's go")
+        missing, after = None, (" Who has is not known: Bitport may not read the new Workspace's sign-in records "
+                                f"(admin.reports.audit.readonly; {str(exc)[:120]}).")
     rows = []
     for person, names in tps.by_user(used).items():
         if missing is None:
-            rows.append({"label": person, "status": ACTION, "detail": "used " + ", ".join(names) + ": sign back in"})
+            rows.append({"label": person, "status": ACTION, "detail": "Sign back in to " + ", ".join(names)})
         elif missing.get(person):
             rows.append({"label": person, "status": ACTION,
-                         "detail": "not signed back in yet: " + ", ".join(missing[person])})
+                         "detail": "Not signed back in yet: " + ", ".join(missing[person])})
         else:
-            rows.append({"label": person, "status": OK, "detail": "signed back in to " + ", ".join(names)})
+            rows.append({"label": person, "status": OK, "detail": "Signed back in to " + ", ".join(names)})
     todo = sum(r["status"] != OK for r in rows)
     return {"status": ACTION if todo else OK, "rows": rows,
-            "detail": f"{len(used)} app(s), {len(rows)} person(s); {todo} still to sign back in" + after}
+            "detail": f"{todo} of {len(rows)} {'person' if len(rows) == 1 else 'people'} still to sign back in." + after}
 
 
 SAVE_IT = """Hello,
@@ -227,11 +228,11 @@ def _parity(account_id: int) -> dict:
     try:
         g = json.loads(_path(account_id).with_name("parity-gate-latest.json").read_text())
     except (OSError, ValueError):
-        return {"status": UNKNOWN, "detail": "not checked yet: run the final checks"}
+        return {"status": UNKNOWN, "detail": "Not checked yet. Run the final checks first."}
     ok = g.get("verdict") == "PARITY"
     return {"status": OK if ok else ACTION, "at": g.get("asOf"),
-            "detail": f"{g.get('usersAtParity')} of {g.get('users')} people match on both sides"
-                      + ("" if ok else ": finish the rest before the switch")}
+            "detail": f"{g.get('usersAtParity')} of {g.get('users')} people match on both sides."
+                      + ("" if ok else " Finish the rest before the switch.")}
 
 
 def apps_before(events) -> dict:
@@ -240,12 +241,12 @@ def apps_before(events) -> dict:
     try:
         used = tps.by_user(tps.google_apps(events("source")))
     except Exception as exc:      # noqa: BLE001 - not read is never "nobody"
-        return {"status": UNKNOWN, "detail": f"the old Workspace's audit log could not be read: {str(exc)[:160]}",
+        return {"status": UNKNOWN, "detail": f"The old Workspace's sign-in records could not be read: {str(exc)[:160]}",
                 "rows": []}
     if not used:
-        return {"status": OK, "detail": "nobody signed into an app with Google in the last 180 days", "rows": []}
-    return {"status": ACTION, "detail": "each person checks, before the switch, that they can also get in without "
-                                        "Google (a password or an emailed code)",
+        return {"status": OK, "detail": "Nobody signed into an app with Google in the last 180 days.", "rows": []}
+    return {"status": ACTION, "detail": "Before the switch, each person checks that they can also get in without "
+                                        "Google: with a password or a code sent by email.",
             "rows": [{"label": who, "status": ACTION, "detail": ", ".join(names)} for who, names in used.items()]}
 
 
@@ -257,21 +258,28 @@ def before(account_id: int, domain: str | None) -> list[dict]:
     sig = saved.get("signatures", NOT_CHECKED)
     return [
         {"key": "parity", "title": "Everything matches", "rows": [], **_parity(account_id)},
-        {"key": "signatures", "title": "Signatures", **sig, **reminder(sig, SAVE_IT)},
+        {"key": "signatures", "title": "Email signatures", **sig, **reminder(sig, SAVE_IT)},
         {"key": "apps", "title": "Apps people sign into with Google", **saved.get("apps", NOT_CHECKED)},
-        {"key": "dns", "title": f"Mail DNS for {domain} today", **saved.get("dns", NOT_CHECKED)},
+        {"key": "dns", "title": f"Email settings of {domain} today", **saved.get("dns", NOT_CHECKED)},
+        # Nothing records a switch by hand: domain_rename.watch sees it in Google and owes the last Delta (lesson 191).
         {"key": "day", "title": "On the day", "status": WAITING, "rows": [],
-         "detail": "record the switch on this page: the last Delta then starts by itself. Then start DKIM for the "
-                   "domain in the new Workspace's Admin console and publish its new key"}]
+         "detail": "Google can take up to two days to finish the change, so pick a quiet time.", "steps": [
+             f"In the old Workspace, sign in to admin.google.com as the admin and open Account, Domains, Manage domains. "
+             f"Make another domain the main one, then remove {domain}.",
+             f"In the new Workspace, open the same page, add {domain} and make it the main domain. Then give each person "
+             f"their address on {domain}.",
+             "Leave the rest to Bitport: it notices the change within about ten minutes and starts the last catch-up by "
+             "itself, for whatever arrived since.",
+             "In the new Workspace, turn on email signing: Apps, Google Workspace, Gmail, Authenticate email (DKIM)."]}]
 
 
 def approval(account_id: int) -> dict:
     import lifecycle
     s = lifecycle.state(account_id)
     if s.get("approved_at"):
-        return {"status": OK, "detail": f"approved by {s.get('approved_by')}", "at": s["approved_at"]}
-    return {"status": ACTION, "detail": "once the client confirms, approve it on the final report page: Bitport "
-                                        "then stops watching and removes its own access 30 days later"}
+        return {"status": OK, "detail": f"Approved by {s.get('approved_by')}.", "at": s["approved_at"]}
+    return {"status": ACTION, "detail": "Once the client confirms all is well, approve it on the final report page. Bitport "
+                                        f"then stops watching, and removes its own access {lifecycle.TEARDOWN_DAYS:g} days later."}
 
 
 def view(account_id: int) -> dict:
@@ -288,7 +296,7 @@ def view(account_id: int) -> dict:
     if not sw["appliedAt"]:
         return {"accountId": account_id, "switch": sw, "items": [
             {"key": "switch", "title": "Domain switch", "status": WAITING, "rows": [],
-             "detail": "recorded; Bitport applies it once Google shows both Workspaces renamed"}]}
+             "detail": "Noticed. Bitport follows it once Google shows the change in both Workspaces."}]}
     cfg = _config(account_id)
     try:
         saved = json.loads(_path(account_id).read_text())
@@ -297,10 +305,10 @@ def view(account_id: int) -> dict:
     domain = (sw["sides"].get("target") or {}).get("to") or cfg["domain"]
     sig = saved.get("signatures", NOT_CHECKED)
     return {"accountId": account_id, "switch": sw, "checkedAt": saved.get("checkedAt"), "items": [
-        {"key": "finalDelta", "title": "Final Delta", "rows": [], **final_delta(account_id, sw["appliedAt"],
-                                                                                cfg["db_path"])},
-        {"key": "dns", "title": f"Mail DNS for {domain}", **saved.get("dns", NOT_CHECKED)},
-        {"key": "signatures", "title": "Signatures on the new addresses", **sig, **reminder(sig, ADD_IT)},
+        {"key": "finalDelta", "title": "The last catch-up", "rows": [], **final_delta(account_id, sw["appliedAt"],
+                                                                                      cfg["db_path"])},
+        {"key": "dns", "title": f"Email settings of {domain}", **saved.get("dns", NOT_CHECKED)},
+        {"key": "signatures", "title": "Email signatures on the new addresses", **sig, **reminder(sig, ADD_IT)},
         {"key": "apps", "title": "Apps people signed into with Google", **saved.get("apps", NOT_CHECKED)},
         {"key": "approval", "title": "Approval", "rows": [], **approved}]}
 
@@ -371,6 +379,8 @@ def main(argv=None) -> int:
         return 0
     for it in v["items"]:
         print(f"{it['status']:8} {it['title']}: {it['detail']}")
+        for n, step in enumerate(it.get("steps", []), 1):
+            print(f"           {n}. {step}")
         for r in it.get("rows", []):
             if r["status"] != OK:
                 print(f"           {r['status']:8} {r['label']}: {r['detail']}")

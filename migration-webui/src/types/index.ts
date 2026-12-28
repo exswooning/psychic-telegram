@@ -115,6 +115,7 @@ export interface FinalReport {
   dataMigrated: string
   emailsMigrated: number
   driveFilesMigrated: number
+  driveFoldersMigrated?: number
   calendarEvents: number
   contacts: number
   tasks?: number

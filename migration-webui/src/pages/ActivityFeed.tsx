@@ -69,7 +69,7 @@ const ActivityFeed: React.FC = () => {
 
   return (
     <Box>
-      <Typography variant="h4" sx={{ fontWeight: 700, mb: 0.5 }}>Activity Feed</Typography>
+      <Typography variant="h4" sx={{ fontWeight: 700, mb: 0.5 }}>Activity</Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>Real-time human-readable migration events</Typography>
 
       {error && (

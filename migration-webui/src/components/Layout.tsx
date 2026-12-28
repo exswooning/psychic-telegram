@@ -66,7 +66,7 @@ import MigrationSwitcher from './MigrationSwitcher'
 import { useAddressMigration } from '@/api/migration'
 import { fetchConfig, fetchJob, ConfigPayload, HostInfo, JobStatus, stopJob } from '@/api/client'
 import ViewingAccountSelect from '@/components/ViewingAccountSelect'
-import { fetchMe, fetchOwedGrants, logout, Account, OwedGrants } from '@/api/controlPlane'
+import { fetchConsentRequests, fetchMe, fetchOwedGrants, logout, Account, OwedGrants } from '@/api/controlPlane'
 import { formatDuration } from '@/utils/formatters'
 import { formatPct } from '@/utils/formatPct'
 import { jobProgressPct } from './RunningJobDetail.utils'
@@ -296,6 +296,17 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
     return () => clearInterval(id)
   }, [])
 
+  // New migrations another operator sent for approval: nothing told a supervisor, and the operator could only wait (lesson 191).
+  const [approvals, setApprovals] = useState(0)
+  const supervisor = !!account?.is_superadmin
+  useEffect(() => {
+    if (!supervisor || !workspaceUI) return undefined
+    const poll = () => Promise.resolve().then(() => fetchConsentRequests()).then((r) => setApprovals(r.requests.filter((x) => !x.mine).length)).catch(() => {})
+    poll()
+    const id = setInterval(poll, 60_000)
+    return () => clearInterval(id)
+  }, [supervisor])
+
   const handleDrawerToggle = () => {
     if (isDesktop) {
       toggleSidebar()
@@ -336,7 +347,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
     stopJob()
   }
 
-  if (workspaceUI) return <WorkspaceShell account={account} config={cfg} host={host} job={job} owed={owed} progress={progressIndeterminate ? null : progressPct} eta={job?.etaSeconds != null && showJobEta ? formatEta(job.etaSeconds) : null} onSignOut={handleSignOut} onInterrupt={handleInterrupt}>{children}</WorkspaceShell>
+  if (workspaceUI) return <WorkspaceShell account={account} config={cfg} host={host} job={job} owed={owed} approvals={approvals} progress={progressIndeterminate ? null : progressPct} eta={job?.etaSeconds != null && showJobEta ? formatEta(job.etaSeconds) : null} onSignOut={handleSignOut} onInterrupt={handleInterrupt}>{children}</WorkspaceShell>
 
   const drawerContent = (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>

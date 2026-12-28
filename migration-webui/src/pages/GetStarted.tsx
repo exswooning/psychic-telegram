@@ -14,7 +14,7 @@ import { ConsentRequest, fetchConsent, fetchEstimate, fetchFullSetupStatus, fetc
   MigrationEstimate, migrationOf, sendConsent, startFullSetup, startMigration } from '@/api/controlPlane'
 import MfaBanner from '@/components/MfaBanner'
 import DeviceHandoff from '@/components/DeviceHandoff'
-import { formatBytes, formatDuration } from '@/utils/formatters'
+import { formatBytes, formatDuration, spokenTime } from '@/utils/formatters'
 import { fetchMigrationMap, fetchSignins, Signins } from '@/api/signins'
 import { useViewedAccount } from '@/hooks/useViewedAccount'
 import SigninsPanel from '@/components/SigninsPanel'
@@ -106,7 +106,7 @@ const NEEDS: Record<Route, string[]> = {
       'new one, with 2-Step Verification turned on.',
     'An account with a licence for each person on the new Workspace, or free licences so Bitport can create them.',
     'Enough storage on the new Workspace for everything on the old one.',
-    'To move email with Google\'s own tool: a super administrator of the old Workspace approves one request from Google, once.',
+    'To migrate email with Google\'s own tool: a super administrator of the old Workspace approves one request from Google, once.',
     'Nothing from the people themselves.',
   ],
   adminless: [
@@ -124,8 +124,8 @@ const KNOW: [string, string][] = [
     'Google Workspace to their new one. Chat is not migrated unless asked for.'],
   ['The old Workspace is only read', 'Nothing there is deleted or changed. Bitport\'s access to it is read-only.'],
   ['What setup adds to each Workspace', 'A Google Cloud project, a service account and an access grant for it in the admin ' +
-    'console: read-only on the old Workspace, read and write on the new one. They stay until the operator removes them at ' +
-    'the end of the migration.'],
+    'console: read-only on the old Workspace, read and write on the new one. Bitport removes them by itself 30 days after ' +
+    'the finished migration is approved, or earlier if the operator asks.'],
   ['The admin password', 'It is used to do that setup by signing in to Google\'s consoles. It is kept on Bitport\'s server ' +
     'in a file only its administrator can read, so the setup can be removed later. Change it once the migration is finished.'],
   ['Email', 'Most email is migrated by Google\'s own mail import, which the client\'s admin approves once; that leaves an ' +
@@ -139,7 +139,8 @@ const KNOW: [string, string][] = [
   ['How long', 'Hours to days, depending on size. Google limits how much can be migrated each day, so large Workspaces ' +
     'are migrated in daily batches.'],
   ['Without an admin', 'Each person signs in once and only their own data is migrated. All of their email is migrated by Bitport.'],
-  ['Finishing', 'The migration is approved as complete, and its setup removed, only when the operator chooses. Nothing ends on a timer.'],
+  ['Finishing', 'The migration is finished only when the operator approves it, once the client is happy. Bitport\'s access is removed 30 ' +
+    'days after that; until then the approval can be undone.'],
 ]
 
 /** For the operator to paste to the client: descriptive, plain, no technical detail (operator, 17 Dec 2026). The
@@ -173,7 +174,7 @@ YOUR PRIVACY
 We do not contact anyone, inside or outside your company, about the migration. We keep only a list of what was migrated so we can check it; we do not keep copies of your email or files.
 
 WHEN IT IS FINISHED
-We check every account against the original and send you a summary, including anything that needs your attention. Once you confirm you are happy, we remove our access. We recommend changing your admin password at that point.
+We check every account against the original and send you a summary, including anything that needs your attention. Once you confirm you are happy, we close the migration, and our access is removed within 30 days. We recommend changing your admin password at that point.
 
 Please reply to confirm you are happy for us to go ahead.`
 
@@ -203,8 +204,8 @@ const Consent: React.FC<{ accountId: number; request: ConsentRequest | null; onS
       <Box sx={{ maxWidth: 720, mx: 'auto', p: { xs: 2, sm: 3 } }} data-testid="consent-pending">
         <Typography variant="h4" sx={{ fontWeight: 700, mb: 0.5 }}>Waiting for approval</Typography>
         <Typography color="text.secondary" sx={{ mb: 2 }}>
-          The checklist was sent to a supervisor on {new Date(request.requested_at).toLocaleString()} by {request.requested_by}.
-          The steps open here once it is approved.
+          {request.requested_by} sent the checklist on {new Date(request.requested_at).toLocaleString()}. Another supervisor has to
+          approve it, under Approvals: nobody approves their own. The steps open here by themselves once it is approved.
         </Typography>
         <Button variant="outlined" onClick={onRefresh}>Check again</Button>
       </Box>
@@ -339,7 +340,7 @@ export const GetStarted: React.FC = () => {
         A few steps. Bitport does the technical part; nothing is deleted from the client's old Workspace.
       </Typography>
       <Typography variant="body2" color="success.main" sx={{ mt: -2, mb: 2 }} data-testid="consent-approved">
-        Consent approved by {consent.decided_by}{consent.decided_at ? `, ${new Date(consent.decided_at).toLocaleString()}` : ''}.
+        Checklist approved by {consent.decided_by}{consent.decided_at ? `. ${spokenTime(consent.decided_at)}` : ''}.
       </Typography>
 
       <Stack spacing={2}>

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import MigrationDetail from './MigrationDetail'
+import { setFullView } from '@/components/WorkspaceContext'
 
 const fetchMigrationDetail = vi.fn()
 const startDelta = vi.fn()
@@ -196,7 +197,7 @@ describe('MigrationDetail', () => {
     expect(screen.getByTestId('user-ada@source.example.com'))
       .toHaveTextContent('done')
     expect(screen.getByTestId('user-ada@source.example.com'))
-      .toHaveTextContent('drive,gmail')
+      .toHaveTextContent('Files, Email')
   })
 
   it('puts failures at the top of the user table', async () => {
@@ -328,7 +329,7 @@ describe('MigrationDetail: who moves the mail', () => {
     await screen.findByText('Who moves the mail?')
   }
   const confirm = async () => {
-    fireEvent.change(screen.getByLabelText('Reason Code'), { target: { value: 'full migration' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'full migration' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
     await waitFor(() => expect(startMigration).toHaveBeenCalled())
   }
@@ -423,7 +424,7 @@ describe('MigrationDetail: how Drive content moves', () => {
     await screen.findByText('How does Drive content move?')
   }
   const confirm = async () => {
-    fireEvent.change(screen.getByLabelText('Reason Code'), { target: { value: 'full migration' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'full migration' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
     await waitFor(() => expect(startMigration).toHaveBeenCalled())
   }
@@ -466,7 +467,7 @@ describe('MigrationDetail: how Drive content moves', () => {
     expect(screen.queryByTestId('move-confirm')).toBeNull()
     fireEvent.click(screen.getByTestId('transfer-mode-move').querySelector('input')!)
     expect(screen.getByTestId('move-confirm')).toHaveTextContent('leaves')
-    fireEvent.change(screen.getByLabelText('Reason Code'), { target: { value: 'full migration' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'full migration' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
     expect(await screen.findByText(/the files leave the source/)).toBeInTheDocument()
     expect(startMigration).not.toHaveBeenCalled()
@@ -488,7 +489,7 @@ describe('MigrationDetail: settings for measured runs', () => {
     await screen.findByTestId('run-full-tuning')
   }
   const confirm = async () => {
-    fireEvent.change(screen.getByLabelText('Reason Code'), { target: { value: 'perf test 1' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'perf test 1' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
     await waitFor(() => expect(startMigration).toHaveBeenCalled())
   }
@@ -529,7 +530,7 @@ describe('MigrationDetail: who to migrate', () => {
     return await screen.findByTestId('migrate-card')
   }
   const reasonAndConfirm = () => {
-    fireEvent.change(screen.getByLabelText('Reason Code'), { target: { value: 'these users' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'these users' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
   }
   const radio = (id: string) => screen.getByTestId(id).querySelector('input')!
@@ -538,9 +539,9 @@ describe('MigrationDetail: who to migrate', () => {
     const c = await card()
     expect(c).toHaveTextContent('Who to migrate?')
     expect(radio('who-all')).toBeChecked()
-    expect(screen.getByTestId('migrate-start')).toHaveTextContent('Migrate all 2 users…')
+    expect(screen.getByTestId('migrate-start')).toHaveTextContent('Migrate all 2 people…')
     fireEvent.click(screen.getByTestId('migrate-start'))
-    expect(await screen.findByTestId('who-summary')).toHaveTextContent('all 2 users')
+    expect(await screen.findByTestId('who-summary')).toHaveTextContent('all 2 people')
     reasonAndConfirm()
     await waitFor(() => expect(startMigration).toHaveBeenCalled())
     expect(startMigration.mock.calls[0][2]).toEqual([])
@@ -550,9 +551,9 @@ describe('MigrationDetail: who to migrate', () => {
     await card()
     fireEvent.click(radio('who-some'))
     fireEvent.click(screen.getByTestId('pick-failed'))       // zane, the one failed user
-    expect(screen.getByTestId('migrate-start')).toHaveTextContent('Migrate 1 chosen user…')
+    expect(screen.getByTestId('migrate-start')).toHaveTextContent('Migrate 1 chosen person…')
     fireEvent.click(screen.getByTestId('migrate-start'))
-    expect(await screen.findByTestId('who-summary')).toHaveTextContent('1 chosen user: zane@source.example.com')
+    expect(await screen.findByTestId('who-summary')).toHaveTextContent('1 chosen person: zane@source.example.com')
     expect(radio('mail-by-engine')).toBeChecked()
     reasonAndConfirm()
     await waitFor(() => expect(startMigration).toHaveBeenCalled())
@@ -583,6 +584,7 @@ describe('MigrationDetail: who to migrate', () => {
   })
 
   it('can repair the links in mail and events already copied for the chosen users', async () => {
+    setFullView(true)
     await card()
     fireEvent.click(screen.getByRole('tab', { name: 'Migrate' }))
     fireEvent.click(radio('who-some'))
@@ -593,6 +595,7 @@ describe('MigrationDetail: who to migrate', () => {
     reasonAndConfirm()
     await waitFor(() => expect(startMigration).toHaveBeenCalled())
     expect(startMigration.mock.calls[0][10]).toBe(true)
+    setFullView(false)
   })
 
   it('does not repair links unless asked', async () => {
@@ -698,7 +701,7 @@ describe('MigrationDetail: quick migrate', () => {
     await screen.findByText(/Quick migrate from/)
   }
   const send = async () => {
-    fireEvent.change(screen.getByLabelText('Reason Code'), { target: { value: 'sample check' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'sample check' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
   }
   const field = (id: string) => screen.getByTestId(id) as HTMLInputElement

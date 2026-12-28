@@ -12,7 +12,7 @@ import { Warning as WarningIcon } from '@mui/icons-material'
  *
  * Two independent controls, because they stop different mistakes:
  *
- *  - **Reason Code** (always). Free text, min 3 chars, written to
+ *  - **Reason** (always). Free text, min 3 chars, written to
  *    operator_actions_log *before* the action runs. Stops unattributed
  *    history: three agents and several operators have touched this tenant
  *    pair, and "who ran the wipe, and why" has already been a real question.
@@ -66,8 +66,8 @@ const ReasonCodeDialog: React.FC<ReasonCodeDialogProps> = ({
           </Alert>
 
           <TextField
-            label="Reason Code"
-            placeholder="e.g. incident-42: reverting public shares from the link_flip run"
+            label="Reason"
+            placeholder="For example: the client asked for it on the phone"
             value={reason}
             onChange={(e) => setReason(e.target.value)}
             multiline minRows={2} autoFocus fullWidth disabled={busy}
@@ -75,7 +75,7 @@ const ReasonCodeDialog: React.FC<ReasonCodeDialogProps> = ({
             helperText={
               reason.length > 0 && !reasonOk
                 ? 'At least 3 characters.'
-                : 'Recorded against your name in operator_actions_log before this runs.'
+                : 'A few words. Kept with your name, so everyone can see later who did this and why.'
             }
           />
 

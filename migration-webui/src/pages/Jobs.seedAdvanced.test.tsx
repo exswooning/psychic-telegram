@@ -104,7 +104,7 @@ describe('the advanced seed options are all present', () => {
 describe('the advanced options reach runSeed', () => {
   const seed = async () => {
     fireEvent.click(screen.getByTestId('seed-now'))
-    fireEvent.change(await screen.findByLabelText('Reason Code'),
+    fireEvent.change(await screen.findByLabelText('Reason'),
                      { target: { value: 'rehearsal corpus' } })
     fireEvent.change(screen.getByLabelText('type SEED to confirm'),
                      { target: { value: 'SEED' } })

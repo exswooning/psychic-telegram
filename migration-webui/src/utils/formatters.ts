@@ -8,6 +8,13 @@ export function formatDuration(ms: number): string {
   return `${minutes}m`
 }
 
+/** "less than an hour", "about 3 hours", "about 2 days": an estimate never carries minutes. */
+export function roughTime(hours: number): string {
+  if (hours < 1) return 'less than an hour'
+  const [v, unit] = hours < 36 ? [Math.round(hours), 'hour'] : [Math.round(hours / 24), 'day']
+  return `about ${v} ${unit}${v === 1 ? '' : 's'}`
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes === 0) return '0 B'
   const k = 1024
@@ -30,15 +37,20 @@ export function formatPercentage(value: number): string {
   return `${value.toFixed(1)}%`
 }
 
+/** What a person calls each kind of data. */
+export const SERVICE_WORDS: Record<string, string> = { drive: 'Files', gmail: 'Email', mailbox: 'Email', gmail_settings: 'Email settings', calendar: 'Calendar',
+  contacts: 'Contacts', tasks: 'Tasks', chat: 'Chat', permissions: 'Sharing' }
+
+/** Where a person stands, in the words status_view.py uses, so no two pages name one state differently. */
 export function statusLabel(status: string): string {
   const labels: Record<string, string> = {
-    not_started: 'Not Started',
+    not_started: 'Not started',
     waiting: 'Waiting',
-    in_progress: 'In Progress',
+    in_progress: 'In progress',
     retrying: 'Retrying',
-    completed: 'Completed',
-    failed: 'Failed',
-    needs_attention: 'Needs Attention',
+    completed: 'Migrated',
+    failed: 'Not finished',
+    needs_attention: 'Needs you',
     paused: 'Paused',
     verified: 'Verified',
     mismatch: 'Mismatch',

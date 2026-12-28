@@ -1,11 +1,12 @@
 /** The sign-ins card: who has signed in, a link per person, a withdrawn sign-in named; an admin account sees only the way in. */
-import { render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import { it, expect, vi, beforeEach } from 'vitest'
 import SigninsPanel from './SigninsPanel'
+import { setFullView } from './WorkspaceContext'
 
 const cp = vi.hoisted(() => ({ get: vi.fn() }))
 vi.mock('@/api/signins', () => ({ fetchSignins: cp.get, uploadSigninClient: vi.fn() }))
-beforeEach(() => cp.get.mockReset())
+beforeEach(() => { cp.get.mockReset(); setFullView(false) })
 
 it('lists who signed in and names a withdrawn sign-in', async () => {
   cp.get.mockResolvedValue({ adminless: true, link: 'https://x/api/v2/signin?account=7', domain: 'src.example', signedIn: 1,
@@ -17,9 +18,14 @@ it('lists who signed in and names a withdrawn sign-in', async () => {
   expect(screen.getByText('Not yet')).toBeInTheDocument()
 })
 
-it('an account with a source admin only offers the upload', async () => {
+// The first thing on the People tab was a way to make everybody sign in, for clients whose admin was already connected.
+it('an account with a source admin only offers the upload, and only in the full view', async () => {
   cp.get.mockResolvedValue({ adminless: false })
-  render(<SigninsPanel accountId={5} />)
+  const { container } = render(<SigninsPanel accountId={5} />)
+  await waitFor(() => expect(cp.get).toHaveBeenCalled())
+  await act(async () => {})
+  expect(container).toBeEmptyDOMElement()
+  act(() => setFullView(true))
   expect(await screen.findByTestId('signins-setup')).toBeInTheDocument()
   expect(screen.queryByTestId('signins')).toBeNull()
 })

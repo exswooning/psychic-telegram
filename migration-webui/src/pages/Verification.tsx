@@ -344,7 +344,7 @@ const Verification: React.FC = () => {
 
   return (
     <Box>
-      <Typography variant="h4" sx={{ fontWeight: 700, mb: 0.5 }}>Verification</Typography>
+      <Typography variant="h4" sx={{ fontWeight: 700, mb: 0.5 }}>Checks</Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>Data integrity checks across all migrated services</Typography>
 
       <PairParityCard />

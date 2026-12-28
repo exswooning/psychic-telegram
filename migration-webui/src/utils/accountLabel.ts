@@ -26,13 +26,25 @@ export const domainsOf = (a: LabelledAccount): string =>
     ? `${a.source_domain} → ${a.target_domain}`
     : (a.source_domain || a.target_domain || '')
 
+/** The name typed for a client, or '' when it only repeats its domains (setup makes most names from the pair). */
+export const ownName = (name: string | null | undefined, ...domains: (string | null | undefined)[]): string => {
+  const said = (name ?? '').trim()
+  return said && !/→|->/.test(said) && !domains.some((d) => d && said.includes(d)) ? said : ''
+}
+
+/** A client in one line: its name when it has one of its own, else its two domains. */
+export const clientTitle = (name: string | null | undefined, source?: string | null, target?: string | null): string =>
+  ownName(name, source, target) || (source && target ? `${source} to ${target}` : (name ?? '').trim() || source || target || 'This migration')
+
 export const labelFor = (a: LabelledAccount, all: LabelledAccount[]): string => {
   const d = domainsOf(a)
+  const own = d ? ownName(a.name, a.source_domain, a.target_domain, a.email) : ''
+  if (own) return `${own} (${d})`
   // No domain at all: setup has not run. The account's own name is what the operator typed or the
   // wizard made from the pair ("a.x.com → b.x.com"); the machine-made login ("migration-2-4c22631c@...")
   // read as a stranger's account and could not be picked out (17 Nov 2026). Only when there is no
   // name is the login left -- a blank row would be unpickable.
-  if (!d) return a.name && a.name !== a.email ? `${a.name} (setup not run)` : a.email
+  if (!d) return a.name && a.name !== a.email ? `${a.name} (not set up yet)` : a.email
   const shared = all.filter((o) => domainsOf(o) === d).length > 1
   return shared ? `${d} (${a.email})` : d
 }

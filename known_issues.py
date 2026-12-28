@@ -326,7 +326,8 @@ ISSUES = [
      "A copied file is gone from the target",
      "The ledger maps it, but the target copy was deleted after the run (a reset or a "
      "person), or the target account itself was replaced.",
-     "None automatic: the mapping must be forgotten before Drive will copy it again.", False),
+     "A repair of the person's Drive forgets the mapping of a file it confirms gone and copies it again "
+     "(finding_repairs.recopy_missing_drive); it never starts for this alone, since a person may have deleted it.", False),
     ("contacts.unmapped_source", "contacts", lambda t: "have no ledger mapping" in t,
      "A source contact has no copy",
      "Added at the source after the run, or the run stopped before it.",
@@ -768,3 +769,76 @@ def run_failure_summary(conn) -> dict:
     return {"kinds": [v for v in kinds.values() if v["open"] or v["fixed"]],
             "open": sum(v["open"] for v in kinds.values()),
             "unclassified": kinds["unclassified"]["open"]}
+
+
+# What the person who has to act reads (Home, the Checks tab, the client's own words): a title and what to do, with no
+# technical words. `fix` in the tables above is for whoever maintains Bitport. Every kind with auto=False has an entry.
+_LEAVE = "leave it: the final report lists it"
+_ASK = "Ask whoever looks after Bitport"
+PLAIN = {
+    "gmail.old_drive_links": ("An email's link opens the old file",
+        f"The link works until the old Workspace closes. {_ASK} to replace these emails before then."),
+    "gmail.body_link_copy": ("An email's text differs",
+        f"Open the email in the old and the new mailbox. If the new one reads the same, {_LEAVE}."),
+    "gmail.link_owner_not_migrated": ("Emails wait for the owner of a linked file",
+        "Migrate the person who owns the file. These emails follow with the next run."),
+    "gmail.link_scan_encrypted": ("Encrypted emails are waiting",
+        "Bitport cannot look inside them for links. Decide whether they may be migrated as they are."),
+    "gmail.dms_copy_unrewritten": ("An email is in the new mailbox twice",
+        "Compare the two, keep the right one and delete the other."),
+    "gmail.reset_leftover": ("The new mailbox already has another version of an email",
+        "Compare both versions in the old and the new mailbox and keep the right one."),
+    "gmail.destination_ambiguous": ("An email is in the new mailbox more than once",
+        "Keep one and delete the others. The next run carries on with it."),
+    "chat.attributed": ("A Chat message carries a note of who wrote it", "Nothing to do. The message is there."),
+    "chat.space_type": ("A direct chat became a group chat", "Nothing to do. Every message is there."),
+    "chat.members": ("Someone is missing from a Chat conversation",
+        "Add them in the new Workspace, if they should be in it."),
+    "chat.sender": ("A Chat message shows another sender", "Nothing to do. The message says who wrote it."),
+    "chat.text": ("A Chat message's text differs", f"Compare both messages. If the new one reads the same, {_LEAVE}."),
+    "chat.not_migrated": ("Chat was not migrated",
+        "If the client wants it, turn Chat on for the next run. Otherwise there is nothing to do."),
+    "calendar.cancelled_on_source": ("An event cancelled in the old calendar is still in the new one",
+        "Delete it in the new calendar, if it really is cancelled."),
+    "drive.external_copy_review": ("Check who can open a file that came from outside",
+        "The person has their own version of a file that belongs to someone else. Decide who should keep access to it."),
+    "drive.form_relinked": ("A form's answer sheet has one tab more", "Nothing to do. New answers go to that tab."),
+    "drive.script_project": ("A script project differs",
+        "Someone who knows the script compares both versions and adds what is missing to the new one."),
+    "drive.sheet_tabs": ("A spreadsheet's tabs differ",
+        "Compare the tabs and add what is missing to the new file. Do not delete a tab: links may point to it."),
+    "drive.content_changed": ("A file's content differs",
+        f"Open both files. If the new one is fine, {_LEAVE}. If it is wrong, {_ASK[0].lower()}{_ASK[1:]} to migrate it again."),
+    "drive.group_grant": ("A file is not shared with a group yet",
+        "Create the group in the new Workspace, or share the file with its people."),
+    "drive.ab_test_residue": ("A file is shared with an old test account", "Nothing to do. It is left over from a test."),
+    "drive.comments": ("A file's comments differ",
+        f"Compare the comments in both files. If nothing that matters is missing, {_LEAVE}."),
+    "drive.comment_quote_escaped": ("A comment's quoted text looks odd", "Nothing to do. The comment itself is right."),
+    "drive.comments_unreadable": ("A file's comments could not be read", "Open both files and compare their comments."),
+    "drive.missing_on_target": ("A migrated file is gone from the new account",
+        f"Someone deleted it there. If it should come back, {_ASK[0].lower()}{_ASK[1:]}. If not, {_LEAVE}."),
+    "drive.forms_response_sheet": ("A form's answers differ",
+        f"Compare the answers in both spreadsheets. If the new one has them all, {_LEAVE}."),
+    "drive.sheet_too_large": ("A spreadsheet is too big to compare",
+        f"Open both and look them over. If the new one is fine, {_LEAVE}."),
+    "run.signin_withdrawn": ("A person took back their permission",
+        "Send them their sign-in link again (People tab). Once they allow it, migrate them again."),
+    "run.malware_flag": ("Google blocks a file as harmful",
+        "Google lets nobody migrate it. Tell its owner, who can remove it or replace it."),
+    "run.api_disabled": ("A Google service is switched off for Bitport", f"{_ASK} to switch it on, then run it again."),
+    "run.copy_blocked": ("A file's owner does not allow it to be migrated",
+        "Ask the owner to allow it, or to share the file with the person's new address, before the old account closes."),
+    "run.not_calendar_user": ("An account has no calendar",
+        "In admin.google.com, switch the account on or give it a licence with Calendar. The next run migrates it."),
+    "run.outsider_share_refused": ("Someone outside has to share a file again",
+        "Ask the file's owner to share it with the person's new address."),
+}
+
+
+def for_a_person(kind: str) -> tuple[str, str]:
+    """(title, what to do) for a kind only a person can clear. One nothing names yet gets the general way."""
+    if kind in PLAIN:
+        return PLAIN[kind]
+    title = next((k[3] for k in [*ISSUES, *RUN_KINDS] if k[0] == kind), "Something that has no name yet")
+    return title, f"Compare the old and the new version. If the new one is fine, {_LEAVE}. If not, {_ASK[0].lower()}{_ASK[1:]}."

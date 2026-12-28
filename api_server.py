@@ -4680,6 +4680,11 @@ def _migration_progress(account_id: int | None) -> dict:
                        "FAILED": "failed",
                        "BLOCKED": "blocked"}.get(row["status"], "pending")
                 out[key] += row["n"]
+            if out["running"] and not _account_jobs(account_id):
+                # A run that died leaves its people RUNNING: the list said "1 user running" beside "idle" (lesson 191).
+                out["pending"], out["running"] = out["pending"] + out["running"], 0
+            import status_view
+            out["wakeAt"] = status_view.paused_until(conn)      # asleep at Google's daily limit is not stopped
             out["items"] = conn.execute(
                 "SELECT COUNT(*) n FROM id_mapping").fetchone()["n"]
             out["itemsFailed"] = conn.execute(

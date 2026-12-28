@@ -46,6 +46,15 @@ def test_the_estimate_adds_drive_and_the_import_and_says_when_it_has_no_rate():
     assert estimate.estimate({"files": 10}, [40_000.0], [])["hours"]["mail"] == 0.0   # no mail: nothing to wait for
 
 
+def test_the_time_left_follows_what_has_landed_and_is_unknown_without_a_rate():
+    est = {"scan": {"files": 900, "folders": 100, "messages": 2000}, "hours": {"drive": 10.0, "mail": 4.0, "total": 14.0}}
+    assert estimate.hours_left(est, {"files": 0, "folders": 0, "emails": 0}) == 14.0
+    assert estimate.hours_left(est, {"files": 450, "folders": 50, "emails": 500}) == 8.0
+    assert estimate.hours_left(est, {"files": 2000, "folders": 100, "emails": 2000}) == 0.0        # more than was scanned
+    assert estimate.hours_left({**est, "hours": {"drive": 10.0, "mail": None}}, {"files": 0, "folders": 0, "emails": 0}) is None
+    assert estimate.hours_left({"scan": None}, {"files": 0, "folders": 0, "emails": 0}) is None
+
+
 def test_the_page_gets_the_scan_and_the_estimate(cp, ledger, monkeypatch):  # noqa: F811
     me = _signed_in(cp, "estimate-boss@example.com", superadmin=True)
     assert cp.get(f"/api/v2/estimate?account_id={me}").json()["scan"] is None          # no scan yet

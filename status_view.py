@@ -13,10 +13,13 @@ import json
 import sqlite3
 from datetime import datetime, timezone
 
-STATUS_LABEL = {"DONE": "Migrated", "RUNNING": "In progress", "FAILED": "Second pass", "PENDING": "Waiting",
+STATUS_LABEL = {"DONE": "Migrated", "RUNNING": "In progress", "FAILED": "Not finished", "PENDING": "Waiting",
                 "BLOCKED": "Needs you", "INTERRUPTED": "In progress", "AWAITING_DMS": "Migrated, email pending"}
 from mail_completion import OK_VERDICTS as MAIL_OK
 CLEAN_VERDICTS = ("IDENTICAL", "EMPTY")
+# More in the new mailbox than the old one held: new mail and Google's welcome. The old mail is there all the same.
+MAIL_THERE = (*MAIL_OK, "TARGET_HAS_EXTRAS")
+MIGRATING = ("prepare", "files", "mail", "extras")      # the steps that are migrating; the rest is checking and deciding
 RUN_LABEL = {"migrate": "Files and data transfer", "delta": "Catch-up transfer", "dms": "Email transfer",
              "verify": "Account checks", "user-tally": "Counting results", "repair": "Leftover fixes"}
 MAX_POINTS = 240
@@ -32,21 +35,67 @@ def plain_note(note: str | None, status: str) -> str:
     if status == "PENDING":
         return "Waiting its turn"
     if status == "BLOCKED":
-        return "Waiting on something outside the migration"
+        return ("Google does not let Bitport open this account. Check that it is switched on and has a licence, in the old "
+                "and the new Workspace")
     if "no access" in n:
-        return "The new account was not ready; it is retried in the final pass"
+        return "The new account was not ready; the next run tries it again"
     if "no copy" in n or "not copied" in n:
         return "Some files still need migrating"
     if "comment" in n:
-        return "Some comments need a second read"
-    return "A few items need a second try"
+        return "Some comments still need checking"
+    return "A few items need another try"
 
 
 def _q(db, sql: str, args=()):
+    """Rows, or none for a table this ledger does not have. `db` is a MigrationDB or a bare connection."""
     try:
-        return db.conn.execute(sql, args).fetchall()
+        return getattr(db, "conn", db).execute(sql, args).fetchall()
     except sqlite3.Error:
         return []
+
+
+def paused_until(db) -> str | None:
+    """When a schedule asleep at Google's daily limit carries on by itself; None when there is none, or an operator paused it."""
+    wake = next((r[0] for r in _q(db, "SELECT value FROM cap_state WHERE key='wake_at'")), None)
+    return wake if wake and not _q(db, "SELECT 1 FROM cap_state WHERE key='paused' AND value='1'") else None
+
+
+def _mail_checks(db) -> dict[str, dict]:
+    """Each person's newest mailbox count (mail_completion), by their old address."""
+    latest: dict[str, dict] = {}
+    for (report,) in _q(db, "SELECT report FROM mail_count_checks ORDER BY checked_at DESC"):
+        try:
+            for u in json.loads(report).get("users") or []:
+                latest.setdefault(u.get("source") or "", u)        # newest first: the first seen is the latest
+        except (ValueError, TypeError, AttributeError):
+            continue
+    latest.pop("", None)
+    return latest
+
+
+def counts(db) -> dict:
+    """What is in the new Workspace so far: files, folders, emails -- the one answer Home, the client's page and the final
+    report give. They disagreed: infinex's report said 7 emails and 137 files beside 74 emails and 91 files (lesson 191).
+    A person's emails are what the newest mailbox count found there, never more than the old mailbox holds (new mail is
+    not migrated mail); before a first count, what the ledger records as delivered, by Bitport or by Google's import."""
+    from config import DELIVERED_BY_DMS
+    items = {r[0]: r[1] for r in _q(db, "SELECT type, COUNT(*) FROM id_mapping WHERE type IN ('file','folder') GROUP BY type")}
+    latest, emails, uncounted = _mail_checks(db), 0, []
+    for (user,) in _q(db, "SELECT source_email FROM identity_map WHERE entity_type='user'"):
+        u = latest.get(user) or {}
+        if u.get("targetMessages") is None:
+            uncounted.append(user)
+        else:
+            emails += min(int(u["targetMessages"]), int(u.get("sourceMessages") or u["targetMessages"]))
+    if uncounted:
+        sent = {r[0]: r[1] for r in _q(db, "SELECT source_user, COUNT(*) FROM audit_log WHERE item_type='message' AND "
+                                           "status IN ('SUCCESS', ?) GROUP BY source_user", (DELIVERED_BY_DMS,))}
+        emails += sum(sent.get(u, 0) for u in uncounted)
+    return {"files": items.get("file", 0), "folders": items.get("folder", 0), "emails": emails}
+
+
+def _people(n: int) -> str:
+    return "1 person" if n == 1 else f"{n:,} people"
 
 
 def _stage(key: str, title: str, done: int, total: int, detail: str = "") -> dict:
@@ -94,22 +143,17 @@ def _activity(runs, limit: int = 10) -> list[dict]:
 
 
 def _kind_title(kind: str) -> str:
-    """The plain title known_issues gives a kind of difference (the One-to-one page shows the same words)."""
-    try:
-        import known_issues
-        for spec in list(known_issues.ISSUES) + list(known_issues.RUN_KINDS):
-            if spec[0] == kind:
-                return spec[3]
-    except Exception:      # noqa: BLE001 - a title is a nicety; the kind's id still names it
-        pass
-    return "A difference not named yet" if kind == "unclassified" else kind
+    """The plain title known_issues gives a kind of difference."""
+    import known_issues
+    return known_issues.for_a_person(kind)[0]
 
 
 def _check(gate: dict | None) -> dict | None:
     """The newest parity gate, in plain words: how many accounts match exactly, what was accepted, and what is left,
-    grouped by kind with the accounts it touches and whether Bitport repairs it or a person decides."""
+    grouped by kind with the accounts it touches and whether Bitport repairs it or a person decides, and then what to do."""
     if not gate or not gate.get("users"):
         return None
+    import known_issues
     left: dict[str, dict] = {}
     for d in gate.get("differences") or []:
         k = left.setdefault(d.get("kind") or "unclassified", {"kind": d.get("kind") or "unclassified", "items": 0,
@@ -120,13 +164,16 @@ def _check(gate: dict | None) -> dict | None:
     return {"verdict": gate.get("verdict"), "asOf": gate.get("asOf"), "users": gate.get("users"),
             "atParity": gate.get("usersAtParity"), "accepted": len(gate.get("accepted") or []),
             "notChecked": sorted(unverified),
-            "left": [{"kind": k["kind"], "title": _kind_title(k["kind"]), "items": k["items"],
-                      "accounts": sorted(k["accounts"]), "who": "Bitport repairs it" if k["who"] == "auto" else "Needs you"}
+            "left": [{"kind": k["kind"], "title": _kind_title(k["kind"]), "items": k["items"], "accounts": sorted(k["accounts"]),
+                      **({"who": "Bitport repairs it"} if k["who"] == "auto" else
+                         {"who": "Needs you", "todo": known_issues.for_a_person(k["kind"])[1]})}
                      for k in sorted(left.values(), key=lambda k: -k["items"])]}
 
 
 def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, str] = ("", ""),
-          now: datetime | None = None, gate: dict | None = None, active: bool = True) -> dict:
+          now: datetime | None = None, gate: dict | None = None, active: bool = True, switch: str | None = None) -> dict:
+    """`active`: a job of this migration runs (or is about to). `switch`: the domain switch is "due" or "done"; None when
+    this migration has none (the new Workspace keeps its own domain)."""
     now = now or datetime.now(timezone.utc)
     users = _q(db, "SELECT source_email, target_email, status, notes, services_done FROM identity_map "
                    "WHERE entity_type='user' ORDER BY source_email")
@@ -147,25 +194,15 @@ def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, st
             svc[k] += k in have or (email, k) in clean_svc
         note = plain_note(notes, status)
         rows.append({"user": email.split("@")[0], "status": STATUS_LABEL.get(status, status.title()), "note": note})
-        if status in ("FAILED", "BLOCKED"):
-            attention.append({"user": email.split("@")[0], "note": note})
+        if status in ("FAILED", "BLOCKED"):      # BLOCKED: nothing Bitport does again can open it, a person has to act
+            attention.append({"user": email.split("@")[0], "note": note, "who": "Needs you" if status == "BLOCKED" else "Bitport"})
     done_users = {u[0] for u in users if u[2] == "DONE"}
     # Old ledgers kept no per-service note for some finished accounts (55 on a. -> b.): their records are the evidence, the same
     # rule the engine uses (main.SERVICE_EVIDENCE) -- never a reason to read an account as not moved.
     mapped = {r[0] for r in _q(db, "SELECT DISTINCT source_user FROM id_mapping WHERE type IN ('file','folder')")}
     svc["drive"] = sum(1 for e, _t, st, _n, sd in users if "drive" in (sd or "").split(",") or (st == "DONE" and e in mapped))
-    items = {r[0]: r[1] for r in _q(db, "SELECT type, COUNT(*) FROM id_mapping WHERE type IN ('file','folder') GROUP BY type")}
-
-    latest: dict[str, dict] = {}
-    for (report,) in _q(db, "SELECT report FROM mail_count_checks ORDER BY checked_at DESC"):
-        try:
-            for u in json.loads(report).get("users") or []:
-                latest.setdefault(u.get("source") or "", u)        # newest first: the first seen is the latest
-        except (ValueError, TypeError, AttributeError):
-            continue
-    latest.pop("", None)
-    mail_ok = sum(1 for e, *_ in users if (latest.get(e) or {}).get("verdict") in MAIL_OK or (e, "gmail") in clean_svc)
-    messages = sum(int(u.get("targetMessages") or 0) for u in latest.values() if u.get("verdict") in MAIL_OK)
+    latest = _mail_checks(db)
+    mail_ok = sum(1 for e, *_ in users if (latest.get(e) or {}).get("verdict") in MAIL_THERE or (e, "gmail") in clean_svc)
     ver: dict[str, list[str]] = {}
     for u, v in _q(db, "SELECT source_user, verdict FROM user_verification"):
         ver.setdefault(u, []).append(v)
@@ -189,35 +226,49 @@ def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, st
         _stage("mail", "Email", mail_ok, total, "" if latest else "Not counted yet"),
         _stage("extras", "Calendar, contacts and tasks", extras_done, total,
                f"Contacts {svc['contacts']} of {total}, tasks {svc['tasks']} of {total}, calendar {svc['calendar']} of {total}"),
-        (_stage("checks", "One-to-one check", check["atParity"], check["users"],
-                f"Every item compared on both sides. {check['accepted']} difference(s) you accepted; "
+        (_stage("checks", "Checking that both sides match", check["atParity"], check["users"],
+                f"Every item is compared on both sides. {check['accepted']} difference(s) you accepted, "
                 f"{sum(k['items'] for k in check['left'])} left") if check else
-         _stage("checks", "Spot checks", clean, total, "Each account is checked as it finishes; the full comparison follows the final pass")),
-        _stage("signoff", "Sign-off", 1 if approved_at else 0, 1, "You approve when you are happy"),
+         _stage("checks", "Checking that both sides match", clean, total,
+                "Each person is checked as they finish; the full comparison follows")),
+        *([_stage("switch", "Domain switch", int(switch == "done"), 1, "The domain changes over to the new Workspace")]
+          if switch == "done" or (switch and not approved_at) else []),
+        _stage("signoff", "Approval", 1 if approved_at else 0, 1, "You approve when you are happy"),
     ]
     failed = by_status.get("FAILED", 0) + by_status.get("BLOCKED", 0)
+    unfinished = [s for s in stages if s["key"] in MIGRATING and s["state"] != "done"]
+    paused = None if active else paused_until(db)      # asleep, no job, and it carries on by itself: never "stopped"
     if not total:
-        headline = {"state": "empty", "text": "No accounts in this migration yet."}
+        headline = {"state": "empty", "text": "No people in this migration yet."}
     elif approved_at:
         headline = {"state": "approved", "text": "Approved: the migration is complete."}
-    elif all(s["state"] == "done" for s in stages[:-2]) and check and check["verdict"] == "PARITY":
-        headline = {"state": "all_moved", "text": "Everything is migrated and matches exactly. Your sign-off is next."}
-    elif all(s["state"] == "done" for s in stages[:-2]) and check:
+    elif not unfinished and check and check["verdict"] == "PARITY":
+        headline = {"state": "all_moved", "text": "Everything is migrated and matches on both sides. Next: "
+                    + ("the domain switch, then your approval." if switch == "due" else "your approval.")}
+    elif not unfinished and check:
         n = check["users"] - check["atParity"]
-        headline = {"state": "all_moved", "text": f"Everything is migrated. {check['atParity']} of {check['users']} accounts "
-                                                  f"match exactly; {n} need{'s' if n == 1 else ''} a look below."}
-    elif all(s["state"] == "done" for s in stages[:-2]):
-        headline = {"state": "all_moved", "text": "Everything is migrated. The full comparison and your sign-off come next."}
-    elif failed and not by_status.get("RUNNING"):
-        headline = {"state": "attention", "text": f"{failed} account{'s' if failed != 1 else ''} need a second pass."}
+        headline = {"state": "all_moved", "text": f"Everything is migrated. {check['atParity']} of {check['users']} people "
+                                                  f"match on both sides; {n} still need{'s' if n == 1 else ''} a look."}
+    elif not unfinished:
+        headline = {"state": "all_moved", "text": "Everything is migrated. Next, every item is compared on both sides."}
+    elif paused:
+        headline = {"state": "on_track", "text": "The migration is taking a planned pause. It carries on by itself."}
+    elif not active and by_status.get("DONE") == total:
+        headline = {"state": "all_moved", "text": "Everyone is migrated. Not confirmed yet: " + ", ".join(
+            f"{s['title'].lower()} for {_people(s['total'] - s['done'])}" for s in unfinished) + "."}
+    elif not active:
+        done = by_status.get("DONE", 0)
+        headline = {"state": "attention", "text": f"Nothing is running now. {done:,} of {_people(total)} "
+                    f"{'is' if total == 1 else 'are'} migrated" + (f"; {failed:,} could not be finished" if failed else "") + "."}
     else:
-        headline = {"state": "on_track", "text": "The migration is under way."}
+        headline = {"state": "on_track", "text": "The migration is under way."
+                    + (f" {_people(failed)} will need another try." if failed else "")}
     return {
         "generatedAt": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "source": domains[0], "target": domains[1], "headline": headline,
+        "source": domains[0], "target": domains[1], "headline": headline, "running": active, "wakeAt": paused,
         "accounts": {"total": total, "moved": by_status.get("DONE", 0), "running": by_status.get("RUNNING", 0)
                      + by_status.get("INTERRUPTED", 0), "secondPass": failed, "waiting": by_status.get("PENDING", 0)},
-        "counts": {"files": items.get("file", 0), "folders": items.get("folder", 0), "emails": messages},
+        "counts": counts(db),
         "stages": stages, "attention": attention, "activity": _activity(runs),
         "progress": _progress(db, done_users), "accountList": rows, "check": check,
     }

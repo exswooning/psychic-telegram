@@ -30,12 +30,12 @@ const ViewingAccountSelect: React.FC = () => {
   }, [accounts, chosen, params, setParams])
   if (!accounts) return null
   return (
-    <TextField select size="small" label="Viewing account" value={Number(chosen) || ''}
+    <TextField select size="small" label="Client" value={Number(chosen) || ''}
                onChange={(e) => switchMigration(Number(e.target.value) || null)} sx={{ flex: '1 1 200px', minWidth: 200, maxWidth: 420 }}
-               // "My own account" is the empty value: without these the box showed nothing at all.
+               // The empty value has words of its own: without these the box showed nothing at all.
                SelectProps={{ displayEmpty: true }} InputLabelProps={{ shrink: true }}
                inputProps={{ 'data-testid': 'viewing-account' }}>
-      <MenuItem value="">My own account</MenuItem>
+      <MenuItem value="">Choose a client</MenuItem>
       {accounts.map((a) => <MenuItem key={a.id} value={a.id}>{labelFor(a, accounts)}</MenuItem>)}
     </TextField>
   )

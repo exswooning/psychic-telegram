@@ -57,3 +57,17 @@ def test_the_routes_guard_who_may_decide_and_what_must_be_ticked():
     assert "_require_account_access" in inspect.getsource(api_server.consent_send)
     assert 'i.get("ticked") is True' in inspect.getsource(api_server.consent_send)
     assert "say why it is disapproved" in decide
+
+
+def test_a_supervisor_sees_whose_client_it_is_and_which_requests_are_their_own(db):
+    """The page said "Migration 9", and refused one's own request only after Approve was pressed (lesson 191)."""
+    import asyncio
+
+    import accounts_auth
+    import api_server
+    aid = accounts_auth.create_account("clinic@example.test", "a-long-password", "Pokhara Clinic")
+    cpdb.request_consent(aid, "boss", ITEMS)
+    cpdb.request_consent(aid + 1, "operator", ITEMS)            # an account that is gone still reads as something
+    boss = api_server.Operator(name="boss", role="admin", account_id=1, is_superadmin=True, login_id=1)
+    got = asyncio.run(api_server.consent_requests("pending", boss))["requests"]
+    assert [(r["client"], r["mine"]) for r in got] == [(f"Migration {aid + 1}", False), ("Pokhara Clinic", True)]

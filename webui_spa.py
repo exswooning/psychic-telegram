@@ -55,7 +55,9 @@ _STATUS_TO_MIGRATION_STATUS = {
     "DONE": "completed",
     "FAILED": "failed",
     "PAUSED_QUOTA": "needs_attention",
+    "BLOCKED": "needs_attention",      # read "Waiting / Not started yet" while Home said it needs you (lesson 191)
     "INTERRUPTED": "paused",
+    "AWAITING_DMS": "in_progress",
 }
 
 
@@ -124,12 +126,15 @@ def _display_name(local: str) -> str:
     return local.replace(".", " ").replace("_", " ").title() or local
 
 
-def users_payload(conn: sqlite3.Connection, cap_bytes: int) -> list[dict]:
-    """User[], matching migration-webui's src/types/index.ts exactly."""
+def users_payload(conn: sqlite3.Connection, cap_bytes: int, active: bool = True) -> list[dict]:
+    """User[], matching migration-webui's src/types/index.ts exactly. `active`: a job of this migration runs; with none,
+    a person a dead run left RUNNING has stopped part way."""
+    import status_view
     import tui
 
     snap = tui.collect_snapshot(conn, cap_bytes)
     extra = _extra_per_user(conn)
+    notes = {r[0]: r[1] for r in conn.execute("SELECT source_email, notes FROM identity_map WHERE entity_type='user'")}
     out = []
     for u in snap.users:
         local = u.source.split("@")[0]
@@ -160,6 +165,8 @@ def users_payload(conn: sqlite3.Connection, cap_bytes: int) -> list[dict]:
         overall_done = u.done + c_done + t_done + ch_done + p_done
         overall_failed = u.failed + c_fail + t_fail + ch_fail + p_fail
         status = _STATUS_TO_MIGRATION_STATUS.get(u.status, "waiting")
+        if status == "in_progress" and not active:
+            status = "paused"
         # Same flooring as _service_progress, and for the same reason: with
         # round(), 200 users each at 99.99% all reported 100, and Mission
         # Control's header averaged them into "overall 100%" while the panels
@@ -179,13 +186,13 @@ def users_payload(conn: sqlite3.Connection, cap_bytes: int) -> list[dict]:
             "status": status,
             "progress": progress,
             "currentOperation": (
-                "Migration complete" if status == "completed" else
-                f"{overall_done} of {u.expected or overall_done or 1} item(s) done"
-                if status == "in_progress" else
+                "Everything is migrated" if status == "completed" else
+                "Files are migrated; email is still arriving" if u.status == "AWAITING_DMS" and active else
+                f"{overall_done:,} item(s) migrated so far" if status == "in_progress" else
                 "Not started yet" if status == "waiting" else
-                "Paused" if status == "paused" else
-                "Needs attention" if status == "needs_attention" else
-                "Failed"),
+                "Stopped part way; the next run carries on" if status == "paused" else
+                "Waiting for Google's daily limit" if u.status == "PAUSED_QUOTA" else
+                status_view.plain_note(notes.get(u.source), u.status)),
             # No throughput history is retained per user (metrics.py tracks
             # latency by API label, not a per-user completion rate), so an ETA
             # would be invented. Said plainly instead of guessed.
@@ -540,8 +547,11 @@ def report_payload(conn: sqlite3.Connection, settings, job_started: float,
     """
     import tui
 
+    import status_view
+
     snap = tui.collect_snapshot(conn, settings.effective_upload_cap())
     t = snap.totals
+    landed = status_view.counts(conn)      # the same answer Home and the client's page give
 
     contacts = tasks_n = chat_n = shared_drives_n = groups_n = 0
     for r in conn.execute(
@@ -581,8 +591,9 @@ def report_payload(conn: sqlite3.Connection, settings, job_started: float,
         "successfulUsers": t.get("users_done", 0),
         "failedUsers": failed_users,
         "dataMigrated": f"{t.get('bytes_moved', 0) / 1024**3:.2f} GB",
-        "emailsMigrated": sum(u.mail_done for u in snap.users),
-        "driveFilesMigrated": sum(u.drive_done for u in snap.users),
+        "emailsMigrated": landed["emails"],
+        "driveFilesMigrated": landed["files"],
+        "driveFoldersMigrated": landed["folders"],
         "calendarEvents": sum(u.cal_done for u in snap.users),
         "contacts": contacts,
         "tasks": tasks_n,

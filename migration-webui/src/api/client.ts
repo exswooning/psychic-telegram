@@ -41,9 +41,12 @@ async function getJSON<T>(path: string): Promise<T> {
   })
 }
 
+/** "No database yet" is a client nothing has been migrated for: an empty page, not a server that can't be reached (lesson 191). */
+const refuse = (error: string) => { if (error && !error.startsWith('no database yet')) throw new Error(error) }
+
 export async function fetchUsers(): Promise<User[]> {
   const data = await getJSON<{ error: string; users: User[] }>('/api/spa/users')
-  if (data.error) throw new Error(data.error)
+  refuse(data.error)
   return data.users
 }
 
@@ -51,7 +54,7 @@ export async function fetchStages(): Promise<MigrationStage[]> {
   const data = await getJSON<{ error: string; stages: MigrationStage[] }>(
     '/api/spa/stages'
   )
-  if (data.error) throw new Error(data.error)
+  refuse(data.error)
   return data.stages
 }
 
@@ -59,7 +62,7 @@ export async function fetchActivity(): Promise<ActivityEvent[]> {
   const data = await getJSON<{ error: string; activity: ActivityEvent[] }>(
     '/api/spa/activity'
   )
-  if (data.error) throw new Error(data.error)
+  refuse(data.error)
   return data.activity
 }
 
@@ -73,7 +76,7 @@ export async function fetchVerification(): Promise<VerificationResult[]> {
   const data = await getJSON<{ error: string; verification: VerificationResult[] }>(
     '/api/spa/verification'
   )
-  if (data.error) throw new Error(data.error)
+  refuse(data.error)
   return data.verification
 }
 
@@ -81,7 +84,7 @@ export async function fetchReport(): Promise<FinalReport | null> {
   const data = await getJSON<{ error: string; report: FinalReport | null }>(
     '/api/spa/report'
   )
-  if (data.error) throw new Error(data.error)
+  refuse(data.error)
   return data.report
 }
 

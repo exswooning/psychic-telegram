@@ -100,6 +100,14 @@ class TestUsersPayload:
         assert by_email["bob@src.com"]["status"] == "completed"
         assert by_email["carol@src.com"]["status"] == "needs_attention"
 
+    def test_a_blocked_person_says_what_to_do_and_a_dead_run_has_stopped(self, ledger, reader):
+        """The People page read "Waiting / Not started yet" for someone Home listed under Needs you (lesson 191)."""
+        _seed_identity(ledger, "dev@src.com", "dev@tgt.com", status="BLOCKED")
+        _seed_identity(ledger, "alice@src.com", "alice@tgt.com", status="RUNNING")
+        by = {u["name"]: u for u in webui_spa.users_payload(reader, cap_bytes=750 * 1024**3, active=False)}
+        assert by["Dev"]["status"] == "needs_attention" and "has a licence" in by["Dev"]["currentOperation"]
+        assert (by["Alice"]["status"], by["Alice"]["currentOperation"]) == ("paused", "Stopped part way; the next run carries on")
+
     def test_contacts_tasks_chat_are_populated_from_the_extra_query(
             self, ledger, reader):
         """tui.UserRow does not carry these -- the whole reason this module's
@@ -320,11 +328,24 @@ class TestReportPayload:
 
         _seed_identity(ledger, "alice@src.com", "alice@tgt.com")
         _audit(ledger, "alice@src.com", "message", "SUCCESS", n=42)
-        _audit(ledger, "alice@src.com", "file", "SUCCESS", n=13)
+        with ledger.write() as c:
+            c.executemany("INSERT INTO id_mapping(source_user, source_id, target_id, type) VALUES ('alice@src.com',?,?,?)",
+                          [(f"f{i}", f"t{i}", "file") for i in range(13)] + [("d1", "td1", "folder")])
 
         report = webui_spa.report_payload(reader, Settings(), 1000.0, 2000.0)
         assert report["emailsMigrated"] == 42
-        assert report["driveFilesMigrated"] == 13
+        assert (report["driveFilesMigrated"], report["driveFoldersMigrated"]) == (13, 1)
+
+    def test_the_report_gives_the_numbers_home_gives(self, ledger, reader):
+        """infinex, 28 Dec 2026: 7 emails and 137 "Drive files" on the report, 74 and 91 on Home. The report left out what
+        Google's import delivered and counted folders as files."""
+        import status_view
+        from config import DELIVERED_BY_DMS, Settings
+
+        _seed_identity(ledger, "alice@src.com", "alice@tgt.com")
+        _audit(ledger, "alice@src.com", "message", DELIVERED_BY_DMS, n=5)
+        report = webui_spa.report_payload(reader, Settings(), 0.0, 0.0)
+        assert report["emailsMigrated"] == 5 == status_view.build(ledger)["counts"]["emails"]
 
 
 class TestStagesPayload:

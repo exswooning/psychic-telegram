@@ -465,6 +465,8 @@ export type CutoverStatus = 'ok' | 'waiting' | 'action' | 'error' | 'unknown'
 export interface CutoverRow { label: string; status: CutoverStatus; detail: string }
 export interface CutoverItem {
   key: string; title: string; status: CutoverStatus; detail: string; at?: string | null; rows?: CutoverRow[]
+  /** What a person does, in order. */
+  steps?: string[]
   /** For a person to send; Bitport never does. */
   message?: { to: string[]; text: string }
 }
@@ -933,6 +935,8 @@ export interface MigrationProgress {
   /** Split mail: written by the engine because it carries a Drive link / delivered by the DMS since. */
   mailWithLinks?: number
   mailDelivered?: number
+  /** Asleep at Google's daily limit: when it carries on by itself. */
+  wakeAt?: string | null
 }
 
 export interface MigrationRow {
@@ -945,6 +949,8 @@ export interface MigrationRow {
   progress: MigrationProgress
   /** The login that owns it; null when it is a login's own. */
   ownerId?: number | null
+  /** When it was approved as finished; null while it is open. */
+  approvedAt?: string | null
 }
 
 export interface MigrationFailure {
@@ -1156,6 +1162,8 @@ export interface ConsentRequest {
   items: { title: string; detail: string }[]; note: string
   status: 'pending' | 'approved' | 'disapproved'
   decided_by: string | null; decided_at: string | null; decision_note: string | null
+  /** The supervisors' list only: the client's name, and whether the reader sent it (another supervisor decides that one). */
+  client?: string; mine?: boolean
 }
 export const fetchConsent = (accountId: number) =>
   cpFetch<{ request: ConsentRequest | null }>(`/api/v2/consent?account_id=${accountId}`)
@@ -2430,13 +2438,22 @@ export interface StatusView {
   accounts: { total: number; moved: number; running: number; secondPass: number; waiting: number }
   counts: { files: number; folders: number; emails: number }
   stages: StatusStage[]
-  attention: { user: string; note: string }[]
+  /** `who`: "Needs you" when only a person can clear it, "Bitport" when the next run tries again. */
+  attention: { user: string; note: string; who?: string }[]
   activity: { at: string | null; text: string }[]
   progress: { at: string; done: number }[]
   accountList: { user: string; status: string; note: string; check?: string; checkNote?: string }[]
   /** The newest parity gate, in plain words; null until the account has been gated. */
   check?: StatusCheck | null
   internal?: StatusInternal
+  /** A job of this migration runs, or is about to. Older servers do not say. */
+  running?: boolean
+  /** Only while it pauses at Google's daily limit: when it carries on. */
+  wakeAt?: string | null
+  /** While it runs, from the source scan at this server's measured rates (estimate.py); null when there is no rate. */
+  hoursLeft?: number | null
+  /** The account's name: typed for the client, or made from its two domains (utils/accountLabel.ownName). */
+  client?: string
 }
 export interface StatusCheck {
   verdict: 'PARITY' | 'NOT_PARITY' | 'UNVERIFIED'
@@ -2445,7 +2462,8 @@ export interface StatusCheck {
   atParity: number
   accepted: number
   notChecked: string[]
-  left: { kind: string; title: string; items: number; accounts: string[]; who: string }[]
+  /** `todo`: what a person does about it, in plain words; only when `who` is "Needs you". */
+  left: { kind: string; title: string; items: number; accounts: string[]; who: string; todo?: string }[]
 }
 export const fetchStatus = (accountId?: number) =>
   cpFetch<StatusView>(`/api/v2/status${accountId ? `?account_id=${accountId}` : ''}`)

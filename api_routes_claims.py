@@ -217,6 +217,7 @@ async def list_migrations(op: core.Operator = core.Depends(core.operator)):
     sees their own and nothing about anybody else's.
     """
     core.require_login(op)
+    import lifecycle
 
     def _read() -> dict:
         if op.is_superadmin:
@@ -249,6 +250,7 @@ async def list_migrations(op: core.Operator = core.Depends(core.operator)):
                 "running": bool(jobs),
                 "jobs": [j.get("job_name") for j in jobs],
                 "progress": core._migration_progress(aid),
+                "approvedAt": lifecycle.state(aid).get("approved_at"),
             })
         return {"migrations": out,
                 "maxConcurrent": job_admission.MAX_CONCURRENT_TENANT_JOBS,

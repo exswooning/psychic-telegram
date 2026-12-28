@@ -1,6 +1,7 @@
 import React from 'react'
 import {
   Box,
+  Button,
   Typography,
   Card,
   CardContent,
@@ -28,10 +29,17 @@ import { useMigrationStore } from '@/store'
 import RunReports from '@/components/RunReports'
 import ApproveComplete from '@/components/ApproveComplete'
 import Incidents from '@/components/Incidents'
+import { setFullView, useFullView } from '@/components/WorkspaceContext'
+import { useViewedAccount } from '@/hooks/useViewedAccount'
+import { workspaceUI } from '@/workspace'
 import { tint } from '@/theme'
 
 const FinalReport: React.FC = () => {
   const { report } = useMigrationStore()
+  const aid = useViewedAccount()
+  // Simple: the totals and the approval, for this client. It opened on every client's incidents and "latest FAIL" (lesson 191).
+  const full = useFullView() || !workspaceUI
+  const technical = full ? <><Incidents /><RunReports accountId={aid} /></> : null
 
   // /api/spa/report answers with a fully ZEROED object, never null, when no
   // migration has run -- so `!report` was never once true and the honest
@@ -47,10 +55,9 @@ const FinalReport: React.FC = () => {
         <Typography variant="h4" sx={{ fontWeight: 700, mb: 2 }}>Final Report</Typography>
         {/* Saved reports do not depend on anything running, so they are here
             even when the live summary below has nothing to say. */}
-        <Incidents />
-        <RunReports />
-        <ApproveComplete />
-        <Alert severity="info" sx={{ mt: 2 }}>No live summary yet. Run a migration, then generate a report above.</Alert>
+        {technical}
+        {full && <ApproveComplete />}
+        <Alert severity="info" sx={{ mt: 2 }}>{full ? 'No live summary yet. Run a migration, then generate a report above.' : 'Nothing has been migrated yet, so there is nothing to report.'}</Alert>
       </Box>
     )
   }
@@ -58,35 +65,36 @@ const FinalReport: React.FC = () => {
   // Finishing is not the same as succeeding. A run that moved nobody, or
   // lost users on the way, must not be announced in success green.
   const clean = report.failedUsers === 0 && report.successfulUsers === report.totalUsers
+  const left = report.totalUsers - report.successfulUsers
 
   const stats = [
-    { label: 'Total Users', value: report.totalUsers, icon: <PeopleIcon />, color: 'primary' },
-    { label: 'Successful', value: report.successfulUsers, icon: <SuccessIcon />, color: 'success' },
-    { label: 'Failed', value: report.failedUsers, icon: <ErrorIcon />, color: 'error' },
-    { label: 'Data Migrated', value: report.dataMigrated, icon: <StorageIcon />, color: 'secondary' },
+    { label: 'People', value: report.totalUsers, icon: <PeopleIcon />, color: 'primary' },
+    { label: 'Migrated', value: report.successfulUsers, icon: <SuccessIcon />, color: 'success' },
+    { label: 'Not finished', value: left, icon: <ErrorIcon />, color: 'error' },
+    { label: 'Data migrated', value: report.dataMigrated, icon: <StorageIcon />, color: 'secondary' },
     { label: 'Emails', value: report.emailsMigrated, icon: <EmailIcon />, color: 'info' },
-    { label: 'Drive Files', value: report.driveFilesMigrated, icon: <DriveIcon />, color: 'primary' },
-    { label: 'Calendar Events', value: report.calendarEvents, icon: <CalendarIcon />, color: 'success' },
+    { label: 'Files', value: report.driveFilesMigrated, icon: <DriveIcon />, color: 'primary' },
+    { label: 'Folders', value: report.driveFoldersMigrated ?? 0, icon: <DriveIcon />, color: 'primary' },
+    { label: 'Calendar events', value: report.calendarEvents, icon: <CalendarIcon />, color: 'success' },
     { label: 'Contacts', value: report.contacts, icon: <PeopleIcon />, color: 'secondary' },
     { label: 'Tasks', value: report.tasks ?? 0, icon: <TaskIcon />, color: 'success' },
-    { label: 'Chat Messages', value: report.chatMessages ?? 0, icon: <ChatIcon />, color: 'info' },
+    { label: 'Chat messages', value: report.chatMessages ?? 0, icon: <ChatIcon />, color: 'info' },
     { label: 'Groups', value: report.groups, icon: <GroupIcon />, color: 'info' },
-    { label: 'Shared Drives', value: report.sharedDrives, icon: <DriveIcon />, color: 'warning' },
-  ]
+    { label: 'Shared drives', value: report.sharedDrives, icon: <DriveIcon />, color: 'warning' },
+  ].filter((s, i) => full || i < 2 || Number.parseFloat(String(s.value)) > 0)
 
   return (
     <Box>
       <Typography variant="h4" sx={{ fontWeight: 700, mb: 0.5 }}>Final Report</Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>Migration completion summary and downloadable reports</Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>{full ? 'Migration completion summary and downloadable reports' : 'What was migrated, to share with the client, and where you approve the migration as finished.'}</Typography>
 
-      <Incidents />
-      <RunReports />
-      <ApproveComplete />
+      {technical}
+      {full && <ApproveComplete />}
 
-      <Alert severity={clean ? 'success' : 'warning'} sx={{ mb: 3 }}>
-        <AlertTitle>{clean ? 'Migration Complete' : 'Migration finished with failures'}</AlertTitle>
-        {report.successfulUsers} of {report.totalUsers} users migrated
-        successfully{report.totalDuration && report.totalDuration !== '\u2014'
+      <Alert severity={clean ? 'success' : report.failedUsers > 0 ? 'warning' : 'info'} sx={{ mb: 3 }}>
+        <AlertTitle>{clean ? 'Everyone is migrated' : 'Not everyone is migrated yet'}</AlertTitle>
+        {report.successfulUsers} of {report.totalUsers} people are
+        migrated{report.totalDuration && report.totalDuration !== '\u2014'
           ? ` in ${report.totalDuration}`
           : ''}.
         {/* The duration comes from the job object, which a service restart
@@ -94,7 +102,7 @@ const FinalReport: React.FC = () => {
             dash is the honest unknown, but "migrated successfully in \u2014."
             reads as a broken sentence rather than a missing fact, so the
             clause is dropped instead of rendered empty. */}
-        {report.failedUsers > 0 && ` ${report.failedUsers} failed.`}
+        {left > 0 && ` ${left} ${left === 1 ? 'is' : 'are'} not finished${report.failedUsers > 0 ? `; for ${report.failedUsers} of them something went wrong` : ''}.`}
       </Alert>
 
       <Grid container spacing={2} sx={{ mb: 3 }}>
@@ -105,7 +113,7 @@ const FinalReport: React.FC = () => {
                 <Avatar sx={[{ mx: 'auto', mb: 1 }, tint(stat.color)]}>
                   {stat.icon}
                 </Avatar>
-                <Typography variant="h5" sx={{ fontWeight: 700 }}>{stat.value}</Typography>
+                <Typography variant="h5" sx={{ fontWeight: 700 }}>{typeof stat.value === 'number' ? stat.value.toLocaleString() : stat.value}</Typography>
                 <Typography variant="caption" color="text.secondary">{stat.label}</Typography>
               </CardContent>
             </Card>
@@ -113,7 +121,8 @@ const FinalReport: React.FC = () => {
         ))}
       </Grid>
 
-      <Card elevation={0} sx={{ borderRadius: 2, border: '1px solid', borderColor: 'divider', mb: 3 }}>
+      {!full && <><ApproveComplete /><Button onClick={() => setFullView(true)}>Show the technical details</Button></>}
+      {full && <Card elevation={0} sx={{ borderRadius: 2, border: '1px solid', borderColor: 'divider', mb: 3 }}>
         <CardContent sx={{ p: 3 }}>
           <Typography variant="h6" sx={{ fontWeight: 600, mb: 2 }}>Performance Summary</Typography>
           {report.totalDuration === '\u2014' && (
@@ -154,7 +163,7 @@ const FinalReport: React.FC = () => {
             </Grid>
           </Grid>
         </CardContent>
-      </Card>
+      </Card>}
 
     </Box>
   )

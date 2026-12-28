@@ -9,11 +9,14 @@ import React, { useEffect, useState } from 'react'
 import { MenuItem, TextField } from '@mui/material'
 import { fetchMe, fetchMigrations, MigrationRow } from '@/api/controlPlane'
 import { CHANGED, switchMigration } from '@/api/migration'
+import { ownName } from '@/utils/accountLabel'
 
-const label = (m: MigrationRow) =>
-  m.sourceDomain || m.targetDomain
-    ? `${m.sourceDomain || 'source not chosen'} → ${m.targetDomain || 'destination not chosen'}`
-    : m.accountName
+const label = (m: MigrationRow) => {
+  if (!m.sourceDomain && !m.targetDomain) return m.accountName
+  const pair = `${m.sourceDomain || 'old Workspace not chosen'} → ${m.targetDomain || 'new Workspace not chosen'}`
+  const own = ownName(m.accountName, m.sourceDomain, m.targetDomain)
+  return own ? `${own} (${pair})` : pair
+}
 
 export const MigrationSwitcher: React.FC = () => {
   const [rows, setRows] = useState<MigrationRow[]>([])

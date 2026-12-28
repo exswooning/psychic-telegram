@@ -74,9 +74,9 @@ def test_the_final_delta_reads_owed_running_done_and_failed(tmp_path):
     os.remove(owed)
     _run(9404, "started", "2026-12-17T15:00:00.000Z", pid=4)          # before the switch: not the final one
     _run(9404, "finished", "2026-12-17T15:20:00.000Z", pid=4, rc=0)
-    assert _item(cutover.view(9404), "finalDelta")["detail"].startswith("not started")
+    assert "has not started" in _item(cutover.view(9404), "finalDelta")["detail"]
     _run(9404, "started", "2026-12-17T15:48:00.000Z")
-    assert _item(cutover.view(9404), "finalDelta")["detail"] == "running"
+    assert _item(cutover.view(9404), "finalDelta")["detail"] == "Running now."
     _run(9404, "finished", "2026-12-17T16:30:00.000Z", rc=0)
     f = _item(cutover.view(9404), "finalDelta")
     assert (f["status"], f["at"]) == ("ok", "2026-12-17T16:30:00.000Z")
@@ -85,7 +85,7 @@ def test_the_final_delta_reads_owed_running_done_and_failed(tmp_path):
     _run(9405, "finished", "2026-12-17T16:30:00.000Z", rc=2)
     assert _item(cutover.view(9405), "finalDelta")["status"] == "error"
     _run(9405, "started", "2026-12-17T17:00:00.000Z", pid=77)          # run again, as the page said (lesson 158)
-    assert _item(cutover.view(9405), "finalDelta")["detail"] == "running"
+    assert _item(cutover.view(9405), "finalDelta")["detail"] == "Running now."
     _run(9405, "finished", "2026-12-17T17:30:00.000Z", pid=77, rc=0)
     f = _item(cutover.view(9405), "finalDelta")
     assert (f["status"], f["at"]) == ("ok", "2026-12-17T17:30:00.000Z")
@@ -117,14 +117,14 @@ def test_signatures_name_what_is_missing_and_where(settings):
     got = {r["label"].split("@")[0]: r["status"] for r in s["rows"]}
     assert got == {"a": "ok", "b": "error", "c": "action", "d": "action", "e": "unknown"}
     rows = {r["label"].split("@")[0]: r["detail"] for r in s["rows"]}
-    assert "named Gmail signature" in rows["c"] and "d@new.x.example" in rows["d"]
-    assert s["status"] == "error" and s["detail"] == "1 set, 1 not carried, 2 to ask about or move, 1 not read"
+    assert "only they can bring it over" in rows["c"] and "d@new.x.example" in rows["d"]
+    assert s["status"] == "error" and s["detail"] == "1 set, 1 not there yet, 2 to ask about, 1 not read"
 
 
 def test_mail_dns_a_stop_is_an_error_and_a_missing_dmarc_something_to_do():
     assert cutover.dns("x.example", _dns(GOOD_DNS))["status"] == "ok"
     no_dmarc = cutover.dns("x.example", _dns({k: v for k, v in GOOD_DNS.items() if k[0] != "_dmarc.x.example"}))
-    assert (no_dmarc["status"], no_dmarc["detail"]) == ("action", "No DMARC record")
+    assert (no_dmarc["status"], no_dmarc["detail"]) == ("action", "To fix where the domain is managed: No DMARC record.")
     elsewhere = cutover.dns("x.example", _dns({**GOOD_DNS, ("x.example", "MX"): ["1 smtp.google.com.", "5 mx.old."]}))
     assert elsewhere["status"] == "error"
 
@@ -149,9 +149,9 @@ def _events(log):
 def test_apps_name_who_has_not_signed_back_in():
     a = cutover.apps(_events(LOG))
     assert a["status"] == "action" and a["rows"] == [
-        {"label": "creative", "status": "action", "detail": "not signed back in yet: Slack"}]
+        {"label": "creative", "status": "action", "detail": "Not signed back in yet: Slack"}]
     blind = cutover.apps(_events({"source": LOG["source"]}))            # no audit scope on the new Workspace
-    assert blind["rows"][0]["detail"] == "used Canva, Slack: sign back in" and "could not be read" in blind["detail"]
+    assert blind["rows"][0]["detail"] == "Sign back in to Canva, Slack" and "Who has is not known" in blind["detail"]
     assert cutover.apps(_events({}))["status"] == "unknown"
     assert cutover.apps(_events({"source": {}, "target": {}}))["status"] == "ok"
 
@@ -173,7 +173,7 @@ def test_check_saves_what_it_read_and_the_sweep_checks_once_after_the_final_delt
         "finalDelta": "ok", "dns": "ok", "signatures": "ok", "apps": "action", "approval": "action"}
     assert v["checkedAt"] > "2026-12-17T16:30:00.000Z" and 9406 not in cutover.due()
     assert _item(cutover.view(9406), "signatures")["rows"] == [
-        {"label": "a@x.example", "status": "ok", "detail": "set on a@x.example"}]
+        {"label": "a@x.example", "status": "ok", "detail": "Set on a@x.example"}]
 
 
 def test_the_page_reads_and_rechecks_through_the_api(cp, monkeypatch):
@@ -182,7 +182,7 @@ def test_the_page_reads_and_rechecks_through_the_api(cp, monkeypatch):
     _switch(me)
     v = cp.get(f"/api/v2/cutover?account_id={me}").json()
     assert [i["key"] for i in v["items"]] == ["finalDelta", "dns", "signatures", "apps", "approval"]
-    assert _item(v, "dns")["detail"] == "not checked yet"
+    assert _item(v, "dns")["detail"] == "Not checked yet."
     monkeypatch.setattr(cutover, "check", lambda aid: {"accountId": aid, "checked": True})
     assert cp.post(f"/api/v2/cutover/check?account_id={me}").json() == {"accountId": me, "checked": True}
 
@@ -225,11 +225,16 @@ def test_before_a_switch_the_list_prepares_it_and_writes_to_the_addresses_people
     v = cutover.check(9410, **read)
     assert {i["key"]: i["status"] for i in v["items"]} == {
         "parity": "unknown", "signatures": "action", "apps": "action", "dns": "ok", "day": "waiting"}
-    assert _item(v, "dns")["title"] == "Mail DNS for x.example today"   # the domain that moves
+    assert _item(v, "dns")["title"] == "Email settings of x.example today"   # the domain that changes over
     assert _item(v, "apps")["rows"] == [{"label": "creative", "status": "action", "detail": "Canva, Slack"}]
     m = _item(v, "signatures")["message"]
     assert m["to"] == ["b@x.example"] and "keep a copy" in m["text"]    # not a@, whose signature is there
     assert not cutover._path(9410).exists()                            # never read as the after-switch check
+    # "Record the switch on this page" named a button that never existed: Bitport sees the change in Google itself.
+    day = _item(v, "day")
+    assert "remove x.example" in day["steps"][0] and any("notices the change" in x for x in day["steps"])
+    said = " ".join([day["detail"], *day["steps"], *(i["title"] + i["detail"] for i in v["items"])])
+    assert not any(w in said for w in ("record the switch", "lesson", "Delta", "API"))
     cutover._path(9410).with_name("parity-gate-latest.json").write_text(
         '{"verdict": "PARITY", "users": 2, "usersAtParity": 2, "asOf": "2026-12-27T12:32:22Z"}')
     assert _item(cutover.view(9410), "parity")["status"] == "ok"

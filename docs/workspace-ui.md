@@ -6,14 +6,27 @@ Live at `/app/` since 28 December 2026. It was built beside the earlier one from
 
 ## How it is laid out
 
-- **Short menu:** Home, Migrations, People; below them All tools, Settings, Help. **Full** adds Jobs, Checks, Problems, Activity.
+- **Short menu:** Home, Migrations, People; below them All tools, Settings, Help. **Full** adds Jobs, Checks, Problems, Activity. A page
+  is headed by its menu name.
+- **Simple or Full** (`useFullView()` / `setFullView()` in `WorkspaceContext`, also on Settings): Simple shows progress, what needs a
+  person and what to do; anything about how a run works belongs behind `full`. Simple is the default.
 - **Home** (`WorkspaceHome.tsx`): one migration's progress, what needs you, its steps and the next thing to do. A login with no
   migration of its own gets the list of migrations; one that was opened but not set up gets "Carry on with the setup".
 - **New migration** (`NewMigrationDialog.tsx`, `?new=1` on any page): names the client and opens a migration of its own, then the
   guided setup, or two Workspaces already set up. It never writes to the client being viewed.
-- **A migration's page** has four tabs: Overview, Migrate, People, Checks and problems.
-- **All tools** (`workspaceFeatures.ts`): every page with one plain sentence, by role; also the search (Ctrl K / Command K).
-- Words: people are told what happens, not how. "Migrated", never "copied" or "moved"; no addresses or internals on Home and Status.
+- **A migration's page** has four tabs: Overview, Migrate, People, Checks and problems. Its Overview and Home share `MigrationSummary.tsx`.
+- **People** (`Users.tsx`, `UserDetail.tsx`): whoever is stuck first, with what is in their way; `ReopenUser.tsx` looks at one person again.
+- **Help** (`HelpSystem.tsx`): what a person wants to do, in the words on the buttons, each with a link. Technical answers come with Full,
+  or with a search. Change an answer together with what it describes.
+- **All tools** (`workspaceFeatures.ts`): every page with one plain sentence, by role; also the search (Ctrl K / Command K). `also` holds
+  the words people type that are not on the page ("pause", "password").
+
+## Words
+
+People are told what happens and what to do, not how it works. "Migrated", never "copied" or "moved"; "people", not "users" or
+"accounts"; "old and new Workspace", not "source and target"; no addresses or internals on the client's page. One word per state
+everywhere: Migrated, In progress, Not finished, Waiting, Needs you (`status_view.STATUS_LABEL`, `formatters.statusLabel`). The state and
+the counts come from `status_view.py` alone; a known problem's plain sentence, with what to do, from `known_issues.PLAIN`.
 
 ## Which client a page is about
 
@@ -24,4 +37,6 @@ when the page itself opens one. Do not store a second "viewed account" anywhere.
 ## Checks
 
 `npx tsc --noEmit`, `npm run lint`, `npx vitest run` in `migration-webui/` (the tests run with this interface on). On a phone, check for
-content cut off at the page's edge, not only for sideways scrolling: the page hides what does not fit.
+content cut off at the page's edge, not only for sideways scrolling: the page hides what does not fit. Before a page goes live, do its
+task as someone who knows nothing about Google Workspace, on a private copy with made-up clients: one migrating, one stopped, one
+waiting for its domain, one approved, one not set up yet.

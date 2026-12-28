@@ -73,19 +73,25 @@ def outsider_lines(conn) -> list[str]:
     return out
 
 
-def build(conn, db, domains: tuple[str, str], now: datetime | None = None, approved_at=None, runs=()) -> tuple[str, str]:
+def running(account_id: int) -> bool:
+    import job_admission
+    return any(r.get("account_id") == account_id for r in job_admission.list_active())
+
+
+def build(conn, db, domains: tuple[str, str], now: datetime | None = None, approved_at=None, runs=(),
+          active: bool = True) -> tuple[str, str]:
     """(full text, one-line summary)."""
     import client_report
     import status_view
     now = now or datetime.now(timezone.utc)
-    st = status_view.build(db, runs=runs, approved_at=approved_at, domains=domains, now=now)
+    st = status_view.build(db, runs=runs, approved_at=approved_at, domains=domains, now=now, active=active)
     rep = client_report.collect(conn, domains[1])
     a, c = st["accounts"], st["counts"]
     lines = [f"*Migration update: {domains[0]} → {domains[1]}*", now.astimezone(NPT).strftime("%-d %b, %-I:%M %p NPT"),
              "", st["headline"]["text"],
-             f"Moved so far: {c['files']:,} files, {c['folders']:,} folders"
+             f"Migrated so far: {c['files']:,} files, {c['folders']:,} folders"
              + (f", {c['emails']:,} emails" if c["emails"] else " (email is counted once each mailbox is checked)") + ". "
-             f"Accounts finished: {a['moved']} of {a['total']}.", ""]
+             f"People finished: {a['moved']} of {a['total']}.", ""]
     for s in st["stages"]:
         mark = {"done": "✅", "running": "⏳"}.get(s["state"], "•")
         lines.append(f"{mark} {s['title']}: {s['done']} of {s['total']}")
@@ -99,9 +105,9 @@ def build(conn, db, domains: tuple[str, str], now: datetime | None = None, appro
                         + (" …" if len(rows) > 3 else ""))
     for u in st["attention"]:
         todo.append(f"• {u['user']}: {u['note']}")
-    lines += ["", "*Not moved yet, and what to do:*"] + (todo or ["• Nothing so far."])
+    lines += ["", "*Not migrated yet, and what to do:*"] + (todo or ["• Nothing so far."])
     if st["headline"]["state"] in ("all_moved", "approved"):
-        lines += ["", "*No tool moves these:*"] + [f"• {k}: {v}" for k, v in client_report.NOT_BY_ANY_TOOL]
+        lines += ["", "*No tool can migrate these:*"] + [f"• {k}: {v}" for k, v in client_report.NOT_BY_ANY_TOOL]
     lines += ["", "Reply STATUS any time for this update. The full report (every item with its link) is ready on request."]
     text = "\n".join(lines)
     if len(text) > MAX_CHARS:
@@ -109,8 +115,8 @@ def build(conn, db, domains: tuple[str, str], now: datetime | None = None, appro
     owed = conn.execute("SELECT COUNT(*) FROM audit_log WHERE item_type='outsider_access' AND status IN "
                         "('OWED_STORAGE','ASK_OWNER','FAILED')").fetchone()[0] + sum(
         len(rep.get(k) or []) for k in ("not_copied", "gmail", "forms", "no_service"))
-    summary = (f"{st['headline']['text']} {c['files']:,} files" + (f" and {c['emails']:,} emails" if c["emails"] else "") + " moved; "
-               f"{a['moved']} of {a['total']} accounts finished; {owed} item(s) need your action. Reply STATUS for details.")
+    summary = (f"{st['headline']['text']} {c['files']:,} files" + (f" and {c['emails']:,} emails" if c["emails"] else "") + " migrated; "
+               f"{a['moved']} of {a['total']} people finished; {owed} item(s) need your action. Reply STATUS for details.")
     return text, summary
 
 
@@ -210,7 +216,7 @@ def answer(account_id: int, number: str) -> list[str]:
     try:
         conn = sqlite3.connect(f"file:{st.db_path}?mode=ro", uri=True)
         domains = tuple((accounts_auth.get_tenant_config(account_id, s) or {}).get("domain") or "" for s in ("source", "target"))
-        text, summary = build(conn, db, domains)
+        text, summary = build(conn, db, domains, active=running(account_id))
         return send(account_id, "full", text, summary, only=number)
     finally:
         db.close()
@@ -233,7 +239,7 @@ def main(argv=None) -> int:
     except Exception:      # noqa: BLE001 - no lifecycle record: not approved
         approved = None
     domains = tuple((accounts_auth.get_tenant_config(args.account_id, s) or {}).get("domain") or "" for s in ("source", "target"))
-    text, summary = build(conn, db, domains, approved_at=approved)
+    text, summary = build(conn, db, domains, approved_at=approved, active=running(args.account_id))
     if not args.send:
         print(text + "\n\n--- summary (template) ---\n" + summary)
         return 0

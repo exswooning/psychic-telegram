@@ -430,7 +430,8 @@ def spa_users_payload(account_id: int | None = None) -> dict:
                "users": []}
     try:
         return {"error": "", "users": webui_spa.users_payload(
-            conn, Settings(account_id=account_id).effective_upload_cap())}
+            conn, Settings(account_id=account_id).effective_upload_cap(),
+            active=any(r.get("account_id") == account_id for r in job_admission.list_active()))}
     except sqlite3.Error as exc:
         return {"error": f"db read error: {exc}", "users": []}
     finally:

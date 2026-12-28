@@ -24,9 +24,9 @@ describe('Viewing account selector', () => {
     await new Promise((r) => setTimeout(r, 20))
     expect(screen.queryByTestId('viewing-account')).toBeNull()
   })
-  it('says "My own account" when nothing is chosen, not a blank box', async () => {
+  it('asks for a client when none is chosen, not a blank box', async () => {
     view()
-    expect((await screen.findByRole('combobox')).textContent).toBe('My own account')
+    expect((await screen.findByRole('combobox')).textContent).toBe('Choose a client')
     expect(screen.getByTestId('where')).toBeEmptyDOMElement()
   })
   it('names the migration this tab is on, in the box and in the address', async () => {
@@ -42,7 +42,7 @@ describe('Viewing account selector', () => {
     fireEvent.click(await screen.findByText('s.com → t.com'))
     expect(mig.to).toHaveBeenLastCalledWith(7)
     fireEvent.mouseDown(screen.getByRole('combobox'))
-    fireEvent.click(await screen.findByText('My own account'))
+    fireEvent.click(await screen.findByText('Choose a client'))
     expect(mig.to).toHaveBeenLastCalledWith(null)
   })
 })

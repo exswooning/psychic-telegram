@@ -10,7 +10,7 @@ describe('labelFor', () => {
   })
   it('names an account whose setup has not run by its own name, not its machine-made login', () => {
     const a = acct({ name: 'a.x.com → b.x.com' })
-    expect(labelFor(a, [a])).toBe('a.x.com → b.x.com (setup not run)')
+    expect(labelFor(a, [a])).toBe('a.x.com → b.x.com (not set up yet)')
   })
   it('falls back to the login only when there is no name', () => {
     const a = acct({ name: '' })

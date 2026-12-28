@@ -98,6 +98,19 @@ def estimate(scan: dict, drive: list[float], imports: list[float]) -> dict:
                       "copyLimitHours": round(floor, 1)}}
 
 
+def hours_left(est: dict, landed: dict) -> float | None:
+    """What is left of for_account's estimate once `landed` ({files, folders, emails}) is in the new Workspace: each part
+    in proportion to its items still to come. None without a scan or a measured rate."""
+    scan, hours = est.get("scan") or {}, est.get("hours") or {}
+    left = 0.0
+    for part, have, of in (("drive", landed["files"] + landed["folders"], (scan.get("files") or 0) + (scan.get("folders") or 0)),
+                           ("mail", landed["emails"], scan.get("messages") or 0)):
+        if hours.get(part) is None:
+            return None
+        left += hours[part] * max(0.0, 1 - have / of) if of else 0.0
+    return round(left, 1)
+
+
 def _rates() -> tuple[list[float], list[float]]:
     if not _cache or time.time() - _cache["at"] > CACHE_SEC:
         _cache.update(at=time.time(), rates=(drive_rates(), import_rates()))

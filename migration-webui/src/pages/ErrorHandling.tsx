@@ -78,7 +78,7 @@ const ErrorHandling: React.FC = () => {
   return (
     <Box>
       <Stack direction="row" alignItems="center" sx={{ mb: 0.5 }}>
-        <Typography variant="h4" sx={{ fontWeight: 700, flexGrow: 1 }}>Failures</Typography>
+        <Typography variant="h4" sx={{ fontWeight: 700, flexGrow: 1 }}>Problems</Typography>
         <Button component={RouterLink} to="/error-resolution">Error resolution</Button>
         <Tooltip title="Re-check">
           <span>

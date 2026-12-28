@@ -157,7 +157,7 @@ export const Metrics: React.FC = () => {
   return (
     <Box sx={{ p: 3 }}>
       <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 2 }}>
-        <Typography variant="h5" sx={{ fontWeight: 700 }}>Performance</Typography>
+        <Typography variant="h5" sx={{ fontWeight: 700 }}>Metrics</Typography>
         {loading && <CircularProgress size={16} />}
         <Box sx={{ flex: 1 }} />
         <IconButton size="small" onClick={refresh} aria-label="refresh">

@@ -33,7 +33,7 @@ describe('CopySafetyCard', () => {
     fireEvent.mouseDown(screen.getByRole('combobox'))
     fireEvent.click(await screen.findByRole('option', { name: 'u@s.test' }))
     fireEvent.click(screen.getByTestId('cs-start'))
-    fireEvent.change(screen.getByLabelText('Reason Code'), { target: { value: 'dharan safety' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'dharan safety' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
     await waitFor(() => expect(api.startCopySafety).toHaveBeenCalledWith('dharan safety', 'u@s.test', 2, 10, 3))
   })

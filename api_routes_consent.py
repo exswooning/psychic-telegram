@@ -3,6 +3,7 @@ superadmin) approves or disapproves it with a note. The guided setup opens only 
 the supervisor finds pending requests on the Approvals page. Handlers only; state in control_plane_db.consent_requests."""
 from __future__ import annotations
 
+import accounts_auth
 import control_plane_db as cpdb
 
 import api_server as core
@@ -34,9 +35,14 @@ async def consent_send(body: dict, op: core.Operator = core.Depends(core.operato
 
 @app.get("/api/v2/consent/requests")
 async def consent_requests(status: str | None = "pending", op: core.Operator = core.Depends(core.operator)):
-    """For a supervisor: the requests to decide (status=pending), or all of them (status empty)."""
+    """For a supervisor: the requests to decide (status=pending), or all of them (status empty). Each names its client,
+    and says when the caller sent it themselves (`mine`): another supervisor decides that one."""
     core.require_login(op); core.require_superadmin(op)
-    return {"requests": await core._off_loop(cpdb.consents, status or None)}
+
+    def read() -> list[dict]:
+        return [{**r, "client": (accounts_auth.get_account(r["account_id"]) or {}).get("name") or f"Migration {r['account_id']}",
+                 "mine": r["requested_by"] == op.name} for r in cpdb.consents(status or None)]
+    return {"requests": await core._off_loop(read)}
 
 
 @app.post("/api/v2/consent/{request_id}/decide")

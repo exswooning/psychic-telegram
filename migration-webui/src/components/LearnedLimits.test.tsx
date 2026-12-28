@@ -26,7 +26,7 @@ describe('learned rate limits', () => {
     forgetRateCeiling.mockResolvedValue({ ok: true, actionId: 1, detail: 'forgot the learned source ceiling' })
     render(<LearnedLimits accountId={3} />)
     fireEvent.click(await screen.findByTestId('forget-source'))
-    fireEvent.change(screen.getByLabelText('Reason Code'), { target: { value: 'learned from a 403' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'learned from a 403' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
     await waitFor(() => expect(forgetRateCeiling).toHaveBeenCalledWith(3, 'source', 'learned from a 403'))
   })

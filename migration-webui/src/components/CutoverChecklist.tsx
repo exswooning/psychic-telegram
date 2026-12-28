@@ -4,7 +4,7 @@ import {
   CheckCircleOutline as OkIcon, ErrorOutline as ErrorIcon, HelpOutline as UnknownIcon,
   HourglassEmpty as WaitingIcon, WarningAmber as ActionIcon,
 } from '@mui/icons-material'
-import { checkCutover, fetchCutover, type Cutover, type CutoverStatus } from '@/api/controlPlane'
+import { checkCutover, fetchCutover, type Cutover, type CutoverRow, type CutoverStatus } from '@/api/controlPlane'
 import { spokenTime } from '@/utils/formatters'
 
 const ICON: Record<CutoverStatus, React.ReactElement> = {
@@ -15,6 +15,13 @@ const ICON: Record<CutoverStatus, React.ReactElement> = {
   unknown: <UnknownIcon color="disabled" fontSize="small" titleAccess="not known" />,
 }
 const SHOWN_ROWS = 12
+
+/** People who have the same thing to do are one line, not the same sentence once each. */
+const grouped = (rows: CutoverRow[]) => {
+  const by = new Map<string, string[]>()
+  for (const r of rows) by.set(r.detail, [...(by.get(r.detail) ?? []), r.label])
+  return [...by].map(([detail, who]) => ({ detail, who }))
+}
 
 /** A message for the operator to send themselves. */
 const Message: React.FC<{ to: string[]; text: string }> = ({ to, text }) => {
@@ -62,7 +69,7 @@ const CutoverChecklist: React.FC<{ accountId: number }> = ({ accountId }) => {
   return (
     <Paper variant="outlined" sx={{ p: 2, mb: 3 }} data-testid="cutover">
       <Stack direction="row" spacing={1} alignItems="center">
-        <Typography variant="subtitle2" sx={{ fontWeight: 600, flex: 1 }}>{sw ? 'Cutover checklist' : 'Before the domain switch'}</Typography>
+        <Typography variant="subtitle2" sx={{ fontWeight: 600, flex: 1 }}>{sw ? 'After the domain switch' : 'Before the domain switch'}</Typography>
         {(!sw || sw.appliedAt) && (
           <Button size="small" variant="outlined" disabled={busy} onClick={again} data-testid="cutover-check">
             {busy ? 'Checking…' : v.checkedAt || sw ? 'Check again' : 'Check now'}
@@ -81,7 +88,8 @@ const CutoverChecklist: React.FC<{ accountId: number }> = ({ accountId }) => {
               <ListItemText primary={it.title} secondaryTypographyProps={{ component: 'div' }} secondary={
                 <>
                   {it.detail}{it.at ? ` (${spokenTime(it.at)})` : ''}
-                  {todo.slice(0, SHOWN_ROWS).map((r) => <Box key={r.label}>{r.label}: {r.detail}</Box>)}
+                  {it.steps && <Box component="ol" sx={{ m: 0, mt: 0.5, pl: 2.5 }}>{it.steps.map((s) => <li key={s}>{s}</li>)}</Box>}
+                  {grouped(todo.slice(0, SHOWN_ROWS)).map((g) => <Box key={g.detail} sx={{ mt: 0.5, overflowWrap: 'anywhere' }}>{g.who.join(', ')}: {g.detail}</Box>)}
                   {todo.length > SHOWN_ROWS && <Box>and {todo.length - SHOWN_ROWS} more</Box>}
                   {it.message && <Message {...it.message} />}
                 </>

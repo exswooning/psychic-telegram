@@ -23,7 +23,7 @@ const RegressionRunner: React.FC = () => {
       <CardContent>
         <Typography variant="h6" sx={{ fontWeight: 700 }}>Regression set</Typography>
         {account === undefined
-          ? <Alert severity="info" sx={{ mt: 1 }}>Pick the account in “Viewing account” first.</Alert>
+          ? <Alert severity="info" sx={{ mt: 1 }}>Pick the client at the top first.</Alert>
           : <Box sx={{ mt: 1 }}><JobRunner name="regression" spec={spec} accountId={account} /></Box>}
       </CardContent>
     </Card>

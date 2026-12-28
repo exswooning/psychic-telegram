@@ -30,6 +30,10 @@ import ReasonCodeDialog from '@/components/ReasonCodeDialog'
 import ScheduledRuns from '@/components/ScheduledRuns'
 import CatchUpSchedule from '@/components/CatchUpSchedule'
 import CutoverChecklist from '@/components/CutoverChecklist'
+import MigrationSummary, { StopMigration, WhatIsLeft } from '@/components/MigrationSummary'
+import { useMigrationView } from '@/hooks/useMigrationView'
+import { SERVICE_WORDS } from '@/utils/formatters'
+import { ownName } from '@/utils/accountLabel'
 import ClientLink from '@/components/ClientLink'
 import ExperimentPanel from '@/components/ExperimentPanel'
 import RunReports from '@/components/RunReports'
@@ -63,6 +67,8 @@ const SKIP_LABEL: Record<string, string> = {
   SKIPPED_IS_DRAFT: 'drafts (copied by the drafts pass)',
   SKIPPED_NO_PERMISSION: "sharing on others' files (owner's to read)",
 }
+
+const serviceWords = (done?: string) => (done ?? '').split(',').filter(Boolean).map((k) => SERVICE_WORDS[k] ?? k).join(', ')
 
 const QUICK_SERVICES = ['drive', 'gmail', 'calendar', 'contacts', 'tasks', 'chat']
 
@@ -155,6 +161,11 @@ export const MigrationDetail: React.FC = () => {
   const [repairError, setRepairError] = useState<string | null>(null)
 
   const id = Number(accountId)
+  const { view, cutover } = useMigrationView(workspaceUI && id > 0 ? id : undefined)
+  const plain = workspaceUI && !full
+  // The status answer names people without their domain; the calm words for each come from there.
+  const words = Object.fromEntries((view?.accountList ?? []).map((a) => [a.user, a]))
+  const said = Object.fromEntries((d?.users ?? []).flatMap((u) => (words[u.sourceUser.split('@')[0]] ? [[u.sourceUser, words[u.sourceUser.split('@')[0]]]] : [])))
   const mapped = d?.users?.length || d?.progress?.users || 0
 
   const refresh = useCallback(() => {
@@ -205,7 +216,11 @@ export const MigrationDetail: React.FC = () => {
                 data-testid="back">
           Migrations
         </Button>
-        {workspaceUI && d && <Typography variant="h5" component="h1">{d.sourceDomain || 'Old Workspace'} to {d.targetDomain || 'new Workspace'}</Typography>}
+        {workspaceUI && d && <Box>
+          {ownName(view?.client, d.sourceDomain, d.targetDomain) && <Typography variant="h5" component="h1">{ownName(view?.client, d.sourceDomain, d.targetDomain)}</Typography>}
+          <Typography {...(ownName(view?.client, d.sourceDomain, d.targetDomain) ? { variant: 'body2', color: 'text.secondary' } : { variant: 'h5', component: 'h1' })}>
+            {d.sourceDomain || 'Old Workspace'} to {d.targetDomain || 'new Workspace'}</Typography>
+        </Box>}
         {loading && <CircularProgress size={16} />}
         <Box sx={{ flex: 1 }} />
         <Part inline on={tab === 'migrate' && full}>
@@ -257,6 +272,7 @@ export const MigrationDetail: React.FC = () => {
           {(d?.writing ?? d?.running) ? 'migration running' : 'Run full migration'}
         </Button>
         </Part>
+        {workspaceUI && d && <StopMigration pids={(d.activeJobs ?? []).flatMap((j) => (j.pid ? [j.pid] : []))} onStopped={refresh} />}
         <IconButton size="small" onClick={refresh} aria-label="refresh">
           <RefreshIcon fontSize="small" />
         </IconButton>
@@ -279,7 +295,7 @@ export const MigrationDetail: React.FC = () => {
 
       {/* Outside the `d &&` block on purpose: the saved reports are the answer
           to "how did it go" and must not depend on the live detail loading. */}
-          <Part on={tab === 'checks'}>
+          <Part on={tab === 'checks' && full}>
       {Number.isFinite(id) && id > 0 && <RunReports accountId={id} />}
           </Part>
 
@@ -295,37 +311,48 @@ export const MigrationDetail: React.FC = () => {
               {d.targetDomain || '—'}
             </Typography>
             </>}
-            <Chip size="small" label={d.running ? 'running' : 'idle'}
+            {!plain && <Chip size="small" label={d.running ? 'running' : 'idle'}
                   color={d.running ? 'primary' : 'default'}
-                  variant={d.running ? 'filled' : 'outlined'} />
+                  variant={d.running ? 'filled' : 'outlined'} />}
             {/* These numbers are served from a short server-side cache. On a
                 run moving tens of items a second that is a visible gap
                 against the ledger, and unlabelled it reads as the counters
                 being stuck. */}
-            {d.asOf && (
+            {d.asOf && !plain && (
               <Typography variant="caption" color="text.secondary"
                           data-testid="as-of">
                 counted {ageOf(d.asOf)}
               </Typography>
             )}
-            <Button size="small" onClick={() => navigate(`/one-to-one?account=${accountId}`)}
+            {!plain && <Button size="small" onClick={() => navigate(`/one-to-one?account=${accountId}`)}
                     data-testid="open-one-to-one">
               One-to-one check
-            </Button>
+            </Button>}
           </Stack>
 
           {/* Who to migrate, on the page rather than inside a dialog: the choice is the
               first thing anyone migrating a few users needs, and ?run=full (the Migrate...
               button on the Migrations list) lands here, highlighted. */}
+          <Part on={tab === 'overview'}>
+          {workspaceUI && view && <Box sx={{ mb: 4 }}>
+            <Typography sx={{ mb: 3, maxWidth: '70ch' }}>{view.headline.text}</Typography>
+            <MigrationSummary view={view} cutover={cutover} id={id} />
+          </Box>}
+          </Part>
           <Part on={tab === 'people'}>
           {id > 0 && <SigninsPanel accountId={id} />}
+          </Part>
+          <Part on={tab === 'people' && full}>
           {id > 0 && <MigrationMapPanel accountId={id} />}
           </Part>
-          <Part on={tab === 'checks'}>
+          <Part on={tab === 'checks' && full}>
           <SourceGuardPanel accountId={Number(accountId) || undefined} sourceDomain={d.sourceDomain} />
           </Part>
-          <Part on={tab === 'people'}>
+          <Part on={tab === 'people' && full}>
           <UserProfilesPanel accountId={id} busy={d.writing ?? d.running} />
+          </Part>
+          <Part on={tab === 'checks' && !full}>
+          {workspaceUI && view && <Box sx={{ mb: 4 }}><WhatIsLeft view={view} id={id} onStarted={refresh} /></Box>}
           </Part>
 
           <Part on={tab === 'migrate'}>
@@ -334,7 +361,7 @@ export const MigrationDetail: React.FC = () => {
                  sx={{ p: 2, mb: 2, borderColor: wantCard ? 'primary.main' : undefined,
                        borderWidth: wantCard ? 2 : 1 }}>
             <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1 }}>
-              <Typography variant="subtitle1" sx={{ fontWeight: 700, flexGrow: 1 }}>Migrate users</Typography>
+              <Typography variant="subtitle1" sx={{ fontWeight: 700, flexGrow: 1 }}>Migrate people</Typography>
               <Button variant="contained" size="small" data-testid="migrate-start"
                       disabled={(d.writing ?? d.running) || (who === 'some' && picked.length === 0)
                         || mapped === 0}
@@ -346,15 +373,14 @@ export const MigrationDetail: React.FC = () => {
                       }}>
                 {(d.writing ?? d.running) ? 'migration running'
                   : who === 'some'
-                    ? `Migrate ${picked.length} chosen user${picked.length === 1 ? '' : 's'}…`
-                    : `Migrate all ${mapped.toLocaleString()} users…`}
+                    ? `Migrate ${picked.length} chosen ${picked.length === 1 ? 'person' : 'people'}…`
+                    : `Migrate all ${mapped.toLocaleString()} people…`}
               </Button>
             </Stack>
               {!(d.writing ?? d.running) && mapped === 0 ? (
                 <Alert severity="warning" data-testid="no-users-mapped"
-                       action={<Button size="small" onClick={() => navigate(`/wizard?account=${accountId}`)}>Open Setup Wizard</Button>}>
-                  No users are mapped for this pair yet. Each migration has its own ledger, so users
-                  mapped for another target do not carry over. Build the identity map in the Setup Wizard first.
+                       action={<Button size="small" onClick={() => navigate(`/${full ? 'wizard' : 'start'}?account=${accountId}`)}>Open the setup</Button>}>
+                  Bitport does not know yet who to migrate for this client. Finish the setup first: it finds everyone.
                 </Alert>
               ) : (
               <Box data-testid="who">
@@ -367,9 +393,9 @@ export const MigrationDetail: React.FC = () => {
                   if (v === 'some') setMailBy('engine')
                 }}>
                   <FormControlLabel value="all" control={<Radio size="small" />} data-testid="who-all"
-                    label={<Typography variant="body2"><strong>All {mapped.toLocaleString()} users</strong> — anyone already finished is skipped.</Typography>} />
+                    label={<Typography variant="body2"><strong>All {mapped.toLocaleString()} people</strong>. Anyone already finished is skipped.</Typography>} />
                   <FormControlLabel value="some" control={<Radio size="small" />} data-testid="who-some"
-                    label={<Typography variant="body2"><strong>Only the users I choose</strong></Typography>} />
+                    label={<Typography variant="body2"><strong>Only the people I choose</strong></Typography>} />
                 </RadioGroup>
                 {who === 'some' && (() => {
                   const all = d?.users ?? []
@@ -389,7 +415,7 @@ export const MigrationDetail: React.FC = () => {
                           </li>
                         )}
                         renderInput={(p) => (
-                          <TextField {...p} label={`Users — ${picked.length} chosen`} placeholder="Type a name or address"
+                          <TextField {...p} label={`People: ${picked.length} chosen`} placeholder="Type a name or address"
                                      inputProps={{ ...p.inputProps, 'data-testid': 'run-full-users' }} />
                         )} />
                       <Stack direction="row" spacing={1} sx={{ mt: 0.5 }}>
@@ -407,6 +433,7 @@ export const MigrationDetail: React.FC = () => {
                           <Button size="small" onClick={() => setPicked([])}>Clear</Button>
                         )}
                       </Stack>
+                      <Box sx={{ display: plain ? 'none' : undefined }}>
                       <FormControlLabel data-testid="redo-links"
                         control={<Checkbox size="small" checked={redoLinks}
                                            onChange={(e) => setRedoLinks(e.target.checked)} />}
@@ -423,6 +450,7 @@ export const MigrationDetail: React.FC = () => {
                         Google&apos;s Data Migration Service only starts on its own after a
                         whole-tenant migration.
                       </Typography>
+                      </Box>
                     </Box>
                   )
                 })()}
@@ -436,7 +464,7 @@ export const MigrationDetail: React.FC = () => {
           {Number.isFinite(id) && id > 0 && <CutoverChecklist accountId={id} />}
 
           </Part>
-          <Part on={tab === 'checks'}>
+          <Part on={tab === 'checks' && full}>
           {/* What the last quick migration found when it checked its own work. Fetched
               again when a run starts or ends. */}
           <QuickVerification accountId={Number(accountId)} refreshKey={d.running} />
@@ -445,10 +473,10 @@ export const MigrationDetail: React.FC = () => {
               migration's single self-check above: this fills in continuously as each
               user's migration finishes. Hides itself until there is something to say. */}
           </Part>
-          <Part on={tab === 'overview'}>
+          <Part on={tab === 'overview' && full}>
           <RunPhasesCard accountId={Number(accountId)} />
           </Part>
-          <Part on={tab === 'checks'}>
+          <Part on={tab === 'checks' && full}>
           <ParityGateCard accountId={Number(accountId)} />
           <OneToOneSummary accountId={Number(accountId)} />
           {Number.isFinite(id) && id > 0 && <SharingPanel accountId={id} />}
@@ -467,7 +495,7 @@ export const MigrationDetail: React.FC = () => {
           <Part on={tab === 'migrate' && full}>
           <ExperimentPanel accountId={Number(accountId)} />
           </Part>
-          <Part on={tab === 'overview'}>
+          <Part on={tab === 'overview' && full}>
           {p && (
             <Paper variant="outlined" sx={{ p: 2, mb: 3 }}>
               <Stack direction="row" spacing={4} sx={{ flexWrap: 'wrap', gap: 2 }}>
@@ -597,7 +625,7 @@ export const MigrationDetail: React.FC = () => {
           )}
 
           </Part>
-          <Part on={tab === 'checks'}>
+          <Part on={tab === 'checks' && full}>
           {/* Repair also puts back modified times a copy did not keep -- drift no
               failure row records -- so it stays reachable with nothing failed. */}
           {repair && repair.total === 0 && (
@@ -724,6 +752,8 @@ export const MigrationDetail: React.FC = () => {
             </Paper>
           )}
 
+          </Part>
+          <Part on={tab === 'checks'}>
           {(() => {
             const t = d.handWork?.totals
             const found = !!t && (t.site + t.map + t.jam + t.form + t.oversized) > 0
@@ -777,14 +807,13 @@ export const MigrationDetail: React.FC = () => {
             <Paper variant="outlined" sx={{ p: 2, mb: 3, borderColor: 'warning.main' }}
                    data-testid="uncopyable-panel">
               <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                Bitport can&apos;t move these — do them by hand
+                Bitport can&apos;t migrate these: do them by hand
                 ({(d.uncopyableCount ?? d.uncopyable.length).toLocaleString()})
               </Typography>
               <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                Google Sites, My Maps and Jamboards have no copy or export, so they are rebuilt on
-                the target. A Doc past the export ceiling whose server-side copy also failed lands
-                here, and so does a file bigger than one account&apos;s 750 GB a day that could not
-                go today — the next run tries it again. Each opens on the source.
+                Google offers no way to migrate a Site, a My Map or a Jamboard, so someone rebuilds it in the new
+                Workspace. A file that is too big for Google to hand over today is listed here too, and the next run
+                tries it again. Each link opens it in the old Workspace.
               </Typography>
               {d.uncopyable.map((u) => (
                 <Typography key={`${u.user}-${u.sourceId}`} variant="body2" sx={{ ml: 1 }}>
@@ -797,7 +826,7 @@ export const MigrationDetail: React.FC = () => {
           )}
 
           </Part>
-          <Part on={tab === 'overview'}>
+          <Part on={tab === 'overview' && full}>
           <Paper variant="outlined" sx={{ p: 2, mb: 3 }}>
             <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
               What was migrated
@@ -833,12 +862,12 @@ export const MigrationDetail: React.FC = () => {
           </Paper>
 
           </Part>
-          <Part on={tab === 'checks'}>
+          <Part on={tab === 'checks' && full}>
           {d.failedUsers.length > 0 && (
             <Paper variant="outlined" sx={{ p: 2, mb: 3 }}
                    data-testid="failed-users">
               <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
-                Users that did not migrate ({d.failedUsers.length})
+                People not migrated ({d.failedUsers.length})
               </Typography>
               {/* A failure recorded before this run started is not a
                   current failure -- it is a queued retry. Rendering the two
@@ -888,18 +917,19 @@ export const MigrationDetail: React.FC = () => {
           <Part on={tab === 'people'}>
           <Paper variant="outlined" sx={{ p: 2, mb: 3 }} data-testid="users-table">
             <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
-              Users ({d.users.length.toLocaleString()})
+              People ({d.users.length.toLocaleString()})
             </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>Open a person to see their files, email and what is left.</Typography>
             {/* Failures first. A 200-row table sorted alphabetically buries
                 the two rows anybody opened this page to find. */}
             <Box sx={{ maxHeight: 420, overflowY: 'auto' }}>
               <Table size="small" stickyHeader>
                 <TableHead>
                   <TableRow>
-                    <TableCell>user</TableCell>
-                    <TableCell>target</TableCell>
-                    <TableCell>state</TableCell>
-                    <TableCell>services done</TableCell>
+                    <TableCell>Person</TableCell>
+                    <TableCell>New address</TableCell>
+                    <TableCell>State</TableCell>
+                    <TableCell>Migrated so far</TableCell>
                   </TableRow>
                 </TableHead>
                 <TableBody>
@@ -915,19 +945,19 @@ export const MigrationDetail: React.FC = () => {
                               onClick={() => navigate(`/users/${u.sourceUser}`)}
                               sx={{ cursor: 'pointer' }}
                               data-testid={`user-${u.sourceUser}`}>
-                      <TableCell sx={{ fontSize: 12 }}>{u.sourceUser}</TableCell>
-                      <TableCell sx={{ fontSize: 12 }}>{u.targetUser}</TableCell>
+                      <TableCell>{u.sourceUser}</TableCell>
+                      <TableCell>{u.targetUser}</TableCell>
                       <TableCell>
                         <Chip size="small"
                               variant={u.status === 'DONE' ? 'outlined' : 'filled'}
                               color={u.status === 'DONE' ? 'success'
                                      : u.status === 'FAILED' ? 'error'
                                      : u.status === 'RUNNING' ? 'primary' : 'default'}
-                              label={u.status.toLowerCase()} />
+                              label={said[u.sourceUser]?.status ?? u.status.toLowerCase()} />
+                        {(said[u.sourceUser]?.note || said[u.sourceUser]?.checkNote) && <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, maxWidth: '48ch' }}>
+                          {said[u.sourceUser].note || said[u.sourceUser].checkNote}</Typography>}
                       </TableCell>
-                      <TableCell sx={{ fontSize: 11 }}>
-                        {u.services || '—'}
-                      </TableCell>
+                      <TableCell>{serviceWords(u.services) || '—'}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -936,7 +966,7 @@ export const MigrationDetail: React.FC = () => {
           </Paper>
 
           </Part>
-          <Part on={tab === 'checks'}>
+          <Part on={tab === 'checks' && full}>
           <Paper variant="outlined" sx={{ p: 2 }}>
             <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
               Errors, grouped by cause
@@ -981,6 +1011,7 @@ export const MigrationDetail: React.FC = () => {
             )}
           </Paper>
           </Part>
+          {plain && tab !== 'migrate' && <Button onClick={() => setFullView(true)}>Show the technical details</Button>}
         </>
       )}
       <ReasonCodeDialog
@@ -1020,19 +1051,19 @@ export const MigrationDetail: React.FC = () => {
         busy={fullBusy}
         error={fullError}
         title={who === 'some'
-          ? `Migrate ${picked.length} chosen user${picked.length === 1 ? '' : 's'} from ${d?.sourceDomain || 'this tenant'}`
-          : `Run a full migration over ${d?.sourceDomain || 'this tenant'}`}
+          ? `Migrate ${picked.length} chosen ${picked.length === 1 ? 'person' : 'people'} from ${d?.sourceDomain || 'this Workspace'}`
+          : `Migrate everything from ${d?.sourceDomain || 'this Workspace'}`}
         description={
           <>
             <Typography variant="body2" sx={{ mb: 2 }} data-testid="who-summary">
               <strong>Who:</strong>{' '}
               {who === 'some'
-                ? `${picked.length} chosen user${picked.length === 1 ? '' : 's'}: ${picked.slice(0, 5).join(', ')}${picked.length > 5 ? ` and ${picked.length - 5} more` : ''}`
-                : `all ${mapped.toLocaleString()} users`}.
-              {' '}Change it in the Migrate users card on the page.
+                ? `${picked.length} chosen ${picked.length === 1 ? 'person' : 'people'}: ${picked.slice(0, 5).join(', ')}${picked.length > 5 ? ` and ${picked.length - 5} more` : ''}`
+                : `all ${mapped.toLocaleString()} people`}.
+              {' '}Change it under Migrate people, on the page.
             </Typography>
-            Copies what is not migrated yet; anything already done is skipped, so it is safe
-            to run again. The defaults suit almost every run.
+            Migrates what is not migrated yet. Anything already done is skipped, so it is safe
+            to run again. The usual settings suit almost every run.
             <Box sx={{ mt: 1.5 }}>
               <Button size="small" onClick={() => setMoreOpen((v) => !v)}
                       data-testid="run-more-options">
@@ -1048,7 +1079,7 @@ export const MigrationDetail: React.FC = () => {
               </Typography>
               {who === 'some' && mailBy !== 'engine' && (
                 <Alert severity="warning" sx={{ mb: 1 }} data-testid="who-dms-warning">
-                  For chosen users the Data Migration Service does not start on its own.
+                  For chosen people the Data Migration Service does not start on its own.
                   {mailBy === 'split' ? ' Their mail without a Drive link' : ' All their mail'} waits,
                   shown as &quot;mail awaiting DMS&quot;, until you start the import from Other
                   services -- right for a migration done in batches, wrong if you forget it.

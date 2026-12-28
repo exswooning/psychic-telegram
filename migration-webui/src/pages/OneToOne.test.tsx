@@ -134,7 +134,7 @@ describe('what is found', () => {
 describe('Verify now', () => {
   const confirm = async (reason = 'checking after the fix') => {
     fireEvent.click(await screen.findByTestId('verify-now'))
-    fireEvent.change(await screen.findByLabelText('Reason Code'), { target: { value: reason } })
+    fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: reason } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
   }
 
@@ -149,7 +149,7 @@ describe('Verify now', () => {
     show()
     fireEvent.click(await screen.findByTestId('verify-now'))
     fireEvent.click(screen.getByLabelText('repair what it finds'))
-    fireEvent.change(screen.getByLabelText('Reason Code'), { target: { value: 'first-pass benchmark' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'first-pass benchmark' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
     await waitFor(() => expect(cp.run).toHaveBeenCalledWith('first-pass benchmark',
       expect.objectContaining({ repair: true })))
@@ -167,7 +167,7 @@ describe('Verify now', () => {
     show()
     fireEvent.click(await screen.findByTestId('verify-now'))
     fireEvent.click(await screen.findByLabelText('check every item'))
-    fireEvent.change(screen.getByLabelText('Reason Code'), { target: { value: 'full check' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'full check' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
     await waitFor(() => expect(cp.run.mock.calls[0][1].limit).toBe(0))
   })

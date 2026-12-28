@@ -12,6 +12,8 @@ import { fetchMigrations, MigrationRow } from '@/api/controlPlane'
 import LinkDomainsDialog from '@/components/LinkDomainsDialog'
 import { appLink, workspaceUI } from '@/workspace'
 import { chooseMigration } from '@/api/migration'
+import { ownName } from '@/utils/accountLabel'
+import { rowState } from './WorkspaceHome.model'
 
 /**
  * Migrations — every tenant pair, and what each one is doing.
@@ -28,19 +30,20 @@ const Counts: React.FC<{ row: MigrationRow }> = ({ row }) => {
   return (
     <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', gap: 0.5 }}>
       <Chip size="small" variant="outlined" color="success"
-            label={`${p.done.toLocaleString()} ${p.done === 1 ? 'user' : 'users'} done`} />
+            label={`${p.done.toLocaleString()} migrated`} />
       {p.running > 0 && (
         <Chip size="small" variant="outlined" color="primary"
-              label={`${p.running.toLocaleString()} ${p.running === 1 ? 'user' : 'users'} running`} />
+              label={`${p.running.toLocaleString()} being migrated`} />
       )}
       {p.pending > 0 && (
         <Chip size="small" variant="outlined"
-              label={`${p.pending.toLocaleString()} pending`} />
+              label={`${p.pending.toLocaleString()} waiting`} />
       )}
       {p.failed > 0 && (
         <Chip size="small" color="error"
-              label={`${p.failed.toLocaleString()} failed`} />
+              label={`${p.failed.toLocaleString()} not finished`} />
       )}
+      {!!p.blocked && <Chip size="small" color="warning" label={`${p.blocked.toLocaleString()} ${p.blocked === 1 ? 'needs' : 'need'} you`} />}
     </Stack>
   )
 }
@@ -107,15 +110,14 @@ export const Migrations: React.FC = () => {
         </IconButton>
       </Stack>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
-        Every migration and how far it is. Up to {maxConcurrent} can run at once.
+        Every client and how far their migration is. Up to {maxConcurrent} can run at once.
       </Typography>
 
       {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
 
       {atCapacity && (
         <Alert severity="info" sx={{ mb: 2 }} data-testid="at-capacity">
-          {activeTotal} of {maxConcurrent} slots in use. Another can start when one finishes: more at once
-          would stall them all.
+          {activeTotal} of {maxConcurrent} are running, which is the most at once. Another can start when one finishes.
         </Alert>
       )}
 
@@ -134,6 +136,7 @@ export const Migrations: React.FC = () => {
         {pairs.map((row) => {
           const p = row.progress
           const pct = p.users ? Math.round(100 * p.done / p.users) : 0
+          const at = rowState(row), own = ownName(row.accountName, row.sourceDomain, row.targetDomain)
           return (
             <Paper key={row.accountId} variant="outlined"
                    data-testid={`migration-${row.accountId}`}
@@ -141,30 +144,23 @@ export const Migrations: React.FC = () => {
                          '&:hover': { borderColor: 'primary.main' } }}
                    onClick={() => navigate(`/migrations/${row.accountId}`)}>
               <Stack direction="row" alignItems="center" spacing={1} useFlexGap flexWrap="wrap" sx={{ mb: 1 }}>
-                <Typography sx={{ fontWeight: 700, fontSize: 15 }}>
-                  {row.sourceDomain || '—'}
+                {/* The client's own name first, when it has one that says more than its two domains. */}
+                {own && <Typography sx={{ fontWeight: 700, fontSize: 16 }}>{own}</Typography>}
+                <Typography sx={{ fontWeight: own ? 400 : 700, fontSize: 15, color: own ? 'text.secondary' : undefined }}>
+                  {row.sourceDomain || 'old Workspace not chosen'}
                 </Typography>
                 <ArrowIcon fontSize="small" color="disabled" />
-                <Typography sx={{ fontWeight: 700, fontSize: 15 }}>
-                  {row.targetDomain || '—'}
+                <Typography sx={{ fontWeight: own ? 400 : 700, fontSize: 15, color: own ? 'text.secondary' : undefined }}>
+                  {row.targetDomain || 'new Workspace not chosen'}
                 </Typography>
-                {row.running ? (
-                  <Chip size="small" color="primary"
-                        label={row.jobs.join(', ') || 'running'} />
-                ) : (
-                  <Chip size="small" variant="outlined" label="idle" />
-                )}
+                <Chip size="small" color={at.tone} variant={row.running ? 'filled' : 'outlined'} label={at.word} data-testid={`state-${row.accountId}`} />
                 <Box sx={{ flex: 1 }} />
-                {/* Straight to "who to migrate": every user, or the ones you choose. */}
-                <Button size="small" variant="outlined" data-testid={`migrate-${row.accountId}`}
+                {/* Straight to "who to migrate": every user, or the ones you choose. Not on one that is finished. */}
+                {!row.approvedAt && <Button size="small" variant="outlined" data-testid={`migrate-${row.accountId}`}
                         disabled={row.running}
                         onClick={(e) => { e.stopPropagation(); navigate(`/migrations/${row.accountId}?run=full`) }}>
-                  Migrate…
-                </Button>
-                {/* The account's own name, only when it says something the pair does not. */}
-                {row.accountName && !row.accountName.replace(/\s+/g, ' ').includes(row.sourceDomain || '\u0000') && (
-                  <Typography variant="caption" color="text.secondary">{row.accountName}</Typography>
-                )}
+                  {at.tone === 'warning' ? 'Carry on…' : 'Migrate…'}
+                </Button>}
                 <ExpandIcon fontSize="small" color="disabled"
                             sx={{ transform: 'rotate(-90deg)' }} />
               </Stack>
@@ -179,7 +175,7 @@ export const Migrations: React.FC = () => {
                      sx={{ flexWrap: 'wrap', gap: 1 }}>
                 <Typography variant="caption" color="text.secondary"
                             data-testid={`users-${row.accountId}`}>
-                  {p.done.toLocaleString()} of {p.users.toLocaleString()} users
+                  {p.done.toLocaleString()} of {p.users.toLocaleString()} {p.users === 1 ? 'person' : 'people'}
                 </Typography>
                 <Counts row={row} />
                 <Box sx={{ flex: 1 }} />

@@ -23,9 +23,9 @@ export default function WorkspaceSearch({ operator, seed }: { operator: boolean;
     <Dialog open={open} onClose={close} fullWidth maxWidth="sm" aria-labelledby="tool-search-title">
       <Box sx={{ px: 3, pt: 2.5, display: 'flex', alignItems: 'center' }}><Typography id="tool-search-title" variant="h6" sx={{ flex: 1 }}>Find a tool</Typography><IconButton aria-label="Close tool search" onClick={close}><Close /></IconButton></Box>
       <DialogContent sx={{ pt: 1 }}>
-        <InputBase autoFocus fullWidth value={query} onChange={e => setQuery(e.target.value)} placeholder="Try sharing, hybrid email, or repair" inputProps={{ 'aria-label': 'Search all tools' }} startAdornment={<InputAdornment position="start"><Search /></InputAdornment>}
+        <InputBase autoFocus fullWidth value={query} onChange={e => setQuery(e.target.value)} placeholder="Try stop, domain or password" inputProps={{ 'aria-label': 'Search all tools' }} startAdornment={<InputAdornment position="start"><Search /></InputAdornment>}
           onKeyDown={e => { if (e.key === 'ArrowDown') { e.preventDefault(); list.current?.querySelector<HTMLElement>('[role="button"]')?.focus() } if (e.key === 'Enter' && results.length === 1) { navigate(results[0].path); close() } }} sx={{ p: 1.5, bgcolor: 'action.hover', borderRadius: 2, mb: 1 }} />
-        <Typography variant="caption" color="text.secondary">{results.length} tools available to your account</Typography>
+        <Typography variant="caption" color="text.secondary">{results.length === 1 ? '1 tool' : `${results.length} tools`} for you</Typography>
         <List ref={list} sx={{ maxHeight: '55vh', overflowY: 'auto' }}>
           {results.map(f => <ListItemButton key={f.path} onClick={() => { navigate(f.path); close() }} sx={{ borderRadius: 2, mb: .5 }}><ListItemText primary={f.label} secondary={f.description} primaryTypographyProps={{ fontWeight: 500 }} /><ArrowForward sx={{ fontSize: 18, ml: 2, color: 'text.secondary' }} /></ListItemButton>)}
         </List>

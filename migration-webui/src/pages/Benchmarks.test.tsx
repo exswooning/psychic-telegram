@@ -21,7 +21,7 @@ import Benchmarks from './Benchmarks'
 describe('the regression set on the Benchmarks page', () => {
   it('asks for an account before it offers to run', async () => {
     render(<MemoryRouter initialEntries={['/benchmarks']}><Benchmarks /></MemoryRouter>)
-    expect(await screen.findByText(/Pick the account/)).toBeTruthy()
+    expect(await screen.findByText(/Pick the client/)).toBeTruthy()
     expect(screen.queryByTestId('job-runner')).toBeNull()
   })
 

@@ -140,6 +140,8 @@ async def adminless_client(body: dict, account_id: int | None = None, op: core.O
 
 def _status(aid: int, d) -> dict:
     """status_view's answer for one migration, from its ledger `d` (the Migration page's and the client link's)."""
+    import cutover
+    import follow_ons
     import lifecycle
     import parity_gate
     import run_watch
@@ -151,9 +153,20 @@ def _status(aid: int, d) -> dict:
         gate = json.loads((parity_gate.HERE / "logs" / "reports" / str(aid) / "parity-gate-latest.json").read_text())
     except (OSError, ValueError):
         gate = None          # never gated: the page keeps its spot-check stage
-    return status_view.build(d, runs=run_watch.list_runs(aid, limit=60),
-                             approved_at=lifecycle.state(aid).get("approved_at"),
-                             domains=(domain("source"), domain("target")), gate=gate, active=bool(core._account_jobs(aid)))
+    source, target = domain("source"), domain("target")
+    # The new Workspace on a subdomain of the old one's domain (i.x.com for x.com) is waiting to take that domain over.
+    # A switch re-points both, so afterwards only its record says it happened.
+    switched = cutover.switch(aid)
+    switch = "done" if switched and switched["appliedAt"] else "due" if switched or (
+        source and target.endswith("." + source)) else None
+    view = status_view.build(d, runs=run_watch.list_runs(aid, limit=60),
+                             approved_at=lifecycle.state(aid).get("approved_at"), domains=(source, target), gate=gate,
+                             active=bool(core._account_jobs(aid)) or any(r["account_id"] == aid for r in follow_ons.pending()),
+                             switch=switch)
+    if view["running"] and view["accounts"]["moved"] < view["accounts"]["total"]:
+        import estimate
+        view["hoursLeft"] = estimate.hours_left(estimate.for_account(aid, core._account_db_path(aid)), view["counts"])
+    return view
 
 
 @app.get("/api/v2/status")
@@ -174,7 +187,7 @@ async def migration_status(account_id: int | None = None, op: core.Operator = co
         from db import MigrationDB
         d = MigrationDB(path)
         try:
-            out = _status(aid, d)
+            out = {**_status(aid, d), "client": (accounts_auth.get_account(aid) or {}).get("name") or ""}
             if op.is_superadmin:
                 out["internal"] = {
                     "jobs": [{"name": j.get("job_name"), "pid": j.get("pid"), "startedAt": j.get("started_at")}

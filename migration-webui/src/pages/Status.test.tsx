@@ -47,11 +47,11 @@ describe('the progress a client sees', () => {
     expect(screen.getByText('a.example.com to b.example.com')).toBeInTheDocument()
   })
 
-  it('names the accounts needing a second pass and says they are retried on their own', async () => {
+  it('names each account that needs someone, with what for, and promises nothing by itself', async () => {
     show()
     const box = await screen.findByTestId('attention')
-    expect(box).toHaveTextContent('c09')
-    expect(box).toHaveTextContent('retried automatically')
+    expect(box).toHaveTextContent('c09: Some files still need copying')
+    expect(box).not.toHaveTextContent(/automatically/)
   })
 
   it('filters the accounts by status and by search', async () => {
@@ -61,7 +61,7 @@ describe('the progress a client sees', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Moved' }))
     expect(screen.getAllByTestId('account-row')).toHaveLength(1)
     fireEvent.click(screen.getByRole('button', { name: 'All' }))
-    fireEvent.change(screen.getByLabelText('Search accounts'), { target: { value: 'p0' } })
+    fireEvent.change(screen.getByLabelText('Search people'), { target: { value: 'p0' } })
     expect(screen.getAllByTestId('account-row')).toHaveLength(1)
     expect(screen.getByText('p014')).toBeInTheDocument()
   })
@@ -112,13 +112,13 @@ describe('the one-to-one check', () => {
     cp.view.mockResolvedValue(base({ check, accountList: rows }))
     show()
     const panel = await screen.findByTestId('check-panel')
-    expect(panel).toHaveTextContent('2 of 3 accounts match exactly')
+    expect(panel).toHaveTextContent('2 of 3 people match exactly')
     expect(panel).toHaveTextContent('100 differences you accepted')
     expect(within(panel).getByText('Needs you')).toBeInTheDocument()
     const first = screen.getAllByTestId('account-row')[0]
     expect(first).toHaveTextContent('p014')
     expect(first).toHaveTextContent('Needs a look')
-    fireEvent.click(within(panel).getByText('Show these accounts'))
+    fireEvent.click(within(panel).getByText('Show these people'))
     expect(screen.getAllByTestId('account-row')).toHaveLength(1)
   })
 
@@ -136,7 +136,7 @@ describe('the one-to-one check', () => {
 it('an account with no migration says so and points to the migrations, never "the move is under way"', async () => {
   cp.view.mockResolvedValue(base({ headline: { state: 'empty', text: 'No accounts in this migration yet.' }, accountList: [] }))
   show()
-  expect(await screen.findByTestId('status-empty')).toHaveTextContent('No migration on this account yet')
+  expect(await screen.findByTestId('status-empty')).toHaveTextContent('Nothing has been migrated for this client yet')
   expect(screen.queryByText(/under way/)).toBeNull()
 })
 

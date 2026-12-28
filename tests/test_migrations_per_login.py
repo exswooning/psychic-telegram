@@ -139,3 +139,38 @@ def test_webui_decides_as_the_login_behind_a_chosen_migration(cp):
     assert webui.resolve_target_account(mine1, a) == (a, "")
     assert webui.resolve_target_account(mine1, theirs)[0] is None
     assert webui.resolve_target_account(a, theirs)[0] is None
+
+
+def test_the_list_says_who_is_finished_and_counts_no_dead_run_as_running(cp, monkeypatch, tmp_path):
+    """The list read "1 user running" beside "idle", and a finished client looked like a stopped one (lesson 191)."""
+    import api_server
+    import lifecycle
+    from config import Settings
+    aid, cookie = _login("dead@run.example")
+    _set_up(aid, "x.example", "y.example")
+    path = Settings(account_id=aid).db_path
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    ledger = MigrationDB(path)
+    with ledger.write() as c:
+        c.executemany("INSERT INTO identity_map (source_email,target_email,entity_type,status) VALUES(?,?,'user',?)",
+                      [("a@x.example", "a@y.example", "DONE"), ("b@x.example", "b@y.example", "RUNNING")])
+
+    cp.cookies.update(cookie)
+
+    def row():
+        return next(r for r in cp.get("/api/v2/migrations").json()["migrations"] if r["accountId"] == aid)
+    try:
+        r = row()
+        assert (r["progress"]["done"], r["progress"]["running"], r["progress"]["pending"], r["approvedAt"]) == (1, 0, 1, None)
+        monkeypatch.setattr(api_server, "_account_jobs", lambda a: [{"account_id": a, "job_name": "migrate"}])
+        assert row()["progress"]["running"] == 1
+        assert row()["progress"]["wakeAt"] is None
+        import cap_schedule
+        cap_schedule.ensure_tables(ledger)
+        cap_schedule._put(ledger, "wake_at", "2026-12-28T10:00:00Z")
+        assert row()["progress"]["wakeAt"] == "2026-12-28T10:00:00Z"      # paused at Google's daily limit, not stopped
+        lifecycle.approve(aid, "boss")
+        assert row()["approvedAt"]
+    finally:
+        lifecycle.undo(aid)
+        ledger.close()
