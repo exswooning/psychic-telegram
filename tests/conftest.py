@@ -28,6 +28,7 @@ os.environ.setdefault("VERIFY_COMMENT_SAMPLE", "1")
 # claims its ledger for the configured pair -- a test's fake pair archived the real one.
 import tempfile as _tempfile  # noqa: E402
 os.environ["MIGRATION_DB"] = os.path.join(_tempfile.mkdtemp(prefix="bitport-tests-"), "migration.db")
+_SUITE_DB = os.environ["MIGRATION_DB"]
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -354,6 +355,9 @@ def _no_run_env_leaks():
     yield
     for name in ("DRIVE_FAILED_USERS", "SCOPE_DROPPED", "CONTROL_PLANE_DB"):
         os.environ.pop(name, None)
+    # test_control_plane sets this without monkeypatch and deletes the file: whichever test the worker ran next
+    # then opened an empty database ("no such table: migration_lifecycle", 28 Dec 2026).
+    os.environ["MIGRATION_DB"] = _SUITE_DB
     # Stop and memory pause are process-wide too: a test that pressed Stop left every
     # later Gmail run stopping before its first message.
     main_mod = sys.modules.get("main")

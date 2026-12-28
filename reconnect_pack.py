@@ -74,15 +74,15 @@ IT -- that is a setting on our side, not something you can fix.
 
 
 # Where each common app lets you in WITHOUT Google: a login code or reset sent to your address, which the move does
-# not change. Checked to load on 21 Dec 2026 (designz's 20 apps plus what its people named). Keys match the app
+# not change. Checked to load on 28 Dec 2026 (designz's 20 apps plus what its people named). Keys match the app
 # name Google logs, lowercased: exact for short names, prefix otherwise.
 APP_LINKS = {
     "canva": "https://www.canva.com/login (choose \"Continue with email\")",
     "openai": "https://chatgpt.com/auth/login (enter your email, not Google)",
     "chatgpt": "https://chatgpt.com/auth/login (enter your email, not Google)",
-    "freepik company": "https://www.magnific.com/log-in (Freepik and Magnific share it; use your email)",
-    "magnific": "https://www.magnific.com/log-in (use your email)",
-    "pixelcut": "https://create.pixelcut.ai/login (use your email)",
+    "freepik company": "https://www.magnific.com/log-in?client_id=magnific (Freepik and Magnific share it; use your email)",
+    "magnific": "https://www.magnific.com/log-in?client_id=magnific (use your email)",
+    "pixelcut": "https://www.pixelcut.ai/ (press Log in, then Continue with email)",
     "unsplash": "https://unsplash.com/users/password/new (password reset)",
     "pinterest": "https://www.pinterest.com/password/reset/",
     "facebook": "https://www.facebook.com/login/identify",
@@ -93,6 +93,7 @@ APP_LINKS = {
     "chat.deepseek.com": "https://chat.deepseek.com/sign_in (use your email)",
     "fiverr": "https://www.fiverr.com/login (choose \"Continue with email\")",
     "behance": "https://account.adobe.com/ (Behance signs in with Adobe; use your email)",
+    "vecteezy": "https://www.vecteezy.com/users/sign_in (use your email)",
     "figma": "https://www.figma.com/login (use your email)",
     "zoom": "https://zoom.us/signin (use your email, or \"Forgot password\")",
 }
