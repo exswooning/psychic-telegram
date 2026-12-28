@@ -1249,6 +1249,8 @@ class _GmailMessages:
             return "DRAFT" in (m.get("labelIds") or [])
         if term == "in:chats":
             return "CHAT" in (m.get("labelIds") or [])
+        if term.startswith("in:sent after:"):      # the API takes seconds; internalDate is in milliseconds
+            return "SENT" in (m.get("labelIds") or []) and int(m["internalDate"]) >= int(term.rsplit(":", 1)[1]) * 1000
         if term.startswith("filename:"):
             ext = term.split(":", 1)[1].encode()
             return bool(_re.search(rb'filename="?[^"\r\n]*\.' + ext + rb'"?', raw, _re.I))

@@ -4473,7 +4473,7 @@ async def _domain_rename_sweep() -> None:
         except Exception as exc:      # noqa: BLE001
             ok, detail = False, repr(exc)
         await _off_loop(domain_rename.final_run_started, owed, ok, detail)
-    # Then the cutover checklist (cutover.py), read once that Delta has ended, so it is ready when someone looks.
+    # Then the cutover checklist (cutover.py), read once that Delta has ended and daily until approval.
     import cutover
     for aid in await _off_loop(cutover.due):
         try:

@@ -8,16 +8,18 @@ a message for the people whose signature Google cannot show Bitport; the operato
 A switch (domain_rename.py: the client moved its domain to the new Workspace) ends a migration. What is left:
 
   1. the final Delta -- it starts by itself (domain_rename.owe_final_run, then the API's sweep): owed, running, done
-  2. mail DNS for the domain the new Workspace now carries: MX at Google, SPF, DKIM, DMARC (mail_dns.assess)
-  3. each person's signature on their NEW primary address. The final Delta carries the old account's default
+  2. who still sends from their old account: those emails are only there, and the final Delta is over (designzgenius's
+     info@ sent 4 in ten days and nothing noticed, lesson 194)
+  3. mail DNS for the domain the new Workspace now carries: MX at Google, SPF, DKIM, DMARC (mail_dns.assess)
+  4. each person's signature on their NEW primary address. The final Delta carries the old account's default
      signature; a named one with the defaults on "No signature" is invisible to Google's API (designzgenius,
      lesson 92), so a signature blank on both sides is a question for the person, never a pass
-  4. the apps people signed into with Google, from both audit logs (third_party_scan.py): who has not signed back in
-  5. approval -- the operator's click on the final report page, never automatic
+  5. the apps people signed into with Google, from both audit logs (third_party_scan.py): who has not signed back in
+  6. approval -- the operator's click on the final report page, never automatic
 
-Items 2-4 read Google and are saved (logs/reports/<account>/cutover-latest.json): the API's domain-rename sweep
-checks once the final Delta has finished, and "Check again" on the page checks on demand. Items 1 and 5 are read
-live each time the page asks.
+Items 2-5 read Google and are saved (logs/reports/<account>/cutover-latest.json): the API's domain-rename sweep
+checks once the final Delta has finished, then daily until approval, and "Check again" on the page checks on demand.
+Items 1 and 6 are read live each time the page asks.
 
   python cutover.py --account-id 11
 """
@@ -28,7 +30,7 @@ import json
 import os
 import sqlite3
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import control_plane_db as cpdb
@@ -38,6 +40,8 @@ HERE = Path(__file__).resolve().parent
 OK, WAITING, ACTION, ERROR, UNKNOWN = "ok", "waiting", "action", "error", "unknown"
 _DNS_STATUS = {mail_dns.OK: OK, mail_dns.WARN: ACTION, mail_dns.STOP: ERROR, mail_dns.UNKNOWN: UNKNOWN}
 NOT_CHECKED = {"status": UNKNOWN, "detail": "Not checked yet.", "rows": []}
+RECHECK_HOURS = 24      # people go on using an old account for days: info@'s first email from it came five days after
+SENT_MAX = 50           # enough to act on; each one found is looked up in the new mailbox
 
 
 def _path(account_id: int) -> Path:
@@ -157,6 +161,51 @@ def signatures(auth, pairs) -> dict:
             "detail": ", ".join(s for s in said if not s.startswith("0 ")) or "Nobody is mapped yet.", "rows": rows}
 
 
+def _only_in_old(auth, src: str, tgt: str, after: int) -> list[int]:
+    """When each email was sent from `src` since `after` (epoch seconds) that `tgt` does not have, in milliseconds."""
+    old, new = auth.source_gmail(src).users().messages(), auth.target_gmail(tgt).users().messages()
+    out = []
+    for m in old.list(userId="me", q=f"in:sent after:{after}", maxResults=SENT_MAX).execute().get("messages", []):
+        got = old.get(userId="me", id=m["id"], format="metadata", metadataHeaders=["Message-ID"]).execute()
+        mid = next((h["value"] for h in got.get("payload", {}).get("headers", []) if h["name"].lower() == "message-id"), "")
+        mid = mid.strip("<> ")
+        if not mid or not new.list(userId="me", q=f"rfc822msgid:{mid}", includeSpamTrash=True).execute().get("messages"):
+            out.append(int(got["internalDate"]))
+    return out
+
+
+def old_accounts(auth, pairs, since: str) -> dict:
+    """Who has sent from their old account since the switch, counting only what the new mailbox lacks: it clears once a
+    catch-up has migrated it. Named by the old address, the one they are reading."""
+    after = int(datetime.fromisoformat(since.replace("Z", "+00:00")).timestamp())
+    rows, first = [], None
+    for src, tgt in pairs:
+        try:
+            only = _only_in_old(auth, src, tgt, after)
+        except Exception as exc:      # noqa: BLE001 - named per person, never a pass
+            rows.append({"label": src, "status": UNKNOWN, "detail": f"A mailbox could not be read: {str(exc)[:160]}"})
+            continue
+        if not only:
+            rows.append({"label": src, "status": OK, "detail": "No email is only in the old account."})
+            continue
+        first = min([*only, *([first] if first else [])])
+        n = f"{len(only)}{' or more' if len(only) >= SENT_MAX else ''}"
+        rows.append({"label": src, "status": ACTION, "detail": (
+            f"{n} email{'' if n == '1' else 's'} sent from the old account since the switch "
+            f"{'is' if n == '1' else 'are'} only there, the last on "
+            f"{datetime.fromtimestamp(max(only) / 1000, timezone.utc):%-d %b}.")})
+    using, unread = (sum(r["status"] == s for r in rows) for s in (ACTION, UNKNOWN))
+    people = f"of {len(rows)} {'person' if len(rows) == 1 else 'people'}"
+    if using:
+        days = min(90, (datetime.now(timezone.utc) - datetime.fromtimestamp(first / 1000, timezone.utc)).days + 2)
+        detail = (f"{using} {people} still {'sends' if using == 1 else 'send'} from the old account. Once they are signed "
+                  f"out of it everywhere, start a catch-up of the last {days} days on the Migrate tab, with Google's "
+                  "import, to migrate those emails.")
+    else:
+        detail = f"{unread} {people} could not be read." if unread else "None since the switch that the new accounts do not already have."
+    return {"status": _worst(r["status"] for r in rows), "detail": detail, "rows": rows}
+
+
 def apps(events) -> dict:
     """events(side) -> the audit log's events for that side (third_party_scan._reports_events)."""
     import third_party_scan as tps
@@ -212,8 +261,20 @@ If you don't use a signature, there is nothing to do.
 Thank you."""
 
 
+SIGN_OUT = """Hello,
+
+Your email has changed over to your new Google Workspace, but some emails are still being sent from your old account. Please change over every computer and phone you use:
+
+1. On a computer: open Gmail, click your picture at the top right and sign out. Sign in again with your usual email address and the password of your new account.
+2. On a phone: open the Gmail app, tap your picture, then "Manage accounts on this device". Remove the old account and add your usual email address again.
+
+Nothing you sent is lost: we will migrate those emails to your new account.
+
+Thank you."""
+
+
 def reminder(found: dict, text: str) -> dict:
-    """{"message": {to, text}} for the people whose signature only they can set, {} when there are none."""
+    """{"message": {to, text}} for the people who have something to do themselves, {} when there are none."""
     to = [r["label"] for r in found.get("rows", []) if r["status"] == ACTION]
     return {"message": {"to": to, "text": text}} if to else {}
 
@@ -303,10 +364,11 @@ def view(account_id: int) -> dict:
     except (OSError, ValueError):
         saved = {}
     domain = (sw["sides"].get("target") or {}).get("to") or cfg["domain"]
-    sig = saved.get("signatures", NOT_CHECKED)
+    sig, old = saved.get("signatures", NOT_CHECKED), saved.get("oldAccounts", NOT_CHECKED)
     return {"accountId": account_id, "switch": sw, "checkedAt": saved.get("checkedAt"), "items": [
         {"key": "finalDelta", "title": "The last catch-up", "rows": [], **final_delta(account_id, sw["appliedAt"],
                                                                                       cfg["db_path"])},
+        {"key": "oldAccounts", "title": "Emails sent from the old accounts", **old, **reminder(old, SIGN_OUT)},
         {"key": "dns", "title": f"Email settings of {domain}", **saved.get("dns", NOT_CHECKED)},
         {"key": "signatures", "title": "Email signatures on the new addresses", **sig, **reminder(sig, ADD_IT)},
         {"key": "apps", "title": "Apps people signed into with Google", **saved.get("apps", NOT_CHECKED)},
@@ -314,8 +376,8 @@ def view(account_id: int) -> dict:
 
 
 def check(account_id: int, *, settings=None, auth=None, events=None, lookup=mail_dns.dig) -> dict:
-    """Read DNS, signatures and apps now and save them; then the page's view. Nothing while a recorded switch waits to
-    be applied, nor before a switch when the page has no list."""
+    """Read the old accounts, DNS, signatures and apps now and save them; then the page's view. Nothing while a recorded
+    switch waits to be applied, nor before a switch when the page has no list."""
     sw = switch(account_id)
     if not view(account_id).get("items") or (sw and not sw["appliedAt"]):
         return view(account_id)
@@ -328,10 +390,11 @@ def check(account_id: int, *, settings=None, auth=None, events=None, lookup=mail
     if events is None:
         import third_party_scan
         events = lambda side: third_party_scan._reports_events(settings, side, 180)      # noqa: E731
-    from db import MigrationDB
+    from db import MigrationDB, mail_account
     db = MigrationDB(_config(account_id)["db_path"] or settings.db_path)
-    try:
-        pairs = [(r[0], r[1]) for r in db.identity_pairs()]
+    try:      # people only (a group has no mailbox), each with the account their mail goes to (User map)
+        pairs = [(r["source_email"], mail_account(db, r["source_email"], r["target_email"]))
+                 for r in db.all_identities() if r["entity_type"] == "user" and r["target_email"]]
     finally:
         db.close()
     cfg = _config(account_id)
@@ -346,6 +409,8 @@ def check(account_id: int, *, settings=None, auth=None, events=None, lookup=mail
         found["rows"] = [{**r, "label": src} for (src, _), r in zip(pairs, found["rows"])]
     saved = {"checkedAt": now, "dns": dns(domain, lookup), "signatures": found,
              "apps": apps(events) if sw else apps_before(events)}
+    if sw:
+        saved["oldAccounts"] = old_accounts(auth, pairs, sw["appliedAt"])
     path = _path(account_id) if sw else _before_path(account_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(saved, indent=1))
@@ -353,18 +418,21 @@ def check(account_id: int, *, settings=None, auth=None, events=None, lookup=mail
 
 
 def due() -> list[int]:
-    """Accounts whose final Delta has ended since the checklist was last read: the sweep checks each once."""
+    """Accounts whose final Delta has ended since the checklist was last read, or was read over a day ago: the sweep
+    checks each once, then daily until it is approved."""
     try:
         with cpdb.ro() as c:
             ids = [r[0] for r in c.execute("SELECT DISTINCT account_id FROM domain_renames WHERE applied_at IS NOT NULL")]
     except sqlite3.OperationalError:
         return []
-    out = []
+    out, day_ago = [], (datetime.now(timezone.utc) - timedelta(hours=RECHECK_HOURS)).strftime("%Y-%m-%dT%H:%M:%S")
     for aid in ids:
         v = view(aid)
         final = next((i for i in v.get("items", []) if i["key"] == "finalDelta"), {})
         approved = next((i for i in v.get("items", []) if i["key"] == "approval"), {}).get("status") == OK
-        if final.get("at") and final["status"] != WAITING and not approved and (v.get("checkedAt") or "") < final["at"]:
+        if not final.get("at") or final["status"] == WAITING or approved:
+            continue
+        if (v.get("checkedAt") or "") < max(final["at"], day_ago):
             out.append(aid)
     return out
 

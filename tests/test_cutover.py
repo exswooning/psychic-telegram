@@ -2,8 +2,11 @@
 on the new addresses, apps to sign back into, approval. For designzgenius (17-21 Dec 2026) each was checked by hand,
 and its client found the blank signature before anything in Bitport did."""
 import asyncio
+import json
 import os
+import re
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -121,6 +124,33 @@ def test_signatures_name_what_is_missing_and_where(settings):
     assert s["status"] == "error" and s["detail"] == "1 set, 1 not there yet, 2 to ask about, 1 not read"
 
 
+def _mail(gmail, mid, at, label="SENT"):
+    got = gmail.add_message(f"Message-ID: <{mid}@x.example>\r\nSubject: hi\r\n\r\nhi".encode(), [label])
+    gmail.messages[got]["internalDate"] = str(int(datetime.fromisoformat(at).timestamp() * 1000))
+
+
+def test_who_still_sends_from_the_old_account_is_named_until_the_new_mailbox_has_it(settings):
+    """designzgenius's info@ sent 4 emails from the old mailbox after its switch and nothing noticed (lesson 194)."""
+    auth = _Auth(settings)                                                     # e@'s new mailbox cannot be read
+    pairs = [(f"{u}@old.x.example", f"{u}@x.example") for u in "abcde"]
+    first = "2026-12-22T09:00:00+00:00"
+    for u in "abe":
+        _mail(auth.source_gmail(f"{u}@old.x.example"), f"{u}1", first)
+    _mail(auth.source_gmail("a@old.x.example"), "a2", "2026-12-27T09:00:00+00:00")
+    _mail(auth.target_gmail("b@x.example"), "b1", first)                       # a catch-up has migrated it
+    _mail(auth.source_gmail("c@old.x.example"), "c1", "2026-12-16T09:00:00+00:00")   # before the switch
+    _mail(auth.source_gmail("d@old.x.example"), "d1", first, "INBOX")          # received, not sent
+    s = cutover.old_accounts(auth, pairs, APPLIED)
+    assert {r["label"][0]: r["status"] for r in s["rows"]} == {
+        "a": "action", "b": "ok", "c": "ok", "d": "ok", "e": "unknown"}
+    assert s["rows"][0] == {"label": "a@old.x.example", "status": "action", "detail":
+                            "2 emails sent from the old account since the switch are only there, the last on 27 Dec."}
+    assert s["status"] == "action" and s["detail"].startswith("1 of 5 people still sends from the old account.")
+    days = int(re.search(r"last (\d+) days", s["detail"]).group(1))           # must reach back to the first of them
+    assert timedelta(days=days) > datetime.now(timezone.utc) - datetime.fromisoformat(first)
+    assert cutover.old_accounts(auth, pairs[1:4], APPLIED)["status"] == "ok"
+
+
 def test_mail_dns_a_stop_is_an_error_and_a_missing_dmarc_something_to_do():
     assert cutover.dns("x.example", _dns(GOOD_DNS))["status"] == "ok"
     no_dmarc = cutover.dns("x.example", _dns({k: v for k, v in GOOD_DNS.items() if k[0] != "_dmarc.x.example"}))
@@ -159,8 +189,9 @@ def test_apps_name_who_has_not_signed_back_in():
 def test_check_saves_what_it_read_and_the_sweep_checks_once_after_the_final_delta(settings):
     _switch(9406, db_path=settings.db_path)
     with closing(MigrationDB(settings.db_path)) as ledger:
-        ledger.conn.execute("INSERT INTO identity_map (source_email,target_email,entity_type) VALUES(?,?,'user')",
-                            ("a@old.x.example", "a@x.example"))
+        for u, kind in (("a", "user"), ("team", "group")):                # a group has no mailbox to read
+            ledger.conn.execute("INSERT INTO identity_map (source_email,target_email,entity_type) VALUES(?,?,?)",
+                                (f"{u}@old.x.example", f"{u}@x.example", kind))
         ledger.conn.commit()
     assert 9406 not in cutover.due()                                   # no final Delta has ended yet
     _run(9406, "started", "2026-12-17T15:48:00.000Z")
@@ -170,10 +201,20 @@ def test_check_saves_what_it_read_and_the_sweep_checks_once_after_the_final_delt
     auth.target_gmail("a@x.example").set_signature("A")
     v = cutover.check(9406, settings=settings, auth=auth, events=_events(LOG), lookup=_dns(GOOD_DNS))
     assert {i["key"]: i["status"] for i in v["items"]} == {
-        "finalDelta": "ok", "dns": "ok", "signatures": "ok", "apps": "action", "approval": "action"}
+        "finalDelta": "ok", "oldAccounts": "ok", "dns": "ok", "signatures": "ok", "apps": "action", "approval": "action"}
     assert v["checkedAt"] > "2026-12-17T16:30:00.000Z" and 9406 not in cutover.due()
     assert _item(cutover.view(9406), "signatures")["rows"] == [
         {"label": "a@x.example", "status": "ok", "detail": "Set on a@x.example"}]
+    # info@'s first email from the old account came five days after the switch: one look is not enough (lesson 194).
+    path = cutover._path(9406)
+    path.write_text(json.dumps({**json.loads(path.read_text()), "checkedAt": (
+        datetime.now(timezone.utc) - timedelta(hours=25)).strftime("%Y-%m-%dT%H:%M:%S.000Z")}))
+    assert 9406 in cutover.due()
+    lifecycle.approve(9406, "boss")
+    try:
+        assert 9406 not in cutover.due()
+    finally:
+        lifecycle.undo(9406)
 
 
 def test_the_page_reads_and_rechecks_through_the_api(cp, monkeypatch):
@@ -181,7 +222,7 @@ def test_the_page_reads_and_rechecks_through_the_api(cp, monkeypatch):
     assert cp.get(f"/api/v2/cutover?account_id={me}").json()["switch"] is None
     _switch(me)
     v = cp.get(f"/api/v2/cutover?account_id={me}").json()
-    assert [i["key"] for i in v["items"]] == ["finalDelta", "dns", "signatures", "apps", "approval"]
+    assert [i["key"] for i in v["items"]] == ["finalDelta", "oldAccounts", "dns", "signatures", "apps", "approval"]
     assert _item(v, "dns")["detail"] == "Not checked yet."
     monkeypatch.setattr(cutover, "check", lambda aid: {"accountId": aid, "checked": True})
     assert cp.post(f"/api/v2/cutover/check?account_id={me}").json() == {"accountId": me, "checked": True}
@@ -248,9 +289,14 @@ def test_before_a_switch_the_list_prepares_it_and_writes_to_the_addresses_people
 def test_after_the_switch_the_message_asks_to_add_the_signature_again():
     _switch(9411)
     cutover._path(9411).parent.mkdir(parents=True, exist_ok=True)
-    cutover._path(9411).write_text('{"signatures": {"status": "error", "detail": "", "rows": ['
+    cutover._path(9411).write_text('{"oldAccounts": {"status": "action", "detail": "", "rows": ['
+                                   '{"label": "d@old.x.example", "status": "action", "detail": "1 email"}]},'
+                                   ' "signatures": {"status": "error", "detail": "", "rows": ['
                                    '{"label": "a@x.example", "status": "ok", "detail": ""},'
                                    '{"label": "b@x.example", "status": "error", "detail": "a Delta carries it"},'
                                    '{"label": "c@x.example", "status": "action", "detail": "ask"}]}}')
     m = _item(cutover.view(9411), "signatures")["message"]
     assert m["to"] == ["c@x.example"] and "add it again" in m["text"]   # b@'s is Bitport's to carry, not theirs
+    m = _item(cutover.view(9411), "oldAccounts")["message"]
+    assert m["to"] == ["d@old.x.example"] and "Remove the old account" in m["text"]
+    assert "we will migrate those emails" in m["text"]
