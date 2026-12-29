@@ -14,6 +14,9 @@ import inspect
 import json
 import os
 import tempfile
+from types import SimpleNamespace
+
+import pytest
 
 import full_setup
 import server_source  # noqa: E402 -- the server and its split-out modules
@@ -90,6 +93,13 @@ class TestAnInterruptedRunIsReconciledAtStartup:
     startup into a dated interrupted result, the same way inventory scans
     are reconciled.
     """
+    @pytest.fixture(autouse=True)
+    def no_other_setup_runs(self, monkeypatch):
+        """The reconciler leaves every marker alone while any command line on the machine names full_setup.py.
+        Read from the real machine, a command in another window failed four of these in a full run (29 Dec 2026)."""
+        import api_server
+        monkeypatch.setattr(api_server.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=""))
+
     def _run(self, monkeypatch, state: dict, subdir: str = ""):
         import api_server
         d = tempfile.mkdtemp()

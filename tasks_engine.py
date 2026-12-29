@@ -315,6 +315,9 @@ class TasksMigrator:
     def _patch_existing(self, src_id: str, target_id: str, task: dict,
                         tgt_list: str) -> None:
         """Carry a source-side edit onto the copy already made."""
+        if self.settings.dry_run:
+            self.stats["updated"] += 1
+            return
         # Google leaves an emptied note or due date out: said as empty, or the old one stays on the copy (lesson 165).
         body = {"notes": "", "due": None, **{f: task[f] for f in TASK_FIELDS if task.get(f) is not None}}
         try:

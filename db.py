@@ -1103,6 +1103,12 @@ class MigrationDB:
             f"SELECT source_id, target_id FROM id_mapping WHERE source_user=? "
             f"AND type IN ({marks})", (source_user, *types))}
 
+    def mapped_at(self, source_user: str, source_id: str, item_type: str) -> float:
+        """When this item's copy was made, in seconds since 1970; 0 when it has none."""
+        row = self.conn.execute("SELECT CAST(strftime('%s', created_at) AS INTEGER) FROM id_mapping WHERE source_user=? "
+                                "AND source_id=? AND type=?", (source_user, source_id, item_type)).fetchone()
+        return float(row[0] or 0) if row else 0.0
+
     def target_for_source_id(self, source_id: str,
                              types: tuple[str, ...] = DRIVE_ITEM_TYPES) -> Optional[str]:
         """The target id for a source file/folder, whoever owned it.

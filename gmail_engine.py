@@ -172,7 +172,7 @@ class GmailMigrator:
         self.scan_limiter = RateLimiter(getattr(settings, "mail_scan_qps", settings.per_user_qps))
         self.stats = {
             "inserted": 0, "failed": 0, "skipped": 0,
-            "drafts_inserted": 0, "drafts_failed": 0, "drafts_skipped": 0,
+            "drafts_inserted": 0, "drafts_updated": 0, "drafts_failed": 0, "drafts_skipped": 0,
             "filters_inserted": 0, "filters_failed": 0, "filters_skipped": 0,
             "links_rewritten": 0,
         }
@@ -1502,6 +1502,8 @@ class GmailMigrator:
         return None
 
     def _replay_label_changes(self) -> None:
+        if self.settings.dry_run:
+            return
         start = self._history_marker()
         if not start:
             log.warning("[%s] label changes on mail already migrated were not replayed: no history marker yet "
@@ -1964,12 +1966,45 @@ class GmailMigrator:
             if not token:
                 return
 
-    def _migrate_drafts(self) -> None:
+    def _draft_edited(self, did: str, copy: str, version: str) -> bool:
+        """Has the person changed this draft on the source since its copy was made, and left the copy alone? Gmail gives
+        an edited draft a new message id and keeps the draft id. A copy older than that record is judged by when each
+        side was last saved: Gmail dates a draft by its last save, a copy by the moment it was made (read live on
+        infinex, 29 Dec 2026)."""
+        kept = self.db.mirror_fingerprint(self.source_user, f"draft:{did}") or {}
+        if kept.get("revision") == version:
+            return False
+        made = self.db.mapped_at(self.source_user, did, "draft")
+
+        def saved(svc, draft: str) -> tuple[str, float]:
+            m = self._retry(lambda: svc.users().drafts().get(
+                userId="me", id=draft, format="minimal").execute()).get("message") or {}
+            return m.get("id"), int(m.get("internalDate") or 0) / 1000
+        try:
+            if not kept.get("revision") and saved(self.src, did)[1] <= made:
+                self.db.put_mirror_fingerprint(self.source_user, f"draft:{did}", revision=version)
+                return False
+            now, at = saved(self.tgt, copy)
+        except (PermanentAPIError, RuntimeError):      # not readable now, or sent or deleted in the new account
+            return False
+        touched = now != kept["tgt_version"] if kept.get("tgt_version") else at > made + 60
+        if touched:
+            log.info("[%s] draft %s changed on both sides: the copy stays as the person has it", self.source_user, did)
+            return False
+        return True
+
+    def _migrate_drafts(self) -> set[str]:
+        """Every draft the source lists: created on the target, or written into the same copy again when the person has
+        edited it since. Returns the ids listed."""
+        listed = set()
         for ref in self._iter_drafts():
             did = ref["id"]
-            if self.db.get_target_id(self.source_user, did, "draft"):
+            listed.add(did)
+            copy = self.db.get_target_id(self.source_user, did, "draft")
+            if copy and not self._draft_edited(did, copy, (ref.get("message") or {}).get("id")):
                 self.stats["drafts_skipped"] += 1
                 continue
+            done = "drafts_updated" if copy else "drafts_inserted"
 
             try:
                 full = self._retry(lambda d=did: self.src.users().drafts().get(
@@ -1987,8 +2022,8 @@ class GmailMigrator:
             approx_bytes = (len(raw) * 3) // 4   # see the messages path above
 
             if self.settings.dry_run:
-                log.info("[DRY RUN] would create draft from %s", did)
-                self.stats["drafts_inserted"] += 1
+                log.info("[DRY RUN] would %s draft from %s", "update the copy of" if copy else "create a", did)
+                self.stats[done] += 1
                 continue
 
             body: dict = {"message": {}}
@@ -2003,10 +2038,12 @@ class GmailMigrator:
             else:
                 body["message"]["raw"] = raw
 
+            def write(b=body, md=media, into=copy):
+                drafts = self.tgt.users().drafts()
+                return (drafts.update(userId="me", id=into, body=b, media_body=md) if into else
+                        drafts.create(userId="me", body=b, media_body=md)).execute()
             try:
-                result = self._retry(lambda b=body, md=media: self.tgt.users().drafts().create(
-                    userId="me", body=b, media_body=md,
-                ).execute())
+                result = self._retry(write)
             except (PermanentAPIError, RuntimeError) as exc:
                 self.db.log_audit(self.source_user, did, "draft", "FAILED", str(exc))
                 self.stats["drafts_failed"] += 1
@@ -2018,7 +2055,11 @@ class GmailMigrator:
                     except OSError:
                         pass
 
-            self.db.record_mapping(self.source_user, did, result["id"], "draft")
+            if not copy:
+                self.db.record_mapping(self.source_user, did, result["id"], "draft")
+            self.db.put_mirror_fingerprint(self.source_user, f"draft:{did}", deleted=0,
+                                           revision=(full.get("message") or {}).get("id"),
+                                           tgt_version=(result.get("message") or {}).get("id"))
             note = ""
             if "TRASH" in ((full.get("message") or {}).get("labelIds") or []):
                 tmid = (result.get("message") or {}).get("id")
@@ -2030,7 +2071,8 @@ class GmailMigrator:
                     note = f"could not put it in the Trash: {str(exc)[:120]}"
             self.db.log_audit(self.source_user, did, "draft", "SUCCESS", note,
                               bytes_moved=approx_bytes)
-            self.stats["drafts_inserted"] += 1
+            self.stats[done] += 1
+        return listed
 
     # -- filters -------------------------------------------------------------
     def _existing_filter(self, body: dict) -> str | None:

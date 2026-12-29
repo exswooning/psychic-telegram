@@ -439,6 +439,9 @@ class ContactsMigrator:
         describes a different object entirely. So the target is read first;
         that is one extra call, paid only for contacts that actually changed.
         """
+        if self.settings.dry_run:
+            self.stats["updated"] += 1
+            return
         body, alternate_names = _contact_write_body(person)
         if not body:
             self.stats["skipped"] += 1

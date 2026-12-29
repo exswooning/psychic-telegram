@@ -18,6 +18,7 @@ is judged on its own twin. A batch that cannot be read cleanly is run again one 
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
 import re
@@ -207,6 +208,7 @@ class LiveDriver(Driver):
         with cpdb.ro() as conn:
             admin = conn.execute("SELECT id FROM accounts WHERE is_superadmin=1 ORDER BY id LIMIT 1").fetchone()
         self.token = accounts_auth.create_session(admin[0])
+        atexit.register(accounts_auth.delete_session, self.token)      # 132 were left valid by 10 Dec (lesson 203)
         self.domain = (accounts_auth.get_tenant_config(account_id, "source") or {}).get("domain", "")
         self.started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 

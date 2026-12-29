@@ -1921,15 +1921,15 @@ class _CalEvents:
             raise http_error(400, "required", "organizer is required for import")
         if "start" not in body or "end" not in body:
             raise http_error(400, "required", "start and end are required")
-        eid = self.s._new_id("imp")
-        if calendarId != "primary":
-            ev = copy.deepcopy(body)
-            ev["id"] = eid
-            self.s.cal_events[calendarId][eid] = ev
-            return {"id": eid, "iCalUID": body["iCalUID"]}
-        ev = copy.deepcopy(body)
-        ev["id"] = eid
-        self.s.store[eid] = ev
+        # As Google: an iCalUID the calendar already holds is that same event, written again -- which cancels a series'
+        # changed days (c06, a. -> b., 7 Dec 2026).
+        events = self.s._events_of(calendarId)
+        eid = next((i for i, e in events.items() if e.get("iCalUID") == body["iCalUID"]
+                    and not e.get("recurringEventId")), None) or self.s._new_id("imp")
+        for e in events.values():
+            if e.get("recurringEventId") == eid:
+                e["status"] = "cancelled"
+        events[eid] = {**copy.deepcopy(body), "id": eid}
         return {"id": eid, "iCalUID": body["iCalUID"]}
 
     def instances(self, **kw):
@@ -1955,15 +1955,17 @@ class _CalEvents:
     def patch(self, **kw):
         return _Call(self.s, "events.patch", self._patch, kw)
 
-    def _patch(self, eventId: str, body: dict, sendUpdates: str = "", **_):
-        if eventId not in self.s.store:
+    def _patch(self, eventId: str, body: dict, calendarId: str = "primary", sendUpdates: str = "", **_):
+        events = self.s._events_of(calendarId)
+        if eventId not in events:
             raise http_error(404, "notFound", eventId)
         if sendUpdates != "none":
             raise AssertionError(
                 "events.patch during migration must pass sendUpdates='none'"
             )
-        self.s.store[eventId].update(body)
-        return copy.deepcopy(self.s.store[eventId])
+        # An imported event is a private copy: a patched guest list answers 200 and changes nothing (live, 2 Oct 2026).
+        events[eventId].update({k: v for k, v in body.items() if k != "attendees"})
+        return copy.deepcopy(events[eventId])
 
 
 # ======================================================================

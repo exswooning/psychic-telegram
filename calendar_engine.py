@@ -73,6 +73,13 @@ def list_settings(entry: dict) -> tuple[dict, bool]:
     return body, rgb
 
 
+def _answers(attendees: list[dict] | None, calendar_id: str = "") -> dict[str, str]:
+    """Who is invited, and what each has answered ("" = nothing yet). Not the calendar the event lives on: an import
+    adds that one itself (_attendees_for)."""
+    return {(a.get("email") or "").lower(): (a.get("responseStatus") or "").replace("needsAction", "")
+            for a in attendees or [] if (a.get("email") or "").lower() != calendar_id.lower()}
+
+
 def is_future(item: dict, now: str | None = None) -> bool:
     """Does the event (or any of its series) still lie ahead? A series with no
     UNTIL, or one past now, counts as ahead: a COUNT-bounded one is not worth
@@ -248,6 +255,16 @@ class CalendarMigrator:
     def _patch_existing(self, eid: str, target_id: str, item: dict,
                         tgt_cal_id: str, src_cal_id: str = "primary") -> None:
         """Carry a source-side edit onto the copy we already made."""
+        if self.settings.dry_run:
+            self.stats["updated"] += 1
+            return
+        # One changed day of a series cannot be imported on its own: its guests stay as they are.
+        copy = {} if item.get("recurringEventId") else self._copy_now(target_id, tgt_cal_id)
+        want, have = (_answers(rows, tgt_cal_id) for rows in
+                      (self._map_attendees(item.get("attendees")), copy.get("attendees")))
+        if copy and (want.keys() != have.keys() or any(a and a != have[who] for who, a in want.items())):
+            self._reimport_existing(eid, target_id, item, tgt_cal_id, src_cal_id)
+            return
         # Google leaves an emptied text out: said as empty, or the old one stays on the copy.
         body = {"description": "", "location": "", **{k: item[k] for k in _PATCH_KEYS if k in item}}
         self._rewrite_links(body)
@@ -263,24 +280,75 @@ class CalendarMigrator:
             return
         self._copied(eid, src_cal_id, item)
         self.stats["updated"] += 1
+        if copy and not copy.get("conferenceData"):      # a Meet link added since the copy was made
+            self._give_future_meeting_a_meet(item, target_id, tgt_cal_id)
+
+    def _copy_now(self, target_id: str, tgt_cal_id: str) -> dict:
+        """The copy as it stands; {} when Google does not give it."""
+        try:
+            return self._retry(lambda: self.tgt.events().get(
+                calendarId=tgt_cal_id, eventId=target_id).execute()) or {}
+        except (PermanentAPIError, RuntimeError):
+            return {}
 
     def _reimport_existing(self, eid: str, target_id: str, item: dict,
                            tgt_cal_id: str, src_cal_id: str) -> None:
         """Import again, to fix a copy's guests. Every imported event is a private copy,
         and a private copy ignores a patched guest list -- live, the patch returned 200
         and left the event untouched -- while events.import, keyed on iCalUID, rewrites
-        the same copy (its links too)."""
+        the same copy (its links too) and tells nobody.
+
+        What the import would take away is put back: an answer given only on the copy, the
+        copy's own Meet link, and a series' changed days, which an import cancels (c06)."""
+        if self.settings.dry_run:
+            self.stats["updated"] += 1
+            return
+        copy = self._copy_now(target_id, tgt_cal_id)
+        body, given = self._build_import_body(item, tgt_cal_id), _answers(copy.get("attendees"))
+        for a in body.get("attendees", []):
+            who = (a.get("email") or "").lower()
+            if a.get("responseStatus") in (None, "needsAction") and given.get(who):
+                a["responseStatus"] = given[who]
+        days = self._changed_days(eid, src_cal_id) if item.get("recurrence") else {}
+        for day in days:      # out of step until it is back: any later pass that meets one puts it back
+            self.db.stamp_event(self.source_user, self._event_key(src_cal_id, day), "0")
         try:
-            result = self._write_event(item, self._build_import_body(item, tgt_cal_id), tgt_cal_id)
+            result = self._write_event(item, body, tgt_cal_id)
         except (PermanentAPIError, RuntimeError) as exc:
             self.db.log_audit(self.source_user, eid, "event", "FAILED", str(exc))
             self.stats["failed"] += 1
             return
-        if result.get("id") and result["id"] != target_id:
-            self.db.record_mapping(self.source_user, self._event_key(src_cal_id, eid),
-                                   result["id"], "event")
+        written = result.get("id") or target_id
+        if written != target_id:
+            self.db.record_mapping(self.source_user, self._event_key(src_cal_id, eid), written, "event")
         self._copied(eid, src_cal_id, item)
         self.stats["updated"] += 1
+        if not copy.get("conferenceData"):
+            self._give_future_meeting_a_meet(item, written, tgt_cal_id)
+        elif not result.get("conferenceData"):
+            try:
+                self._retry(lambda: self.tgt.events().patch(
+                    calendarId=tgt_cal_id, eventId=written, body={"conferenceData": copy["conferenceData"]},
+                    conferenceDataVersion=1, sendUpdates="none").execute())
+            except (PermanentAPIError, RuntimeError) as exc:
+                log.warning("[%s] could not put the Meet link back on %s: %s", self.source_user, eid, exc)
+        for day, target_day in days.items():
+            occurrence = self.fetch_event(day, src_cal_id)
+            if occurrence:
+                self._patch_existing(day, target_day, occurrence, tgt_cal_id, src_cal_id)
+            else:
+                self.db.log_audit(self.source_user, day, "event", "FAILED",
+                                  "its series was written again and this day could not be read to put it back")
+                self.stats["failed"] += 1
+
+    def _changed_days(self, eid: str, src_cal_id: str) -> dict[str, str]:
+        """The changed days of a series that have a copy: source id -> target id. Google names one after its series and
+        its original start (series_20261208T041500Z).
+        ponytail: a day changed only on the copy is not among them, and an import cancels it."""
+        series = self._event_key(src_cal_id, eid) + "_"
+        return {key.partition("::")[2]: tid
+                for key, tid in self.db.mapped_ids(self.source_user, ("event",)).items()
+                if key.startswith(series) and re.fullmatch(r"\d{8}(T\d{6}Z)?", key[len(series):])}
 
     def _links_owed(self, item: dict) -> bool:
         """A redo run (REDO_UNREWRITTEN_LINKS) repoints links in events copied before
@@ -747,6 +815,9 @@ class CalendarMigrator:
                 self._patch_existing(eid, copied, item, tgt_cal_id, src_cal_id)
             else:
                 self.stats["skipped"] += 1
+            return
+        if self.settings.dry_run:
+            self.stats["exceptions"] += 1
             return
 
         # The master is looked up on the same calendar: a series and its

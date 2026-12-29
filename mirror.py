@@ -715,34 +715,10 @@ class Cycle:
         self.count("gmail", "labels")
 
     def _gmail_drafts(self, gm, src: str) -> None:
-        """Drafts are edited in place: Gmail gives an edited draft a new message id and
-        keeps the draft id, so a changed message id is an edit."""
-        seen, unmapped = set(), False
-        for ref in gm._iter_drafts():
-            did, msg_id = ref["id"], (ref.get("message") or {}).get("id")
-            seen.add(did)
-            tid = self.db.get_target_id(src, did, "draft")
-            if not tid:
-                unmapped = True
-                continue
-            fp = self.db.mirror_fingerprint(src, f"draft:{did}") or {}
-            if fp.get("revision") and fp["revision"] != msg_id:
-                full = _call(lambda: gm.src.users().drafts().get(
-                    userId="me", id=did, format="raw").execute())
-                raw = (full.get("message") or {}).get("raw", "")
-                if not isinstance(raw, str):
-                    raw = raw.decode()
-                _call(lambda: gm.tgt.users().drafts().update(
-                    userId="me", id=tid, body={"message": {"raw": raw}}).execute())
-                self.count("gmail", "edited")
-            self.db.put_mirror_fingerprint(src, f"draft:{did}", revision=msg_id)
-        if unmapped:
-            before = len(self.db.mapped_ids(src, ("draft",)))
-            gm._migrate_drafts()
-            self.count("gmail", "new", len(self.db.mapped_ids(src, ("draft",))) - before)
-            for ref in gm._iter_drafts():
-                self.db.put_mirror_fingerprint(src, f"draft:{ref['id']}",
-                                               revision=(ref.get("message") or {}).get("id"))
+        """The engine's own pass: a new draft is created, an edited one written into the same copy."""
+        seen = gm._migrate_drafts()
+        self.count("gmail", "new", gm.stats["drafts_inserted"])
+        self.count("gmail", "edited", gm.stats["drafts_updated"])
         gone = [d for d in self.db.mapped_ids(src, ("draft",)) if d not in seen]
         fresh = [d for d in gone if not (self.db.mirror_fingerprint(src, f"draft:{d}") or {}).get("deleted")]
         for d in fresh:
@@ -815,7 +791,7 @@ class Cycle:
         if tid and fresh and not item.get("recurringEventId"):
             # The feed says it changed: update in place, whatever the ledger's own
             # staleness stamp says (events copied before it existed have none).
-            cm._patch_existing(item["id"], tid, item, tgt_cal)
+            cm._patch_existing(item["id"], tid, item, tgt_cal, src_cal)
             self.count("calendar", "edited")
         else:
             # New, a recurring exception, or a full pass -- where the migrator's own

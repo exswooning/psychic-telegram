@@ -59,6 +59,7 @@ class TestStaleness:
 class _Cal:
     def __init__(self): self.patched = []
     def events(self): return self
+    def get(self, **kw): return type("R", (), {"execute": lambda s=None: {"id": kw["eventId"]}})()
     def patch(self, **kw):
         self.patched.append(kw)
         return type("R", (), {"execute": lambda s=None: {}})()

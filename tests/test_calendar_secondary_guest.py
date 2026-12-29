@@ -18,6 +18,7 @@ def _mig(db, settings):
     m.db, m.settings, m.source_user = db, settings, "u@tenanta.com"
     m.stats = {"events": 0, "exceptions": 0, "failed": 0, "skipped": 0, "updated": 0}
     m._retry = lambda fn, label=None: fn()
+    m._copy_now = lambda target_id, cal: {"id": target_id}
     return m
 
 

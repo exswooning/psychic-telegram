@@ -113,12 +113,15 @@ def retry(auth, db, settings, apply: bool = False, limit: int | None = None,
             if apply:
                 try:
                     cm = calendar_cls(auth, db, settings, src_user, tgt_user)
+                    # One event has one id on every calendar it is on, and its record does not say which: each of the
+                    # person's own calendars is asked (only the main one was, so the others' failures stayed).
+                    calendars = [("primary", "primary"), *db.mapped_ids(src_user, ("calendar",)).items()]
                     for eid in events:
-                        item = cm.fetch_event(eid)
-                        if item is None:
-                            continue
-                        cm.migrate_event(item)
-                        stats["retried"] += 1
+                        found = [(item, tgt_cal, src_cal) for src_cal, tgt_cal in calendars
+                                 if (item := cm.fetch_event(eid, src_cal))]
+                        for args in found:
+                            cm.migrate_event(*args)
+                        stats["retried"] += bool(found)
                 except Exception as exc:      # noqa: BLE001
                     stats["errors"].append(f"{src_user} calendar: "
                                            f"{str(exc)[:120]}")

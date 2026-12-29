@@ -42,6 +42,7 @@ def test_an_edit_reaches_the_events_copy_on_every_calendar(auth, db, settings, i
     patched = []
     m._patch = m._write_event = None
     m._write_event = lambda item, body, cal: {"id": "copy-on-" + cal}
+    m._copy_now = lambda target_id, cal: {"id": target_id}
     m._retry = lambda fn, label=None: patched.append(1) or {}
     for src_cal, tgt_cal in (("primary", "primary"), ("team", "team-t")):
         m.migrate_event(copy.deepcopy(ev), tgt_cal, src_cal)
