@@ -41,7 +41,7 @@ const CatchUpSchedule: React.FC<{ accountId: number; onOnce: () => void }> = ({ 
                    inputProps={{ min: 0, max: 168, 'data-testid': 'catch-up-hours' }} />
         <Button size="small" variant="outlined" disabled={busy} onClick={save} data-testid="catch-up-save">Save</Button>
       </Stack>
-      {!on && (
+      {s && !on && (
         <Typography variant="body2" color="text.secondary">
           Off. People keep working in the old Workspace until the domain switch. Set 4, for example, and Bitport
           brings over what is new every 4 hours. It stops by itself after the domain switch or your approval.

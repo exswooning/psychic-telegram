@@ -16,6 +16,7 @@ describe('CatchUpSchedule', () => {
   it('says it is off and saves a number of hours', async () => {
     fetchCatchUp.mockResolvedValue({ accountId: 13, everyHours: 0 })
     render(<CatchUpSchedule accountId={13} onOnce={onOnce} />)
+    expect(screen.queryByText(/^Off\./)).toBeNull()      // not known yet: one that is on read "Off" until its answer came
     expect(await screen.findByText(/^Off\./)).toBeInTheDocument()
     fireEvent.change(screen.getByTestId('catch-up-hours'), { target: { value: '4' } })
     fireEvent.click(screen.getByTestId('catch-up-save'))
