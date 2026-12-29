@@ -74,9 +74,10 @@ const PastClient: React.FC<{ row: MigrationRow }> = ({ row }) => {
       <Stack direction="row" alignItems="center" spacing={1} useFlexGap flexWrap="wrap" sx={{ mb: 0.5 }}>
         <Names row={row} />
         <Chip size="small" color="success" variant="outlined" label="Finished" data-testid={`state-${row.accountId}`} />
-        <Box sx={{ flex: 1 }} />
-        <Button size="small" onClick={go(`/report?account=${row.accountId}`)}>Report</Button>
-        <Button size="small" variant="outlined" onClick={go(`/migrations/${row.accountId}?tab=history`)}>History and access</Button>
+        <Box sx={{ ml: 'auto', whiteSpace: 'nowrap' }}>
+          <Button size="small" onClick={go(`/report?account=${row.accountId}`)}>Report</Button>{' '}
+          <Button size="small" variant="outlined" onClick={go(`/migrations/${row.accountId}?tab=history`)}>History and access</Button>
+        </Box>
       </Stack>
       <Typography variant="body2" color="text.secondary">
         {from && `${from === to ? `Ran on ${from}` : `Ran ${from} to ${to}`} · `}
@@ -197,7 +198,7 @@ export const Migrations: React.FC = () => {
               <Stack direction="row" alignItems="center" spacing={1} useFlexGap flexWrap="wrap" sx={{ mb: 1 }}>
                 <Names row={row} />
                 <Chip size="small" color={at.tone} variant={row.running ? 'filled' : 'outlined'} label={at.word} data-testid={`state-${row.accountId}`} />
-                <Box sx={{ flex: 1 }} />
+                <Box sx={{ ml: 'auto', display: 'flex', alignItems: 'center', gap: 1 }}>
                 {/* Straight to "who to migrate": every user, or the ones you choose. Not on one that is finished. */}
                 {!row.approvedAt && <Button size="small" variant="outlined" data-testid={`migrate-${row.accountId}`}
                         disabled={row.running}
@@ -206,6 +207,7 @@ export const Migrations: React.FC = () => {
                 </Button>}
                 <ExpandIcon fontSize="small" color="disabled"
                             sx={{ transform: 'rotate(-90deg)' }} />
+                </Box>
               </Stack>
 
               {/* Only what FINISHED drives the bar. Folding failures into it

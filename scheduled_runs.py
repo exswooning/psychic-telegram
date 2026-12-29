@@ -1,13 +1,15 @@
 """
-scheduled_runs.py -- a migration start set for a particular hour.
+scheduled_runs.py -- a migration or one catch-up (a Delta) set to start at a particular time.
 
-Stores the StartMigration body and hands it back when its time comes; the API's loop
+Stores the body the click would have sent and hands it back when its time comes; the API's loop
 then calls the same endpoint a click would, so a scheduled run is gated, audited and
 queued exactly like a manual one. Times are UTC ISO strings with a trailing Z, so
 string order is time order (never `datetime('now')`, whose space breaks that).
 
 A run due while the API was down is MISSED, not started late: a migration beginning
-hours after the hour the operator chose is a surprise, and they can schedule again.
+hours after the hour the operator chose is a surprise, and they can schedule again. One
+due while another job of its client runs waits for that job, and one set before the
+migration was approved is cancelled by the approval.
 """
 from __future__ import annotations
 
@@ -33,6 +35,14 @@ def to_utc_iso(value: str) -> str:
     return dt.astimezone(timezone.utc).strftime(_FMT)
 
 
+def chosen_time(value: str) -> str:
+    """to_utc_iso for a time somebody picked: at least a minute from now."""
+    when = to_utc_iso(value)
+    if when <= now_iso(60):
+        raise ValueError("the start time must be at least a minute from now")
+    return when
+
+
 def add(account_id: int, run_at: str, payload: dict, requested_by: str) -> int:
     with cpdb.rw() as conn:
         return int(conn.execute(
@@ -48,7 +58,7 @@ def listing(account_id: int | None = None, limit: int = 50) -> list[dict]:
         rows = conn.execute(q + " ORDER BY run_at DESC, id DESC LIMIT ?", a + (limit,)).fetchall()
     return [{"id": r["id"], "accountId": r["account_id"], "runAt": r["run_at"], "status": r["status"],
              "detail": r["detail"], "requestedBy": r["requested_by"],
-             "services": json.loads(r["payload"]).get("services")} for r in rows]
+             **{k: json.loads(r["payload"]).get(k) for k in ("kind", "services")}} for r in rows]
 
 
 def cancel(run_id: int, account_id: int) -> bool:
@@ -57,16 +67,24 @@ def cancel(run_id: int, account_id: int) -> bool:
                             "AND status='PENDING'", (run_id, account_id)).rowcount == 1
 
 
-def claim_due() -> tuple[list[dict], int]:
+def claim_due(busy=()) -> tuple[list[dict], int]:
     """(runs to start now, how many were marked MISSED). Claiming is one UPDATE per row, so
-    two loops can never start the same run."""
-    late, due = now_iso(-GRACE_SEC), []
+    two loops can never start the same run. `busy`: accounts with a job running; theirs move
+    along with the clock until the job ends, for a start beside it would be refused and lost."""
+    now, late, due = now_iso(), now_iso(-GRACE_SEC), []
     with cpdb.rw() as conn:
+        conn.execute("UPDATE scheduled_runs SET status='CANCELLED', detail='the migration was approved' "
+                     "WHERE status='PENDING' AND EXISTS (SELECT 1 FROM migration_lifecycle l WHERE "
+                     "l.account_id=scheduled_runs.account_id AND l.approved_at > scheduled_runs.created_at)")
         missed = conn.execute(
-            "UPDATE scheduled_runs SET status='MISSED', detail='the API was not running at that hour' "
+            "UPDATE scheduled_runs SET status='MISSED', detail='Bitport was not running at that time' "
             "WHERE status='PENDING' AND run_at < ?", (late,)).rowcount
         for r in conn.execute("SELECT * FROM scheduled_runs WHERE status='PENDING' AND run_at <= ? "
-                              "ORDER BY run_at, id", (now_iso(),)).fetchall():
+                              "ORDER BY run_at, id", (now,)).fetchall():
+            if r["account_id"] in busy:
+                conn.execute("UPDATE scheduled_runs SET run_at=?, detail='it starts when the running job ends' "
+                             "WHERE id=? AND status='PENDING'", (now, r["id"]))
+                continue
             if conn.execute("UPDATE scheduled_runs SET status='STARTING' WHERE id=? AND status='PENDING'",
                             (r["id"],)).rowcount:
                 due.append({"id": r["id"], "accountId": r["account_id"], "payload": json.loads(r["payload"]),

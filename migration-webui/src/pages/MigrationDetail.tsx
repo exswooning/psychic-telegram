@@ -32,7 +32,7 @@ import CatchUpSchedule from '@/components/CatchUpSchedule'
 import CutoverChecklist from '@/components/CutoverChecklist'
 import MigrationSummary, { StopMigration, WhatIsLeft } from '@/components/MigrationSummary'
 import { useMigrationView } from '@/hooks/useMigrationView'
-import { SERVICE_WORDS } from '@/utils/formatters'
+import { SERVICE_WORDS, spokenTime } from '@/utils/formatters'
 import { ownName } from '@/utils/accountLabel'
 import ClientLink from '@/components/ClientLink'
 import AccessPanel from '@/components/AccessPanel'
@@ -157,6 +157,9 @@ export const MigrationDetail: React.FC = () => {
   const [deltaDays, setDeltaDays] = useState(2)
   const [deltaUsers, setDeltaUsers] = useState('')
   const [deltaCatchUp, setDeltaCatchUp] = useState(false)
+  // The Simple view's one catch-up: everyone, since the last one, Google's import after it. Same question as Run delta.
+  const [once, setOnce] = useState(false)
+  const deltaOpts = useRef<Record<string, string>>({})
   const [started, setStarted] = useState('')
   const [repair, setRepair] = useState<RepairSurvey | null>(null)
   const [askRepair, setAskRepair] = useState(false)
@@ -249,7 +252,7 @@ export const MigrationDetail: React.FC = () => {
         <Button size="small" variant="outlined" startIcon={<DeltaIcon />}
                 data-testid="run-delta"
                 disabled={d?.running || deltaBusy}
-                onClick={() => setAskDelta(true)}>
+                onClick={() => { setOnce(false); setAskDelta(true) }}>
           {d?.running ? 'migration running' : 'Run delta'}
         </Button>
         <Button size="small" variant="outlined"
@@ -492,8 +495,8 @@ export const MigrationDetail: React.FC = () => {
 
           </Part>
           <Part on={tab === 'migrate'}>
-          <ScheduledRuns accountId={Number(accountId)} />
-          {Number.isFinite(id) && id > 0 && <CatchUpSchedule accountId={id} />}
+          <ScheduledRuns key={started} accountId={Number(accountId)} />
+          {Number.isFinite(id) && id > 0 && <CatchUpSchedule accountId={id} onOnce={() => { setOnce(true); setAskDelta(true) }} />}
           </Part>
           <Part on={tab === 'overview'}>
           {Number.isFinite(id) && id > 0 && <ClientLink accountId={id} />}
@@ -1417,28 +1420,34 @@ export const MigrationDetail: React.FC = () => {
         open={askDelta}
         busy={deltaBusy}
         error={deltaError}
-        title={`Run a delta pass over ${d?.sourceDomain || 'this tenant'}`}
+        title={once ? 'Catch up once' : `Run a delta pass over ${d?.sourceDomain || 'this tenant'}`}
         description={
           <>
-            Re-asks the source what changed in the last {deltaDays} day(s) and
-            copies it, rather than re-copying what is already in the ledger.
-            This is the pass you run repeatedly between a bulk copy and a
-            cutover, and once more after the cutover window closes. It uses
-            the same engine and the same machine-wide capacity slot as a full
-            migration.
-            {deltaCatchUp && ' When it finishes cleanly, Google\'s import starts for the mail it left to it, and the import\'s count check copies any small gap.'}
+            {once ? 'Migrates what is new or changed in the old Workspace since the last catch-up: files, emails, events and contacts.'
+              : `Migrates what changed in the old Workspace in the last ${deltaDays} day(s), not what is already migrated.`}
+            {' '}No data in the old Workspace is changed.
+            {!once && deltaCatchUp && ' When it finishes cleanly, Google\'s import starts for the mail it left to it, and the import\'s count check migrates any small gap.'}
+            <Box sx={{ mt: 2 }}>
+              <StoredField store={deltaOpts} k="startAt" size="small" type="datetime-local" label="Start at (empty: now)"
+                         InputLabelProps={{ shrink: true }} inputProps={{ 'data-testid': 'delta-start-at' }} />
+            </Box>
           </>
         }
-        onCancel={() => { setAskDelta(false); setDeltaError(null) }}
+        onCancel={() => { setAskDelta(false); setDeltaError(null); deltaOpts.current = {} }}
         onConfirm={async (reason: string) => {
           setDeltaBusy(true); setDeltaError(null)
           try {
             const scope = deltaUsers.split(',').map((u) => u.trim()).filter(Boolean)
-            const r = await startDelta(reason, deltaDays, Number(accountId),
-                                       ['all'], scope, deltaCatchUp)
+            const at = deltaOpts.current.startAt && new Date(deltaOpts.current.startAt).toISOString()
+            const r = await startDelta(reason, once ? undefined : deltaDays, Number(accountId),
+                                       ['all'], once ? [] : scope, once || deltaCatchUp, at || undefined)
             if (!r.ok) throw new Error(r.detail || 'could not start')
+            deltaOpts.current = {}
             setAskDelta(false)
-            setStarted(r.detail || 'delta pass started')
+            setStarted(at ? `Set to start by itself: ${spokenTime(at)}.`
+              : !once ? r.detail || 'delta pass started'
+              : r.detail?.includes('queued') ? 'Bitport is busy with other work. The catch-up starts by itself when that ends.'
+              : 'The catch-up has started.')
             refresh()
           } catch (e: unknown) {
             setDeltaError((e instanceof Error ? e.message : String(e)))

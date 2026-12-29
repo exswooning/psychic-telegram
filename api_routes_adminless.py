@@ -365,7 +365,7 @@ async def final_checks_start(body: core.StartFinalChecks, op: core.Operator = co
 
 @app.post("/api/v2/migrate/delta")
 async def migrate_delta(body: core.StartDelta, op: core.Operator = core.Depends(core.operator)):
-    """Run the catch-up pass.
+    """Run the catch-up pass, now or once at a set time (`run_at`).
 
     Goes through job_admission like migrate does -- it is the same engine
     against the same tenant, so it consumes the same memory and must count
@@ -378,6 +378,22 @@ async def migrate_delta(body: core.StartDelta, op: core.Operator = core.Depends(
     # into an empty account of their own, reported success, and left the
     # migration on screen untouched. Authorised the same way repair is.
     account_id = core._resolve_account(body, op)
+    target = ",".join(body.users) if body.users else "ALL"
+    if body.run_at:
+        import scheduled_runs
+        try:
+            when = scheduled_runs.chosen_time(body.run_at)
+        except ValueError as exc:
+            raise core.HTTPException(400, str(exc)) from exc
+        later = {**body.model_dump(exclude={"run_at"}), "account_id": account_id, "kind": "delta"}
+
+        def keep() -> tuple[bool, str]:
+            scheduled_runs.add(account_id, when, later, op.name)
+            return True, f"set to start at {when}"
+        return await core._gated(op, "migrate.delta.schedule", body, target, keep)
+    if body.days is None:
+        import catch_up
+        body.days = await core._off_loop(catch_up.window_days, account_id)
 
     from config import Settings
     mode = body.mail_mode or ("split" if "gmail" in core._expand_all(body.services) else "engine")
@@ -391,7 +407,6 @@ async def migrate_delta(body: core.StartDelta, op: core.Operator = core.Depends(
         argv.append("--ordered")
     for u in body.users:
         argv += ["--user", u]
-    target = ",".join(body.users) if body.users else "ALL"
     then = ["dms"] if body.catch_up and mode == "split" and not body.final else None
     return await core._gated(op, "migrate.delta", body, target,
                         lambda: core._run_admitted(argv, account_id, "delta", env=env, then=then))

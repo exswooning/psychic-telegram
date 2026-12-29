@@ -136,8 +136,8 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 | GET | `/api/v2/mfa/code` | superadmin | api_routes_incidents.py | The current authenticator code for an account we hold a seed for. |
 | GET | `/api/v2/mfa/qr` | superadmin | api_routes_incidents.py | The QR and setup key to sync a phone with an EXISTING seed. |
 | POST | `/api/v2/mfa/secret` | superadmin | api_routes_incidents.py | Store an account's authenticator seed. |
-| POST | `/api/v2/migrate/delta` | migrate.delta | api_routes_adminless.py | Run the catch-up pass. |
-| GET | `/api/v2/migrate/schedule` | login | api_routes_write.py | Migration starts scheduled for a later hour. |
+| POST | `/api/v2/migrate/delta` | migrate.delta.schedule | api_routes_adminless.py | Run the catch-up pass, now or once at a set time (`run_at`). |
+| GET | `/api/v2/migrate/schedule` | login | api_routes_write.py | Migrations and catch-ups set to start at a later time, and what became of the last ones. |
 | POST | `/api/v2/migrate/schedule` | admin | api_routes_write.py | Start a migration at a chosen hour. Stores the body the Start dialog would have sent; the loop below sends it through migrate_start when the time com… |
 | DELETE | `/api/v2/migrate/schedule/{run_id}` | admin | api_routes_write.py | Cancel a scheduled migration start that has not begun. |
 | POST | `/api/v2/migrate/start` | migrate.start | api_routes_write.py | Start a migration run for this account (Drive, mail and the rest) with its modes, and the follow-ons it will launch. |

@@ -21,9 +21,11 @@ describe('ScheduledRuns', () => {
 
   it('lists a pending run and cancels it', async () => {
     fetchScheduledRuns.mockResolvedValue({ runs: [
-      { id: 7, accountId: 3, runAt: '2026-11-03T20:15:00Z', status: 'PENDING', detail: '', requestedBy: 'op' }] })
+      { id: 7, accountId: 3, runAt: '2026-11-03T20:15:00Z', status: 'PENDING', detail: '', requestedBy: 'op', kind: 'delta' },
+      { id: 6, accountId: 3, runAt: '2026-11-02T20:15:00Z', status: 'STARTED', detail: 'started pid 7', requestedBy: 'op' }] })
     render(<ScheduledRuns accountId={3} />)
-    expect(await screen.findByTestId('scheduled-7')).toHaveTextContent('pending')
+    expect(await screen.findByTestId('scheduled-7')).toHaveTextContent(/^Catch-up, .*: waiting/)
+    expect(screen.getByTestId('scheduled-6')).toHaveTextContent(/^Migration, .*: started$/)
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(cancelScheduledRun).toHaveBeenCalledWith(7, 3))
   })

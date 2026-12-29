@@ -268,8 +268,7 @@ describe('MigrationDetail — delta pass', () => {
                      { target: { value: ' a@x.test , b@x.test ' } })
     fireEvent.click(screen.getByTestId('run-delta'))
     await waitFor(() => expect(screen.getByText(/Run a delta pass/)).toBeTruthy())
-    const box = document.querySelector('[role="dialog"] input, [role="dialog"] textarea')
-    fireEvent.change(box!, { target: { value: 'why-not' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'why-not' } })
     fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
     await waitFor(() => expect(startDelta).toHaveBeenCalled())
     const args = startDelta.mock.calls[0]
@@ -282,8 +281,7 @@ describe('MigrationDetail — delta pass', () => {
     await waitFor(() => expect(screen.getByTestId('run-delta')).toBeTruthy())
     fireEvent.click(screen.getByTestId('run-delta'))
     await waitFor(() => expect(screen.getByText(/Run a delta pass/)).toBeTruthy())
-    const box = document.querySelector('[role="dialog"] input, [role="dialog"] textarea')
-    fireEvent.change(box!, { target: { value: 'why-not' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'why-not' } })
     fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
     await waitFor(() => expect(startDelta).toHaveBeenCalled())
     expect(startDelta.mock.calls[0][4]).toEqual([])
@@ -296,11 +294,30 @@ describe('MigrationDetail — delta pass', () => {
     fireEvent.click(screen.getByLabelText('then Google import'))
     fireEvent.click(screen.getByTestId('run-delta'))
     await waitFor(() => expect(screen.getByText(/Google's import starts/)).toBeTruthy())
-    const box = document.querySelector('[role="dialog"] input, [role="dialog"] textarea')
-    fireEvent.change(box!, { target: { value: 'catch up' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'catch up' } })
     fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
     await waitFor(() => expect(startDelta).toHaveBeenCalled())
     expect(startDelta.mock.calls[0][5]).toBe(true)
+  })
+
+  it('starts one catch-up of everyone at a chosen time, and never calls one that waits in line started (lesson 197)', async () => {
+    startDelta.mockResolvedValue({ ok: true, detail: 'set to start at 2099-01-02T11:45:00Z' })
+    show(detail({ running: false }))
+    const ask = async (at: string) => {
+      fireEvent.click(await screen.findByTestId('catch-up-once'))
+      expect((await screen.findByTestId('delta-start-at') as HTMLInputElement).value).toBe('')
+      fireEvent.change(screen.getByTestId('delta-start-at'), { target: { value: at } })
+      fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'asked by phone' } })
+      fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    }
+    await ask('2099-01-02T17:30')
+    expect(startDelta).toHaveBeenLastCalledWith('asked by phone', undefined, 7, ['all'], [], true, new Date('2099-01-02T17:30').toISOString())
+    expect(screen.getByTestId('delta-started')).toHaveTextContent(/^Set to start by itself: /)
+    startDelta.mockResolvedValue({ ok: true, detail: 'the box is busy -- queued at position 2; it will start on its own' })
+    await ask('')
+    expect(startDelta.mock.calls[1][6]).toBeUndefined()
+    expect(screen.getByTestId('delta-started')).toHaveTextContent('The catch-up starts by itself when that ends.')
   })
 
   it('never lets the window fall below one day', async () => {

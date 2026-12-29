@@ -443,7 +443,7 @@ export interface MailLinkScanReport {
 
 /** What the server answers when a start was set for an hour instead of now. */
 export interface ScheduledStart { id: number; runAt: string }
-export interface ScheduledRun { id: number; accountId: number; runAt: string; status: string; detail: string; requestedBy: string }
+export interface ScheduledRun { id: number; accountId: number; runAt: string; status: string; detail: string; requestedBy: string; kind?: string | null }
 /** run_digest.py from the UI: bookmark an experiment's logs, fold what it wrote into a digest. */
 export interface ExperimentRow { name: string; startedAt: string | null; building: boolean; digestAt: string | null }
 export const fetchExperiments = (accountId: number, name?: string) =>
@@ -1054,20 +1054,23 @@ export const startFinalChecks = (reason: string, accountId?: number) =>
   })
 
 export const startDelta = (
-  reason: string, days = 2, accountId?: number, services = ['all'],
+  // days left out: back to the last run that read everything, which the server works out.
+  reason: string, days?: number, accountId?: number, services = ['all'],
   // StartDelta has always carried `users`; this sent [] unconditionally, so
   // the only delta reachable from the app was the whole batch -- 200 users
   // here. "Re-check the one user I just changed" was a supported request
   // with no way to make it.
   users: string[] = [],
   // Then Google's import for the mail the Delta left to it; its count check copies a small gap (lesson 83).
-  catchUp = false) =>
+  catchUp = false,
+  // Start then instead of now: an ISO time.
+  runAt?: string) =>
   cpFetch<ActionResult>('/api/v2/migrate/delta', {
     method: 'POST',
     // accountId is the migration on screen. Without it the server fell back
     // to the caller's own account, so a superadmin's press ran a delta
     // against an empty account of their own and reported success.
-    body: JSON.stringify({ reason, days, services, users, catch_up: catchUp,
+    body: JSON.stringify({ reason, days, services, users, catch_up: catchUp, run_at: runAt,
                            account_id: accountId ?? null }),
   })
 

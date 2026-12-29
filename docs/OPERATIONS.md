@@ -118,7 +118,9 @@ The import signs in to the target's Admin console. Each account's own logins go 
 (root, mode 600; `DWD_EMAIL=`, `DWD_PASSWORD_TARGET=`, and `DWD_EMAIL_SOURCE=`/`DWD_PASSWORD_SOURCE=` when the source
 needs one), read before the shared `/etc/bitport/dwd.env` (lesson 8). With it, a migration page's "Run delta" with
 "then Google's import" ticked runs the whole client catch-up: Delta, then the import, whose count check copies a small
-gap (lesson 83).
+gap (lesson 83). "Catch up once" on the Migrate tab is the same for everyone, back to the last run that read
+everything, now or at a set time (`run_at` on `POST /api/v2/migrate/delta`; lesson 197). A start due while a job of
+the same client runs waits for it; one missed because the API was down is not made up.
 
 Box work by hand that needs an account's job slot: `scripts/ops/held_slot.held(account_id, name)` holds it under the
 script's own pid and releases it however the script ends (lesson 87).

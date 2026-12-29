@@ -453,7 +453,10 @@ class StartDelta(WriteAction):
     """
     services: list[str] = Field(default_factory=lambda: ["all"])
     users: list[str] = Field(default_factory=list)   # empty = whole batch
-    days: int = Field(default=2, ge=1, le=90)
+    # How far back to ask. None = to the start of the last run that read everything (catch_up.window_days).
+    days: int | None = Field(default=None, ge=1, le=90)
+    # Start then instead of now, once: an ISO time with an offset or Z, as ScheduleMigration's.
+    run_at: str | None = None
     # Who moves the mail, as for a migration. None = split whenever Gmail is in the run: the engine moves
     # only mail carrying a Drive link (rewritten, held link mail retried once its file exists) and the
     # DMS the rest. A delta without it moved every new message by the engine (a. -> b., 8 Dec 2026) and
@@ -2984,7 +2987,8 @@ SCHEDULE_POLL_SEC = 30
 
 
 async def _start_due_runs() -> None:
-    due, missed = await _off_loop(scheduled_runs.claim_due)
+    busy = {j.get("account_id") for j in job_admission.list_active()}
+    due, missed = await _off_loop(scheduled_runs.claim_due, busy)
     if missed:
         log.warning("scheduled runs: %d missed their hour", missed)
     for run in due:
@@ -2993,9 +2997,12 @@ async def _start_due_runs() -> None:
         op = Operator(name=f"scheduled by {run['requestedBy']}", role="admin",
                       account_id=run["accountId"], login_id=run["accountId"], is_superadmin=True)
         try:
-            body = StartMigration(**run["payload"])
-            res = await migrate_start(body, op)
-            await _off_loop(scheduled_runs.finish, run["id"], True, str(res)[:300])
+            p = run["payload"]
+            res = await (migrate_delta(StartDelta(**p), op) if p.pop("kind", None) == "delta"
+                         else migrate_start(StartMigration(**p), op))
+            # A refusal comes back as ok=False, not as an exception: it read "started" (lesson 197).
+            got = json.loads(res.body)
+            await _off_loop(scheduled_runs.finish, run["id"], bool(got.get("ok")), str(got.get("detail") or ""))
         except HTTPException as exc:
             await _off_loop(scheduled_runs.finish, run["id"], False, f"{exc.status_code}: {exc.detail}")
         except Exception as exc:      # noqa: BLE001 - one bad run must not stop the next
@@ -3017,8 +3024,7 @@ async def _start_due_catch_ups() -> None:
         op = Operator(name=f"catch-up schedule set by {s['setBy']}", role="admin",
                       account_id=aid, login_id=aid, is_superadmin=True)
         body = StartDelta(reason=f"scheduled catch-up, every {s['everyHours']} h", services=["all"],
-                          days=await _off_loop(catch_up.window_days, aid), mail_mode="split", catch_up=True,
-                          account_id=aid)
+                          mail_mode="split", catch_up=True, account_id=aid)
         try:
             res = await migrate_delta(body, op)
             got = json.loads(res.body)

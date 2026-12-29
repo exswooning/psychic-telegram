@@ -146,6 +146,7 @@ describe('times read as a person says them', () => {
     const now = new Date(2026, 11, 14, 21, 0)
     expect(when(new Date(2026, 11, 14, 20, 12).toISOString(), now)).toMatch(/^Today, /)
     expect(when(new Date(2026, 11, 13, 14, 30).toISOString(), now)).toMatch(/^Yesterday, /)
+    expect(when(new Date(2026, 11, 15, 1, 29).toISOString(), now)).toMatch(/^Tomorrow, /)
     expect(when(new Date(2026, 11, 2, 9, 0).toISOString(), now)).not.toMatch(/2026|Today|Yesterday/)
     expect(when(null, now)).toBe('—')
   })

@@ -714,11 +714,9 @@ async def schedule_add(body: core.ScheduleMigration, op: core.Operator = core.De
     core.require_admin(op)
     account_id = core._resolve_account(body, op)
     try:
-        when = scheduled_runs.to_utc_iso(body.run_at)
+        when = scheduled_runs.chosen_time(body.run_at)
     except ValueError as exc:
-        raise core.HTTPException(400, f"run_at: {exc}") from exc
-    if when <= scheduled_runs.now_iso(60):
-        raise core.HTTPException(400, "run_at must be at least a minute from now")
+        raise core.HTTPException(400, str(exc)) from exc
     payload = body.model_dump(exclude={"run_at"})
     payload["account_id"] = account_id
     run_id = await core._off_loop(scheduled_runs.add, account_id, when, payload, op.name)
@@ -727,7 +725,7 @@ async def schedule_add(body: core.ScheduleMigration, op: core.Operator = core.De
 
 @app.get("/api/v2/migrate/schedule")
 async def schedule_list(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
-    """Migration starts scheduled for a later hour."""
+    """Migrations and catch-ups set to start at a later time, and what became of the last ones."""
     core.require_login(op)
     aid = account_id if account_id is not None else op.account_id
     core._require_account_access(aid, op)

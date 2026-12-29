@@ -9,28 +9,35 @@ vi.mock('@/api/controlPlane', () => ({
 }))
 import CatchUpSchedule from './CatchUpSchedule'
 
+const onOnce = vi.fn()
 describe('CatchUpSchedule', () => {
   beforeEach(() => { vi.clearAllMocks(); setCatchUp.mockResolvedValue({ ok: true, detail: 'saved' }) })
 
   it('says it is off and saves a number of hours', async () => {
     fetchCatchUp.mockResolvedValue({ accountId: 13, everyHours: 0 })
-    render(<CatchUpSchedule accountId={13} />)
+    render(<CatchUpSchedule accountId={13} onOnce={onOnce} />)
     expect(await screen.findByText(/^Off\./)).toBeInTheDocument()
     fireEvent.change(screen.getByTestId('catch-up-hours'), { target: { value: '4' } })
     fireEvent.click(screen.getByTestId('catch-up-save'))
     await waitFor(() => expect(setCatchUp).toHaveBeenCalledWith(13, 4, 'catch up every 4 h (Migration page)'))
+    fireEvent.click(screen.getByRole('button', { name: 'Catch up once…' }))
+    expect(onOnce).toHaveBeenCalled()
   })
 
-  it('shows the last and next catch-up and what happened', async () => {
-    fetchCatchUp.mockResolvedValue({ accountId: 13, everyHours: 4, lastCatchUpAt: '2026-12-26T16:21:06Z',
-      nextAt: '2026-12-26T20:21:06Z', lastResult: 'started: pid 7', stopped: null })
-    render(<CatchUpSchedule accountId={13} />)
-    expect(await screen.findByTestId('catch-up-state')).toHaveTextContent(/Every 4 hours\..*started: pid 7/)
+  it('shows the last and next catch-up, and what kept one from starting', async () => {
+    const s = { accountId: 13, everyHours: 4, lastCatchUpAt: '2026-12-26T16:21:06Z', nextAt: '2026-12-26T20:21:06Z', stopped: null }
+    fetchCatchUp.mockResolvedValue({ ...s, lastResult: 'not started: 409' })
+    const { unmount } = render(<CatchUpSchedule accountId={13} onOnce={onOnce} />)
+    expect(await screen.findByTestId('catch-up-state')).toHaveTextContent(/Every 4 hours\..*not started: 409/)
+    unmount()
+    fetchCatchUp.mockResolvedValue({ ...s, lastResult: 'started: pid 7' })
+    render(<CatchUpSchedule accountId={13} onOnce={onOnce} />)
+    expect(await screen.findByTestId('catch-up-state')).not.toHaveTextContent('pid')
   })
 
   it('says why it stopped', async () => {
     fetchCatchUp.mockResolvedValue({ accountId: 13, everyHours: 4, stopped: 'the migration is approved' })
-    render(<CatchUpSchedule accountId={13} />)
+    render(<CatchUpSchedule accountId={13} onOnce={onOnce} />)
     expect(await screen.findByTestId('catch-up-stopped')).toHaveTextContent('Stopped: the migration is approved.')
   })
 })

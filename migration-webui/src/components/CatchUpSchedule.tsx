@@ -4,8 +4,9 @@ import { fetchCatchUp, setCatchUp, type CatchUpSchedule as Schedule } from '@/ap
 import { spokenTime } from '@/utils/formatters'
 
 /** "Catch up every N hours": a Delta with split mail, then Google's import, while the client still works in the
- *  old Workspace. It stops by itself at approval or once a domain switch is recorded (catch_up.py). */
-const CatchUpSchedule: React.FC<{ accountId: number }> = ({ accountId }) => {
+ *  old Workspace. It stops by itself at approval or once a domain switch is recorded (catch_up.py).
+ *  `onOnce` opens the page's own question for a single one, now or at a set time. */
+const CatchUpSchedule: React.FC<{ accountId: number; onOnce: () => void }> = ({ accountId, onOnce }) => {
   const [s, setS] = useState<Schedule | null>(null)
   const [hours, setHours] = useState('0')
   const [busy, setBusy] = useState(false)
@@ -50,9 +51,10 @@ const CatchUpSchedule: React.FC<{ accountId: number }> = ({ accountId }) => {
       {on && !s?.stopped && (
         <Typography variant="body2" data-testid="catch-up-state">
           Every {s?.everyHours} hours. Last catch-up: {spokenTime(s?.lastCatchUpAt)}. Next: {spokenTime(s?.nextAt)}.
-          {s?.lastResult ? ` (${s.lastResult})` : ''}
+          {s?.lastResult && !s.lastResult.startsWith('started') ? ` (${s.lastResult})` : ''}
         </Typography>
       )}
+      <Button size="small" variant="outlined" sx={{ mt: 1.5 }} onClick={onOnce} data-testid="catch-up-once">Catch up once…</Button>
       {error && <Alert severity="error" sx={{ mt: 1 }}>{error}</Alert>}
     </Paper>
   )

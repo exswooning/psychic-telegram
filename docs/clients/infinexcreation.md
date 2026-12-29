@@ -59,6 +59,12 @@ unticked. The source's box was done in the agent browser; the target's through t
   4:26 pm NPT. Only the first holds the copy as it was before the rewrites. Deleting them waits for the operator.
 - Automatic repairs were paused 4:08 pm (a rewrite loop, lesson 151) and turned back on at 4:45 pm once fixed.
 
+## 28-29 Dec 2026: catch-ups
+
+- Every 4 hours, by Bitport's own schedule; each one so far ended clean. One more, on the operator's word, on 28 Dec at
+  1:28 pm NPT (lesson 197).
+- Compared on 29 Dec at 1:34 pm NPT: all 3 people match.
+
 ## Before the domain switch (read-only check, 27 Dec 2026)
 
 - Signatures: Google shows none for the 3 people on either side. A named signature is invisible to the API, so ask

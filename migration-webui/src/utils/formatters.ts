@@ -108,6 +108,7 @@ export const spokenTime = (iso: string | null | undefined, now: Date = new Date(
   const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
   const ago = Math.round((day(now) - day(d)) / 86_400_000)
   if (ago === 0) return `Today, ${time}`
+  if (ago === -1) return `Tomorrow, ${time}`
   if (ago === 1) return `Yesterday, ${time}`
   const date = d.toLocaleDateString(undefined, { day: 'numeric', month: 'short',
     ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) })

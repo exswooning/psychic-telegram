@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { Alert, Box, Button, Stack, Typography } from '@mui/material'
 import { cancelScheduledRun, fetchScheduledRuns, type ScheduledRun } from '@/api/controlPlane'
+import { spokenTime } from '@/utils/formatters'
 
-/** Runs set for an hour: what is waiting, and what happened to the last few. Shows nothing
+const WORD: Record<string, string> = { PENDING: 'waiting', FAILED: 'not started' }
+
+/** Migrations and catch-ups set for a time: what is waiting, and what became of the last few. Shows nothing
  *  until one exists. */
 const ScheduledRuns: React.FC<{ accountId: number }> = ({ accountId }) => {
   const [runs, setRuns] = useState<ScheduledRun[]>([])
@@ -15,7 +18,7 @@ const ScheduledRuns: React.FC<{ accountId: number }> = ({ accountId }) => {
   if (!shown.length) return null
   return (
     <Box sx={{ mb: 2 }} data-testid="scheduled-runs">
-      <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 0.5 }}>Scheduled runs</Typography>
+      <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 0.5 }}>Set to start by themselves</Typography>
       <Stack spacing={0.5}>
         {shown.map((r) => (
           <Alert key={r.id} severity={r.status === 'FAILED' || r.status === 'MISSED' ? 'warning' : 'info'}
@@ -24,8 +27,8 @@ const ScheduledRuns: React.FC<{ accountId: number }> = ({ accountId }) => {
                    <Button color="inherit" size="small" onClick={() => cancelScheduledRun(r.id, accountId).then(load).catch(() => {})}>
                      Cancel
                    </Button>) : undefined}>
-            <strong>{new Date(r.runAt).toLocaleString()}</strong> — {r.status.toLowerCase()}
-            {r.detail ? `: ${r.detail}` : ''}
+            <strong>{r.kind === 'delta' ? 'Catch-up' : 'Migration'}, {spokenTime(r.runAt)}</strong>: {WORD[r.status] ?? r.status.toLowerCase()}
+            {r.detail && r.status !== 'STARTED' ? ` (${r.detail})` : ''}
           </Alert>
         ))}
       </Stack>
