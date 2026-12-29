@@ -376,6 +376,13 @@ def set_status(incident_id: int, status: str, note: str = "") -> bool:
         return cur.rowcount > 0
 
 
+def close_account(account_id: int, note: str) -> int:
+    """Resolve every open or acknowledged incident of one client: its migration was approved as finished."""
+    with cpdb.rw() as c:
+        return c.execute("UPDATE incidents SET status='resolved', note=?, resolved_at=? WHERE account_id=? "
+                         "AND status IN ('open','acknowledged')", (note, _now_iso(), account_id)).rowcount
+
+
 STOP_ACTIONS = ("job.stop", "job.force-stop", "stop job", "stop job (force)", "source-guard.auto-stop",
                 "domain-rename.stop", "cap-schedule.stop", "cap-schedule.force-stop", "source-guard.kill")
 

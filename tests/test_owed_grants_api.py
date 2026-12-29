@@ -81,6 +81,16 @@ def test_files_no_api_can_copy_are_named_for_the_header(cp, monkeypatch, tmp_pat
                                   "reason": "no export mapping for application/vnd.google-apps.site"}
 
 
+def test_an_approved_migration_calls_nobody_any_more(cp, monkeypatch, tmp_path):
+    """The bell kept two finished clients' files for ever (29 Dec 2026, lesson 198)."""
+    import lifecycle
+    aid = _signup(cp)
+    _ledger(monkeypatch, tmp_path, [("f@tenanta.com", "f1:c@tenantb.com", OWED_GRANT)])
+    assert len(cp.get("/api/v2/owed-grants").json()["migrations"]) == 1
+    lifecycle.approve(aid, "boss")
+    assert cp.get("/api/v2/owed-grants").json() == {"migrations": []}
+
+
 def test_nothing_owed_is_no_entry(cp, monkeypatch, tmp_path):
     _signup(cp)
     _ledger(monkeypatch, tmp_path, [("f@tenanta.com", "f1:c@tenantb.com", "SUCCESS")])

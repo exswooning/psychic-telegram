@@ -63,8 +63,10 @@ async def approve_migration_complete(body: core.ApproveComplete, op: core.Operat
         if using:
             return False, f"a setup is using a gcloud sign-in right now ({using}) -- approve once it ends"
         import lifecycle
+        import run_watch
         gone = gcloud_signout.sign_out_all()
         st = lifecycle.approve(aid, op.name)
+        run_watch.close_account(aid, f"the migration was approved as finished by {op.name}")
         drives = _copying_admin(aid, "release_copying_admin")
         # Project creation setup turned on is turned off again now -- by itself where an
         # admin login was kept; a government tenant's never is, so its card asks.

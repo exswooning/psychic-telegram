@@ -168,12 +168,15 @@ async def owed_grants(op: core.Operator = core.Depends(core.operator)):
     core.require_login(op)
 
     def _read() -> dict:
+        import lifecycle
         from config import OWED_GRANT
         accounts = (accounts_auth.list_accounts() if op.is_superadmin
                     else [a for a in [accounts_auth.get_account(op.account_id)] if a])
         out = []
         for acct in accounts:
             aid = acct["id"]
+            if lifecycle.state(aid).get("approved_at"):
+                continue        # finished: its own page still lists them, nobody is called to do them any more
             domain = ((accounts_auth.get_tenant_config(aid, "target") or {}).get("domain") or "").lower()
             try:
                 path = core._ledger_path(aid)

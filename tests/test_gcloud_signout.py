@@ -55,6 +55,20 @@ class TestTheLifecycleThroughThePage:
         assert cp.post("/api/v2/lifecycle/undo", json={"reason": "re-run wanted"}).json()["ok"]
         assert not cp.get("/api/v2/lifecycle").json()["state"]["teardown_due_at"]
 
+    def test_approval_closes_that_clients_open_problems_and_no_others(self, cp, monkeypatch):
+        """Closed by a script on the box for each of the five approved on 24 and 25 Dec 2026 (lesson 198)."""
+        import run_watch
+        me = _signed_in(cp, "boss9@example.com", superadmin=True)
+        monkeypatch.setattr(gcloud_signout, "busy", lambda: "")
+        monkeypatch.setattr(gcloud_signout, "sign_out_all", lambda: [])
+        for aid, kind in ((me, "crashed"), (me, "verdict_fail"), (me + 1, "crashed")):
+            run_watch.open_incident(kind=kind, title=f"{kind} on {aid}", summary="s", account_id=aid, job_name="migrate",
+                                    fingerprint=f"{kind}:{aid}")
+        run_watch.set_status(run_watch.list_incidents(account_id=me)[0]["id"], "acknowledged")
+        assert cp.post("/api/v2/migrations/approve", json={"reason": "client done"}).json()["ok"]
+        assert {(i["status"], i["note"].startswith("the migration was approved")) for i in run_watch.list_incidents(account_id=me)} == {("resolved", True)}
+        assert [i["status"] for i in run_watch.list_incidents(account_id=me + 1)] == ["open"]
+
     def test_approval_takes_the_copying_admin_off_shared_drives_and_undo_puts_it_back(self, cp, monkeypatch):
         """DM Plans kept the target admin as an organizer it never was on the source (infinexcreation.com,
         26 Dec 2026); the operator: remove it once the migration is done (lesson 116)."""
