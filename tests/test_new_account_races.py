@@ -80,6 +80,40 @@ def test_a_412_that_is_not_about_creation_still_fails_at_once(db, settings, monk
     assert row["status"] == "ERROR" and not any(p in slept for p in U.CREATION_PAUSES[1:])
 
 
+def test_no_second_account_for_a_person_not_renamed_yet(db, settings, monkeypatch):
+    """After a domain switch each person is given their new address by hand. Until then their account has the old one,
+    and a run that found nobody under the new one made another account: a seat, and the rename refused (lesson 206)."""
+    import domain_guard
+    from db import bulk_seed_identities
+    from tests.test_profile_read_back_waits import _Auth, _Dir
+    settings.source_domain, settings.target_domain, settings.account_id = "old.x.example", "x.example", 7
+    monkeypatch.setattr(domain_guard, "renames", lambda: [
+        {"account_id": 7, "side": side, "from_domain": frm, "to_domain": to, "applied_at": "2026-12-29T10:00:00Z"}
+        for side, frm, to in (("source", "x.example", "old.x.example"), ("target", "new.x.example", "x.example"))])
+    pairs = [(f"{u}@old.x.example", f"{u}@x.example") for u in ("late", "joiner")]
+    bulk_seed_identities(db, pairs)
+    users = {e: {"id": e, "primaryEmail": e, "name": {"givenName": "A", "familyName": "B"}}
+             for e in ("late@old.x.example", "joiner@old.x.example", "late@new.x.example")}
+    d = _Dir(users, stale_reads=0)
+    real_get = d.get
+
+    def get(userKey, **k):
+        if userKey not in users:
+            raise _err(404, "Resource Not Found: userKey")
+        return real_get(userKey, **k)
+    d.get = get
+    made = []
+
+    def insert(body):
+        made.append(body["primaryEmail"])
+        users[body["primaryEmail"]] = {"id": "T1", "etag": "e1", **body}
+        return _R({})
+    d.insert = insert
+    out = U.sync_profiles(_Auth(d), db, settings, pairs, apply=True, create_missing=True, progress=lambda m: None)
+    assert made == ["joiner@x.example"]                        # who never had an account there still gets one
+    assert [(e, "still late@new.x.example" in why) for e, why in out["failed"]] == [("late@x.example", True)]
+
+
 def test_a_just_created_account_that_reads_404_is_waited_for(db, settings, monkeypatch):
     """Live, infinexcreation.com (26 Dec 2026): both new accounts read 404 0.8 s after their create, which made
     them profile failures and kept them out of the run's licensing (lesson 113). The read-back waits now."""

@@ -442,12 +442,13 @@ def test_watch_finds_a_source_that_dropped_its_domain_by_the_admins_id(cp, incid
 
 def test_watch_finds_a_target_rename_through_its_old_address(cp, incidents):
     domain_rename.watch(7, HEALTHY)
+    to = "mail.mdharan.com"                       # not the source's own: a domain is never in two Workspaces at once
     renamed = IdDirectory({S_ADMIN: (S_ADMIN, "C_SRC", "111"),
-                           T_ADMIN: (f"info@{TGT_TO}", "C_TGT", "222"),        # old name now an alias
-                           f"info@{TGT_TO}": (f"info@{TGT_TO}", "C_TGT", "222")})
+                           T_ADMIN: (f"info@{to}", "C_TGT", "222"),        # old name now an alias
+                           f"info@{to}": (f"info@{to}", "C_TGT", "222")})
     got = domain_rename.watch(7, renamed)
-    assert got["target"] == {"state": "switched", "to": TGT_TO, "detail": f"{T_ADMIN} is now info@{TGT_TO}"}
-    assert [(p["side"], p["to_domain"], p["customer_id"]) for p in domain_rename.plans(7)] == [("target", TGT_TO, "C_TGT")]
+    assert got["target"] == {"state": "switched", "to": to, "detail": f"{T_ADMIN} is now info@{to}"}
+    assert [(p["side"], p["to_domain"], p["customer_id"]) for p in domain_rename.plans(7)] == [("target", to, "C_TGT")]
 
 
 def test_watch_an_admin_gone_with_no_recorded_id_is_an_error_not_a_guess(cp, incidents):
@@ -470,6 +471,43 @@ def test_watch_never_follows_an_id_into_another_customer_or_another_name(cp, inc
     assert not domain_rename.plans(7)
 
 
+def _both_at_once(source_ids=True):
+    """Both halves between two looks: the old admin's address is somebody's in the new Workspace by now, and Google refuses
+    this side's key there with another answer than for an address that is gone."""
+    after = _people(source=SRC_TO, target=TGT_TO)
+
+    def look(key, subject, user_key):
+        if subject == S_ADMIN or (subject == "111" and not source_ids):
+            raise RuntimeError("unauthorized_client: Client is unauthorized to retrieve access tokens using this method")
+        return after(key, subject, user_key)
+    return look
+
+
+def test_a_switch_whose_halves_fall_between_two_looks_is_followed_by_the_admins_id(cp, incidents):
+    """gorkhatweed, 17-25 Dec 2026: the new side was recorded alone, and refused as a merge 734 times."""
+    _ledger(cp.ledger)
+    domain_rename.watch(7, _people())
+    look = _both_at_once()
+    assert {s: v["state"] for s, v in domain_rename.watch(7, look).items()} == {"source": "switched", "target": "switched"}
+    assert domain_rename.auto_step(7, lookup=look)["state"] == "applied"
+    assert _rows(cp.ledger, "SELECT source_domain, target_domain FROM ledger_pair") == [(SRC_TO, TGT_TO)]
+
+
+def test_the_new_side_is_never_recorded_alone_on_the_old_ones_domain(cp, incidents):
+    domain_rename.watch(7, _people())
+    got = domain_rename.watch(7, _both_at_once(source_ids=False))
+    assert got["source"]["state"] == "lost" and not domain_rename.plans(7)
+    assert f"--source {SRC}:NEW_DOMAIN --target {TGT}:{TGT_TO}" in incidents[-1]["summary"]
+    incidents.clear()
+
+    def offline(key, subject, user_key):
+        if subject == S_ADMIN:
+            raise OSError("Unable to find the server at oauth2.googleapis.com")
+        return _both_at_once()(key, subject, user_key)
+    domain_rename.watch(7, offline)
+    assert not domain_rename.plans(7) and not incidents              # says nothing, the next look decides
+
+
 def test_watch_ignores_a_network_failure(cp, incidents):
     def down(key, subject, user_key):
         raise RuntimeError("Unable to find the server at oauth2.googleapis.com")
@@ -487,6 +525,73 @@ def test_watch_holds_a_target_rename_onto_a_lost_sources_old_name(cp, incidents)
     summary = incidents[-1]["summary"]
     assert f"--source {SRC}:NEW_DOMAIN --target {TGT}:{TGT_TO}" in summary
 
+
+# -- a switch in two halves: the old Workspace gives the domain up, the new one takes it later (lesson 206) ------
+def _people(source=None, target=None, *, old="", new=""):
+    """Both Workspaces with ward1@ and ward2@ beside the admins: `source`/`target` is where a side has moved to, `old`/
+    `new` who there has not been renamed yet."""
+    out = {}
+    for side, cust, ids, late, (frm, to) in (("it.department", "C_SRC", "1", old, (SRC, source)),
+                                             ("info", "C_TGT", "2", new, (TGT, target))):
+        for n, who in enumerate((side, "ward1", "ward2")):
+            now = f"{who}@{to if to and who not in late.split() else frm}"
+            out[now] = (now, cust, ids * 3 if not n else f"{ids}{n}")
+            if side == "info" and now != f"{who}@{frm}":
+                out[f"{who}@{frm}"] = out[now]            # Google keeps the old address as an alias
+    return IdDirectory(out)
+
+
+def test_the_second_half_of_a_switch_goes_through_after_notes_that_quote_the_domain(cp, incidents):
+    """infinex, rehearsed 29 Dec 2026: after the first half the last catch-up wrote notes that mention the domain (old
+    mail keeps its sender), and the second half was refused as a merge of two tenants' rows, every ten minutes."""
+    _ledger(cp.ledger)
+    domain_rename.watch(7, _people())
+    given_up = _people(source=SRC_TO)
+    domain_rename.watch(7, given_up)
+    assert domain_rename.auto_step(7, lookup=given_up)["state"] == "applied"
+    (owed,) = domain_rename.final_runs_owed()
+    domain_rename.final_run_started(owed, True, "ran between the halves")
+    with sqlite3.connect(cp.ledger) as c:
+        c.executemany("INSERT INTO audit_log (source_user, item_id, item_type, status, error_message) VALUES (?,?,?,?,?)", [
+            (f"ward1@{SRC_TO}", f"boss@{SRC}", "forwarding", "FAILED", f"boss@{SRC} did not confirm"),
+            (f"ward1@{SRC_TO}", f"boss@{TGT}", "forwarding", "SUCCESS", None)])       # the same address, both names
+        c.execute("UPDATE extra SET note=? WHERE n=5", (f'{{"from": "ward1@{SRC}"}}',))
+    taken = _people(source=SRC_TO, target=TGT_TO)
+    domain_rename.watch(7, taken)
+    r = domain_rename.auto_step(7, lookup=taken)
+    assert r["state"] == "applied", r
+    assert _rows(cp.ledger, "SELECT source_domain, target_domain FROM ledger_pair") == [(SRC_TO, TGT_TO)]
+    assert sorted(_rows(cp.ledger, "SELECT lower(source_email), target_email FROM identity_map")) == [
+        (f"ward1@{SRC_TO}", f"ward1@{TGT_TO}"), (f"ward2@{SRC_TO}", f"ward2@{TGT_TO}")]
+    assert _rows(cp.ledger, "SELECT item_id FROM audit_log WHERE item_type='forwarding'") == [(f"boss@{TGT_TO}",)]
+    assert _rows(cp.ledger, "SELECT note FROM extra WHERE n=5") == [(f'{{"from": "ward1@{SRC}"}}',)]   # still who wrote it
+    assert len(domain_rename.final_runs_owed()) == 1             # and the last catch-up is owed once more
+
+
+def test_a_switch_waits_until_everyone_has_their_new_address(cp, monkeypatch):
+    """Google renames each person by themselves, after the admin. Applied in between, the last catch-up looked for
+    accounts that did not exist yet and made a second one for each person."""
+    import run_watch
+    monkeypatch.setattr(run_watch.notify, "send", lambda *a, **k: None)
+    monkeypatch.setattr(run_watch, "INCIDENT_DIR", str(cp.tmp / "incidents"))
+    monkeypatch.setattr(run_watch, "_feed", lambda line: None)
+    _ledger(cp.ledger)
+    domain_rename.watch(7, _people())
+    nobody = _people(source=SRC_TO, target=TGT_TO, old="ward1", new="ward1 ward2")
+    domain_rename.watch(7, nobody)
+    r = domain_rename.auto_step(7, lookup=nobody, apply_fn=lambda *a, **k: 1 / 0)
+    assert r["state"] == "waiting" and {s["state"] for s in r["sides"].values()} == {"moving"}
+    (notice,) = [i for i in run_watch.list_incidents("open", account_id=7) if i["fingerprint"].endswith(":people")]
+    assert (f"In the old Workspace: ward1@{SRC}. Give each of them their address on {SRC_TO} there" in notice["summary"]
+            and f"In the new Workspace: ward1@{TGT}, ward2@{TGT}. Give each of them their address on {TGT_TO} there"
+            in notice["summary"])
+    one = _people(source=SRC_TO, target=TGT_TO, new="ward2")
+    assert domain_rename.auto_step(7, lookup=one, apply_fn=lambda *a, **k: 1 / 0)["state"] == "waiting"
+    assert "ward1@" not in run_watch.get_incident(notice["id"])["summary"]                # the notice follows
+    assert _rows(cp.ledger, "SELECT source_domain FROM ledger_pair") == [(SRC,)]
+    done = _people(source=SRC_TO, target=TGT_TO)
+    assert domain_rename.auto_step(7, lookup=done)["state"] == "applied"
+    assert run_watch.get_incident(notice["id"])["status"] == "resolved"
 
 
 # -- the last run after a switch (operator, 17 Dec 2026) ------------------------------------

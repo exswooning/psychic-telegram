@@ -301,10 +301,14 @@ def sync_profiles(
                     row["status"] = "WOULD_CREATE"
                     out["created"].append((target, "(dry run — not created)"))
                 else:
-                    from domain_guard import require_not_source
+                    from domain_guard import former_address, require_not_source
                     import provision
 
                     require_not_source(settings.target_domain, settings.source_domain)
+                    before = former_address(target, getattr(settings, "account_id", None))
+                    if before and provision.user_exists(target_directory, before):
+                        raise ValueError(f"Their account there is still {before}: give it the address {target}. "
+                                         "No second account was made")
                     writer = writer or auth.directory("target", writable=True)
                     created = provision.ensure_users(
                         writer,

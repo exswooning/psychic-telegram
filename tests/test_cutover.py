@@ -286,6 +286,30 @@ def test_before_a_switch_the_list_prepares_it_and_writes_to_the_addresses_people
         lifecycle.undo(9410)
 
 
+def test_half_way_through_a_switch_the_list_says_what_is_left_and_who_has_no_new_address():
+    """The old Workspace gives the domain up first; Google may take days before the new one can have it (lesson 206).
+    Until then the page showed the list for after a switch: another domain's email settings, and an approval."""
+    with cpdb.rw() as c:
+        c.execute("INSERT OR IGNORE INTO accounts (id,email,password_hash,name) VALUES(9412,'h@example.test','f','h')")
+        for side, domain in (("source", "old.x.example"), ("target", "new.x.example")):
+            c.execute("INSERT INTO tenant_configs (account_id,side,domain) VALUES(9412,?,?)", (side, domain))
+        c.execute("INSERT INTO domain_renames(account_id, side, from_domain, to_domain, admin_local, recorded_by, applied_at) "
+                  "VALUES (9412,'source','x.example','old.x.example','admin','domain watch',?)", (APPLIED,))
+    assert cutover.switch(9412)["appliedAt"] is None and cutover.switch(9412)["waitsFor"] == "x.example"
+    v = cutover.check(9412)                                            # nothing to read yet: no settings, no Google
+    (half,) = v["items"]
+    assert half["status"] == "action" and "old.x.example" in half["detail"] and "add x.example" in half["steps"][1]
+    assert 9412 not in cutover.due()
+    with cpdb.rw() as c:                                               # then the new one has it, but not everyone in it
+        c.execute("INSERT INTO domain_renames(account_id, side, from_domain, to_domain, admin_local, recorded_by) "
+                  "VALUES (9412,'target','new.x.example','x.example','admin','domain watch')")
+        c.execute("INSERT INTO incidents(account_id, job_name, kind, severity, fingerprint, title, summary) VALUES "
+                  "(9412,'domain-rename','domain_rename','warn','domain-rename:9412:people','t','In the new Workspace: b@')")
+    v = cutover.view(9412)
+    assert [(i["key"], i["status"]) for i in v["items"]] == [("people", "action"), ("switch", "waiting")]
+    assert v["items"][0]["detail"] == "In the new Workspace: b@"
+
+
 def test_after_the_switch_the_message_asks_to_add_the_signature_again():
     _switch(9411)
     cutover._path(9411).parent.mkdir(parents=True, exist_ok=True)

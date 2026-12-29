@@ -174,8 +174,8 @@ def teardown(account_id: int, run_side: Callable[[str, str, str, str], dict]) ->
         email, password = admin_secrets.teardown_login(account_id, side["side"])
         if not password:
             left_undone(side)
-            result["sides"][side["side"]] = ("no admin login kept -- project and delegation "
-                                             "left; tear them down from GCP Teardown")
+            result["sides"][side["side"]] = ("no admin login kept that fits this Workspace today -- project and "
+                                             "delegation left; tear them down from GCP Teardown")
             continue
         r = run_side(side["project"], side["clientId"], email, password)
         result["sides"][side["side"]] = r.get("detail") or ("done" if r.get("ok") else "failed")

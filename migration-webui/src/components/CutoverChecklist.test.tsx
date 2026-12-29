@@ -69,6 +69,8 @@ describe('CutoverChecklist', () => {
       { key: 'switch', title: 'Domain switch', status: 'waiting', detail: 'recorded', rows: [] }] })
     render(<CutoverChecklist accountId={11} />)
     expect(await screen.findByTestId('cutover-switch')).toHaveTextContent('recorded')
+    expect(screen.getByTestId('cutover')).toHaveTextContent('The domain switch')
+    expect(screen.queryByText('After the domain switch')).toBeNull()
     expect(screen.queryByTestId('cutover-check')).toBeNull()
   })
 })

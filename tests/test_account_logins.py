@@ -16,6 +16,30 @@ def test_an_accounts_own_login_file_is_read_before_the_shared_one(monkeypatch, t
     assert webui._dms_env(5)["DWD_PASSWORD"] == "shared"          # no file of its own: the shared one
 
 
+def test_a_kept_login_follows_its_workspace_through_a_domain_switch(monkeypatch, tmp_path):
+    """infinex, before its switch (29 Dec 2026): afterwards the old Workspace's kept address is the new one's admin, and the
+    clean-up would have signed in there. gorkhatweed: nobody recorded what its old Workspace is called now."""
+    import admin_secrets
+    import domain_guard
+    monkeypatch.setattr(admin_secrets, "LOGIN_DIR", str(tmp_path / "logins"))
+    monkeypatch.setattr(admin_secrets, "ACCOUNT_LOGIN_DIR", str(tmp_path / "accounts"))
+    row = lambda side, frm, to, by="domain watch", at="2026-12-30": {      # noqa: E731
+        "account_id": 13, "side": side, "from_domain": frm, "to_domain": to, "recorded_by": by, "applied_at": at}
+    seen = []
+    monkeypatch.setattr(domain_guard, "renames", lambda: seen)
+    admin_secrets.save_teardown_login(13, "source", "Info@x.example", "old-pw")
+    admin_secrets.save_teardown_login(13, "target", "info@new.x.example", "new-pw")
+    kept = lambda: [admin_secrets.teardown_login(13, s)[0] for s in ("source", "target")]      # noqa: E731
+    seen[:] = [row("source", "x.example", "old.x.example", by="boss", at=None)]
+    assert kept() == ["Info@x.example", "info@new.x.example"]             # only planned: nothing has changed in Google
+    seen[:] = [row("source", "x.example", "old.x.example")]
+    assert kept() == ["Info@old.x.example", "info@new.x.example"]         # half way
+    seen.append(row("target", "new.x.example", "x.example"))
+    assert kept() == ["Info@old.x.example", "info@x.example"]
+    seen[:] = [row("target", "new.x.example", "x.example", at=None)]      # the old one's new name was never seen
+    assert kept() == ["", "info@x.example"] and admin_secrets.teardown_login(13, "source") == ("", "")
+
+
 def test_keeping_the_setup_logins_writes_the_accounts_own_file(monkeypatch, tmp_path):
     """Lesson 118: infinexcreation.com's file was written by hand from the logins its setup kept (26 Dec 2026)."""
     import os

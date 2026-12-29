@@ -43,6 +43,7 @@ const Message: React.FC<{ to: string[]; text: string }> = ({ to, text }) => {
 }
 
 /** The checklist around a domain switch (cutover.py). Before it: does everything match, signatures, apps, mail DNS.
+ *  While it is under way: which half is missing, and who still has their old address.
  *  After it: the final Delta, mail DNS, signatures, apps to sign back into, approval. Nothing until something migrated. */
 const CutoverChecklist: React.FC<{ accountId: number }> = ({ accountId }) => {
   const [v, setV] = useState<Cutover | null>(null)
@@ -69,7 +70,7 @@ const CutoverChecklist: React.FC<{ accountId: number }> = ({ accountId }) => {
   return (
     <Paper variant="outlined" sx={{ p: 2, mb: 3 }} data-testid="cutover">
       <Stack direction="row" spacing={1} alignItems="center">
-        <Typography variant="subtitle2" sx={{ fontWeight: 600, flex: 1 }}>{sw ? 'After the domain switch' : 'Before the domain switch'}</Typography>
+        <Typography variant="subtitle2" sx={{ fontWeight: 600, flex: 1 }}>{!sw ? 'Before the domain switch' : sw.appliedAt ? 'After the domain switch' : 'The domain switch'}</Typography>
         {(!sw || sw.appliedAt) && (
           <Button size="small" variant="outlined" disabled={busy} onClick={again} data-testid="cutover-check">
             {busy ? 'Checking…' : v.checkedAt || sw ? 'Check again' : 'Check now'}

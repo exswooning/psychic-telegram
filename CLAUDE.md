@@ -124,7 +124,7 @@ Both backends serve the same origin in production, split by path (see
 
 **Python** (from repo root, `.venv` already created):
 ```bash
-.venv/bin/python -m pytest tests/ -q          # full suite (200+ files; several minutes)
+.venv/bin/python -m pytest tests/ -q -n auto --dist worksteal   # full suite, on every core (2-3 minutes; one core: 5+)
 .venv/bin/python -m pytest tests/test_foo.py -q                    # one file
 .venv/bin/python -m pytest tests/test_foo.py::TestClass::test_x -q # one test
 .venv/bin/python -m pytest data-generator/ -q  # the seeder's own tests (separate conftest.py)

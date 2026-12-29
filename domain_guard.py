@@ -226,7 +226,7 @@ def renames() -> list[dict]:
         import control_plane_db as cpdb
         with cpdb.ro() as conn:
             rows = [dict(r) for r in conn.execute(
-                "SELECT account_id, side, from_domain, to_domain, applied_at FROM domain_renames")]
+                "SELECT account_id, side, from_domain, to_domain, applied_at, recorded_by FROM domain_renames ORDER BY id")]
     except Exception:      # noqa: BLE001 - an install before migration 018; labels still decide
         rows = []
     finally:
@@ -269,6 +269,29 @@ def renamed_target(domain: str, source_domain: str) -> bool:
     accounts = {r["account_id"] for r in rows if r["side"] == "source" and _norm(r["to_domain"]) == s}
     return any(r["side"] == "target" and _norm(r["to_domain"]) == d and r["account_id"] in accounts
                for r in rows)
+
+
+def former_address(email: str, account_id) -> str | None:
+    """`email`'s address in this account's new Workspace before its applied domain switch. Until a person is renamed
+    there, that is still their account, and nobody may make another one for them."""
+    local, _, dom = (email or "").strip().lower().partition("@")
+    return next((f"{local}@{_norm(r['from_domain'])}" for r in renames() if r["applied_at"] and r["side"] == "target"
+                 and r["account_id"] == account_id and _norm(r["to_domain"]) == dom), None)
+
+
+def address_today(email: str, account_id, side: str) -> str:
+    """`email`, an address of `side` kept before its domain switch, as that Workspace has it now. "" when its domain is the
+    other Workspace's now and this side's new one is not known: whoever has that address there is somebody else."""
+    local, _, dom = (email or "").strip().partition("@")
+    dom = _norm(dom)
+    seen = [r for r in renames() if r["account_id"] == account_id
+            and (r["applied_at"] or r["recorded_by"] == "domain watch")]          # not one only planned: Google showed it
+    for r in seen:
+        if r["side"] == side and _norm(r["from_domain"]) == dom:
+            dom = _norm(r["to_domain"])
+    if any(r["side"] != side and _norm(r["to_domain"]) == dom for r in seen):
+        return ""
+    return f"{local}@{dom}" if dom else ""
 
 
 # -- protected subjects (migration 019) ------------------------------------------------

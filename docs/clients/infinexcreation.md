@@ -73,5 +73,13 @@ unticked. The source's box was done in the agent browser; the target's through t
   signs back in can't be read until the new Workspace grants admin.reports.audit.readonly (operator's go).
 - DNS: infinexcreation.com has MX, SPF and DKIM; no DMARC record. After the switch, generate and start DKIM in the
   new Workspace's Admin console and publish the new key.
-- No groups or aliases on either side. No switch recorded yet; record it on the Migration page the day it happens, so
-  the last Delta runs.
+- No groups or aliases on either side. Nothing has to be recorded on the day: Bitport sees the change in Google itself.
+
+## The day of the switch (rehearsed on copies, 29 Dec 2026, lesson 206)
+
+- Ask first who sold the old Workspace. Google lets the new Workspace have the domain within a day or two, but up to seven
+  days later if the old account was bought from a reseller. Emails to infinexcreation.com have nowhere to go meanwhile.
+- Old Workspace: another domain (say old.infinexcreation.com) becomes the main one, all 3 people get an address on it, then
+  infinexcreation.com is removed. New Workspace: add it, make it the main domain, give all 3 their address on it.
+- Bitport looks every ten minutes, follows each half, waits until all 3 have their new address, and runs a last catch-up
+  after each half. Both orders were played through on copies of its records: all 314 migrated items kept their person.

@@ -153,14 +153,18 @@ def write_account_logins(account_id: int) -> str | None:
 
 
 def teardown_login(account_id: int, side: str) -> tuple[str, str]:
-    """(email, password), or ("", "") when none was kept."""
+    """(email, password) with the address that Workspace uses today, or ("", "") when none was kept or none fits any more.
+    After a domain switch the address kept at setup is the OTHER Workspace's admin: the clean-up would have signed in there
+    with the wrong password every day, or, had both been the same, called what it did not find removed (lesson 207)."""
     import json
+    import domain_guard
     try:
         with open(_login_path(account_id, side), encoding="utf-8") as fh:
             d = json.load(fh)
-        return d.get("email") or "", d.get("password") or ""
     except (OSError, ValueError):
         return "", ""
+    email = domain_guard.address_today(d.get("email") or "", int(account_id), side)
+    return (email, d.get("password") or "") if email else ("", "")
 
 
 def forget_teardown_logins(account_id: int) -> None:

@@ -27,7 +27,7 @@ const HOW: Topic[] = [
   { q: 'People still work in the old Workspace. How do I bring over what is new?', go: ['Open Migrations', '/migrations'],
     a: 'Open the migration, then Migrate. Under Keep the new Workspace up to date, choose how many hours apart Bitport brings over what is new, or press Catch up once and pick a time, or start it now. Changes to what was already migrated come along too. What someone deletes in the old Workspace stays in the new one, and a signature or a setting someone has changed in their new account stays as they made it.' },
   { q: 'How does the client get their domain on the new Workspace?', go: ['Open Migrations', '/migrations'],
-    a: 'Once everyone is migrated, the migration\'s page lists the steps in order. After the switch, Bitport brings over whatever arrived in the meantime.' },
+    a: 'Once everyone is migrated, the migration\'s page lists the steps in order. The old Workspace has to let go of the domain before the new one can have it. Google can take up to two days for that, and up to seven if the old Workspace was bought from a reseller. Emails sent to the domain may not arrive until then, so pick a quiet time. After the switch, Bitport brings over whatever arrived in the meantime.' },
   { q: 'When is a migration finished?', go: ['Open the final report', '/report'],
     a: 'When you approve it on the final report, once the client is happy. Bitport\'s access to both Workspaces is removed 30 days later. Until then you can undo the approval.' },
   { q: 'Where are past clients?', go: ['Open Migrations', '/migrations'],

@@ -13,7 +13,8 @@ name, and the domain guard would refuse every write into a target called dharan.
           that moment the source's new name is government too (domain_guard.is_government)
   detect  asks Google, per side, as that side's admin under the NEW name: does the new
           address exist as this tenant's admin, and has the old one stopped being primary?
-          pending / renamed / unknown -- any error is unknown, never a guess
+          And has everyone else in the migration left the old name too (each person is renamed by themselves)?
+          pending / moving / renamed / unknown -- any error is unknown, never a guess
   apply   (no job running, or --stop-jobs) backs the ledger up, rewrites every address in
           every text column of every table -- source side first, then target, because the
           target's new name is the source's old one -- re-stamps the pair, and points the
@@ -139,10 +140,22 @@ def _unreachable(exc: BaseException) -> bool:
     return resilience.network_down(exc) or isinstance(exc, TimeoutError) or "timed out" in str(exc).lower()
 
 
-def side_state(p: dict, key_path: str, lookup=_lookup) -> tuple[str, str]:
-    """(pending|renamed|unknown, why) for one planned side. renamed needs the new address
+def _people(path: str, side: str, domain: str) -> list[str]:
+    """The migration's people on `domain`, as its ledger names them: whom a run reads or writes."""
+    try:
+        with cpdb.ro(path) as c:
+            return [r[0] for r in c.execute(f"SELECT DISTINCT lower({side}_email) FROM identity_map WHERE entity_type='user' "
+                                            f"AND lower({side}_email) LIKE ? ORDER BY 1", ("%@" + domain,))]
+    except sqlite3.Error:      # no ledger yet
+        return []
+
+
+def side_state(p: dict, key_path: str, lookup=_lookup, people=()) -> tuple[str, str]:
+    """(pending|moving|renamed|unknown, why) for one planned side. renamed needs the new address
     to be this tenant's (the customer id read while it was pending) and primary, and the
-    old one gone or only an alias; pending needs the old one still primary here."""
+    old one gone or only an alias; pending needs the old one still primary here. moving: the admin has
+    moved, but some of `people` (their old addresses) have not. Google renames each person by themselves;
+    a run in between would find no account under the new name and make a second one (lesson 206)."""
     old, new = f"{p['admin_local']}@{p['from_domain']}", f"{p['admin_local']}@{p['to_domain']}"
     cust = p.get("customer_id")
     try:
@@ -152,9 +165,13 @@ def side_state(p: dict, key_path: str, lookup=_lookup) -> tuple[str, str]:
     if u and cust and u.get("customerId") == cust and _primary(u) == new:
         try:
             o = lookup(key_path, new, old)
+            left = [e for e, x in ((e, lookup(key_path, new, e)) for e in people)
+                    if _primary(x) == e and x.get("customerId") == cust]
         except Exception as exc:      # noqa: BLE001
-            return ("unreachable" if _unreachable(exc) else "unknown"), f"{new} exists, but {old} could not be read: {exc}"[:300]
+            return ("unreachable" if _unreachable(exc) else "unknown"), f"{new} exists, but the old addresses could not be read: {exc}"[:300]
         if o is None or (o.get("customerId") == cust and _primary(o) != old):
+            if left:
+                return "moving", ", ".join(left[:10]) + (f" and {len(left) - 10} more" if len(left) > 10 else "")
             return "renamed", f"{new} is this tenant's admin; {old} " + (
                 "no longer resolves" if o is None else f"is an alias of {_primary(o)}")
         return "unknown", f"{new} exists and {old} still reads as {_primary(o)}"
@@ -179,7 +196,7 @@ def detect(account_id: int, lookup=_lookup) -> dict:
     keys = {"source": st.source_sa_key, "target": st.target_sa_key}
     out = {}
     for p in plans(account_id, pending_only=True):
-        state, why = side_state(p, keys[p["side"]], lookup)
+        state, why = side_state(p, keys[p["side"]], lookup, _people(st.db_path, p["side"], p["from_domain"]))
         out[p["side"]] = {"state": state, "detail": why, "from": p["from_domain"], "to": p["to_domain"]}
     return out
 
@@ -215,14 +232,13 @@ def _watch_side(side: str, cfg: dict, seen: dict, lookup) -> tuple[str, str | No
     admin, dom, key = (cfg.get("admin_email") or "").strip().lower(), _norm(cfg.get("domain")), cfg.get("sa_key_path")
     if not admin or not dom or not key or not os.path.exists(key):
         return "skip", None, "no admin or key", None
+    refused = None
     try:
         u = lookup(key, admin, admin)
     except Exception as exc:      # noqa: BLE001
         if _unreachable(exc):
             return "unreachable", None, str(exc)[:200], None
-        if not _gone(exc):
-            return "unknown", None, f"{admin} could not be read: {exc}"[:300], None
-        u = None
+        u, refused = None, None if _gone(exc) else exc
     if u and _primary(u) == admin:
         old = seen.get(side) or {}
         if u.get("id") and (old.get("id") != u["id"] or old.get("email") != admin):
@@ -230,12 +246,17 @@ def _watch_side(side: str, cfg: dict, seen: dict, lookup) -> tuple[str, str | No
         return "ok", None, "", None
     rec = seen.get(side) or {}
     if not u:
+        # Gone, or refused: once the other Workspace has the domain, the address is somebody's there, and Google says
+        # "unauthorized_client" instead. The id still finds this side's admin.
         if not rec.get("id") or rec.get("email") != admin:
+            if refused:
+                return "unknown", None, f"{admin} could not be read: {refused}"[:300], None
             return "lost", None, f"{admin} no longer exists in the {side} tenant, and its permanent id was never recorded", None
         try:
             u = lookup(key, rec["id"], rec["id"])
         except Exception as exc:      # noqa: BLE001
-            return ("unreachable" if _unreachable(exc) else "lost"), None, f"{admin} is gone and its id {rec['id']} could not be read: {exc}"[:300], None
+            return ("unreachable" if _unreachable(exc) else "unknown" if refused else "lost"), None, (
+                f"{admin} is gone and its id {rec['id']} could not be read: {exc}"[:300]), None
     now = _primary(u)
     if rec.get("customerId") and (u or {}).get("customerId") != rec["customerId"]:
         return "lost", None, f"{admin} now reads as {now or 'nothing'} in another Google customer", None
@@ -266,6 +287,15 @@ def watch(account_id: int, lookup=_lookup) -> dict:
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(seen, fh, indent=1)
     switched = {s: (cfg[s]["domain"], r[1]) for s, r in out.items() if r[0] == "switched"}
+    freed = _norm((cfg.get("source") or {}).get("domain"))
+    if freed and "source" not in switched and _norm(switched.get("target", ("", ""))[1]) == freed:
+        # The new Workspace has the old one's domain, so the old one has another name by now. The target recorded alone
+        # can never be applied, for the source's rows still carry it: gorkhatweed's was refused 734 times (lesson 206).
+        if out["source"][0] in ("ok", "unreachable"):
+            switched = {}                 # Google has not shown both sides yet: the next look decides
+        else:
+            out["source"] = ("lost", None, f"{freed} is the new Workspace's now, and what the old one is called could not "
+                                           f"be read: {out['source'][2]}"[:400], None)
     lost = [s for s, r in out.items() if r[0] == "lost"]
     if switched and lost:
         # A target found renamed onto the lost source's old name must not be applied alone (apply refuses a
@@ -308,9 +338,15 @@ def _rewriter(frm: str, to: str):
     return fn
 
 
+# Whose row it is, or which Workspace's. Anywhere else a domain is only mentioned: a saved email's sender, an error text.
+_WHOSE = re.compile(r"(^|_)(user|email|domain|owner)$")
+
+
 def _rewrite(conn, steps: list[dict], write: bool) -> list[dict]:
     """Every column of every table, step by step; {side, from, to, rows, columns}. Before a
-    step writes, its new name must appear nowhere -- two meanings would merge."""
+    step writes, no row may belong to its new name -- two tenants' rows would merge. A mention of it is no obstacle:
+    the old Workspace gives the domain up first, and what is noted before the new one takes it, minutes or days later,
+    quotes it (old mail keeps its sender). Refused for that, the second half would never have been applied (lesson 206)."""
     cols = [(t, c[1]) for (t,) in conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()
         for c in conn.execute(f'PRAGMA table_info("{t}")').fetchall()]
@@ -324,7 +360,7 @@ def _rewrite(conn, steps: list[dict], write: bool) -> list[dict]:
         conn.create_function("bp_has_from", 1, lambda v: int(isinstance(v, str) and rw(v) != v),
                              deterministic=True)
         if write:
-            clash = [f"{t}.{c}" for t, c in cols if conn.execute(
+            clash = [f"{t}.{c}" for t, c in cols if _WHOSE.search(c) and conn.execute(
                 f'SELECT 1 FROM "{t}" WHERE typeof("{c}")=\'text\' AND instr(lower("{c}"), ?) > 0 '
                 f'AND bp_has_to("{c}") LIMIT 1', (to,)).fetchone()]
             if clash:
@@ -333,7 +369,8 @@ def _rewrite(conn, steps: list[dict], write: bool) -> list[dict]:
         hits = {}
         for t, c in cols:
             where = f'WHERE typeof("{c}")=\'text\' AND instr(lower("{c}"), ?) > 0 AND bp_has_from("{c}")'
-            n = (conn.execute(f'UPDATE "{t}" SET "{c}"=bp_rename("{c}") {where}', (frm,)).rowcount if write
+            # OR REPLACE: the same item noted under both names becomes one row.
+            n = (conn.execute(f'UPDATE OR REPLACE "{t}" SET "{c}"=bp_rename("{c}") {where}', (frm,)).rowcount if write
                  else conn.execute(f'SELECT COUNT(*) FROM "{t}" {where}', (frm,)).fetchone()[0])
             if n:
                 hits[f"{t}.{c}"] = n
@@ -416,6 +453,13 @@ def apply(account_id: int, *, dry_run: bool = False, stop: bool = False, by: str
         cpdb.finish_action(action, "OK", " -> ".join(res["pair"]))
         res["finalRun"] = owe_final_run(account_id, path, by)
     domain_guard.forget_renames()
+    if res.get("ok"):
+        _close(account_id, ("watch-switched", "detected", "unsure", "people", "failed"), "the switch was applied")
+        import admin_secrets
+        try:
+            admin_secrets.write_account_logins(account_id)      # Google's import signs in with the new addresses too
+        except OSError:      # its own file is a convenience, as in save_teardown_login
+            pass
     return res
 
 
@@ -571,18 +615,20 @@ def _incident(account_id, step: str, title: str, summary: str, severity: str = "
                             severity=severity)
 
 
-def _close_unsure(account_id, reason: str) -> None:
+def _close(account_id, steps: tuple, reason: str) -> None:
     import run_watch
     with cpdb.ro() as c:
-        ids = [r[0] for r in c.execute("SELECT id FROM incidents WHERE fingerprint=? AND status IN ('open','acknowledged')",
-                                       (f"domain-rename:{account_id}:unsure",))]
+        ids = [r[0] for r in c.execute(f"SELECT id FROM incidents WHERE fingerprint IN ({','.join('?' * len(steps))}) "
+                                       "AND status IN ('open','acknowledged')",
+                                       [f"domain-rename:{account_id}:{s}" for s in steps])]
     for i in ids:
         run_watch.resolve(i, reason)
 
 
 def auto_step(account_id: int, *, lookup=_lookup, baseline=None, apply_fn=None) -> dict:
-    """One automatic look. Both sides renamed: stop, apply, retake the source baseline, and
-    owe the final Delta (apply does: owe_final_run). One side, or any
+    """One automatic look. Every planned side renamed: stop, apply, retake the source baseline, and
+    owe the final Delta (apply does: owe_final_run). People still to be renamed: a notice that names them
+    (the cutover checklist shows it), and the next look goes on. One side, or any
     unknown: an incident and nothing else. Both pending: nothing."""
     states = detect(account_id, lookup)
     got = {s["state"] for s in states.values()}
@@ -592,13 +638,20 @@ def auto_step(account_id: int, *, lookup=_lookup, baseline=None, apply_fn=None) 
         # oauth2.googleapis.com", "timed out" -- three incidents, nothing renamed): look again next sweep. Every
         # side read as still pending is the evidence that closes an earlier "unsure".
         if got == {"pending"}:
-            _close_unsure(account_id, "a later look read every side as still pending: no rename has happened")
+            _close(account_id, ("unsure", "people"), "a later look read every side as still pending: no rename has happened")
         return {"state": "pending" if "unreachable" not in got else "unreachable", "sides": states}
+    if "moving" in got and got <= {"moving", "renamed"}:
+        _incident(account_id, "people", "Domain switch: some people still have their old address", " ".join(
+            f"In the {'old' if side == 'source' else 'new'} Workspace: {s['detail']}. Give each of them their address on "
+            f"{s['to']} there (admin.google.com, Directory, Users)." for side, s in states.items() if s["state"] == "moving")
+            + " Bitport then goes on by itself.")
+        return {"state": "waiting", "sides": states}
     if got != {"renamed"}:
         _incident(account_id, "unsure", "Domain rename seen on one side only, or not readable",
                   f"Nothing was changed. {said}")
         return {"state": "waiting", "sides": states}
-    _incident(account_id, "detected", "Domain rename detected on both sides",
+    _incident(account_id, "detected", "Domain switch complete in Google: the "
+              + " and the ".join({"source": "old", "target": "new"}[s] for s in states) + " Workspace",
               f"Stopping the account's jobs and rewriting its ledger. {said}", "info")
     res = (apply_fn or apply)(account_id, stop=True, by="automatic")
     if not res.get("ok"):

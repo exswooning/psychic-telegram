@@ -58,7 +58,8 @@ def _worst(statuses) -> str:
 
 
 def switch(account_id: int) -> dict | None:
-    """The account's domain switch: {recordedAt, appliedAt (None until every side is applied), sides}."""
+    """The account's domain switch: {recordedAt, appliedAt (None until every side is applied), sides, waitsFor}. waitsFor:
+    the domain the old Workspace has given up and the new one, still on a name under it, has not taken yet."""
     try:
         with cpdb.ro() as c:
             rows = c.execute("SELECT side, from_domain, to_domain, recorded_at, applied_at FROM domain_renames "
@@ -68,9 +69,12 @@ def switch(account_id: int) -> dict | None:
     if not rows:
         return None
     applied = [r["applied_at"] for r in rows if r["applied_at"]]
+    sides = {r["side"]: {"from": r["from_domain"], "to": r["to_domain"]} for r in rows}
+    freed = "" if "target" in sides else sides["source"]["from"]
+    waits = freed if freed and (_config(account_id)["domain"] or "").endswith("." + freed) else None
     return {"recordedAt": max(r["recorded_at"] for r in rows),
-            "appliedAt": max(applied) if len(applied) == len(rows) else None,
-            "sides": {r["side"]: {"from": r["from_domain"], "to": r["to_domain"]} for r in rows}}
+            "appliedAt": max(applied) if len(applied) == len(rows) and not waits else None,
+            "sides": sides, "waitsFor": waits}
 
 
 def _config(account_id: int) -> dict:
@@ -311,6 +315,27 @@ def apps_before(events) -> dict:
             "rows": [{"label": who, "status": ACTION, "detail": ", ".join(names)} for who, names in used.items()]}
 
 
+def _steps(domain: str) -> list[str]:
+    """In Google's order (its help pages on changing and removing a domain, read 29 Dec 2026): it removes a domain only
+    once no person, group or extra address uses it, and changes nobody's address by itself."""
+    return [f"In the old Workspace, sign in to admin.google.com as the admin. In Account, Domains, Manage domains, make "
+            "another domain the main one. In Directory, give each person and group an address on that other domain, and "
+            f"remove any extra address on {domain}. Then go back to Manage domains and remove {domain}.",
+            f"In the new Workspace, open Manage domains, add {domain} and make it the main domain. Then, in Directory, give "
+            f"each person and group their address on {domain}.",
+            "Leave the rest to Bitport: it notices the change within about ten minutes, waits until everyone has their new "
+            "address, and starts the last catch-up by itself, for whatever arrived since."]
+
+
+def _people_left(account_id: int) -> list[dict]:
+    """Who still has their old address while a switch is under way: domain_rename.auto_step's standing notice."""
+    with cpdb.ro() as c:
+        row = c.execute("SELECT summary, last_seen_at FROM incidents WHERE fingerprint=? AND status IN ('open','acknowledged') "
+                        "ORDER BY id DESC LIMIT 1", (f"domain-rename:{account_id}:people",)).fetchone()
+    return [{"key": "people", "title": "People still on their old address", "status": ACTION, "rows": [],
+             "detail": row["summary"], "at": row["last_seen_at"]}] if row else []
+
+
 def before(account_id: int, domain: str | None) -> list[dict]:
     try:
         saved = json.loads(_before_path(account_id).read_text())
@@ -324,14 +349,10 @@ def before(account_id: int, domain: str | None) -> list[dict]:
         {"key": "dns", "title": f"Email settings of {domain} today", **saved.get("dns", NOT_CHECKED)},
         # Nothing records a switch by hand: domain_rename.watch sees it in Google and owes the last Delta (lesson 191).
         {"key": "day", "title": "On the day", "status": WAITING, "rows": [],
-         "detail": "Google can take up to two days to finish the change, so pick a quiet time.", "steps": [
-             f"In the old Workspace, sign in to admin.google.com as the admin and open Account, Domains, Manage domains. "
-             f"Make another domain the main one, then remove {domain}.",
-             f"In the new Workspace, open the same page, add {domain} and make it the main domain. Then give each person "
-             f"their address on {domain}.",
-             "Leave the rest to Bitport: it notices the change within about ten minutes and starts the last catch-up by "
-             "itself, for whatever arrived since.",
-             "In the new Workspace, turn on email signing: Apps, Google Workspace, Gmail, Authenticate email (DKIM)."]}]
+         "detail": f"Once the old Workspace lets go of {domain}, Google can take up to two days before the new one can have "
+                   "it, and up to seven if the old Workspace was bought from a reseller. Emails sent to it may not arrive "
+                   "until then, so pick a quiet time.", "steps": [
+             *_steps(domain), "In the new Workspace, turn on email signing: Apps, Google Workspace, Gmail, Authenticate email (DKIM)."]}]
 
 
 def approval(account_id: int) -> dict:
@@ -354,8 +375,18 @@ def view(account_id: int) -> dict:
         path = _before_path(account_id)
         return {"accountId": account_id, "switch": None, "items": before(account_id, _config(account_id)["source"]),
                 "checkedAt": json.loads(path.read_text()).get("checkedAt") if path.exists() else None}
+    if sw["waitsFor"]:
+        d = sw["waitsFor"]
+        return {"accountId": account_id, "switch": sw, "items": [
+            *_people_left(account_id),
+            {"key": "switch", "title": "The domain switch is half done", "status": ACTION, "rows": [],
+             "detail": f"The old Workspace now uses {sw['sides']['source']['to']}. The new one does not have {d} yet, and "
+                       "emails sent to it may not arrive until it does. Done already? Google can take a while to show it.",
+             "steps": [f"In the old Workspace, open Account, Domains, Manage domains on admin.google.com. If {d} is still "
+                       "listed there, remove it.", *_steps(d)[1:]]}]}
     if not sw["appliedAt"]:
         return {"accountId": account_id, "switch": sw, "items": [
+            *_people_left(account_id),
             {"key": "switch", "title": "Domain switch", "status": WAITING, "rows": [],
              "detail": "Noticed. Bitport follows it once Google shows the change in both Workspaces."}]}
     cfg = _config(account_id)
