@@ -39,6 +39,7 @@ import argparse
 import logging
 import re
 import sys
+import domain_guard
 import failpoints
 
 from auth import AuthManager
@@ -211,6 +212,14 @@ class GroupMigrator:
                     self.db.log_audit(LEDGER_USER, src_email, "group", "SUCCESS", f"already there as {tgt_email}")
                 self.stats["skipped"] += 1
                 self._sync_members(src_email, tgt_email)
+                continue
+            # After a domain switch, a group nobody has given its new address yet is still there under the former one.
+            former = (domain_guard.former_address(tgt_email, getattr(self.settings, "account_id", None)) or "").lower()
+            if former in existing:
+                self.db.log_audit(LEDGER_USER, src_email, "group", "FAILED",
+                                  f"their group there is still {former}: give it the address {tgt_email} (Give everyone their "
+                                  "address, on the checklist). No second group was made")
+                self.stats["failed"] += 1
                 continue
             if self.settings.dry_run:
                 log.info("[DRY RUN] would create group %s", tgt_email)

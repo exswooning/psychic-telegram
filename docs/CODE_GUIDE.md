@@ -1183,6 +1183,16 @@ the target admin in each Form's Responses tab, the Sheet's URL pasted into the p
 Google then adds an empty "Form Responses" tab to the Sheet, which the check names
 (`drive.form_relinked`).
 
+**A domain switch, who does what (lessons 80, 81, 140, 206-208).** Google lets one Workspace have a domain, changes
+nobody's address by itself, and can take up to seven days between the old Workspace letting go and the new one getting it,
+so Bitport sees two halves with a gap. `domain_rename.watch` (every sweep) finds a half by the admin's address or permanent
+id and records it; `auto_step` applies it once everyone in the migration has their new address there (`side_state`:
+"moving" until then), rewriting the ledger, the config and the kept sign-ins, and owes one last catch-up. `cutover.py` is
+the page's list before, between and after. `switch_addresses.py` notes daily who has which address on the domain while the
+old Workspace still has it, and on the operator's click gives them in the new one, the admin last. Until a person or group
+has their new address, `domain_guard.former_address` keeps `user_profiles` and `groups_engine` from making a second one.
+Anything that holds an address across the switch must ask `domain_guard.address_today`.
+
 **A person's mail can go to its own account (User map, 22 Dec 2026).** `identity_map` stays one target per
 person and means "Drive and everything else" (sharing, calendar, contacts, tasks); `mail_target_map` moves
 mail only. Every mail reader asks `db.mail_account(db, person, default)` (safe on a stand-in ledger): the run's

@@ -210,6 +210,22 @@ def detect(account_id: int, lookup=_lookup) -> dict:
 WATCH_FILE = "domain_watch.json"
 
 
+def _watch_path(cfg: dict) -> str | None:
+    base = next((c.get("db_path") for c in cfg.values() if c.get("db_path")), None)
+    return os.path.join(os.path.dirname(base), WATCH_FILE) if base else None
+
+
+def admin_id(account_id: int, side: str) -> str | None:
+    """The permanent Google id of that side's admin, as the watch last read it under the address configured now. A
+    token can name it, whatever the admin is called today."""
+    cfg = _configs(account_id)
+    try:
+        seen = json.load(open(_watch_path(cfg) or "", encoding="utf-8")).get(side) or {}
+    except (OSError, ValueError):
+        return None
+    return seen.get("id") if seen.get("email") == ((cfg.get(side) or {}).get("admin_email") or "").strip().lower() else None
+
+
 def _gone(exc: BaseException) -> bool:
     """Google's refusal of a subject that no longer exists in that tenant."""
     return "invalid email or user id" in str(exc).lower()
@@ -275,8 +291,7 @@ def watch(account_id: int, lookup=_lookup) -> dict:
     if plans(account_id, pending_only=True):
         return {"state": "planned"}
     cfg = _configs(account_id)
-    base = next((c.get("db_path") for c in cfg.values() if c.get("db_path")), None)
-    path = os.path.join(os.path.dirname(base), WATCH_FILE) if base else None
+    path = _watch_path(cfg)
     try:
         seen = json.load(open(path, encoding="utf-8")) if path and os.path.exists(path) else {}
     except (OSError, ValueError):

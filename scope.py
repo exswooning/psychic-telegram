@@ -337,7 +337,10 @@ IDENTITY_SCOPE = [
               "are not copied: they need the Groups Settings API, so the "
               "target's defaults apply, which are more restrictive rather "
               "than less. Needs admin.directory.group granted on the target"),
-    ScopeItem("identity", "Org units, aliases, admin roles, licences", NONE,
+    ScopeItem("identity", "Extra addresses (email aliases)", PARTIAL,
+              "Only one Workspace can have a domain, so an address on it can only be given in the new one after the domain "
+              "switch: then one click gives each to whoever had it (switch_addresses.py). Those on another domain are named, not given"),
+    ScopeItem("identity", "Org units, admin roles, licences", NONE,
               "Directory provisioning concern, not a data-migration concern"),
 ]
 

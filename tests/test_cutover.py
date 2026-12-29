@@ -265,7 +265,7 @@ def test_before_a_switch_the_list_prepares_it_and_writes_to_the_addresses_people
     assert v["switch"] is None and v["checkedAt"] is None and "message" not in _item(v, "signatures")
     v = cutover.check(9410, **read)
     assert {i["key"]: i["status"] for i in v["items"]} == {
-        "parity": "unknown", "signatures": "action", "apps": "action", "dns": "ok", "day": "waiting"}
+        "parity": "unknown", "addresses": "unknown", "signatures": "action", "apps": "action", "dns": "ok", "day": "waiting"}
     assert _item(v, "dns")["title"] == "Email settings of x.example today"   # the domain that changes over
     assert _item(v, "apps")["rows"] == [{"label": "creative", "status": "action", "detail": "Canva, Slack"}]
     m = _item(v, "signatures")["message"]

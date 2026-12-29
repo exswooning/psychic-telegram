@@ -3,7 +3,9 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 
 const fetchCutover = vi.fn()
 const checkCutover = vi.fn()
+const giveAddresses = vi.fn()
 vi.mock('@/api/controlPlane', () => ({
+  giveAddresses: (...a: unknown[]) => giveAddresses(...a),
   fetchCutover: (...a: unknown[]) => fetchCutover(...a),
   checkCutover: (...a: unknown[]) => checkCutover(...a),
 }))
@@ -62,6 +64,24 @@ describe('CutoverChecklist', () => {
     fireEvent.click(screen.getByText('Copy addresses'))
     await waitFor(() => expect(writeText).toHaveBeenLastCalledWith('a@x.example, b@x.example'))
     expect(writeText).toHaveBeenCalledWith('Please keep a copy')
+  })
+
+  it('gives everyone their address only after asking, then says how it went and reads the list again', async () => {
+    const day = (detail: string) => ({ accountId: 13, switch: null, checkedAt: null, items: [
+      { key: 'day', title: 'On the day', status: 'waiting', detail, rows: [], steps: ['one', 'two'],
+        action: { label: 'Give everyone their address', ask: 'Do this once the new Workspace has x.example' } }] })
+    fetchCutover.mockResolvedValueOnce(day('before')).mockResolvedValue(day('read again'))
+    giveAddresses.mockResolvedValue({ ok: false, detail: 'Google refused the first address, so nothing was changed.' })
+    render(<CutoverChecklist accountId={13} />)
+    fireEvent.click(await screen.findByTestId('give-addresses'))
+    expect(await screen.findByText('Do this once the new Workspace has x.example')).toBeInTheDocument()
+    expect(giveAddresses).not.toHaveBeenCalled()
+    expect(screen.getByText('Confirm')).toBeDisabled()
+    fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: 'the domain is there' } })
+    fireEvent.click(screen.getByText('Confirm'))
+    await waitFor(() => expect(giveAddresses).toHaveBeenCalledWith(13, 'the domain is there'))
+    expect(await screen.findByText(/nothing was changed/)).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId('cutover-day')).toHaveTextContent('read again'))
   })
 
   it('waits for the switch to be applied before it offers a check', async () => {

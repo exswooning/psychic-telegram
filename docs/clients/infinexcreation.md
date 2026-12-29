@@ -80,6 +80,7 @@ unticked. The source's box was done in the agent browser; the target's through t
 - Ask first who sold the old Workspace. Google lets the new Workspace have the domain within a day or two, but up to seven
   days later if the old account was bought from a reseller. Emails to infinexcreation.com have nowhere to go meanwhile.
 - Old Workspace: another domain (say old.infinexcreation.com) becomes the main one, all 3 people get an address on it, then
-  infinexcreation.com is removed. New Workspace: add it, make it the main domain, give all 3 their address on it.
+  infinexcreation.com is removed. New Workspace: add it, make it the main domain, then click "Give everyone their address" on
+  the migration's page (lesson 208; tried read-only on 29 Dec: it finds the 3 and has the permissions it needs).
 - Bitport looks every ten minutes, follows each half, waits until all 3 have their new address, and runs a last catch-up
   after each half. Both orders were played through on copies of its records: all 314 migrated items kept their person.

@@ -4506,6 +4506,13 @@ async def _domain_rename_sweep() -> None:
         except Exception as exc:      # noqa: BLE001
             ok, detail = False, repr(exc)
         await _off_loop(domain_rename.final_run_started, owed, ok, detail)
+    # Before a switch: who has which address on the domain in the old Workspace, noted once a day while it is all there.
+    import switch_addresses
+    for aid in await _off_loop(switch_addresses.due):
+        try:
+            await _off_loop(switch_addresses.note, aid)
+        except Exception as exc:      # noqa: BLE001 - one account must not stop the others
+            log.warning("addresses: account %s: %r", aid, exc)
     # Then the cutover checklist (cutover.py), read once that Delta has ended and daily until approval.
     import cutover
     for aid in await _off_loop(cutover.due):

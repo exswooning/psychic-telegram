@@ -357,6 +357,7 @@ PROBES = {
 # Supported rows no API can seed on a fresh tenant, with the reason. Never a pass; reported apart.
 UNSEEDABLE = {
     "Meet recordings": "needs a Google Meet call recorded by people; no API makes a recording",
+    "Extra addresses (email aliases)": "given at a domain switch, which a seeded tenant never has (test_switch_addresses plays one)",
 }
 
 

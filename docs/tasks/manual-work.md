@@ -9,7 +9,7 @@ Times NPT (UTC+5:45).
 | 17 Dec 7:46 pm | box | operator | Powered the box back on after ~22 h off | Nothing alerted that it was off | 85 | no |
 | 17 Dec 7:59 pm | box | Claude | Deployed Get started / Approvals / consent: hand inserts into the box's api_server.py (route import, sys.modules alias) | Box runs an older single-file API | 86 | no |
 | 17 Dec 8:01 pm | 11 | Claude | Delta -> mail gap -> catch-up chain started from /root/a11_delta_catchup.sh | No API action for that chain | 83 | no |
-| 17 Dec ~9:00 pm | 11 | operator | Switched designz's domains in both admin consoles (old -> source.designzgenius.com, new d. -> designzgenius.com) | A domain switch is the admin's own step | 80 | stays manual (operator's) |
+| 17 Dec ~9:00 pm | 11 | operator | Switched designz's domains in both admin consoles (old -> source.designzgenius.com, new d. -> designzgenius.com) | A domain switch is the admin's own step | 80, 208 | partly: since lesson 208 one click gives everyone their address in the new Workspace; adding and removing the domain stay the admin's |
 | 17 Dec 9:32 pm | box | Claude | Deployed the domain watch: hand insert into the box's api_server.py | Box API diverged | 86 | no |
 | 17 Dec 9:33 pm | 11 | Claude | Recorded the switch (plan + customer IDs) and applied it with domain_rename.py by hand; started the final Delta by hand | The watch had no saved admin ID for the old side, so it could not find its new name | 80 | yes for the next switch (IDs now saved each sweep; final Delta owed and started by the sweep) |
 | 17 Dec 11:11 pm | box | Claude | Deployed "final Delta after a switch": hand inserts into the box's api_server.py | Box API diverged | 86 | no |

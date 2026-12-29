@@ -473,6 +473,8 @@ export interface CutoverItem {
   steps?: string[]
   /** For a person to send; Bitport never does. */
   message?: { to: string[]; text: string }
+  /** The button that gives the addresses (switch_addresses.py), and what it says before it does. */
+  action?: { label: string; ask: string }
 }
 export interface Cutover {
   accountId: number
@@ -483,6 +485,10 @@ export interface Cutover {
 export const fetchCutover = (accountId: number) => cpFetch<Cutover>(`/api/v2/cutover?account_id=${accountId}`)
 export const checkCutover = (accountId: number) =>
   cpFetch<Cutover>(`/api/v2/cutover/check?account_id=${accountId}`, { method: 'POST' })
+/** Every migrated person and group gets their address on the domain that switched. Again does what is left. */
+export const giveAddresses = (accountId: number, reason: string) =>
+  cpFetch<ActionResult>('/api/v2/cutover/addresses', {
+    method: 'POST', body: JSON.stringify({ reason, account_id: accountId }) })
 
 /** The client's read-only status link (client_link.py): the link itself comes back once, when it is made. */
 export interface ClientLinks { accountId: number; links: { id: number; created_by: string; created_at: string }[] }

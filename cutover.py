@@ -8,7 +8,8 @@ a message for the people whose signature Google cannot show Bitport; the operato
 A switch (domain_rename.py: the client moved its domain to the new Workspace) ends a migration. What is left:
 
   1. the final Delta -- it starts by itself (domain_rename.owe_final_run, then the API's sweep): owed, running, done
-  2. who still sends from their old account: those emails are only there, and the final Delta is over (designzgenius's
+  2. every address on the domain: does it reach someone in the new Workspace (switch_addresses.py, lesson 208); and who
+     still sends from their old account: those emails are only there, and the final Delta is over (designzgenius's
      info@ sent 4 in ten days and nothing noticed, lesson 194)
   3. mail DNS for the domain the new Workspace now carries: MX at Google, SPF, DKIM, DMARC (mail_dns.assess)
   4. each person's signature on their NEW primary address. The final Delta carries the old account's default
@@ -79,8 +80,10 @@ def switch(account_id: int) -> dict | None:
 
 def _config(account_id: int) -> dict:
     with cpdb.ro() as c:
-        rows = c.execute("SELECT side, domain, db_path FROM tenant_configs WHERE account_id=?", (account_id,)).fetchall()
+        rows = c.execute("SELECT side, domain, admin_email, db_path FROM tenant_configs WHERE account_id=?",
+                         (account_id,)).fetchall()
     return {"domain": next((r["domain"] for r in rows if r["side"] == "target"), None),
+            "admin": next((r["admin_email"] for r in rows if r["side"] == "target"), None),
             "source": next((r["domain"] for r in rows if r["side"] == "source"), None),
             "db_path": next((r["db_path"] for r in rows if r["db_path"]), None)}
 
@@ -321,8 +324,9 @@ def _steps(domain: str) -> list[str]:
     return [f"In the old Workspace, sign in to admin.google.com as the admin. In Account, Domains, Manage domains, make "
             "another domain the main one. In Directory, give each person and group an address on that other domain, and "
             f"remove any extra address on {domain}. Then go back to Manage domains and remove {domain}.",
-            f"In the new Workspace, open Manage domains, add {domain} and make it the main domain. Then, in Directory, give "
-            f"each person and group their address on {domain}.",
+            f"In the new Workspace, open Manage domains, add {domain} and make it the main domain.",
+            f"Then click \"Give everyone their address\" below: it gives each person and group in the new Workspace their address on "
+            f"{domain}. By hand it is one at a time, in Directory.",
             "Leave the rest to Bitport: it notices the change within about ten minutes, waits until everyone has their new "
             "address, and starts the last catch-up by itself, for whatever arrived since."]
 
@@ -337,6 +341,7 @@ def _people_left(account_id: int) -> list[dict]:
 
 
 def before(account_id: int, domain: str | None) -> list[dict]:
+    import switch_addresses
     try:
         saved = json.loads(_before_path(account_id).read_text())
     except (OSError, ValueError):
@@ -344,11 +349,12 @@ def before(account_id: int, domain: str | None) -> list[dict]:
     sig = saved.get("signatures", NOT_CHECKED)
     return [
         {"key": "parity", "title": "Everything matches", "rows": [], **_parity(account_id)},
+        switch_addresses.before(account_id, domain),
         {"key": "signatures", "title": "Email signatures", **sig, **reminder(sig, SAVE_IT)},
         {"key": "apps", "title": "Apps people sign into with Google", **saved.get("apps", NOT_CHECKED)},
         {"key": "dns", "title": f"Email settings of {domain} today", **saved.get("dns", NOT_CHECKED)},
         # Nothing records a switch by hand: domain_rename.watch sees it in Google and owes the last Delta (lesson 191).
-        {"key": "day", "title": "On the day", "status": WAITING, "rows": [],
+        {"key": "day", "title": "On the day", "status": WAITING, "rows": [], **switch_addresses.action(account_id, domain),
          "detail": f"Once the old Workspace lets go of {domain}, Google can take up to two days before the new one can have "
                    "it, and up to seven if the old Workspace was bought from a reseller. Emails sent to it may not arrive "
                    "until then, so pick a quiet time.", "steps": [
@@ -375,11 +381,13 @@ def view(account_id: int) -> dict:
         path = _before_path(account_id)
         return {"accountId": account_id, "switch": None, "items": before(account_id, _config(account_id)["source"]),
                 "checkedAt": json.loads(path.read_text()).get("checkedAt") if path.exists() else None}
+    import switch_addresses
     if sw["waitsFor"]:
         d = sw["waitsFor"]
         return {"accountId": account_id, "switch": sw, "items": [
             *_people_left(account_id),
             {"key": "switch", "title": "The domain switch is half done", "status": ACTION, "rows": [],
+             **switch_addresses.action(account_id, d),
              "detail": f"The old Workspace now uses {sw['sides']['source']['to']}. The new one does not have {d} yet, and "
                        "emails sent to it may not arrive until it does. Done already? Google can take a while to show it.",
              "steps": [f"In the old Workspace, open Account, Domains, Manage domains on admin.google.com. If {d} is still "
@@ -388,6 +396,7 @@ def view(account_id: int) -> dict:
         return {"accountId": account_id, "switch": sw, "items": [
             *_people_left(account_id),
             {"key": "switch", "title": "Domain switch", "status": WAITING, "rows": [],
+             **switch_addresses.action(account_id, switch_addresses.names(account_id)[0]),
              "detail": "Noticed. Bitport follows it once Google shows the change in both Workspaces."}]}
     cfg = _config(account_id)
     try:
@@ -399,6 +408,7 @@ def view(account_id: int) -> dict:
     return {"accountId": account_id, "switch": sw, "checkedAt": saved.get("checkedAt"), "items": [
         {"key": "finalDelta", "title": "The last catch-up", "rows": [], **final_delta(account_id, sw["appliedAt"],
                                                                                       cfg["db_path"])},
+        *switch_addresses.after(account_id, domain),
         {"key": "oldAccounts", "title": "Emails sent from the old accounts", **old, **reminder(old, SIGN_OUT)},
         {"key": "dns", "title": f"Email settings of {domain}", **saved.get("dns", NOT_CHECKED)},
         {"key": "signatures", "title": "Email signatures on the new addresses", **sig, **reminder(sig, ADD_IT)},
@@ -440,6 +450,8 @@ def check(account_id: int, *, settings=None, auth=None, events=None, lookup=mail
         found["rows"] = [{**r, "label": src} for (src, _), r in zip(pairs, found["rows"])]
     saved = {"checkedAt": now, "dns": dns(domain, lookup), "signatures": found,
              "apps": apps(events) if sw else apps_before(events)}
+    import switch_addresses
+    (switch_addresses.look if sw else switch_addresses.note)(account_id, settings=settings, auth=auth)
     if sw:
         saved["oldAccounts"] = old_accounts(auth, pairs, sw["appliedAt"])
     path = _path(account_id) if sw else _before_path(account_id)

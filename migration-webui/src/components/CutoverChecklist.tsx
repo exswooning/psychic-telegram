@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import { Alert, Box, Button, List, ListItem, ListItemIcon, ListItemText, Paper, Stack, Typography } from '@mui/material'
 import {
   CheckCircleOutline as OkIcon, ErrorOutline as ErrorIcon, HelpOutline as UnknownIcon,
   HourglassEmpty as WaitingIcon, WarningAmber as ActionIcon,
 } from '@mui/icons-material'
-import { checkCutover, fetchCutover, type Cutover, type CutoverRow, type CutoverStatus } from '@/api/controlPlane'
+import { checkCutover, fetchCutover, giveAddresses, type Cutover, type CutoverItem, type CutoverRow, type CutoverStatus } from '@/api/controlPlane'
+import ReasonCodeDialog from '@/components/ReasonCodeDialog'
 import { spokenTime } from '@/utils/formatters'
 
 const ICON: Record<CutoverStatus, React.ReactElement> = {
@@ -42,6 +43,34 @@ const Message: React.FC<{ to: string[]; text: string }> = ({ to, text }) => {
   )
 }
 
+/** The one thing the list does itself, after asking: everyone's address in the new Workspace. */
+const GiveAddresses: React.FC<{ accountId: number; action: NonNullable<CutoverItem['action']>; onDone: () => void }> = ({
+  accountId, action, onDone,
+}) => {
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [said, setSaid] = useState<{ ok: boolean; detail: string } | null>(null)
+  const give = async (reason: string) => {
+    setBusy(true)
+    try {
+      setSaid(await giveAddresses(accountId, reason))
+      onDone()
+    } catch (e: unknown) {
+      setSaid({ ok: false, detail: e instanceof Error ? e.message : String(e) })
+    } finally {
+      setBusy(false); setOpen(false)
+    }
+  }
+  return (
+    <Box sx={{ mt: 1 }}>
+      <Button size="small" variant="outlined" onClick={() => setOpen(true)} data-testid="give-addresses">{action.label}…</Button>
+      {said && <Alert severity={said.ok ? 'success' : 'warning'} sx={{ mt: 1 }}>{said.detail}</Alert>}
+      <ReasonCodeDialog open={open} busy={busy} title={action.label} description={action.ask}
+                        onCancel={() => setOpen(false)} onConfirm={give} />
+    </Box>
+  )
+}
+
 /** The checklist around a domain switch (cutover.py). Before it: does everything match, signatures, apps, mail DNS.
  *  While it is under way: which half is missing, and who still has their old address.
  *  After it: the final Delta, mail DNS, signatures, apps to sign back into, approval. Nothing until something migrated. */
@@ -49,9 +78,10 @@ const CutoverChecklist: React.FC<{ accountId: number }> = ({ accountId }) => {
   const [v, setV] = useState<Cutover | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
+  const load = useCallback(() => {
     Promise.resolve().then(() => fetchCutover(accountId)).then(setV).catch(() => {})
   }, [accountId])
+  useEffect(() => { load() }, [load])
   if (!v?.items) return null
 
   const again = async () => {
@@ -93,6 +123,7 @@ const CutoverChecklist: React.FC<{ accountId: number }> = ({ accountId }) => {
                   {grouped(todo.slice(0, SHOWN_ROWS)).map((g) => <Box key={g.detail} sx={{ mt: 0.5, overflowWrap: 'anywhere' }}>{g.who.join(', ')}: {g.detail}</Box>)}
                   {todo.length > SHOWN_ROWS && <Box>and {todo.length - SHOWN_ROWS} more</Box>}
                   {it.message && <Message {...it.message} />}
+                  {it.action && <GiveAddresses accountId={accountId} action={it.action} onDone={load} />}
                 </>
               } />
             </ListItem>

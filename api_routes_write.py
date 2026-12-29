@@ -706,6 +706,16 @@ async def cutover_check(account_id: int | None = None, op: core.Operator = core.
     return await core._off_loop(cutover.check, aid)
 
 
+@app.post("/api/v2/cutover/addresses")
+async def cutover_addresses(body: core.ApproveComplete, op: core.Operator = core.Depends(core.operator)):
+    """Give every migrated person and group in the new Workspace their address on the domain that switched, and each
+    extra address to whoever had it in the old one (switch_addresses.give). Nothing is deleted; again does what is left."""
+    core.require_admin(op)
+    aid = core._resolve_account(body, op)
+    import switch_addresses
+    return await core._gated(op, "cutover.addresses", body, f"account:{aid}", lambda: switch_addresses.give(aid))
+
+
 @app.post("/api/v2/migrate/schedule")
 async def schedule_add(body: core.ScheduleMigration, op: core.Operator = core.Depends(core.operator)):
     """Start a migration at a chosen hour. Stores the body the Start dialog would have sent;

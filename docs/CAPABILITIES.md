@@ -34,7 +34,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 
 ## API endpoints (api_server.py + api_routes_*.py, port 8090, `/api/v2`)
 
-195 endpoints. `needs` is the gated action (RBAC, a reason, an audit line) or superadmin; blank = any signed-in user of that account.
+196 endpoints. `needs` is the gated action (RBAC, a reason, an audit line) or superadmin; blank = any signed-in user of that account.
 
 | method | path | needs | file | what it does |
 |---|---|---|---|---|
@@ -81,6 +81,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 | POST | `/api/v2/coverage/start` | coverage.start | api_routes_checks.py | Start the coverage audit: which supported data types the source actually holds. |
 | GET | `/api/v2/coverage/status` | reader | api_routes_checks.py | The coverage audit: whether it is running, and its newest result. |
 | GET | `/api/v2/cutover` | login | api_routes_write.py | The checklist before and after a domain switch (cutover.py): what to prepare, then the final Delta, mail DNS, signatures, apps to sign back into, app… |
+| POST | `/api/v2/cutover/addresses` | cutover.addresses | api_routes_write.py | Give every migrated person and group in the new Workspace their address on the domain that switched, and each extra address to whoever had it in the … |
 | POST | `/api/v2/cutover/check` | admin | api_routes_write.py | Read the checklist's DNS, signatures and apps again now (read-only on both Workspaces), then the checklist. |
 | POST | `/api/v2/deadman/checkin` | superadmin | api_routes_incidents.py | Prove you are alive by typing a current 2-Step code. |
 | GET | `/api/v2/deadman/enrol` | superadmin | api_routes_incidents.py | The QR and setup key for the check-in account. |
