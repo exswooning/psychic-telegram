@@ -593,7 +593,7 @@ async def teardown_known(op: core.Operator = core.Depends(core.operator)):
             except (ValueError, sqlite3.Error):
                 continue
             key_path = cfg.get("sa_key_path") or ""
-            row = {"accountId": aid, "accountEmail": acct.get("email", ""),
+            row = {"accountId": aid, "accountEmail": acct.get("email", ""), "accountName": accounts_auth.client_name(acct),
                    "side": side, "domain": cfg.get("domain") or "",
                    "adminEmail": cfg.get("admin_email") or "",
                    "keyPath": key_path, "projectId": "", "clientId": "",

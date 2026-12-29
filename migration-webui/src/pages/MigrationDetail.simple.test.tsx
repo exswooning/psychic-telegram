@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { setFullView } from '@/components/WorkspaceContext'
 
-const api = vi.hoisted(() => ({ fetchMigrationDetail: vi.fn(), fetchStatus: vi.fn(), stopJob: vi.fn(), startFinalChecks: vi.fn() }))
+const api = vi.hoisted(() => ({ fetchMigrationDetail: vi.fn(), fetchStatus: vi.fn(), stopJob: vi.fn(), startFinalChecks: vi.fn(), fetchHistory: vi.fn(), fetchLifecycle: vi.fn() }))
 vi.mock('@/api/controlPlane', () => ({ ...api, fetchCutover: () => Promise.resolve({ accountId: 7, switch: null, items: [] }) }))
 for (const c of ['RunReports', 'QuickVerification', 'OneToOneSummary', 'ParityGateCard', 'RunPhasesCard', 'SharingPanel', 'CopySafetyCard', 'SourceGuardPanel',
   'MigrationMapPanel', 'UserProfilesPanel', 'SigninsPanel', 'ClientLink', 'CatchUpSchedule', 'ScheduledRuns', 'ExperimentPanel', 'MoveRouteProbe'])
@@ -33,6 +33,16 @@ it('opens on where it stands and how long it still takes; the workings come with
   for (const inner of ['RunPhasesCard', 'stat-items']) expect(screen.getByTestId(inner)).not.toBeVisible()
   fireEvent.click(screen.getByRole('button', { name: 'Show the technical details' }))
   await waitFor(() => expect(screen.getByTestId('RunPhasesCard')).toBeVisible())
+})
+it('keeps every run and what Bitport still has under History and access, and asks for them only there', async () => {
+  api.fetchHistory.mockResolvedValue({ accountId: 7, runs: [{ jobName: 'delta', pid: 1, startedAt: '2026-12-20T01:00:00Z', finishedAt: '2026-12-20T02:00:00Z', rc: 0, detail: '', running: false }] })
+  api.fetchLifecycle.mockResolvedValue({ accountId: 7, state: {}, plan: [], teardownDays: 30 })
+  await open()
+  expect(api.fetchHistory).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('tab', { name: 'History and access' }))
+  expect(await screen.findByText('Catch-up')).toBeVisible()
+  expect(await screen.findByText('Bitport keeps its access until this migration is approved as finished.')).toBeVisible()
+  expect(screen.getByText('1 of 3 people migrated')).not.toBeVisible()
 })
 it('stops every job of the migration, after asking once', async () => {
   await open()

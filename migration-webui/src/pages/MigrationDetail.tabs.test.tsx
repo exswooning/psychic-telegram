@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import src from './MigrationDetail.tsx?raw'
-/** Every panel of the migration page sits on exactly one tab: one left outside would show on all four, one nested would vanish. */
+/** Every panel of the migration page sits on exactly one tab: one left outside would show on every one, one nested would vanish. */
 describe('migration page tabs', () => {
   it('opens and closes each part before the next, and every panel is inside one', () => {
     const body = src.slice(src.indexOf('  return (\n    <Box sx={{ p: 3 }}>'))

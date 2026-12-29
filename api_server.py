@@ -2539,9 +2539,36 @@ def _ledger_path(account_id: int | None) -> str:
     return Settings(account_id=account_id).db_path
 
 
-def _history_view(account_id: int | None, limit: int = 200) -> dict:
+def _open_accounts(op) -> list[dict]:
+    """Every account this login may open: its own and the migrations it owns; a superadmin, all of them."""
+    if op.is_superadmin:
+        return accounts_auth.list_accounts()
+    return [dict(a) for a in map(accounts_auth.get_account, [op.login_id, *accounts_auth.owned_migrations(op.login_id)]) if a]
+
+
+# Runs that only look at what is there. Account 5 has two of them for each run that did something: the History page
+# leaves them out until asked, and before the limit, or the latest 200 would hold no migration at all.
+CHECK_RUNS = ("verify", "verify-tenant", "user-tally", "tally", "repair", "discover")
+
+
+def _history_of_everyone(op, limit: int = 200, skip: tuple = ()) -> dict:
+    """The runs of every migration this login may open, newest first, each naming its account; `clients` names those."""
+    runs, clients = [], {}
+    for a in _open_accounts(op):
+        aid = a["id"]
+        got = _history_view(aid, limit + 1, skip)["runs"]
+        if got:
+            runs += [{**r, "accountId": aid} for r in got]
+            clients[aid] = {"name": accounts_auth.client_name(a), **{
+                side: (accounts_auth.get_tenant_config(aid, side) or {}).get("domain") or "" for side in ("source", "target")}}
+    runs.sort(key=lambda r: r["startedAt"] or "", reverse=True)
+    return {"accountId": None, "runs": runs[:limit], "more": len(runs) > limit, "clients": clients}
+
+
+def _history_view(account_id: int | None, limit: int = 200, skip: tuple = ()) -> dict:
     """Every run this account has ever had -- migrate, delta, seed, reset, wipe,
-    full-setup, verify, tally, dms, trim-filler, repair -- newest first.
+    full-setup, verify, tally, dms, trim-filler, repair -- newest first, `skip`ped
+    kinds aside, `limit` at a time; `more` says older ones exist.
 
     Almost all of it comes from run_watch.list_runs: every job that has ever passed
     through job admission registers in run_events regardless of which process
@@ -2552,14 +2579,14 @@ def _history_view(account_id: int | None, limit: int = 200) -> dict:
     than changing how repair is launched.
     """
     import run_watch
-    runs = run_watch.list_runs(account_id, limit=limit)
+    runs = run_watch.list_runs(account_id, limit=limit + 1, skip=skip)
     path = _ledger_path(account_id)
-    if os.path.isfile(path):
+    if os.path.isfile(path) and "repair" not in skip:
         try:
             with cpdb.ro(path) as conn:
                 for r in conn.execute(
                         "SELECT started_at, finished_at, summary, error FROM repair_runs "
-                        "ORDER BY id DESC LIMIT ?", (limit,)).fetchall():
+                        "ORDER BY id DESC LIMIT ?", (limit + 1,)).fetchall():
                     runs.append({
                         "jobName": "repair", "pid": None,
                         "startedAt": r["started_at"], "finishedAt": r["finished_at"],
@@ -2570,7 +2597,7 @@ def _history_view(account_id: int | None, limit: int = 200) -> dict:
         except Exception:      # noqa: BLE001 - a ledger from before repair_runs existed
             logging.getLogger(__name__).debug("ignored an error", exc_info=True)
     runs.sort(key=lambda r: r["startedAt"] or "", reverse=True)
-    return {"accountId": account_id, "runs": runs[:limit]}
+    return {"accountId": account_id, "runs": runs[:limit], "more": len(runs) > limit}
 
 
 def _verification_view(account_id: int | None) -> dict:

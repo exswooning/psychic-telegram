@@ -178,6 +178,10 @@ export interface GcloudIdentity { config: string; accounts: string[] }
 export interface TeardownSide {
   side: string; domain: string; project: string; clientId: string; keyFile: string
   loginKept: boolean; adminEmail: string; leftBecause: string
+  /** false: the key is gone, so Bitport cannot get in, whatever is still set up there. */
+  keyPresent?: boolean
+  /** People whose own sign-in is kept (a source without an admin). */
+  signIns?: number
 }
 export interface LifecycleView {
   accountId: number | null
@@ -951,6 +955,11 @@ export interface MigrationRow {
   ownerId?: number | null
   /** When it was approved as finished; null while it is open. */
   approvedAt?: string | null
+  firstRunAt?: string | null
+  lastRunAt?: string | null
+  /** Until when Bitport keeps its access to both Workspaces; null while the migration is open. */
+  accessEndsAt?: string | null
+  accessRemovedAt?: string | null
 }
 
 export interface MigrationFailure {
@@ -1382,6 +1391,7 @@ export const fetchTeardownStatus = () =>
 export interface KnownTenant {
   accountId: number
   accountEmail: string
+  accountName?: string
   side: string
   domain: string
   adminEmail: string
@@ -2409,10 +2419,16 @@ export interface HistoryRun {
   rc: number | null
   detail: string
   running: boolean
+  /** Whose run it is, when every client's are listed. */
+  accountId?: number
 }
-export interface HistoryView { accountId: number | null; runs: HistoryRun[] }
-export const fetchHistory = (accountId?: number) =>
-  cpFetch<HistoryView>(`/api/v2/history${accountId ? `?account_id=${accountId}` : ''}`)
+export interface HistoryView {
+  accountId: number | null; runs: HistoryRun[]; more?: boolean
+  clients?: Record<string, { name: string; source: string; target: string }>
+}
+/** One client's runs, or every client's. `checks`: also the runs that only compare or count. */
+export const fetchHistory = (accountId?: number, { checks = true, limit = 200 } = {}) =>
+  cpFetch<HistoryView>(`/api/v2/history?${accountId ? `account_id=${accountId}` : 'everyone=true'}&checks=${checks}&limit=${limit}`)
 
 /* Status: where a migration stands, in plain words (status_view.py). `internal` -- running jobs, the daily-limit schedule,
  * open incidents -- comes only to a superadmin: it says how the work is done, which a client is never told. */

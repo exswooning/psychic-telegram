@@ -146,6 +146,34 @@ describe('Migrations', () => {
     expect(screen.queryByTestId('migrate-8')).toBeNull()
   })
 
+  // Finished clients stood among the running ones with "18 not finished" and no date, so past work could not be found (28 Dec 2026).
+  it('keeps past clients apart, with when they ran and until when Bitport can still get in', async () => {
+    const done = { running: false, jobs: [], approvedAt: '2026-12-24T10:00:00Z', firstRunAt: '2026-10-27T10:00:00Z', lastRunAt: '2026-12-20T10:00:00Z' }
+    show([row(), row({ accountId: 2, accountName: 'Gorkha', ...done, accessEndsAt: '2027-01-23T10:00:00Z' }),
+          row({ accountId: 3, ...done, approvedAt: '2026-12-25T10:00:00Z', accessRemovedAt: '2026-12-26T10:00:00Z' }),
+          row({ accountId: 4, ...done, running: true, jobs: ['migrate'] })])
+    const past = await screen.findByTestId('past-clients')
+    expect(within(past).getAllByTestId(/^migration-/).map((e) => e.getAttribute('data-testid'))).toEqual(['migration-3', 'migration-2'])
+    const gorkha = within(past).getByTestId('migration-2')
+    expect(gorkha).toHaveTextContent(/Ran .*2026 to .*2026 · 19 of 201 people · 149,965 items migrated/)
+    expect(gorkha).toHaveTextContent(/Approved on .*2026.*keeps its access until .*2027/)
+    expect(gorkha).not.toHaveTextContent('not finished')
+    expect(within(past).getByTestId('migration-3')).toHaveTextContent(/access was removed on .*2026/)
+    expect(screen.getByRole('heading', { name: 'Current clients' })).toBeInTheDocument()
+    expect(within(past).queryByTestId('migration-4')).toBeNull()            // something runs on it: current
+    fireEvent.click(within(gorkha).getByRole('button', { name: 'Report' }))
+    expect(navigate.mock.calls).toEqual([['/report?account=2']])            // the card under the button stays out of it
+    fireEvent.click(within(gorkha).getByRole('button', { name: 'History and access' }))
+    expect(navigate).toHaveBeenLastCalledWith('/migrations/2?tab=history')
+  })
+
+  it('opens the history of every client from the top', async () => {
+    show([row()])
+    fireEvent.click(await screen.findByRole('button', { name: 'History' }))
+    expect(navigate).toHaveBeenCalledWith('/history')
+    expect(screen.queryByTestId('past-clients')).toBeNull()
+  })
+
   it('says when the concurrency cap is full, and why', async () => {
     /* Oversubscribing stalls both runs rather than slowing them -- every
        worker costs real memory. */

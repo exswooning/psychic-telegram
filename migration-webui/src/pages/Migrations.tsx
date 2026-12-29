@@ -13,6 +13,7 @@ import LinkDomainsDialog from '@/components/LinkDomainsDialog'
 import { appLink, workspaceUI } from '@/workspace'
 import { chooseMigration } from '@/api/migration'
 import { ownName } from '@/utils/accountLabel'
+import { spokenDay, spokenTime } from '@/utils/formatters'
 import { rowState } from './WorkspaceHome.model'
 
 /**
@@ -45,6 +46,48 @@ const Counts: React.FC<{ row: MigrationRow }> = ({ row }) => {
       )}
       {!!p.blocked && <Chip size="small" color="warning" label={`${p.blocked.toLocaleString()} ${p.blocked === 1 ? 'needs' : 'need'} you`} />}
     </Stack>
+  )
+}
+
+/** The client's own name first, when it has one that says more than its two domains. */
+const Names: React.FC<{ row: MigrationRow }> = ({ row }) => {
+  const own = ownName(row.accountName, row.sourceDomain, row.targetDomain)
+  const sx = { fontWeight: own ? 400 : 700, fontSize: 15, color: own ? 'text.secondary' : undefined }
+  return (
+    <>
+      {own && <Typography sx={{ fontWeight: 700, fontSize: 16 }}>{own}</Typography>}
+      <Typography sx={sx}>{row.sourceDomain || 'old Workspace not chosen'}</Typography>
+      <ArrowIcon fontSize="small" color="disabled" />
+      <Typography sx={sx}>{row.targetDomain || 'new Workspace not chosen'}</Typography>
+    </>
+  )
+}
+
+/** A client whose migration was approved as finished: when it ran, how much, and until when Bitport can still get in. */
+const PastClient: React.FC<{ row: MigrationRow }> = ({ row }) => {
+  const navigate = useNavigate()
+  const p = row.progress, from = spokenDay(row.firstRunAt), to = spokenDay(row.lastRunAt)
+  const go = (path: string) => (e: React.MouseEvent) => { e.stopPropagation(); navigate(path) }
+  return (
+    <Paper variant="outlined" data-testid={`migration-${row.accountId}`} onClick={go(`/migrations/${row.accountId}?tab=history`)}
+           sx={{ p: 2, cursor: 'pointer', '&:hover': { borderColor: 'primary.main' } }}>
+      <Stack direction="row" alignItems="center" spacing={1} useFlexGap flexWrap="wrap" sx={{ mb: 0.5 }}>
+        <Names row={row} />
+        <Chip size="small" color="success" variant="outlined" label="Finished" data-testid={`state-${row.accountId}`} />
+        <Box sx={{ flex: 1 }} />
+        <Button size="small" onClick={go(`/report?account=${row.accountId}`)}>Report</Button>
+        <Button size="small" variant="outlined" onClick={go(`/migrations/${row.accountId}?tab=history`)}>History and access</Button>
+      </Stack>
+      <Typography variant="body2" color="text.secondary">
+        {from && `${from === to ? `Ran on ${from}` : `Ran ${from} to ${to}`} · `}
+        {p.done.toLocaleString()} of {p.users.toLocaleString()} {p.users === 1 ? 'person' : 'people'} · {p.items.toLocaleString()} items migrated
+      </Typography>
+      <Typography variant="body2" color="text.secondary">
+        Approved on {spokenDay(row.approvedAt)}.{' '}
+        {row.accessRemovedAt ? `Bitport's access was removed on ${spokenDay(row.accessRemovedAt)}. The records stay here.`
+          : row.accessEndsAt ? `Bitport keeps its access until ${spokenDay(row.accessEndsAt)}.` : ''}
+      </Typography>
+    </Paper>
   )
 }
 
@@ -84,6 +127,10 @@ export const Migrations: React.FC = () => {
   const atCapacity = activeTotal >= maxConcurrent
   const pairs = rows.filter((r) => r.sourceDomain || r.targetDomain)
     .sort((a, b) => Number(b.running) - Number(a.running) || b.progress.users - a.progress.users)
+  // Approved ones are past, unless something runs on them again.
+  const past = pairs.filter((r) => r.approvedAt && !r.running)
+    .sort((a, b) => (b.approvedAt ?? '').localeCompare(a.approvedAt ?? ''))
+  const current = pairs.filter((r) => !past.includes(r))
   // Opened for a client, never set up (an admin's login has no owner). Not a row, but findable: New migration makes one first.
   const unset = rows.filter((r) => r.ownerId && !r.sourceDomain && !r.targetDomain)
 
@@ -101,6 +148,9 @@ export const Migrations: React.FC = () => {
         <Button size="small" variant="outlined" data-testid="other-services"
                 onClick={() => navigate('/services')}>
           Other services
+        </Button>
+        <Button size="small" variant="outlined" onClick={() => navigate('/history')}>
+          History
         </Button>
         <LinkDomainsDialog title="Pair two Workspaces" open={linkOpen}
                            onClose={() => { setLinkOpen(false); setParams((p) => { p.delete('link'); return p }, { replace: true }) }}
@@ -130,13 +180,14 @@ export const Migrations: React.FC = () => {
         </Paper>
       )}
 
+      {past.length > 0 && current.length > 0 && <Typography variant="h6" component="h2" sx={{ mb: 1 }}>Current clients</Typography>}
       <Stack spacing={2}>
         {/* Running first, then the biggest; an account with no pair (an admin login, a half-made setup) is not a
             migration and was a "— → —, 0 of 0 users" row (14 Dec 2026). */}
-        {pairs.map((row) => {
+        {current.map((row) => {
           const p = row.progress
           const pct = p.users ? Math.round(100 * p.done / p.users) : 0
-          const at = rowState(row), own = ownName(row.accountName, row.sourceDomain, row.targetDomain)
+          const at = rowState(row)
           return (
             <Paper key={row.accountId} variant="outlined"
                    data-testid={`migration-${row.accountId}`}
@@ -144,15 +195,7 @@ export const Migrations: React.FC = () => {
                          '&:hover': { borderColor: 'primary.main' } }}
                    onClick={() => navigate(`/migrations/${row.accountId}`)}>
               <Stack direction="row" alignItems="center" spacing={1} useFlexGap flexWrap="wrap" sx={{ mb: 1 }}>
-                {/* The client's own name first, when it has one that says more than its two domains. */}
-                {own && <Typography sx={{ fontWeight: 700, fontSize: 16 }}>{own}</Typography>}
-                <Typography sx={{ fontWeight: own ? 400 : 700, fontSize: 15, color: own ? 'text.secondary' : undefined }}>
-                  {row.sourceDomain || 'old Workspace not chosen'}
-                </Typography>
-                <ArrowIcon fontSize="small" color="disabled" />
-                <Typography sx={{ fontWeight: own ? 400 : 700, fontSize: 15, color: own ? 'text.secondary' : undefined }}>
-                  {row.targetDomain || 'new Workspace not chosen'}
-                </Typography>
+                <Names row={row} />
                 <Chip size="small" color={at.tone} variant={row.running ? 'filled' : 'outlined'} label={at.word} data-testid={`state-${row.accountId}`} />
                 <Box sx={{ flex: 1 }} />
                 {/* Straight to "who to migrate": every user, or the ones you choose. Not on one that is finished. */}
@@ -178,6 +221,9 @@ export const Migrations: React.FC = () => {
                   {p.done.toLocaleString()} of {p.users.toLocaleString()} {p.users === 1 ? 'person' : 'people'}
                 </Typography>
                 <Counts row={row} />
+                {row.firstRunAt && <Typography variant="caption" color="text.secondary">
+                  Started {spokenDay(row.firstRunAt)} · last run: {spokenTime(row.lastRunAt)}
+                </Typography>}
                 <Box sx={{ flex: 1 }} />
                 {/* Items, given the weight the user counts used to have.
                     Users are the wrong unit to watch here: one takes hours,
@@ -205,6 +251,13 @@ export const Migrations: React.FC = () => {
           )
         })}
       </Stack>
+
+      {past.length > 0 && (
+        <Box component="section" aria-labelledby="past-clients" sx={{ mt: current.length ? 4 : 0 }} data-testid="past-clients">
+          <Typography variant="h6" component="h2" id="past-clients" sx={{ mb: 1 }}>Past clients</Typography>
+          <Stack spacing={1.5}>{past.map((row) => <PastClient key={row.accountId} row={row} />)}</Stack>
+        </Box>
+      )}
 
       {unset.length > 0 && (
         <Box sx={{ mt: 3 }} data-testid="not-set-up">

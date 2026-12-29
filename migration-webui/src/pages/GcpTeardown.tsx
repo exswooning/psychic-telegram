@@ -9,6 +9,7 @@ import DeviceHandoff from '@/components/DeviceHandoff'
 import ReasonCodeDialog from '@/components/ReasonCodeDialog'
 import LifecycleChip from '@/components/LifecycleChip'
 import GcloudHeld from '@/components/GcloudHeld'
+import { chosenMigration } from '@/api/migration'
 
 /**
  * Superadmin-only: delete a GCP project and/or revoke a domain-wide
@@ -36,6 +37,10 @@ const GcpTeardown: React.FC = () => {
   const [error, setError] = useState<string | null>(null)
   const [status, setStatus] = useState<TeardownStatus | null>(null)
   const [known, setKnown] = useState<KnownTenant[]>([])
+  // The client chosen at the top first; every client when it has nothing on file, or when asked.
+  const [everyone, setEveryone] = useState(false)
+  const mine = known.filter((t) => String(t.accountId) === chosenMigration())
+  const shown = everyone || !mine.length ? known : mine
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
   const poll = () => {
@@ -111,7 +116,7 @@ const GcpTeardown: React.FC = () => {
               <Table size="small" data-testid="teardown-known">
                 <TableHead>
                   <TableRow>
-                    <TableCell>Account</TableCell>
+                    <TableCell>Client</TableCell>
                     <TableCell>Lifecycle</TableCell>
                     <TableCell>Side</TableCell>
                     <TableCell>Domain</TableCell>
@@ -122,9 +127,9 @@ const GcpTeardown: React.FC = () => {
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {known.map((t) => (
+                  {shown.map((t) => (
                     <TableRow key={`${t.accountId}-${t.side}`} hover>
-                      <TableCell>{t.accountEmail || t.accountId}</TableCell>
+                      <TableCell>{t.accountName || t.accountEmail || t.accountId}</TableCell>
                       <TableCell><LifecycleChip accountId={t.accountId} /></TableCell>
                       <TableCell><Chip size="small" label={t.side} /></TableCell>
                       <TableCell>{t.domain || '--'}</TableCell>
@@ -151,6 +156,7 @@ const GcpTeardown: React.FC = () => {
                 </TableBody>
               </Table>
             </Box>
+            {shown.length < known.length && <Button size="small" sx={{ mt: 1 }} onClick={() => setEveryone(true)}>Show every client</Button>}
           </CardContent>
         </Card>
       )}

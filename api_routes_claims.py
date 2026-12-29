@@ -220,12 +220,11 @@ async def list_migrations(op: core.Operator = core.Depends(core.operator)):
     import lifecycle
 
     def _read() -> dict:
-        if op.is_superadmin:
-            accounts = accounts_auth.list_accounts()
-        else:
-            accounts = [dict(a) for a in map(accounts_auth.get_account,
-                                             [op.login_id, *accounts_auth.owned_migrations(op.login_id)])
-                        if a]
+        accounts = core._open_accounts(op)
+        with cpdb.ro() as c:      # when each one ran: a past client is found by its dates (lesson 195)
+            ran = {r[0]: (r[1], r[2]) for r in c.execute(
+                "SELECT account_id, min(at), max(at) FROM run_events WHERE job_name IN ('migrate', 'delta', 'dms', 'mirror') "
+                "GROUP BY account_id")}
 
         active = {}
         for row in job_admission.list_active():
@@ -241,16 +240,21 @@ async def list_migrations(op: core.Operator = core.Depends(core.operator)):
                 # opened for a migration is, before anything is set up in it).
                 continue
             jobs = active.get(aid, [])
+            life = lifecycle.state(aid)
+            first, last = ran.get(aid, (None, None))
             out.append({
                 "accountId": aid,
-                "accountName": acct.get("name") or acct.get("email") or f"#{aid}",
+                "accountName": "" if acct.get("is_superadmin") else accounts_auth.client_name(acct) or acct.get("email") or f"#{aid}",
                 "ownerId": acct.get("owner_id"),
                 "sourceDomain": src.get("domain") or "",
                 "targetDomain": tgt.get("domain") or "",
                 "running": bool(jobs),
                 "jobs": [j.get("job_name") for j in jobs],
                 "progress": core._migration_progress(aid),
-                "approvedAt": lifecycle.state(aid).get("approved_at"),
+                "approvedAt": life.get("approved_at"),
+                "firstRunAt": first, "lastRunAt": last,
+                # Until when Bitport can still open this client's Workspaces, or since when it can't.
+                "accessEndsAt": life.get("teardown_due_at"), "accessRemovedAt": life.get("torn_down_at"),
             })
         return {"migrations": out,
                 "maxConcurrent": job_admission.MAX_CONCURRENT_TENANT_JOBS,

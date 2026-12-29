@@ -541,6 +541,12 @@ def get_account(account_id: int) -> dict | None:
     return dict(row) if row else None
 
 
+def client_name(acct: dict | None) -> str:
+    """The client an account is for, or "". An operator's own login can hold a migration too (gorkhatweed's is on account 2),
+    and its name is the operator's: "Administrator" headed that client's pages (lesson 195)."""
+    return "" if not acct or acct.get("is_superadmin") else acct.get("name") or ""
+
+
 def list_accounts() -> list[dict]:
     """Every account, newest first -- the admin dashboard's one query.
 

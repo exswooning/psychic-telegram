@@ -93,6 +93,12 @@ export function statusIcon(status: string): string {
   return icons[status] || '○'
 }
 
+/** "17 Nov 2026": for things that happened long enough ago that the year matters and the hour does not. */
+export const spokenDay = (iso: string | null | undefined) => {
+  const d = new Date(iso ?? NaN)
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
+}
+
 /** "Today, 8:12 pm", "Yesterday, 2:30 pm", "12 Dec, 9:33 pm": the reader's own time zone, no seconds. */
 export const spokenTime = (iso: string | null | undefined, now: Date = new Date()) => {
   if (!iso) return '—'

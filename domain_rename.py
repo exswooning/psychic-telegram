@@ -538,14 +538,21 @@ def _commit(account_id: int, path: str, todo: list[dict], cfg: dict) -> dict:
                           (p["to_domain"], f"{p['admin_local']}@{p['to_domain']}", account_id, p["side"]))
         configured = True
         conn.execute("COMMIT")
-    except BaseException as exc:      # noqa: BLE001 - a Stop too: the ledger rolls back; the backup stays
-        if conn.in_transaction:
+    except BaseException as exc:      # noqa: BLE001 - a Stop too: the ledger rolls back
+        undone = conn.in_transaction
+        if undone:
             conn.execute("ROLLBACK")
         if configured:
             with cpdb.rw() as c:
                 for side, row in cfg.items():
                     c.execute("UPDATE tenant_configs SET domain=?, admin_email=? WHERE account_id=? AND side=?",
                               (row["domain"], row["admin_email"], account_id, side))
+        # The ledger is as it was, so its copy is worth nothing: a switch that could not be applied was tried again every
+        # ten minutes and left 734 of them, 8.3 GB (lesson 196).
+        if undone or not configured:
+            if os.path.exists(backup):
+                os.remove(backup)
+            backup = ""
         return {"ok": False, "detail": f"nothing changed: {exc}"[:500], "backup": backup}
     finally:
         conn.close()

@@ -601,16 +601,21 @@ async def run_phases_view(account_id: int, op: core.Operator = core.Depends(core
 
 
 @app.get("/api/v2/history")
-async def history(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
+async def history(account_id: int | None = None, everyone: bool = False, checks: bool = True, limit: int = 200,
+                  op: core.Operator = core.Depends(core.operator)):
     """Every run this account has ever had, newest first -- migrate, delta, seed,
-    reset, wipe, full-setup, verify, tally, dms, trim-filler, repair. See
-    _history_view for where each of those comes from."""
+    reset, wipe, full-setup, verify, tally, dms, trim-filler, repair -- or, with `everyone`,
+    those of every migration this login may open. `checks=false` leaves out the runs that only
+    look; `limit` at a time, `more` when there are older ones. See _history_view."""
     core.require_login(op)
+    limit, skip = max(1, min(limit, 5000)), () if checks else core.CHECK_RUNS
+    if everyone:
+        return await core._off_loop(core._history_of_everyone, op, limit, skip)
     aid = account_id if account_id is not None else op.account_id
     if not aid:
-        return {"accountId": None, "runs": []}
+        return {"accountId": None, "runs": [], "more": False}
     core._require_account_access(aid, op)
-    return await core._off_loop(core._history_view, aid)
+    return await core._off_loop(core._history_view, aid, limit, skip)
 
 
 @app.get("/api/v2/quick/latest")

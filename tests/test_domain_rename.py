@@ -185,6 +185,7 @@ def test_apply_target_alone_first_would_merge_and_is_refused(cp):
     assert _rows(cp.ledger, "SELECT target_email FROM identity_map ORDER BY 1") == [
         (f"ward1@{TGT}",), (f"ward2@{TGT}",)]
     assert domain_rename._configs(7)["target"]["domain"] == TGT
+    assert res["backup"] == "" and not list(cp.tmp.glob("*.pre-rename-*"))      # nothing changed: no copy to keep (lesson 196)
 
 
 def test_apply_refuses_while_a_job_runs(cp, monkeypatch):

@@ -28,6 +28,8 @@ const HOW: Topic[] = [
     a: 'Once everyone is migrated, the migration\'s page lists the steps in order. After the switch, Bitport brings over whatever arrived in the meantime.' },
   { q: 'When is a migration finished?', go: ['Open the final report', '/report'],
     a: 'When you approve it on the final report, once the client is happy. Bitport\'s access to both Workspaces is removed 30 days later. Until then you can undo the approval.' },
+  { q: 'Where are past clients?', go: ['Open Migrations', '/migrations'],
+    a: 'On Migrations, under Past clients, with when each one ran. History and access, on a client, lists everything Bitport did there and says whether it can still open their Workspaces.' },
   { q: 'Does anything change in the old Workspace?',
     a: 'No data in it is changed or deleted, and people keep working in it until the domain switches.' },
   { q: 'I forgot my password.',

@@ -42,7 +42,7 @@ export default function WorkspaceShell({ children, onSignOut, onInterrupt, progr
     if (o.shares) notices.push({ to: `/migrations/${o.accountId}?tab=checks`, text: `${o.targetDomain}: ${o.shares.toLocaleString()} shares waiting for ${o.colleagues.toLocaleString()} colleagues with no target account yet (${o.examples.join(', ')}${o.colleagues > o.examples.length ? ', …' : ''}). They are granted automatically once those colleagues are migrated.` })
   }
   // These are about every client, or none: a box naming one there only asks "which?".
-  const everyone = ['/migrations', '/approvals', '/tools', '/help', '/settings', '/admin/accounts'].includes(location.pathname)
+  const everyone = ['/migrations', '/history', '/approvals', '/tools', '/help', '/settings', '/admin/accounts'].includes(location.pathname)
   const go = (path: string) => { navigate(path); setMobileOpen(false) }
   const toggle = () => desktop ? toggleSidebar() : setMobileOpen(v => !v)
   const active = (path: string) => location.pathname === path || (['/migrations', '/users'].includes(path) && location.pathname.startsWith(`${path}/`))

@@ -187,7 +187,7 @@ async def migration_status(account_id: int | None = None, op: core.Operator = co
         from db import MigrationDB
         d = MigrationDB(path)
         try:
-            out = {**_status(aid, d), "client": (accounts_auth.get_account(aid) or {}).get("name") or ""}
+            out = {**_status(aid, d), "client": accounts_auth.client_name(accounts_auth.get_account(aid))}
             if op.is_superadmin:
                 out["internal"] = {
                     "jobs": [{"name": j.get("job_name"), "pid": j.get("pid"), "startedAt": j.get("started_at")}

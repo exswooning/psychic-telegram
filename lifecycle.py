@@ -136,12 +136,16 @@ def _unfinished(account_id: int) -> dict:
 def plan(account_id: int) -> list[dict]:
     """What a teardown of this account would do, side by side -- shown before it runs."""
     out, unfinished = [], _unfinished(account_id)
+    signed_in = len(oauth_store.signed_in(os.path.join(HERE, "keys", str(account_id), "user-tokens")))
     for r in _configs(account_id):
-        k = _key(r["sa_key_path"]) or unfinished.get(r["side"]) or {}
+        key = _key(r["sa_key_path"])
+        k = key or unfinished.get(r["side"]) or {}
         project, client = k.get("project_id", ""), k.get("client_id", "")
         email, password = admin_secrets.teardown_login(account_id, r["side"])
         out.append({"side": r["side"], "domain": r["domain"], "project": project,
                     "clientId": client, "keyFile": r["sa_key_path"] or "",
+                    # No key: Bitport cannot get in, whatever is still set up in that Workspace's Google Cloud.
+                    "keyPresent": bool(key), "signIns": signed_in if r["side"] == "source" else 0,
                     "loginKept": bool(password), "adminEmail": email,
                     "leftBecause": key_in_use(project, client, exclude_account=account_id)})
     return out

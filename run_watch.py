@@ -231,8 +231,8 @@ def mark_handled(event_id: int) -> None:
         c.execute("UPDATE run_events SET handled_at=? WHERE id=?", (_now_iso(), event_id))
 
 
-def list_runs(account_id, limit: int = 200) -> list[dict]:
-    """Every run this account has had, newest first -- for a History page, not for
+def list_runs(account_id, limit: int = 200, skip: tuple = ()) -> list[dict]:
+    """Every run this account has had, newest first, `skip`ped kinds aside -- for a History page, not for
     anything that decides an incident (open_runs/unhandled_finished above still own
     that). Paired the same way a finished event is matched to its own started one
     elsewhere in this module: same (job_name, pid), oldest unmatched started row
@@ -249,6 +249,8 @@ def list_runs(account_id, limit: int = 200) -> list[dict]:
     open_by_key: dict[tuple, list[dict]] = {}
     runs: list[dict] = []
     for r in rows:
+        if r["job_name"] in skip:
+            continue
         key = (r["job_name"], r["pid"])
         if r["event"] == "started":
             open_by_key.setdefault(key, []).append(r)

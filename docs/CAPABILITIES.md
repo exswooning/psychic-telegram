@@ -112,7 +112,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 | GET | `/api/v2/gcloud/identities` | superadmin | api_routes_admin.py | Which gcloud sign-ins this box holds -- so a stale one is visible, not found. |
 | POST | `/api/v2/gcp/provision` | gcp.provision | api_routes_cloud.py | Create the Cloud side of both tenants from nothing (projects, APIs, service accounts, keys) with provision_gcp.py. |
 | GET | `/api/v2/gcp/status` | reader | api_routes_cloud.py | Progress of the most recent provisioning run. |
-| GET | `/api/v2/history` | login | api_routes_write.py | Every run this account has ever had, newest first -- migrate, delta, seed, reset, wipe, full-setup, verify, tally, dms, trim-filler, repair. See _his… |
+| GET | `/api/v2/history` | login | api_routes_write.py | Every run this account has ever had, newest first -- migrate, delta, seed, reset, wipe, full-setup, verify, tally, dms, trim-filler, repair -- or, wi… |
 | POST | `/api/v2/identities/auto-map` | identities.auto_map | api_routes_nodes.py | Build identity_map by matching localparts across the two tenants. |
 | GET | `/api/v2/identities/map` | login | api_routes_nodes.py | Every source -> target pair of one migration, with any mail override, for the User map page. |
 | POST | `/api/v2/identities/map` | identities.map_edit | api_routes_nodes.py | Save hand-drawn pairs. Refused while a job runs on this migration (a pass reads the map as it goes), and for anyone whose items are already migrated:… |

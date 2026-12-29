@@ -14,7 +14,11 @@ Live at `/app/` since 28 December 2026. It was built beside the earlier one from
   migration of its own gets the list of migrations; one that was opened but not set up gets "Carry on with the setup".
 - **New migration** (`NewMigrationDialog.tsx`, `?new=1` on any page): names the client and opens a migration of its own, then the
   guided setup, or two Workspaces already set up. It never writes to the client being viewed.
-- **A migration's page** has four tabs: Overview, Migrate, People, Checks and problems. Its Overview and Home share `MigrationSummary.tsx`.
+- **Migrations** (`Migrations.tsx`): current clients, then past ones (approved as finished, nothing running): when each ran and until
+  when Bitport keeps its access. **History** (`History.tsx`): every client's runs; comparisons and counts only when asked.
+- **A migration's page** has five tabs: Overview, Migrate, People, Checks and problems, History and access. Its Overview and Home share
+  `MigrationSummary.tsx`. The last one has its runs (`RunsTable.tsx`) and what Bitport still has in each Workspace (`AccessPanel.tsx`:
+  it asks Google only when pressed, since an approved client is not watched).
 - **People** (`Users.tsx`, `UserDetail.tsx`): whoever is stuck first, with what is in their way; `ReopenUser.tsx` looks at one person again.
 - **Help** (`HelpSystem.tsx`): what a person wants to do, in the words on the buttons, each with a link. Technical answers come with Full,
   or with a search. Change an answer together with what it describes.

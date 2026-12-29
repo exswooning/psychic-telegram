@@ -16,7 +16,7 @@ import { spokenTime } from '@/utils/formatters'
 /** Path, label, detail, and whether it is about one client: those lead nowhere until one is chosen. */
 const tasks: [string, string, string, boolean][] = [
   ['?new=1', 'New migration', 'Name the client, then follow the steps', false],
-  ['/migrations', 'See all migrations', 'Every client and how far it is', false],
+  ['/migrations', 'See all migrations', 'Every client, current and past', false],
   ['/users', 'Find a person', 'Their files, email and what is left', true],
   ['/verification', 'Check the result', 'Do the old and new Workspace match?', true],
   ['/report', 'Get the report', 'Totals to share, and where you approve', true],

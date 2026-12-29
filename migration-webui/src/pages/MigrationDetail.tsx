@@ -35,6 +35,8 @@ import { useMigrationView } from '@/hooks/useMigrationView'
 import { SERVICE_WORDS } from '@/utils/formatters'
 import { ownName } from '@/utils/accountLabel'
 import ClientLink from '@/components/ClientLink'
+import AccessPanel from '@/components/AccessPanel'
+import RunsTable from '@/components/RunsTable'
 import ExperimentPanel from '@/components/ExperimentPanel'
 import RunReports from '@/components/RunReports'
 import QuickVerification from '@/components/QuickVerification'
@@ -85,7 +87,8 @@ const Stat: React.FC<{ id: string; label: string; value: number; tone?: 'error' 
     </Box>
   )
 
-const TABS = [['overview', 'Overview'], ['migrate', 'Migrate'], ['people', 'People'], ['checks', 'Checks and problems']] as const
+const TABS = [['overview', 'Overview'], ['migrate', 'Migrate'], ['people', 'People'], ['checks', 'Checks and problems'],
+  ['history', 'History and access']] as const
 type TabKey = typeof TABS[number][0]
 /** One tab's share of the page. Hidden, not unmounted: a half-typed choice or a running fetch survives a tab change. The
  *  current interface shows everything on one page, as before. */
@@ -297,6 +300,10 @@ export const MigrationDetail: React.FC = () => {
           to "how did it go" and must not depend on the live detail loading. */}
           <Part on={tab === 'checks' && full}>
       {Number.isFinite(id) && id > 0 && <RunReports accountId={id} />}
+          </Part>
+          {/* Every run this client had and what Bitport still has there. Mounted only when opened: the table keeps asking. */}
+          <Part on={tab === 'history'}>
+      {tab === 'history' && id > 0 && <><AccessPanel accountId={id} /><RunsTable accountId={id} /></>}
           </Part>
 
       {d && (

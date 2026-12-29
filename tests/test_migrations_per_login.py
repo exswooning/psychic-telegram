@@ -141,6 +141,20 @@ def test_webui_decides_as_the_login_behind_a_chosen_migration(cp):
     assert webui.resolve_target_account(a, theirs)[0] is None
 
 
+def test_an_operators_own_login_never_names_the_client(cp):
+    """gorkhatweed's migration is on the operator's own login, so its pages were headed "Administrator" (lesson 195)."""
+    a, cookie = _login("op@bitport.example")
+    _set_up(a, "gorkha.example", "new.gorkha.example")
+    cp.cookies.update(cookie)
+
+    def name():
+        return next(r for r in cp.get("/api/v2/migrations").json()["migrations"] if r["accountId"] == a)["accountName"]
+    assert name() == "Someone"                      # a customer's own login is named after them
+    with cpdb.rw() as c:
+        c.execute("UPDATE accounts SET is_superadmin=1 WHERE id=?", (a,))
+    assert name() == ""
+
+
 def test_the_list_says_who_is_finished_and_counts_no_dead_run_as_running(cp, monkeypatch, tmp_path):
     """The list read "1 user running" beside "idle", and a finished client looked like a stopped one (lesson 191)."""
     import api_server
@@ -169,8 +183,15 @@ def test_the_list_says_who_is_finished_and_counts_no_dead_run_as_running(cp, mon
         cap_schedule.ensure_tables(ledger)
         cap_schedule._put(ledger, "wake_at", "2026-12-28T10:00:00Z")
         assert row()["progress"]["wakeAt"] == "2026-12-28T10:00:00Z"      # paused at Google's daily limit, not stopped
+        # When it ran, and until when Bitport can still get in: how a past client is told from a current one (lesson 195).
+        assert (row()["firstRunAt"], row()["lastRunAt"], row()["accessEndsAt"]) == (None, None, None)
+        with cpdb.rw() as c:
+            c.executemany("INSERT INTO run_events(at, account_id, job_name, event) VALUES (?, ?, ?, 'started')", [
+                ("2026-11-17T01:00:00Z", aid, "migrate"), ("2026-11-20T01:00:00Z", aid, "delta"), ("2026-12-01T01:00:00Z", aid, "verify")])
         lifecycle.approve(aid, "boss")
-        assert row()["approvedAt"]
+        r = row()
+        assert (r["firstRunAt"][:10], r["lastRunAt"][:10]) == ("2026-11-17", "2026-11-20")      # a comparison is no run
+        assert r["approvedAt"] and r["accessEndsAt"] > r["approvedAt"] and r["accessRemovedAt"] is None
     finally:
         lifecycle.undo(aid)
         ledger.close()

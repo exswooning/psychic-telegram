@@ -32,7 +32,7 @@ def _key(tmp_path, name, project, client_id):
 def one_account(tmp_path, monkeypatch):
     key = _key(tmp_path, "source-sa.json", "wsmig-src-96030", "10747993343463666")
     monkeypatch.setattr(api_server.accounts_auth, "list_accounts",
-                        lambda: [{"id": 7, "email": "someone@example.com"}])
+                        lambda: [{"id": 7, "email": "someone@example.com", "name": "Everest Foods"}])
     monkeypatch.setattr(
         api_server.accounts_auth, "get_tenant_config",
         lambda aid, side: ({"domain": "source.example", "admin_email": "a@source.example",
@@ -61,7 +61,7 @@ class TestItSurfacesWhatTeardownNeeds:
         src = [r for r in rows if r["side"] == "source"][0]
         assert src["projectId"] == "wsmig-src-96030"
         assert src["clientId"] == "10747993343463666"
-        assert src["accountId"] == 7
+        assert (src["accountId"], src["accountName"]) == (7, "Everest Foods")      # a login's address names nobody
 
     def test_it_never_returns_the_private_key(self, client, one_account,
                                               monkeypatch):
