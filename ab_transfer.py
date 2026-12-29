@@ -293,7 +293,7 @@ def one_mode(mode: str, settings: Settings, auth: AuthManager,
     ph = ",".join("?" * len(users_src))
     with db.write() as c:
         for t, col in (("id_mapping", "source_user"), ("audit_log", "source_user"),
-                       ("label_map", "source_user")):
+                       ("label_map", "source_user"), ("mirror_fingerprint", "source_user")):
             try:
                 c.execute(f"DELETE FROM {t} WHERE {col} IN ({ph})", users_src)
             except Exception:  # noqa: BLE001

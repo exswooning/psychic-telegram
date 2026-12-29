@@ -145,6 +145,8 @@ def reset_ledger_for_users(db: MigrationDB, users: list[tuple[str, str]]) -> Non
                      "SELECT source_user FROM id_mapping WHERE type='file' "
                      "AND source_id = target_id))", src)
         conn.execute(f"DELETE FROM label_map WHERE source_user IN ({ph_s})", src)
+        # What the copies looked like, and which settings were carried (db.setting_carried): both would hold the next run back.
+        conn.execute(f"DELETE FROM mirror_fingerprint WHERE source_user IN ({ph_s})", src)
         conn.execute(f"DELETE FROM upload_ledger WHERE target_user IN ({ph_t})", tgt)
         conn.execute(
             f"UPDATE identity_map SET status='PENDING', notes=NULL "

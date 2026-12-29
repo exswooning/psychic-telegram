@@ -176,7 +176,8 @@ class TestAForwardingRefusalStaysInItsOwnPass:
         m.settings = type("S", (), {"source_domain": "s.example", "target_domain": "t.example"})()
         m.audit, m.created = [], []
         m.db = type("D", (), {"resolve_identity": lambda self, e: e.replace("@s.example", "@t.example"),
-                              "log_audit": lambda self, *a, **k: m.audit.append(a)})()
+                              "log_audit": lambda self, *a, **k: m.audit.append(a),
+                              "setting_due": lambda self, *a: True, "setting_carried": lambda self, *a: None})()
         m._retry = lambda fn, **k: fn()
         m._settings_has = lambda svc, name: name == "forwardingAddresses"
 

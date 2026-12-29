@@ -1075,6 +1075,8 @@ class FakeGmail(FakeService):
         self.vacation_settings: dict = {}
         self.pop_settings: dict = {}
         self.imap_settings: dict = {}
+        self.language_settings: dict = {}
+        self.auto_forwarding: dict = {}
         self.forwarding_addresses: list[dict] = []
         self.mailbox_delegates: list[dict] = []
         # history.list, for the mirror. A start id below `history_floor` is one
@@ -1472,6 +1474,10 @@ class _GmailHistory:
         return out
 
 
+_MAILBOX_SETTINGS = {"Vacation": "vacation_settings", "Pop": "pop_settings", "Imap": "imap_settings",
+                     "Language": "language_settings", "AutoForwarding": "auto_forwarding"}
+
+
 class _GmailSettings:
     def __init__(self, svc: FakeGmail):
         self.s = svc
@@ -1482,26 +1488,19 @@ class _GmailSettings:
     def sendAs(self):
         return _GmailSendAs(self.s)
 
-    def updateVacation(self, **kw):
-        return _Call(self.s, "settings.updateVacation", self._update_vacation, kw)
+    def __getattr__(self, name):
+        """getVacation, updateVacation and the like: each reads or replaces one stored dict."""
+        verb, what = name[:3], name[3:]
+        if name.startswith("update"):
+            verb, what = "update", name[6:]
+        if verb not in ("get", "update") or what not in _MAILBOX_SETTINGS:
+            raise AttributeError(name)
 
-    def _update_vacation(self, body: dict, **_):
-        self.s.vacation_settings = copy.deepcopy(body)
-        return copy.deepcopy(body)
-
-    def updatePop(self, **kw):
-        return _Call(self.s, "settings.updatePop", self._update_pop, kw)
-
-    def _update_pop(self, body: dict, **_):
-        self.s.pop_settings = copy.deepcopy(body)
-        return copy.deepcopy(body)
-
-    def updateImap(self, **kw):
-        return _Call(self.s, "settings.updateImap", self._update_imap, kw)
-
-    def _update_imap(self, body: dict, **_):
-        self.s.imap_settings = copy.deepcopy(body)
-        return copy.deepcopy(body)
+        def do(body: Optional[dict] = None, **_):
+            if verb == "update":
+                setattr(self.s, _MAILBOX_SETTINGS[what], copy.deepcopy(body))
+            return copy.deepcopy(getattr(self.s, _MAILBOX_SETTINGS[what]))
+        return lambda **kw: _Call(self.s, f"settings.{name}", do, kw)
 
     def forwardingAddresses(self):
         return _GmailForwardingAddresses(self.s)
@@ -1524,7 +1523,7 @@ class _GmailForwardingAddresses:
     def _create(self, body: dict, **_):
         address = body["forwardingEmail"].lower()
         if any(x.get("forwardingEmail", "").lower() == address for x in self.s.forwarding_addresses):
-            raise http_error(409, "duplicate", "forwarding address already exists")
+            raise http_error(409, "alreadyExists", "Requested entity already exists")
         item = {"forwardingEmail": body["forwardingEmail"], "verificationStatus": "accepted"}
         self.s.forwarding_addresses.append(item)
         return copy.deepcopy(item)
@@ -1544,7 +1543,7 @@ class _GmailDelegates:
     def _create(self, body: dict, **_):
         address = body["delegateEmail"].lower()
         if any(x.get("delegateEmail", "").lower() == address for x in self.s.mailbox_delegates):
-            raise http_error(409, "duplicate", "delegate already exists")
+            raise http_error(409, "alreadyExists", "Requested entity already exists")
         item = {"delegateEmail": body["delegateEmail"]}
         self.s.mailbox_delegates.append(item)
         return copy.deepcopy(item)

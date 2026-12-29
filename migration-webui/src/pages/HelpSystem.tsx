@@ -25,7 +25,7 @@ const HOW: Topic[] = [
   { q: 'Someone says an email or a file is missing.', go: ['Open People', '/users'],
     a: 'Find them under People. Their page says what is migrated and what is not. Press Look at everything again, then start the next run from the migration\'s page.' },
   { q: 'People still work in the old Workspace. How do I bring over what is new?', go: ['Open Migrations', '/migrations'],
-    a: 'Open the migration, then Migrate. Under Keep the new Workspace up to date, choose how many hours apart Bitport brings over what is new, or press Catch up once and pick a time, or start it now. Changes to what was already migrated come along too. What someone deletes in the old Workspace stays in the new one.' },
+    a: 'Open the migration, then Migrate. Under Keep the new Workspace up to date, choose how many hours apart Bitport brings over what is new, or press Catch up once and pick a time, or start it now. Changes to what was already migrated come along too. What someone deletes in the old Workspace stays in the new one, and a signature or a setting someone has changed in their new account stays as they made it.' },
   { q: 'How does the client get their domain on the new Workspace?', go: ['Open Migrations', '/migrations'],
     a: 'Once everyone is migrated, the migration\'s page lists the steps in order. After the switch, Bitport brings over whatever arrived in the meantime.' },
   { q: 'When is a migration finished?', go: ['Open the final report', '/report'],

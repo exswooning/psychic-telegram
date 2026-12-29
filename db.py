@@ -20,6 +20,8 @@ Design notes
 from __future__ import annotations
 
 import csv
+import hashlib
+import json
 import logging
 import os
 import sqlite3
@@ -637,6 +639,10 @@ def retry_summary(conn) -> dict:
 def utc_now() -> str:
     """RFC-3339 UTC string, matching Google's timestamp format."""
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _digest(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def _pid_alive(pid: int) -> bool:
@@ -1762,6 +1768,19 @@ class MigrationDB:
                     ON CONFLICT(source_user, item_id) DO UPDATE SET
                     {', '.join(f'{c}=excluded.{c}' for c in cols)}, updated_at=excluded.updated_at""",
                 (source_user, item_id, *[row[c] for c in cols], utc_now()))
+
+    def setting_due(self, source_user: str, key: str, value, shown=None) -> bool:
+        """Whether a setting of the old account has still to be carried: it never was, or it changed there since.
+        Carried once, it is the person's own in the new account; every catch-up used to write the old one over what
+        they had chosen since (lesson 204). `shown`: what the new account has now, where a changed value must not
+        replace one the person has set there themselves."""
+        known = self.mirror_fingerprint(source_user, f"setting:{key}")
+        if not known:
+            return True
+        return known["revision"] != _digest(value) and (shown is None or known["tgt_version"] == _digest(shown))
+
+    def setting_carried(self, source_user: str, key: str, value, shown=None) -> None:
+        self.put_mirror_fingerprint(source_user, f"setting:{key}", revision=_digest(value), tgt_version=_digest(shown))
 
     def mirror_cycle_start(self, pid: int) -> Optional[int]:
         """A new cycle's row, or None while another cycle is still running.

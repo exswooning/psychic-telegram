@@ -918,7 +918,7 @@ def test_a_signature_logo_hosted_on_drive_points_at_the_target_copy(gmail_migrat
     assert tgt_logo in sig and src_logo not in sig and "Ward 8" in sig
 
 
-def test_the_gmail_display_language_is_carried():
+def test_the_gmail_display_language_is_carried(db):
     """Not carried before 9 Nov 2026."""
     import types
     import gmail_engine
@@ -934,7 +934,7 @@ def test_the_gmail_display_language_is_carried():
     gm = gmail_engine.GmailMigrator.__new__(gmail_engine.GmailMigrator)
     gm._src_override, gm._tgt_override = svc(src), svc(tgt)
     gm.settings = types.SimpleNamespace(dry_run=False, max_retries=1, base_backoff=0, max_backoff=0)
-    gm.stats, gm.source_user = {}, "u@s"
+    gm.stats, gm.source_user, gm.db = {}, "u@s", db
     gm._migrate_language()
     assert tgt.updated == "ne" and gm.stats["language_migrated"] == 1
 

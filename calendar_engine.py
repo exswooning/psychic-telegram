@@ -730,7 +730,9 @@ class CalendarMigrator:
                             self.source_user, exc)
                 return
         body, rgb = list_settings(entry)
-        if not body:
+        # Carried once, it is the person's own: a colour or a name they chose here since stays (lesson 204).
+        key = f"calendar:{entry.get('id') or 'primary'}"
+        if not body or not self.db.setting_due(self.source_user, key, [body, tgt_cal_id]):
             return
         # The entry's real id, not the "primary" alias: live, every patch through the
         # alias came back 400 "Invalid resource id value". A primary calendar's id is
@@ -739,6 +741,7 @@ class CalendarMigrator:
         try:
             self._retry(lambda: self.tgt.calendarList().patch(
                 calendarId=cal_id, body=body, colorRgbFormat=rgb).execute())
+            self.db.setting_carried(self.source_user, key, [body, tgt_cal_id])
         except OPTIONAL_PASS_ERRORS as exc:
             log.warning("[%s] could not copy settings of calendar %s: %s",
                         self.source_user, tgt_cal_id, exc)

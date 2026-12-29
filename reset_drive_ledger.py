@@ -184,14 +184,14 @@ def reset_service_ledger(db: MigrationDB, source_email: str,
                 side_deleted += conn.execute(
                     "DELETE FROM mirror_retry WHERE source_user=? AND service LIKE ?",
                     (source_email, pattern)).rowcount
-        if "drive" in services:
-            side_deleted += conn.execute(
-                "DELETE FROM mirror_fingerprint WHERE source_user=? AND item_id NOT LIKE 'draft:%'",
-                (source_email,)).rowcount
-        if "gmail" in services:
-            side_deleted += conn.execute(
-                "DELETE FROM mirror_fingerprint WHERE source_user=? AND item_id LIKE 'draft:%'",
-                (source_email,)).rowcount
+        # Drafts, and the settings carried (db.setting_carried), are kept in the same table under their service's name:
+        # kept past a reset, a setting would read as carried and the emptied account would never get it.
+        for svc, which in (("drive", "item_id NOT LIKE 'draft:%' AND item_id NOT LIKE 'setting:%'"),
+                           ("gmail", "(item_id LIKE 'draft:%' OR item_id LIKE 'setting:gmail:%')"),
+                           ("calendar", "item_id LIKE 'setting:calendar:%'")):
+            if svc in services:
+                side_deleted += conn.execute(
+                    f"DELETE FROM mirror_fingerprint WHERE source_user=? AND {which}", (source_email,)).rowcount
         # What the verifier last found describes items this reset just declared gone. By
         # service, unlike the tables above: another service's result is still true.
         side_deleted += conn.execute(

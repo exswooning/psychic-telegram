@@ -20,6 +20,7 @@ from __future__ import annotations
 import failpoints
 import base64
 import contextlib
+import html
 import json
 import sys
 import time
@@ -81,6 +82,12 @@ _DATA_IMG = re.compile(r"<img\b[^>]*\bsrc\s*=\s*[\"']?data:[^>]*>", re.I)
 # retaining one lock per conversation makes memory grow with mailbox history.
 # Stripes bound that state; unrelated conversations may occasionally serialize.
 CONVERSATION_LOCK_STRIPES = 256
+
+
+def _seen(text: str) -> list:
+    """A signature as a person sees it: its words and how many pictures. Gmail tidies the HTML it is given, so the
+    code alone cannot say whether someone has changed it since. (A change of colour or font only does not show.)"""
+    return [" ".join(html.unescape(re.sub(r"<[^>]*>", " ", text)).split()), text.lower().count("<img")]
 
 
 def _small_upload(raw_b64: str):
@@ -1559,10 +1566,14 @@ class GmailMigrator:
         # tenants; skip entirely unless that grant was deliberately added.
         if self.settings.migrate_gmail_settings:
             # Forwarding addresses before filters: a filter that forwards is refused until its
-            # address exists on the target.
-            self._migrate_forwarding()
+            # address exists on the target. Filters and signatures count what a dry run would do;
+            # the rest only write, so a dry run leaves them out (it switched an auto-reply on, lesson 204).
+            if not self.settings.dry_run:
+                self._migrate_forwarding()
             self._migrate_filters()
             self._migrate_signatures()
+            if self.settings.dry_run:
+                return
             self._migrate_language()
             self._migrate_vacation()
             self._migrate_imap_pop()
@@ -1601,14 +1612,14 @@ class GmailMigrator:
         try:
             lang = self._retry(lambda: self.src.users().settings().getLanguage(userId="me").execute())
             want = (lang or {}).get("displayLanguage")
-            if not want:
+            if not want or not self.db.setting_due(self.source_user, "gmail:language", want):
                 return
             have = self._retry(lambda: self.tgt.users().settings().getLanguage(userId="me").execute())
-            if (have or {}).get("displayLanguage") == want or self.settings.dry_run:
-                return
-            self._retry(lambda: self.tgt.users().settings().updateLanguage(
-                userId="me", body={"displayLanguage": want}).execute())
-            self.stats["language_migrated"] = 1
+            if (have or {}).get("displayLanguage") != want:
+                self._retry(lambda: self.tgt.users().settings().updateLanguage(
+                    userId="me", body={"displayLanguage": want}).execute())
+                self.stats["language_migrated"] = 1
+            self.db.setting_carried(self.source_user, "gmail:language", want)
         except OPTIONAL_PASS_ERRORS as exc:
             log.warning("[%s] Gmail display language not migrated: %s", self.source_user, exc)
 
@@ -1625,17 +1636,20 @@ class GmailMigrator:
                         "migrated (needs gmail.settings.basic on the SOURCE): "
                         "%s", self.source_user, exc)
             return
-        if not v or not v.get("enableAutoReply"):
+        on = bool(v and v.get("enableAutoReply"))
+        if not self.db.setting_due(self.source_user, "gmail:vacation", v if on else False):
+            return
+        if not on:
             # Off is the default on a new mailbox. But one an earlier pass switched on, off on the source since, would
             # go on answering after the cutover: the same text still on there is ours, and goes off (lesson 166).
             try:
                 have = self._retry(lambda: self.tgt.users().settings().getVacation(userId="me").execute()) or {}
                 same = [k for k in ("responseSubject", "responseBodyHtml", "responseBodyPlainText") if (v or {}).get(k)]
-                if have.get("enableAutoReply") and same and all(have.get(k) == v[k] for k in same) \
-                        and not self.settings.dry_run:
+                if have.get("enableAutoReply") and same and all(have.get(k) == v[k] for k in same):
                     self._retry(lambda: self.tgt.users().settings().updateVacation(
                         userId="me", body={**have, "enableAutoReply": False}).execute())
                     self.stats["vacation_switched_off"] = 1
+                self.db.setting_carried(self.source_user, "gmail:vacation", False)
             except (*OPTIONAL_PASS_ERRORS, AttributeError) as exc:
                 log.warning("[%s] could not see whether the vacation responder is still on: %s", self.source_user, exc)
             return
@@ -1643,6 +1657,7 @@ class GmailMigrator:
             self._retry(lambda: self.tgt.users().settings().updateVacation(
                 userId="me", body=v).execute())
             self.stats["vacation_migrated"] = 1
+            self.db.setting_carried(self.source_user, "gmail:vacation", v)
         except OPTIONAL_PASS_ERRORS as exc:
             log.warning("[%s] vacation responder not migrated: %s",
                         self.source_user, exc)
@@ -1669,11 +1684,14 @@ class GmailMigrator:
                 log.warning("[%s] could not read %s settings, NOT migrated: "
                             "%s", self.source_user, name, exc)
                 continue
+            if not self.db.setting_due(self.source_user, f"gmail:{name}", cur):
+                continue
             try:
                 self._retry(lambda st=setter, b=cur: getattr(
                     self.tgt.users().settings(), st)(
                         userId="me", body=b).execute())
                 self.stats[f"{name}_migrated"] = 1
+                self.db.setting_carried(self.source_user, f"gmail:{name}", cur)
             except OPTIONAL_PASS_ERRORS as exc:
                 log.warning("[%s] %s settings not migrated: %s",
                             self.source_user, name, exc)
@@ -1713,6 +1731,9 @@ class GmailMigrator:
                                   "forwarding", "SKIPPED_WOULD_EMAIL_OUTSIDER",
                                   "creating it makes Google email the address to verify it")
                 continue
+            key = f"gmail:forwarding:{(addr.get('forwardingEmail') or '').lower()}"
+            if not self.db.setting_due(self.source_user, key, email):
+                continue
             try:
                 self._retry(lambda a=email: self.tgt.users().settings()
                             .forwardingAddresses().create(
@@ -1721,12 +1742,13 @@ class GmailMigrator:
                 self.stats["forwarding_addresses"] = \
                     self.stats.get("forwarding_addresses", 0) + 1
             except OPTIONAL_PASS_ERRORS as exc:
-                if "alreadyExists" in str(exc):
-                    continue          # added by an earlier run of this user
-                # `addr`, not the lambda's `a`: live, this handler raised NameError
-                # on a 409 and took fiona's whole mail service down with it.
-                log.warning("[%s] forwarding address %s not migrated: %s",
-                            self.source_user, addr.get("forwardingEmail"), exc)
+                if "alreadyExists" not in str(exc):      # else added by an earlier run of this user
+                    # `addr`, not the lambda's `a`: live, this handler raised NameError
+                    # on a 409 and took fiona's whole mail service down with it.
+                    log.warning("[%s] forwarding address %s not migrated: %s",
+                                self.source_user, addr.get("forwardingEmail"), exc)
+                    continue
+            self.db.setting_carried(self.source_user, key, email)
         if not self._settings_has(self.src, "getAutoForwarding"):
             return
         try:
@@ -1734,17 +1756,30 @@ class GmailMigrator:
                                .getAutoForwarding(userId="me").execute())
         except OPTIONAL_PASS_ERRORS:
             return
-        if not auto or not auto.get("enabled"):
-            return
-        if not self._settings_has(self.tgt, "updateAutoForwarding"):
+        key, on = "gmail:auto_forwarding", bool(auto and auto.get("enabled"))
+        if not self._settings_has(self.tgt, "updateAutoForwarding") \
+                or not self.db.setting_due(self.source_user, key, auto if on else False):
             return
         try:
+            if not on:
+                # Switched off there since it was carried: ours goes off here too, or the copy forwards for good. One the
+                # person set up here, to another address, stays.
+                if self.db.mirror_fingerprint(self.source_user, f"setting:{key}"):
+                    have = self._retry(lambda: self.tgt.users().settings().getAutoForwarding(userId="me").execute()) or {}
+                    if have.get("enabled") and self.db.setting_due(
+                            self.source_user, key, False, (have.get("emailAddress") or "").lower()):
+                        self._retry(lambda: self.tgt.users().settings()
+                                    .updateAutoForwarding(userId="me", body={"enabled": False}).execute())
+                        self.stats["auto_forwarding_switched_off"] = 1
+                    self.db.setting_carried(self.source_user, key, False)
+                return
             # To the address created above: a colleague's old one is unknown on the target, and was refused (lesson 166).
             to = auto.get("emailAddress") or ""
-            body = {**auto, "emailAddress": self.db.resolve_identity(to) or to}
+            to = self.db.resolve_identity(to) or to
             self._retry(lambda: self.tgt.users().settings()
-                        .updateAutoForwarding(userId="me", body=body).execute())
+                        .updateAutoForwarding(userId="me", body={**auto, "emailAddress": to}).execute())
             self.stats["auto_forwarding"] = 1
+            self.db.setting_carried(self.source_user, key, auto, to.lower())
         except OPTIONAL_PASS_ERRORS as exc:
             # Expected until the address is verified. Logged at info, not
             # warning: it is the documented behaviour, not a fault.
@@ -1789,6 +1824,10 @@ class GmailMigrator:
                 self.stats["delegates_unmapped"] = \
                     self.stats.get("delegates_unmapped", 0) + 1
                 continue
+            # Given once: a delegate taken off the new mailbox since must not be let back into it.
+            key = f"gmail:delegate:{src_addr.lower()}"
+            if not self.db.setting_due(self.source_user, key, tgt_addr):
+                continue
             try:
                 self._retry(lambda a=tgt_addr: self.tgt.users().settings()
                             .delegates().create(
@@ -1796,16 +1835,17 @@ class GmailMigrator:
                             ).execute())
                 self.stats["delegates"] = self.stats.get("delegates", 0) + 1
             except OPTIONAL_PASS_ERRORS as exc:
-                if "alreadyExists" in str(exc):
-                    continue          # added by an earlier run (or mirror cycle) of this user
-                log.warning("[%s] delegate %s not migrated: %s",
-                            self.source_user, tgt_addr, exc)
-                # Live: george's delegate had no target account yet (a run for one
-                # user) and was simply lost. Owed, like a share to that colleague --
-                # repair.reapply_owed_grants adds it once their account exists.
-                if "Invalid delegate" in str(exc):
-                    self.db.log_audit(self.source_user, tgt_addr, "delegate",
-                                      OWED_GRANT, str(exc))
+                if "alreadyExists" not in str(exc):      # else added by an earlier run (or mirror cycle) of this user
+                    log.warning("[%s] delegate %s not migrated: %s",
+                                self.source_user, tgt_addr, exc)
+                    # Live: george's delegate had no target account yet (a run for one
+                    # user) and was simply lost. Owed, like a share to that colleague --
+                    # repair.reapply_owed_grants adds it once their account exists.
+                    if "Invalid delegate" in str(exc):
+                        self.db.log_audit(self.source_user, tgt_addr, "delegate",
+                                          OWED_GRANT, str(exc))
+                    continue
+            self.db.setting_carried(self.source_user, key, tgt_addr)
 
     # -- signatures --------------------------------------------------------
     def _rewrite_identities(self, html: str) -> str:
@@ -1906,13 +1946,6 @@ class GmailMigrator:
                 if moved:
                     self.stats["signature_links_rewritten"] = self.stats.get("signature_links_rewritten", 0) + moved
 
-            if not signature and (not name or name == (tgt_entry.get("displayName") or "")):
-                continue
-            if self.settings.dry_run:
-                log.info("[DRY RUN] would set signature on %s", target_email)
-                self.stats["signatures"] = self.stats.get("signatures", 0) + 1
-                continue
-
             # Gmail refuses a signature over its size limit outright, and a pasted logo is a data:
             # URI of tens of thousands of characters -- the whole signature was then lost. Keep the
             # text, drop only the embedded image, and list it for the user to re-add as a linked
@@ -1921,9 +1954,25 @@ class GmailMigrator:
             if len(rewritten) > SIGNATURE_MAX_CHARS:
                 rewritten, dropped = _DATA_IMG.subn("", rewritten)
             item = f"sendas:{src_email}"
-            body = {"signature": rewritten} if signature else {}
-            if name and name != (tgt_entry.get("displayName") or ""):
-                body["displayName"] = name
+            # Carried once, it is the person's own: written again only when the old account's changed, or its address did
+            # (a domain switch makes a new primary address with no signature, lesson 89), and never over one they have
+            # made here since. An empty one is always filled: a lost signature is what people notice first.
+            body = {}
+            for field, value in (("signature", rewritten if signature else ""), ("displayName", name)):
+                have, key = tgt_entry.get(field) or "", f"gmail:{field}:{src_email}"
+                if value and (not have.strip() or self.db.setting_due(
+                        self.source_user, key, [value, target_email], _seen(have))):
+                    if field == "displayName" and have == value:
+                        if not self.settings.dry_run:
+                            self.db.setting_carried(self.source_user, key, [value, target_email], _seen(have))
+                    else:
+                        body[field] = value
+            if not body:
+                continue
+            if self.settings.dry_run:
+                log.info("[DRY RUN] would set signature on %s", target_email)
+                self.stats["signatures"] = self.stats.get("signatures", 0) + 1
+                continue
             try:
                 result = self._retry(lambda: self.tgt.users().settings().sendAs().patch(
                     userId="me", sendAsEmail=target_email, body=body,
@@ -1935,12 +1984,15 @@ class GmailMigrator:
                 continue
             # Read back from the reply (no extra call): Gmail sanitises a signature and can keep
             # nothing of it, which used to be recorded as a success.
-            if signature and rewritten.strip() and not (result or {}).get("signature", "").strip():
+            if "signature" in body and rewritten.strip() and not (result or {}).get("signature", "").strip():
                 self.db.log_audit(self.source_user, item, "signature", "FAILED",
                                   "Gmail accepted the signature but kept none of it")
                 self.stats["signatures_failed"] = self.stats.get("signatures_failed", 0) + 1
                 continue
-            if dropped:
+            for field, value in body.items():
+                self.db.setting_carried(self.source_user, f"gmail:{field}:{src_email}", [value, target_email],
+                                        _seen((result or {}).get(field) or value))
+            if "signature" in body and dropped:
                 self.db.log_audit(self.source_user, item, "signature", "SKIPPED_SIGNATURE_IMAGE_TOO_LARGE",
                                   f"text set; {dropped} embedded image(s) over Gmail's {SIGNATURE_MAX_CHARS:,}-"
                                   f"character limit removed -- re-add as a linked image (Gmail -> Settings -> "

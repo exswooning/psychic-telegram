@@ -379,6 +379,10 @@ guessed at. Send-as aliases themselves cannot be migrated at all: Google makes
 the owner confirm an alias by email first. Recreate those by hand, then re-run
 to attach their signatures.
 
+A setting is carried once. A later run writes it again only when it has changed
+on the source since, so what a person sets in the new account stays theirs; a
+signature is also put back when the new account has none (`db.setting_carried`).
+
 If one of these flags is on but the matching scope was never authorised, the
 pass logs a warning naming the exact missing scope and the migration carries
 on — a missing grant costs you that one feature, not the whole run.
