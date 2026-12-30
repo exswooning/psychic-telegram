@@ -7,6 +7,7 @@ import pytest
 import account_in_use
 import main
 import verification_repairs as R
+from db import utc_now
 from tests.conftest import SRC_USER, TGT_USER
 from tests.test_verification_repairs import blank
 
@@ -79,6 +80,27 @@ def test_an_untouched_copy_still_gets_the_old_accounts_edit(auth, db, run):
     src.touch(fid, "2098-01-01T00:00:00.000Z", b"newer")
     run()
     assert tgt.content[db.get_target_id(SRC_USER, fid, "file")] == b"newer"
+
+
+def test_the_time_google_moves_after_bitports_own_repair_is_not_a_persons_edit(auth, db, run, settings):
+    """infinexcreation.com's "Quotation Format": a repair's write put its time to the repair's, minutes after it was put
+    back; read as an edit made in the new account, it would hold back the old account's next one (lesson 214)."""
+    from drive_engine import DriveMigrator
+    from resilience import DailyQuotaGuard
+    src, tgt = auth.source_drive(SRC_USER), auth.target_drive(TGT_USER)
+    fid = src.add_binary("plan.pdf", data=b"first")
+    run(delta=False)
+    _signs_in(auth)
+    tid = db.get_target_id(SRC_USER, fid, "file")
+    with db.write() as conn:                                      # synced this morning, repaired just now
+        conn.execute("UPDATE audit_log SET timestamp='2026-01-01T07:46:22Z' WHERE item_id=? AND item_type='file'", (fid,))
+    dm = DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, DailyQuotaGuard(db, TGT_USER, 1 << 40))
+    repaired = utc_now()
+    dm._restore_modified_time(tid, {"id": fid, "modifiedTime": "2026-01-01T06:00:00Z"}, 1, late_bump=True)
+    tgt.touch(tid, repaired, b"first")                            # Google's late move, to the repair's own time
+    src.touch(fid, "2098-01-01T00:00:00.000Z", b"newer")
+    run()
+    assert tgt.content[tid] == b"newer"
 
 
 @pytest.mark.parametrize("theirs", ["edited", "deleted", "untouched"])

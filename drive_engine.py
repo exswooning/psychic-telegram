@@ -41,6 +41,7 @@ from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload, MediaUplo
 
 DOC_RTF_FOR = "application/vnd.google-apps.document"
 from account_in_use import keeps
+from db import utc_now
 from config import (EXPORT_MIME_MAP, FOLDER_MIME, MOVE_PENDING, OVER_DAILY_CAP, OWED_GRANT, PLACE_PENDING,
                     SHORTCUT_MIME, STAGING_MODES, Settings)
 from sample_budget import Budget
@@ -3298,7 +3299,10 @@ class DriveMigrator:
                 fileId=target_id, fields="modifiedTime", supportsAllDrives=True).execute()) or {}).get("modifiedTime") or ""
         except (PermanentAPIError, RuntimeError):
             return False
-        if not synced or now[:19] <= synced["timestamp"][:19]:
+        # Google can move the time to Bitport's own write minutes after that write put it back, and a repair's write
+        # is later than the sync: read as a person's edit, it would hold back every later one (lesson 214).
+        ours = self.db.event_stamp(self.source_user, f"drive-write:{item['id']}") or ""
+        if not synced or now[:19] <= max(synced["timestamp"][:19], ours[:19]):
             return False
         self.db.log_audit(self.source_user, item["id"], "file_edited_twice", "KEPT_NEW_EDIT",
                           _named(item, "edited in the old account and in the new one; the new one's version was kept"))
@@ -4262,6 +4266,8 @@ class DriveMigrator:
             checks = getattr(self, "_mtime_checks", None)
             if late_bump and checks is not None:
                 checks.append((target_id, mtime, time.time()))
+            if late_bump and item.get("id"):
+                self.db.stamp_event(self.source_user, f"drive-write:{item['id']}", utc_now())      # lesson 214
         except QuotaExhausted:
             raise
         except Exception as exc:      # noqa: BLE001 - was (PermanentAPIError, RuntimeError) only
