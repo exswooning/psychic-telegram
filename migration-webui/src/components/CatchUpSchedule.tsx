@@ -16,7 +16,8 @@ const CatchUpSchedule: React.FC<{ accountId: number; onOnce: () => void }> = ({ 
   const [error, setError] = useState<string | null>(null)
   const load = useCallback(() => {
     Promise.resolve().then(() => fetchCatchUp(accountId))
-      .then((r) => { setS(r); setHours(r?.everyHours ?? 0) }).catch(() => {})
+      .then((r) => { setS(r); setHours(r?.everyHours ?? 0) })
+      .catch((e: unknown) => setError(`The schedule could not be read: ${e instanceof Error ? e.message : String(e)}`))
   }, [accountId])
   useEffect(() => { load() }, [load])
 
@@ -38,13 +39,14 @@ const CatchUpSchedule: React.FC<{ accountId: number; onOnce: () => void }> = ({ 
     <Paper variant="outlined" sx={{ p: 2, mb: 3 }} data-testid="catch-up">
       <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: on ? 1 : 0 }}>
         <Typography variant="subtitle2" sx={{ fontWeight: 600, flex: 1 }}>Keep the new Workspace up to date</Typography>
-        <TextField select size="small" label="How often" value={hours} sx={{ width: 190 }}
+        {/* Until its answer comes, a schedule that is on read "Off" here, and Save would have switched it off. */}
+        <TextField select size="small" label="How often" value={hours} sx={{ width: 190 }} disabled={!s}
                    onChange={(e) => setHours(Number(e.target.value))}
                    SelectProps={{ native: true }} InputLabelProps={{ shrink: true }}
                    inputProps={{ 'data-testid': 'catch-up-hours' }}>
           {(EVERY.includes(hours) ? EVERY : [...EVERY, hours].sort((a, b) => a - b)).map((h) => <option key={h} value={h}>{words(h)}</option>)}
         </TextField>
-        <Button size="small" variant="outlined" disabled={busy} onClick={save} data-testid="catch-up-save">Save</Button>
+        <Button size="small" variant="outlined" disabled={busy || !s} onClick={save} data-testid="catch-up-save">Save</Button>
       </Stack>
       {s && !on && (
         <Typography variant="body2" color="text.secondary">

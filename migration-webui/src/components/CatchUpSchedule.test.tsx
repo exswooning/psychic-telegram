@@ -17,6 +17,8 @@ describe('CatchUpSchedule', () => {
     fetchCatchUp.mockResolvedValue({ accountId: 13, everyHours: 0 })
     render(<CatchUpSchedule accountId={13} onOnce={onOnce} />)
     expect(screen.queryByText(/^Off\./)).toBeNull()      // not known yet: one that is on read "Off" until its answer came
+    expect(screen.getByLabelText('How often')).toBeDisabled()      // and Save would have switched it off
+    expect(screen.getByTestId('catch-up-save')).toBeDisabled()
     expect(await screen.findByText(/^Off\./)).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('How often'), { target: { value: '0.5' } })
     fireEvent.click(screen.getByTestId('catch-up-save'))
@@ -46,6 +48,13 @@ describe('CatchUpSchedule', () => {
     render(<CatchUpSchedule accountId={13} onOnce={onOnce} />)
     expect(await screen.findByTestId('catch-up-state')).toHaveTextContent('Every 6 hours.')
     expect(screen.getByLabelText('How often')).toHaveValue('6')
+  })
+
+  it('says when the schedule could not be read, and offers nothing to save', async () => {
+    fetchCatchUp.mockRejectedValue(new Error('HTTP 500'))
+    render(<CatchUpSchedule accountId={13} onOnce={onOnce} />)
+    expect(await screen.findByText('The schedule could not be read: HTTP 500')).toBeInTheDocument()
+    expect(screen.getByTestId('catch-up-save')).toBeDisabled()
   })
 
   it('says why it stopped', async () => {
