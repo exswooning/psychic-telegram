@@ -79,6 +79,49 @@ def test_a_mailbox_emptied_behind_the_ledger_is_inserted_again_in_the_same_run(a
     assert len(tg.messages) == 4 and out[0]["status"] == "DONE", out
 
 
+def test_a_conversation_is_put_back_as_one_conversation(auth, db, settings, identity):
+    """Lesson 209: the ledger still named the dead conversation, so each of its emails landed alone."""
+    settings.migration_checks_enabled = True
+    settings.user_workers = 1
+    src = auth.source_gmail(SRC_USER)
+    for n in range(3):
+        src.add_message(f"Message-ID: <c{n}@t>\r\nSubject: Re: plan\r\n\r\nbody {n}".encode(), thread_id="conv")
+    main.run_batch(auth, db, settings, {"gmail"}, False, 0)
+    tg = auth.target_gmail(TGT_USER)
+    assert len({m["threadId"] for m in tg.messages.values()}) == 1
+    tg.messages.clear()                                   # the account is emptied
+    db.set_identity_status(SRC_USER, "PENDING")
+    db.conn.execute("UPDATE identity_map SET services_done='' WHERE source_email=?", (SRC_USER,))
+    db.conn.commit()
+    main.run_batch(auth, db, settings, {"gmail"}, False, 0)
+    assert len(tg.messages) == 3
+    assert len({m["threadId"] for m in tg.messages.values()}) == 1
+
+
+def test_a_refusal_that_is_not_a_missing_conversation_keeps_it(auth, db, settings, identity):
+    """Google refusing one email in its conversation for another reason does not move the later ones out of it."""
+    from tests.fakes import _GmailMessages, http_error
+    settings.user_workers = settings.mail_workers = 1
+    src = auth.source_gmail(SRC_USER)
+    for n in range(3):
+        src.add_message(f"Message-ID: <c{n}@t>\r\nSubject: Re: plan\r\n\r\nbody {n}".encode(), thread_id="conv")
+    real, refused = _GmailMessages._insert, []
+
+    def insert(self, body, media_body=None, **k):
+        if body.get("threadId") and not refused:
+            refused.append(body["threadId"])
+            raise http_error(400, "invalidArgument", "this email cannot join")
+        return real(self, body, media_body, **k)
+    _GmailMessages._insert = insert
+    try:
+        main.run_batch(auth, db, settings, {"gmail"}, False, 0)
+    finally:
+        _GmailMessages._insert = real
+    threads = [m["threadId"] for m in auth.target_gmail(TGT_USER).messages.values()]
+    assert len(threads) == 3 and refused
+    assert threads.count(refused[0]) == 2                 # the first and the third; only the refused one is alone
+
+
 def test_only_messages_confirmed_gone_are_forgotten(db):
     from tests.fakes import http_error
     forgot = []

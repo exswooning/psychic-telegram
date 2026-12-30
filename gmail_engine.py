@@ -955,12 +955,16 @@ class GmailMigrator:
             # must not resume onto it.
             try:
                 result = self._insert_once(body, media, raw, replacing=already, source_id=mid)
-            except PermanentAPIError:
+            except PermanentAPIError as exc:
                 if "threadId" not in body:
                     raise
                 # The target thread is gone (trashed, purged). The message is
                 # worth more than its grouping: insert it on its own.
                 body.pop("threadId")
+                if str(exc).startswith("HTTP 404"):
+                    # And the rest of its conversation follows it: with the dead thread still recorded, every later
+                    # message was refused by it too and landed alone (lesson 209).
+                    tgt_thread = None
                 if path:
                     media = MediaFileUpload(path, mimetype="message/rfc822", resumable=True)
                 elif "raw" not in body:

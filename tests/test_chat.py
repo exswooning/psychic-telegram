@@ -228,6 +228,19 @@ def test_replies_go_back_into_their_thread(chat_migrator, auth, db, settings):
     assert threads[0] == threads[1] != threads[2]
 
 
+def test_replies_after_a_deleted_thread_stay_together(chat_migrator, auth, db, settings):
+    """The thread they belong to is gone: Google starts a new one, and the next reply joins that (lesson 209)."""
+    settings.chat_space_mode = "import"
+    src = auth.source_chat(SRC_USER)
+    space = src.add_space("Ops")
+    src.add_chat_message(space, "deploy?", SRC_USER, thread=f"{space}/threads/a")
+    db.record_mapping(SRC_USER, f"{space}/threads/a", "spaces/x/threads/deleted", "chat_thread")
+    src.add_chat_message(space, "done", SRC_USER, thread=f"{space}/threads/a")
+    chat_migrator.run()
+    posted = [m for msgs in auth.target_chat(TGT_USER).message_store.values() for m in msgs]
+    assert len(posted) == 2 and posted[0]["thread"]["name"] == posted[1]["thread"]["name"]
+
+
 def test_reactions_are_added_back_by_whoever_reacted(chat_migrator, auth, db, settings):
     from db import bulk_seed_identities
 

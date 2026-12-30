@@ -498,7 +498,8 @@ class ChatMigrator:
             self.db.record_mapping(self.source_user, mid, result["name"],
                                    "chat_message")
             made_thread = (result.get("thread") or {}).get("name")
-            if src_thread and not tgt_thread and made_thread:
+            if src_thread and made_thread and made_thread != tgt_thread:      # also after Google fell back to a new
+                # thread (the old one is gone): the replies after this one go there too (lesson 209)
                 self.db.record_mapping(self.source_user, src_thread, made_thread, "chat_thread")
             if msg.get("emojiReactionSummaries"):
                 self._replay_reactions(mid, result["name"])

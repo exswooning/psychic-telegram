@@ -362,14 +362,14 @@ class FakeDrive(FakeService):
 
     # -- state assertions for tests --------------------------------------
     def children_of(self, parent_id: str) -> list[dict]:
-        return [f for f in self.store.values()
+        return [f for f in list(self.store.values())
                 if parent_id in (f.get("parents") or [])]
 
     def by_name(self, name: str) -> list[dict]:
-        return [f for f in self.store.values() if f.get("name") == name]
+        return [f for f in list(self.store.values()) if f.get("name") == name]
 
     def count(self, mime: Optional[str] = None) -> int:
-        vals = [f for f in self.store.values() if f["id"] != self.root_id]
+        vals = [f for f in list(self.store.values()) if f["id"] != self.root_id]
         if mime:
             vals = [f for f in vals if f["mimeType"] == mime]
         return len(vals)
@@ -464,7 +464,7 @@ class _DriveFiles:
     def _list(self, q: str = "", pageSize: int = 100,
               pageToken: Optional[str] = None, corpora: str = "",
               driveId: str = "", **_):
-        rows = [f for f in self.s.store.values() if f["id"] != self.s.root_id]
+        rows = [f for f in list(self.s.store.values()) if f["id"] != self.s.root_id]
         # corpora="drive" SCOPES the search to one shared drive. It does not
         # replace `q`, and treating it as if it did is what this used to do:
         # it filtered to the drive's direct children and returned early,
@@ -821,7 +821,7 @@ class _DriveFiles:
         frontier = [fileId]
         while frontier:
             current = frontier.pop()
-            children = [f["id"] for f in self.s.store.values()
+            children = [f["id"] for f in list(self.s.store.values())
                        if current in (f.get("parents") or [])]
             to_remove.extend(children)
             frontier.extend(children)
@@ -856,7 +856,7 @@ class _DriveChanges:
         if self.s.change_tokens_expired:
             raise http_error(400, "invalid", "Invalid Value: pageToken")
         start = int(pageToken)
-        rows = sorted((seq, fid) for fid, seq in self.s._changed.items() if seq > start)
+        rows = sorted((seq, fid) for fid, seq in list(self.s._changed.items()) if seq > start)
         if driveId:
             files = _DriveFiles(self.s)
             rows = [(q, f) for q, f in rows
@@ -1016,7 +1016,7 @@ class _DriveDrives:
         # The real API refuses to delete a non-empty shared drive; mirroring
         # that keeps the engine's "never delete a drive with files in it"
         # guarantee honest under test.
-        contents = [f for f in self.s.store.values()
+        contents = [f for f in list(self.s.store.values())
                    if driveId in (f.get("parents") or [])]
         if contents:
             raise http_error(400, "cannotDeleteResource",
@@ -1222,7 +1222,7 @@ class _GmailMessages:
     def _list(self, maxResults: int = 100, pageToken: Optional[str] = None,
               q: str = "", includeSpamTrash: bool = False, **_):
         # As Gmail does: the bin is left out unless asked for.
-        ids = sorted(i for i, m in self.s.messages.items()
+        ids = sorted(i for i, m in list(self.s.messages.items())
                      if includeSpamTrash or "TRASH" not in (m.get("labelIds") or []))
         if q.startswith("rfc822msgid:"):
             from email.parser import BytesHeaderParser
@@ -1301,7 +1301,7 @@ class _GmailMessages:
         # Threads as the real API has them: a message names an existing thread
         # of this mailbox or starts its own; naming one that is not there fails.
         thread = body.get("threadId")
-        if thread and not any(m.get("threadId") == thread for m in self.s.messages.values()):
+        if thread and not any(m.get("threadId") == thread for m in list(self.s.messages.values())):
             raise http_error(404, "notFound", f"thread {thread}")
         self.s.messages[mid] = {
             "id": mid, "raw": raw, "labelIds": list(body.get("labelIds") or []),
@@ -1380,7 +1380,7 @@ class _GmailLabels:
         found = next((copy.deepcopy(l) for l in self.s.labels if l["id"] == id), None)
         if found is None:
             raise http_error(404, "notFound", f"label {id}")
-        found["messagesTotal"] = sum(1 for m in self.s.messages.values() if id in (m.get("labelIds") or []))
+        found["messagesTotal"] = sum(1 for m in list(self.s.messages.values()) if id in (m.get("labelIds") or []))
         return found
 
     def delete(self, **kw):
@@ -2058,7 +2058,7 @@ class FakeAuth:
         read as thousands of duplicates (24 Dec 2026). One pair, or names that
         do not match, still link to the last target, as before.
         """
-        drives = {k: v for k, v in self._svcs.items() if k[1] == "drive"}
+        drives = {k: v for k, v in list(self._svcs.items()) if k[1] == "drive"}
         sources = [v for k, v in drives.items() if k[0] == "source"]
         targets = [v for k, v in drives.items() if k[0] == "target"]
         local = lambda d: (d.owner or "").split("@")[0].lower()
@@ -2216,7 +2216,7 @@ class _ChatSpaces:
         return _Call(self.s, "spaces.list", self._list, kw)
 
     def _list(self, **_):
-        return {"spaces": [copy.deepcopy(v) for v in self.s.space_store.values()]}
+        return {"spaces": [copy.deepcopy(v) for v in list(self.s.space_store.values())]}
 
     def create(self, **kw):
         return _Call(self.s, "spaces.create", self._create, kw)
@@ -2535,13 +2535,13 @@ class _PeoplePeople:
         if syncToken is not None:
             if self.s.sync_expired:
                 raise http_error(400, "failedPrecondition", "Sync token is expired.")
-            changed = [r for r, q in self.s._contact_seq.items() if q > int(syncToken)]
+            changed = [r for r, q in list(self.s._contact_seq.items()) if q > int(syncToken)]
             out = {"connections": [
                 copy.deepcopy(self.s.contacts[r]) if r in self.s.contacts
                 else {"resourceName": r, "metadata": {"deleted": True}}
                 for r in changed]}
         else:
-            out = {"connections": [copy.deepcopy(v) for v in self.s.contacts.values()]}
+            out = {"connections": [copy.deepcopy(v) for v in list(self.s.contacts.values())]}
         if syncToken is not None or requestSyncToken:
             out["nextSyncToken"] = str(self.s._pseq)
         return out
@@ -2617,7 +2617,7 @@ class _PeopleGroups:
         return _Call(self.s, "contactGroups.list", self._list, kw)
 
     def _list(self, **_):
-        return {"contactGroups": [copy.deepcopy(v) for v in self.s.groups.values()]}
+        return {"contactGroups": [copy.deepcopy(v) for v in list(self.s.groups.values())]}
 
     def create(self, **kw):
         return _Call(self.s, "contactGroups.create", self._create, kw)
@@ -2629,7 +2629,7 @@ class _PeopleGroups:
         # happily, which is why nothing caught contacts_engine failing every
         # re-run of a group that was already on the target -- and why it
         # surfaced as live failures instead of a red test.
-        for g in self.s.groups.values():
+        for g in list(self.s.groups.values()):
             if (g.get("name") or "") == name:
                 raise http_error(409, reason="ALREADY_EXISTS",
                                  message="Contact group name already exists.")
