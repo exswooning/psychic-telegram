@@ -81,6 +81,32 @@ def test_an_untouched_copy_still_gets_the_old_accounts_edit(auth, db, run):
     assert tgt.content[db.get_target_id(SRC_USER, fid, "file")] == b"newer"
 
 
+@pytest.mark.parametrize("theirs", ["edited", "deleted", "untouched"])
+def test_a_contact_and_a_task_edited_on_both_sides_keep_the_new_accounts_edit(auth, db, run, theirs):
+    people, tasks = auth.source_people(SRC_USER), auth.source_tasks(SRC_USER)
+    rid, tl = people.add_contact("Asha", email="asha@x.com"), tasks.add_list("Shopping")
+    people.edit_contact(rid, "Asha", updated="2020-01-01T00:00:00Z")
+    tid = tasks.add_task(tl, "Milk")
+    tasks.edit_task(tl, tid, updated="2020-01-01T00:00:00Z")
+    run(delta=False)
+    _signs_in(auth)
+    tp, tt = auth.target_people(TGT_USER), auth.target_tasks(TGT_USER)
+    trid, ttl, ttid = (db.get_target_id(SRC_USER, i, k) for i, k in ((rid, "contact"), (tl, "task_list"), (tid, "task")))
+    if theirs == "edited":
+        tp.edit_contact(trid, "Asha Rai", updated="2098-01-01T00:00:00Z")
+        tt.edit_task(ttl, ttid, updated="2098-01-01T00:00:00Z", title="Oat milk")
+    elif theirs == "deleted":
+        tp.remove_contact(trid)
+        tt.task_store[ttl].clear()
+    people.edit_contact(rid, "A. Rai", updated="2097-01-01T00:00:00Z")
+    tasks.edit_task(tl, tid, updated="2097-01-01T00:00:00Z", title="Milk, 2 litres")
+    run()
+    names = [c["names"][0]["givenName"] for c in tp.contacts.values()]
+    assert (names, [t["title"] for t in tt.task_store[ttl]]) == {
+        "edited": (["Asha Rai"], ["Oat milk"]), "deleted": ([], []),
+        "untouched": (["A. Rai"], ["Milk, 2 litres"])}[theirs]
+
+
 def test_a_new_file_never_lands_in_a_binned_folder(auth, db, run):
     src, tgt = auth.source_drive(SRC_USER), auth.target_drive(TGT_USER)
     folder = src.add_folder("Reports")

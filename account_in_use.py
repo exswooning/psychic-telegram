@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import logging
+from datetime import datetime, timedelta
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +30,15 @@ def in_use(auth, db, source_user: str, target_user: str) -> bool:
         log.warning("[%s] could not read when %s last signed in; treated as in use: %s", source_user, target_user, exc)
         return True
     return seen[:19] > first[:19]
+
+
+def edited_there(db, source_user: str, source_id: str, kind: str, updated: str | None) -> bool:
+    """The copy changed over an hour after Bitport last wrote it (its photo and groups follow within the hour)."""
+    row = db.get_audit(source_user, source_id, kind)
+    if not row or not updated:
+        return False
+    wrote = datetime.fromisoformat(row["timestamp"][:19]) + timedelta(hours=1)
+    return updated[:19] > wrote.isoformat()
 
 
 def careful(settings):

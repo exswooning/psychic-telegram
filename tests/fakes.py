@@ -2777,6 +2777,9 @@ class _Tasks:
         self.s.task_store[tasklist] = [t for t in self.s.task_store.get(tasklist, []) if t["id"] != task]
         return {}
 
+    def get(self, **kw):
+        return _Call(self.s, "tasks.get", lambda tasklist, task, **_: self._patch(tasklist, task, {}), kw)
+
     def patch(self, **kw):
         return _Call(self.s, "tasks.patch", self._patch, kw)
 

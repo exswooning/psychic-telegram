@@ -30,7 +30,7 @@ import failpoints
 from sample_budget import Budget
 from pagination import next_page_token
 
-from account_in_use import keeps
+from account_in_use import edited_there, keeps
 from resilience import (PermanentAPIError, RateLimiter, retry_on_google_error,
                         shutdown_requested)
 
@@ -325,10 +325,19 @@ class TasksMigrator:
         # Google leaves an emptied note or due date out: said as empty, or the old one stays on the copy (lesson 165).
         body = {"notes": "", "due": None, **{f: task[f] for f in TASK_FIELDS if task.get(f) is not None}}
         try:
+            if keeps(self.settings):
+                self.limiter.acquire()
+                now = self._retry(lambda: self.tgt.tasks().get(tasklist=tgt_list, task=target_id).execute())
+                if now.get("deleted") or edited_there(self.db, self.source_user, src_id, "task", now.get("updated")):
+                    self.stats["skipped"] += 1      # done, edited or deleted in the new account: it stays (lesson 211)
+                    return
             self.limiter.acquire()
             self._retry(lambda: self.tgt.tasks().patch(
                 tasklist=tgt_list, task=target_id, body=body).execute())
         except (PermanentAPIError, RuntimeError) as exc:
+            if keeps(self.settings) and "404" in str(exc):      # deleted there, and Google has forgotten it
+                self.stats["skipped"] += 1
+                return
             self.db.log_audit(self.source_user, src_id, "task", "FAILED",
                               f"update: {exc}")
             self.stats["failed"] += 1

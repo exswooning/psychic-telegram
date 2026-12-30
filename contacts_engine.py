@@ -34,7 +34,7 @@ import failpoints
 from sample_budget import Budget
 from pagination import next_page_token
 
-from account_in_use import keeps
+from account_in_use import edited_there, keeps
 from resilience import (PermanentAPIError, RateLimiter, retry_on_google_error,
                         shutdown_requested)
 
@@ -455,7 +455,12 @@ class ContactsMigrator:
             self.limiter.acquire()
             current = self._retry(lambda: self.tgt.people().get(
                 resourceName=target_rid,
-                personFields=",".join(WRITE_FIELDS)).execute())
+                personFields=",".join((*WRITE_FIELDS, "metadata"))).execute())
+            theirs = [s for s in (current.get("metadata") or {}).get("sources") or [] if s.get("type") == "CONTACT"]
+            if keeps(self.settings) and edited_there(self.db, self.source_user, rid, "contact",
+                                                     _update_time({"metadata": {"sources": theirs}})):
+                self.stats["skipped"] += 1      # edited on both sides: the new account's stays (lesson 211)
+                return
             body["etag"] = current.get("etag")
             self.limiter.acquire()
             self._retry(lambda b=body: self.tgt.people().updateContact(
