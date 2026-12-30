@@ -1781,6 +1781,8 @@ class _Calendars:
         return _Call(self.s, "calendars.get", self._get, kw)
 
     def _get(self, calendarId: str, **_):
+        if calendarId != "primary" and "@" not in calendarId and calendarId not in self.s.calendar_store:
+            raise http_error(404, "notFound", calendarId)      # as Google answers for a deleted calendar
         return copy.deepcopy(self.s.calendar_store.get(calendarId, {"id": calendarId}))
 
     def insert(self, **kw):

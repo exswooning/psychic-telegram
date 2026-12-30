@@ -521,8 +521,10 @@ def _claim(db, user, key, requested=False):
         policy = conn.execute("SELECT enabled FROM verification_repair_policy WHERE id=1").fetchone()
         if (not policy or not policy[0]) and not requested:
             return False
-        prior = conn.execute("SELECT state,owner_pid FROM verification_repairs "
+        prior = conn.execute("SELECT state,owner_pid,summary FROM verification_repairs "
                              "WHERE source_user=? AND fingerprint=?", (user, key)).fetchone()
+        if requested and prior and prior["state"] != "RUNNING" and '"leftToPerson": true' in (prior["summary"] or ""):
+            prior = None      # the automatic repair held back for this person; an operator's own request does not
         if prior and (prior["state"] not in ("RUNNING", "INTERRUPTED") or
                       (prior["state"] == "RUNNING" and _alive(prior["owner_pid"]))):
             return False
@@ -684,6 +686,13 @@ def finished_user(auth, db, settings, user, per, limit, retry, progress=print, r
     # What the handlers read: this check's findings plus the queue's open not-copied items. The
     # saved results stay this check's own.
     work = copy.deepcopy(per)
+    import account_in_use
+    theirs = False
+    if not requested:
+        row = db.conn.execute("SELECT target_email FROM identity_map WHERE source_email=?", (user,)).fetchone()
+        theirs = bool(row and row[0]) and account_in_use.in_use(auth, db, user, row[0])
+    if theirs:
+        settings, work = account_in_use.careful(settings), account_in_use.only_never_arrived(work)
     for service, items in queued.items():
         if service not in work:
             continue
@@ -729,9 +738,12 @@ def finished_user(auth, db, settings, user, per, limit, retry, progress=print, r
                       for e in value.get("errors", [])]
             state = "ERROR" if errors else "NEEDS_ATTENTION"
             reason = ("Repair inspection failed: " + "; ".join(errors[:3]) if errors
-                      else out.get("blocked") or "No supported repair applies to these fresh findings.")
+                      else out.get("blocked") or (theirs and "This person already works in the new account, so what "
+                                                  "differs there may be their own change. Nothing was put back; "
+                                                  "A check on the One-to-one page with its repair box ticked still does.")
+                      or "No supported repair applies to these fresh findings.")
             summary = json.dumps({"user": user, "services": list(per), "state": state, "repairs": out,
-                                  "reason": reason}, default=str)
+                                  "reason": reason, "leftToPerson": theirs}, default=str)
             _finish(db, user, [key], state, summary)
             db.repair_finished(run_id, summary, reason if errors else "")
             progress(f"repair: {user} {state}; {reason}")
@@ -793,7 +805,8 @@ def finished_user(auth, db, settings, user, per, limit, retry, progress=print, r
         state = "VERIFIED" if fresh["verdict"] == "IDENTICAL" else "NEEDS_ATTENTION"
         summary = json.dumps({"user": user, "services": list(per), "state": state, "repairs": out,
                               "checkLimit": limit, "recheckedServices": list(recheck),
-                              "verdict": fresh["verdict"], "reasons": fresh["reasons"]}, default=str)
+                              "verdict": fresh["verdict"], "reasons": fresh["reasons"],
+                              "leftToPerson": theirs}, default=str)
         # A recheck can discover a NEW repair family (e.g. recovering a reset
         # mailbox exposes TRASH labels). It was never attempted by this run.
         # Claim only the input fingerprint unless the final check passed;

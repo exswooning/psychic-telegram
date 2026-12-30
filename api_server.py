@@ -4796,7 +4796,7 @@ def _migration_progress(account_id: int | None) -> dict:
         return empty
 
 
-UNCOPYABLE = ("SKIPPED_UNEXPORTABLE", "SKIPPED_EXPORT_TOO_LARGE", "OVER_DAILY_CAP")
+UNCOPYABLE = ("SKIPPED_UNEXPORTABLE", "SKIPPED_EXPORT_TOO_LARGE", "OVER_DAILY_CAP", "KEPT_NEW_EDIT")
 
 
 def _uncopyable(conn, limit: int = 200) -> tuple[int, list[dict]]:
@@ -4809,9 +4809,9 @@ def _uncopyable(conn, limit: int = 200) -> tuple[int, list[dict]]:
     marks = ",".join("?" * len(UNCOPYABLE))
     scope = ("AND EXISTS (SELECT 1 FROM identity_map m WHERE m.source_email = a.source_user)")
     n = conn.execute(f"SELECT COUNT(*) c FROM audit_log a WHERE a.status IN ({marks}) "
-                     f"AND a.item_type='file' {scope}", UNCOPYABLE).fetchone()["c"]
+                     f"AND a.item_type IN ('file','file_edited_twice') {scope}", UNCOPYABLE).fetchone()["c"]
     rows = conn.execute(f"SELECT source_user, item_id, status, error_message FROM audit_log a "
-                        f"WHERE a.status IN ({marks}) AND a.item_type='file' {scope} "
+                        f"WHERE a.status IN ({marks}) AND a.item_type IN ('file','file_edited_twice') {scope} "
                         f"ORDER BY source_user, item_id LIMIT ?", (*UNCOPYABLE, limit)).fetchall()
     out = []
     for r in rows:

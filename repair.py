@@ -1313,6 +1313,9 @@ def fix_modified_times(auth, db, settings, apply: bool = False,
 
     def one(pair) -> dict:
         got = {"checked": 0, "drifted": 0, "fixed": 0, "failed": 0, "editedOnSource": 0}
+        import account_in_use
+        if apply and account_in_use.in_use(auth, db, *pair):
+            return got      # a newer time there is the person's own edit (lesson 210)
         started = utc_now()       # before the listing: a write during it is due next time
         try:
             src_items, tgt_items = {}, {}

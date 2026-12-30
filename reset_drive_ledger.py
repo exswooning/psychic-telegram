@@ -53,7 +53,7 @@ from db import MigrationDB    # noqa: E402
 # tenants live), so clearing them costs no resumability.
 # `acl_pass` is the marker for an item whose sharing was started and not finished; it goes
 # with the items it describes.
-DRIVE_TYPES = ("folder", "file", "shortcut", "acl", "comment", "comment_reply", "acl_pass", "links_pass",
+DRIVE_TYPES = ("folder", "file", "file_edited_twice", "shortcut", "acl", "comment", "comment_reply", "acl_pass", "links_pass",
                "form_link",
                # per-file decisions and evidence about the copies a reset removes: which
                # route/method copied it, a Google-flagged file, a source-tripwire change

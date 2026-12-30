@@ -505,6 +505,10 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
             (source_user,)).fetchone()
         prior_status = (row["status"] if row else "") or ""
         db.set_identity_status(source_user, "RUNNING")
+    if delta:
+        import account_in_use
+        if account_in_use.in_use(auth, db, source_user, target_user):
+            settings = account_in_use.careful(settings)      # what they removed or edited there stays (lesson 210)
     quota = DailyQuotaGuard(db, target_user, settings.effective_upload_cap())
     checkpoints = track_status and getattr(settings, "migration_checks_enabled", False)
     if checkpoints:

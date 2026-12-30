@@ -40,6 +40,7 @@ import metrics
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload, MediaUpload  # noqa: F401
 
 DOC_RTF_FOR = "application/vnd.google-apps.document"
+from account_in_use import keeps
 from config import (EXPORT_MIME_MAP, FOLDER_MIME, MOVE_PENDING, OVER_DAILY_CAP, OWED_GRANT, PLACE_PENDING,
                     SHORTCUT_MIME, STAGING_MODES, Settings)
 from sample_budget import Budget
@@ -939,6 +940,7 @@ class DriveMigrator:
                 tgt_root = self._ensure_consolidation_folder(
                     tgt_root, self.consolidate_under)
 
+        self._tgt_root = tgt_root
         if self.server_side and not self.settings.dry_run:
             self._ensure_staging_drive()
             if self.move:
@@ -1743,6 +1745,7 @@ class DriveMigrator:
             self._bump("folders")
             return f"dryrun:{item['id']}"
 
+        tgt_parent = self._parent_in_use(tgt_parent)
         placed = self._take_placed(item, tgt_parent)
         if placed is not None:
             # The folder an earlier run made here, its mapping since lost: adopted, so the files
@@ -1823,6 +1826,7 @@ class DriveMigrator:
             self._bump("files")
             return
 
+        tgt_parent = self._parent_in_use(tgt_parent)
         placed = self._take_placed(item, tgt_parent)
         if placed:
             self._landed(item, placed["id"], tgt_parent, placed,
@@ -3176,6 +3180,8 @@ class DriveMigrator:
         old_parent, old_name = row[0], row[1]
         rename = bool(old_name) and bool(item.get("name")) and item["name"] != old_name
         move = bool(old_parent) and bool(tgt_parent) and old_parent != tgt_parent
+        if move and self._parent_in_use(tgt_parent) != tgt_parent:
+            move = False      # never into a folder the person binned
         if not (rename or move):
             return
         try:
@@ -3278,7 +3284,40 @@ class DriveMigrator:
                               modified_time=item.get("modifiedTime"))
             self._bump("skipped")
             return
+        if keeps(self.settings) and self._edited_in_new_account(item, target_id):
+            return
         self._replace_content(item, target_id, is_native)
+
+    def _edited_in_new_account(self, item: dict, target_id: str) -> bool:
+        """Edited on both sides since the last sync: the edit made in the new account stays, and the old account's
+        newer version is named for a person (lesson 210). A copy is given the source's time, so a time after
+        Bitport's own last write is somebody's edit."""
+        synced = self.db.get_audit(self.source_user, item["id"], "file")
+        try:
+            now = (self._retry(lambda: self.tgt.files().get(
+                fileId=target_id, fields="modifiedTime", supportsAllDrives=True).execute()) or {}).get("modifiedTime") or ""
+        except (PermanentAPIError, RuntimeError):
+            return False
+        if not synced or now[:19] <= synced["timestamp"][:19]:
+            return False
+        self.db.log_audit(self.source_user, item["id"], "file_edited_twice", "KEPT_NEW_EDIT",
+                          _named(item, "edited in the old account and in the new one; the new one's version was kept"))
+        self._bump("skipped")
+        return True
+
+    def _parent_in_use(self, tgt_parent: str) -> str:
+        """Where something new goes: its folder, or My Drive when the person binned or deleted that folder -- inside
+        it, Google would delete the new item with it after 30 days (lesson 210)."""
+        if not (self.delta and keeps(self.settings)) or self.shared_drive or self.settings.dry_run:
+            return tgt_parent
+        cache = self.__dict__.setdefault("_folder_gone", {})
+        if tgt_parent not in cache:
+            try:
+                cache[tgt_parent] = bool((self._retry(lambda: self.tgt.files().get(
+                    fileId=tgt_parent, fields="trashed", supportsAllDrives=True).execute()) or {}).get("trashed"))
+            except (PermanentAPIError, RuntimeError) as exc:
+                cache[tgt_parent] = "404" in str(exc)
+        return self._tgt_root if cache[tgt_parent] else tgt_parent
 
     def _content_unchanged(self, item: dict, target_id: str, is_native: bool, last_synced: str | None) -> bool:
         """True only on evidence: equal MD5 with the target copy, or (a native file) no source revision newer than
@@ -3608,7 +3647,13 @@ class DriveMigrator:
             except (PermanentAPIError, RuntimeError):
                 held = []
             have = {_grant_key(p) for p in held}
-            return self._create_permissions_batched(target_id, [g for g in grants if _grant_key(g[0]) not in have])
+            grants = [g for g in grants if _grant_key(g[0]) not in have]
+            if keeps(self.settings):      # given before and gone now: removed by the person who uses it (lesson 210)
+                def given(g) -> bool:
+                    row = g[1] and self.db.get_audit(self.source_user, g[1], "acl")
+                    return bool(row) and row["status"] == "SUCCESS" and row["error_message"] == f"role={g[0].get('role')}"
+                grants = [g for g in grants if not given(g)]
+            return self._create_permissions_batched(target_id, grants)
         if not moved:
             return self._create_permissions_batched(target_id, grants)
         # What it already carries came with it -- an outsider, a link share -- and only

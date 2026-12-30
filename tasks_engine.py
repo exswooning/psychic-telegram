@@ -30,6 +30,7 @@ import failpoints
 from sample_budget import Budget
 from pagination import next_page_token
 
+from account_in_use import keeps
 from resilience import (PermanentAPIError, RateLimiter, retry_on_google_error,
                         shutdown_requested)
 
@@ -200,6 +201,9 @@ class TasksMigrator:
         src_id, title = tl["id"], tl.get("title") or "Imported list"
         existing = self.db.get_target_id(self.source_user, src_id, "task_list")
         if existing and not self.settings.dry_run and self._list_is_gone(existing):
+            if keeps(self.settings):      # deleted by the person who uses it (lesson 210)
+                self.stats["skipped"] += 1
+                return
             # Deleted on the target (a mailbox emptied after the ledger was written): the list and
             # the tasks it held are made again, not skipped as migrated. Only a 404 counts as gone.
             try:

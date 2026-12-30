@@ -34,6 +34,7 @@ import failpoints
 from sample_budget import Budget
 from pagination import next_page_token
 
+from account_in_use import keeps
 from resilience import (PermanentAPIError, RateLimiter, retry_on_google_error,
                         shutdown_requested)
 
@@ -262,8 +263,12 @@ class ContactsMigrator:
         for rn, p in live.items():
             if rn not in mapped and _identity(p):
                 self._strays.setdefault(_identity(p), []).append(rn)
+        self._removed = set()
         for source_id, target_id, kind in rows:
             if target_id in live:
+                continue
+            if keeps(self.settings):      # deleted or merged by the person who uses it (lesson 210)
+                self._removed.add(source_id)
                 continue
             try:
                 self.limiter.acquire()
@@ -519,7 +524,7 @@ class ContactsMigrator:
             # never reached the target -- and the ledger went on calling the
             # contact DONE. A migration runs for days; address books do not
             # hold still for them.
-            if self._is_stale(rid, person):
+            if rid not in getattr(self, "_removed", ()) and self._is_stale(rid, person):
                 self._patch_existing(rid, existing, person)
             else:
                 self.stats["skipped"] += 1

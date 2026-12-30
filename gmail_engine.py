@@ -34,6 +34,7 @@ import uuid
 from google.auth.exceptions import RefreshError
 from googleapiclient.http import MediaFileUpload, MediaIoBaseUpload  # noqa: F401
 
+from account_in_use import keeps
 from config import (DEFERRED_TO_DMS, DELIVERED_BY_DMS, GMAIL_RECOVERY_AMBIGUOUS,
                     GMAIL_RECOVERY_DIFFERENT, OWED_GRANT, Settings)
 from sample_budget import Budget
@@ -271,7 +272,8 @@ class GmailMigrator:
         # mapping and is about to rely on it.
         live_ids = {l["id"] for l in tgt_labels}
         stale = [sid for sid, tid in existing_map.items() if tid not in live_ids]
-        if stale:
+        self._removed_labels = set(stale) if keeps(self.settings) else set()
+        if stale and not self._removed_labels:
             log.warning(
                 "[%s] %d of %d label mapping(s) point at labels that no "
                 "longer exist on the target -- remapping. Left alone, every "
@@ -309,7 +311,7 @@ class GmailMigrator:
         for lid in label_ids:
             if lid in SYSTEM_LABELS:
                 out.append(lid)
-            elif lid in label_map:
+            elif lid in label_map and lid not in getattr(self, "_removed_labels", ()):
                 out.append(label_map[lid])
         return out
 

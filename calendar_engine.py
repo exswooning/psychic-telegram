@@ -26,6 +26,7 @@ import uuid
 
 from google.auth.exceptions import RefreshError
 
+from account_in_use import keeps
 from config import Settings
 from sample_budget import Budget
 from pagination import next_page_token
@@ -410,7 +411,7 @@ class CalendarMigrator:
         self._migrate_calendar("primary", "primary",
                                updated_min if delta else None)
         self._copy_list_settings(None, "primary")
-        if self.settings.migrate_calendar_acls:
+        if self.settings.migrate_calendar_acls and not keeps(self.settings):
             self._sync_calendar_acl("primary", "primary")
         if self.settings.migrate_secondary_calendars:
             self._migrate_secondary_calendars(updated_min if delta else None)
@@ -457,6 +458,11 @@ class CalendarMigrator:
                 continue
 
             target_cal_id = self.db.get_target_id(self.source_user, cal_id, "calendar")
+            # Their own changes in an account in use stay (lesson 210): a calendar they deleted, access they removed.
+            theirs = bool(target_cal_id) and keeps(self.settings)
+            if theirs and self._calendar_is_gone(target_cal_id):
+                self.stats["skipped"] += 1
+                continue
             if not target_cal_id:
                 if self.settings.dry_run:
                     log.info("[DRY RUN] would create calendar %s",
@@ -492,8 +498,15 @@ class CalendarMigrator:
 
             self._migrate_calendar(cal_id, target_cal_id, updated_min)
             self._copy_list_settings(entry, target_cal_id)
-            if self.settings.migrate_calendar_acls:
+            if self.settings.migrate_calendar_acls and not theirs:
                 self._sync_calendar_acl(cal_id, target_cal_id)
+
+    def _calendar_is_gone(self, cal_id: str) -> bool:
+        try:
+            self._retry(lambda: self.tgt.calendars().get(calendarId=cal_id).execute())
+        except Exception as exc:      # noqa: BLE001 - unsure is not gone
+            return "404" in str(exc) or "notFound" in str(exc)
+        return False
 
     def _sync_calendar_acl(self, src_cal_id: str, tgt_cal_id: str) -> None:
         """Translate a calendar's sharing rules, same identity mapping as
