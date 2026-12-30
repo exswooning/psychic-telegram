@@ -122,3 +122,58 @@ def test_a_rewrite_that_still_differs_keeps_its_time_and_is_not_tried_again(auth
     src._mark(sid)                                                              # a new source version may be tried
     F.repair_drive(auth, db, settings, SRC_USER, result, apply=True)
     assert rewrites == [1, 1]
+
+
+def test_a_doc_whose_pages_look_different_gets_its_layout_back_or_goes_to_a_person(auth, db, settings, identity, monkeypatch):
+    """infinexcreation.com's "Quotation Format" stayed different: no repair knew a Doc's pages (lesson 213)."""
+    import native_styles
+    settings.source_read_only = True
+    src, tgt = auth._get("source", "drive", SRC_USER), auth.target_drive(TGT_USER)
+    sid = src.add_native("Quotation Format", kind="document", mtime="2026-12-30T06:09:46Z")
+    tid = tgt.add_native("Quotation Format", kind="document", mtime="2026-12-30T06:09:46Z")
+    tgt.store[tid]["ownedByMe"] = True
+    db.record_mapping(SRC_USER, sid, tid, "file", source_name="Quotation Format")
+    monkeypatch.setattr(auth, "api", lambda side, kind, user: side, raising=False)
+    found = {"differences": [{"source": sid, "target": tid, "diffs": ["page 1 renders differently"]}]}
+
+    def realign(kind, s, t, a, b):
+        assert (kind, s, t, a, b) == ("docs", "source", "target", sid, tid)
+        tgt.store[tid]["modifiedTime"] = "2026-12-30T08:30:00Z"      # a write moves the file's time
+        return 7
+    monkeypatch.setattr(native_styles, "realign", realign)
+    out = F.repair_drive(auth, db, settings, SRC_USER, found, apply=True)
+    assert out["changed"] == 1 and not out["errors"] and not out["needsPerson"]
+    assert tgt.store[tid]["modifiedTime"] == "2026-12-30T06:09:46Z"
+    monkeypatch.setattr(native_styles, "realign", lambda *a: 0)
+    out = F.repair_drive(auth, db, settings, SRC_USER, found, apply=True)
+    assert out["changed"] == 0 and not out["errors"] and [p["source"] for p in out["needsPerson"]] == [sid]
+
+
+def test_a_file_repaired_again_keeps_its_first_backup_only(auth, db, settings, identity, monkeypatch):
+    """Each catch-up of an edited Sheet left another ".Repair backup" in chirag@infinexcreation.com's Drive (lesson 213)."""
+    settings.source_read_only = True
+    src, tgt = auth._get("source", "drive", SRC_USER), auth.target_drive(TGT_USER)
+    sid = src.add_native("Infinex Sales&Cost", kind="spreadsheet", mtime="2026-12-27T05:52:49Z")
+    tid = tgt.add_native("Infinex Sales&Cost", kind="spreadsheet", mtime="2026-12-27T05:52:49Z")
+    tgt.store[tid]["ownedByMe"] = True
+    db.record_mapping(SRC_USER, sid, tid, "file", source_name="Infinex Sales&Cost")
+    made, ok = [], [True]
+
+    def rewrite(*a):
+        bid = tgt.add_native(".Repair backup - Infinex Sales&Cost", kind="spreadsheet")
+        tgt.store[bid]["appProperties"] = {"bitportRepairBackupOf": tid}
+        made.append(bid)
+        F.record(db, SRC_USER, "drive-backup", f"{sid}:{bid}", "RETAINED", {"target": tid, "backup": bid})
+        if not ok[0]:
+            raise RuntimeError("still differs; backup retained")
+        return {"changed": 1, "verified": 1}
+    monkeypatch.setattr(F, "_content_repair", rewrite)
+    found = {"differences": [{"source": sid, "target": tid,
+                              "diffs": ["native Sheet cell content/style differs in 'Expense Sheet'!A1:AA185"]}]}
+    for _ in range(2):
+        F.repair_drive(auth, db, settings, SRC_USER, found, apply=True)
+        src._mark(sid)
+    assert [bool(tgt.store[b].get("trashed")) for b in made] == [False, True]
+    ok[0] = False                                    # a repair that did not check out keeps its backup
+    F.repair_drive(auth, db, settings, SRC_USER, found, apply=True)
+    assert [bool(tgt.store[b].get("trashed")) for b in made] == [False, True, False]

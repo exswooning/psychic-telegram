@@ -11,6 +11,10 @@ is the same font (operator, 21 Nov 2026: font does not matter).
 """
 from __future__ import annotations
 
+import logging
+
+log = logging.getLogger("native_styles")
+
 DOC_STYLE_KEYS = ("marginHeader", "marginFooter", "marginTop", "marginBottom", "marginLeft", "marginRight")
 
 
@@ -25,17 +29,68 @@ def doc_requests(source: dict, target: dict) -> list:
             reqs.append({"updateDocumentStyle": {"tabId": tab, "documentStyle": {k: ss[k] for k in keys},
                                                  "fields": ",".join(keys)}})
         sc, tc = (sd.get("body") or {}).get("content") or [], (td.get("body") or {}).get("content") or []
-        if len(sc) != len(tc):
-            continue        # structure differs: pairing paragraphs by position would style the wrong ones
-        for sp, tp in zip(sc, tc):
-            if "paragraph" not in sp or "paragraph" not in tp:
-                continue
-            want = (sp["paragraph"].get("paragraphStyle") or {}).get("spacingMode")
-            have = (tp["paragraph"].get("paragraphStyle") or {}).get("spacingMode")
-            if want and want != have:
+        reqs += _content_requests(sc, tc, tab, _named(sd), _named(td))
+    return reqs
+
+
+SPACING = ("spacingMode", "spaceAbove", "spaceBelow")
+CELL_STYLE = ("paddingTop", "paddingBottom", "paddingLeft", "paddingRight", "contentAlignment")
+
+
+def _named(doc: dict) -> dict:
+    return {s.get("namedStyleType"): s.get("paragraphStyle") or {}
+            for s in (doc.get("namedStyles") or {}).get("styles") or []}
+
+
+def _size(v):
+    """A dimension by its value: Google leaves a 0 magnitude out."""
+    return (v.get("magnitude", 0), v.get("unit", "PT")) if isinstance(v, dict) else v
+
+
+def _spacing(paragraph: dict, named: dict) -> dict:
+    """What a paragraph shows: its own spacing, else its named style's, else Normal text's."""
+    own = paragraph.get("paragraphStyle") or {}
+    levels = (own, named.get(own.get("namedStyleType")) or {}, named.get("NORMAL_TEXT") or {})
+    return {k: next((lv[k] for lv in levels if lv.get(k)), None) for k in SPACING}
+
+
+def _content_requests(sc: list, tc: list, tab, sn: dict, tn: dict) -> list:
+    """Paragraph spacing, and a table's row heights and cell padding, inside its cells too. A catch-up's re-import of
+    infinexcreation.com's "Quotation Format" lost all of them: every row 10 pt lower, two lines on the wrong page
+    (30 Dec 2026, lesson 213). Styles only, so no index moves."""
+    if len(sc) != len(tc):
+        return []           # structure differs: pairing paragraphs by position would style the wrong ones
+    reqs = []
+    for sp, tp in zip(sc, tc):
+        if "paragraph" in sp and "paragraph" in tp:
+            want, have = _spacing(sp["paragraph"], sn), _spacing(tp["paragraph"], tn)
+            style = {k: v for k, v in want.items() if v and _size(v) != _size(have[k])}
+            if style:
                 reqs.append({"updateParagraphStyle": {
                     "range": {"startIndex": tp["startIndex"], "endIndex": tp["endIndex"], "tabId": tab},
-                    "paragraphStyle": {"spacingMode": want}, "fields": "spacingMode"}})
+                    "paragraphStyle": style, "fields": ",".join(style)}})
+        elif "table" in sp and "table" in tp:
+            srows, trows = (x["table"].get("tableRows") or [] for x in (sp, tp))
+            if [len(r.get("tableCells") or []) for r in srows] != [len(r.get("tableCells") or []) for r in trows]:
+                continue
+            start, covered = {"index": tp["startIndex"], "tabId": tab}, set()
+            for r, (sr, tr) in enumerate(zip(srows, trows)):
+                high, low = ((x.get("tableRowStyle") or {}).get("minRowHeight") for x in (sr, tr))
+                if high and _size(high) != _size(low or {}):
+                    reqs.append({"updateTableRowStyle": {
+                        "tableStartLocation": start, "rowIndices": [r],
+                        "tableRowStyle": {"minRowHeight": high}, "fields": "minRowHeight"}})
+                for c, (scell, tcell) in enumerate(zip(sr.get("tableCells") or [], tr.get("tableCells") or [])):
+                    ss, ts = scell.get("tableCellStyle") or {}, tcell.get("tableCellStyle") or {}
+                    style = {k: ss[k] for k in CELL_STYLE if ss.get(k) and _size(ss[k]) != _size(ts.get(k))}
+                    high, wide = ts.get("rowSpan") or 1, ts.get("columnSpan") or 1
+                    if style and (r, c) not in covered:       # a merged cell is styled whole, not the cells under it
+                        reqs.append({"updateTableCellStyle": {
+                            "tableRange": {"tableCellLocation": {"tableStartLocation": start, "rowIndex": r,
+                                                                 "columnIndex": c}, "rowSpan": high, "columnSpan": wide},
+                            "tableCellStyle": style, "fields": ",".join(style)}})
+                    covered |= {(r + i, c + j) for i in range(high) for j in range(wide)}
+                    reqs += _content_requests(scell.get("content") or [], tcell.get("content") or [], tab, sn, tn)
     return reqs
 
 
@@ -96,8 +151,12 @@ def padding_requests(source: dict, target: dict) -> list:
 
 # Only what doc_requests reads: a full get of a Doc past the 10 MB export limit held 4 GB in one shard and
 # the memory watchdog drained P3.7 run 10 (22 Nov 2026).
+_PARA = "startIndex,endIndex,paragraph(paragraphStyle(namedStyleType,spacingMode,spaceAbove,spaceBelow))"
 DOC_FIELDS = ("tabs(tabProperties(tabId),documentTab(documentStyle,"
-              "body(content(startIndex,endIndex,paragraph(paragraphStyle(spacingMode))))))")
+              "namedStyles(styles(namedStyleType,paragraphStyle(spacingMode,spaceAbove,spaceBelow))),"
+              f"body(content({_PARA},table(tableRows(tableRowStyle(minRowHeight),tableCells("
+              "tableCellStyle(rowSpan,columnSpan,paddingTop,paddingBottom,paddingLeft,paddingRight,contentAlignment),"
+              f"content({_PARA}))))))))")
 SHEET_FIELDS = "properties(timeZone,defaultFormat(padding)),sheets(properties(sheetId,gridProperties),merges)"
 
 
@@ -106,8 +165,17 @@ def realign(kind: str, src_api, tgt_api, sid: str, tid: str, execute=lambda fn: 
     if kind == "docs":
         get = lambda api, i: execute(lambda: api.documents().get(documentId=i, includeTabsContent=True, fields=DOC_FIELDS).execute())  # noqa: E731
         reqs = doc_requests(get(src_api, sid), get(tgt_api, tid))
+        # Tables on their own: one batch is all or nothing, and a table Google will not style must not cost the rest.
+        is_table = lambda r: "updateTableRowStyle" in r or "updateTableCellStyle" in r  # noqa: E731
+        tables, reqs = [r for r in reqs if is_table(r)], [r for r in reqs if not is_table(r)]
         if reqs:
             execute(lambda: tgt_api.documents().batchUpdate(documentId=tid, body={"requests": reqs}).execute())
+        if tables:
+            try:
+                execute(lambda: tgt_api.documents().batchUpdate(documentId=tid, body={"requests": tables}).execute())
+                reqs = reqs + tables
+            except Exception as exc:      # noqa: BLE001 - the check names what is still different
+                log.warning("tables of %s not restyled: %s", tid, str(exc)[:200])
     elif kind == "sheets":
         get = lambda api, i: execute(lambda: api.spreadsheets().get(spreadsheetId=i, fields=SHEET_FIELDS).execute())  # noqa: E731
         reqs = sheet_requests(get(src_api, sid), get(tgt_api, tid))

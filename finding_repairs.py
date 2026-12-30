@@ -9,11 +9,14 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import re
 import sqlite3
 
 from db import utc_now
 from verification_reads import error_detail
+
+log = logging.getLogger("finding_repairs")
 
 
 def _target(db, settings, user):
@@ -205,6 +208,31 @@ def _backup(tgt, db, user, sid, tid, metadata):
         {"target": tid, "backup": made["id"], "version": metadata.get("version")},
     )
     return made["id"]
+
+
+def _one_backup(tgt, db, user, sid, tid):
+    """After a rewrite that checked out, a file keeps one backup, its first: the one just made goes to the Trash. Every
+    catch-up of an edited Sheet left another in chirag@infinexcreation.com's Drive, four by 30 Dec 2026 (lesson 213)."""
+    kept = []
+    for r in db.conn.execute("SELECT item_id, detail FROM finding_repair_actions WHERE source_user=? AND "
+                             "service='drive-backup' AND state='RETAINED' AND item_id LIKE ? ORDER BY checked_at, rowid",
+                             (user, sid + ":%")).fetchall():
+        detail = json.loads(r[1])
+        if detail.get("target") != tid:
+            continue
+        try:
+            meta = _meta(tgt, detail["backup"])[0]
+        except Exception:      # noqa: BLE001 - removed by a person: not a backup any more
+            continue
+        if not meta.get("trashed"):
+            kept.append((r[0], detail, meta))
+    if len(kept) < 2:
+        return
+    item, detail, meta = kept[-1]
+    if (meta.get("appProperties") or {}).get("bitportRepairBackupOf") != tid:
+        return
+    tgt.files().update(fileId=detail["backup"], supportsAllDrives=True, body={"trashed": True}, fields="id").execute()
+    record(db, user, "drive-backup", item, "TRASHED", detail)
 
 
 def _conditional(req, etag):
@@ -563,6 +591,11 @@ def _rewrite_once(auth, db, settings, user, target, sid, tid, sm, tm, etag, migr
     try:
         out = _content_repair(auth, db, settings, user, target, sid, tid, sm, tm, etag)
         done = True
+        try:
+            if out.get("changed"):
+                _one_backup(auth.target_drive(target), db, user, sid, tid)
+        except Exception as exc:      # noqa: BLE001 - the repair stands; one backup too many is only clutter
+            log.warning("[%s] could not tidy the repair backups of %s: %s", user, sid, str(exc)[:160])
         return out
     finally:
         if _meta(auth.target_drive(target), tid)[0].get("version") != tm.get("version"):      # it wrote
@@ -835,6 +868,7 @@ def repair_drive(auth, db, settings, user, result, apply=False):
         # formats on infinexcreation.com's Sheet read it once its structure was put back, and nothing repaired it (lesson 149).
         sheet_cells = any(d.lower().startswith(("content differs", "native sheet entered values",
                                                 "native sheet cell content/style differs")) for d in diffs)
+        doc_layout = any(re.match(r"page \d+ renders differently", d) for d in diffs)      # only a Doc has pages
         if script_project or upload_question:
             if sid:
                 reason = ("Compare the Apps Script source files and reconcile them on the target; automatic repair "
@@ -848,7 +882,7 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                 ("content differs", "native Sheet ", "grant missing on the target:")
             )
             for d in diffs
-        ) or form_title
+        ) or form_title or doc_layout
         if not sid or not tid or not wanted:
             continue
         _stop_check()
@@ -889,6 +923,21 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                 out["verified"] += title["verified"]
                 record(db, user, "drive-form-title", sid, "VERIFIED", {"target": tid,
                        "scope": "Form info.title only"})
+            if doc_layout:
+                # What a catch-up's re-import loses and the Docs API writes back: spacing, tables' padding and row
+                # heights (lesson 213). Styles only, so no backup; the check says what is still different.
+                import native_styles
+                styled = native_styles.realign("docs", auth.api("source", "docs", user),
+                                               auth.api("target", "docs", target), sid, tid)
+                if not styled:
+                    reason = "The Doc looks different and nothing Bitport can put back is missing: compare the two."
+                    out["needsPerson"].append({"source": sid, "reason": reason})
+                    record(db, user, "drive", sid, "NEEDS_ATTENTION", {"target": tid, "reason": reason})
+                    continue
+                migrator()._restore_modified_time(tid, {"id": sid, "modifiedTime": sm.get("modifiedTime")}, styled,
+                                                  late_bump=True)
+                out["changed"] += 1
+                out["verified"] += 1
             if sheet_structure:
                 if sm.get("mimeType") != "application/vnd.google-apps.spreadsheet":
                     raise RuntimeError("Protected-range structure finding does not map to a Sheet")

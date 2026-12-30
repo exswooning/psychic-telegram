@@ -248,3 +248,59 @@ def test_a_merge_on_the_sheet_google_numbers_0_is_the_same_as_its_renumbered_cop
     listed_the_other_way = _sales(906879699, 24)
     listed_the_other_way["merges"].reverse()                  # how Google listed the repaired copy's merges
     assert native_repair.canonical_sheet(src) == native_repair.canonical_sheet({"sheets": [listed_the_other_way]})
+
+
+# -- lesson 213: a catch-up re-imports an edited Doc; its tables' padding, row heights and spacing were lost ---------
+def _pt(n):
+    return {"magnitude": n, "unit": "PT"} if n else {"unit": "PT"}
+
+
+def _quotation(native):
+    """infinexcreation.com's "Quotation Format" as Google returned it on each side (30 Dec 2026), cut to one table."""
+    def cell(at, wide=1):
+        style = {"rowSpan": 1, "columnSpan": wide}
+        if native:
+            style |= {"contentAlignment": "TOP", **{f"padding{s}": _pt(5) for s in ("Top", "Bottom", "Left", "Right")}}
+        return {"tableCellStyle": style, "content": [{"startIndex": at, "endIndex": at + 2, "paragraph": {
+            "paragraphStyle": {"namedStyleType": "NORMAL_TEXT", **({} if native else {"spacingMode": "COLLAPSE_LISTS"})}}}]}
+    row = lambda at, high, wide: {"tableRowStyle": {"minRowHeight": _pt(high)},  # noqa: E731
+                                  "tableCells": [cell(at, wide), cell(at + 3)]}
+    item = ({"spaceBelow": _pt(12)} if native else {"spacingMode": "NEVER_COLLAPSE", "spaceBelow": _pt(0)})
+    return {"tabs": [{"tabProperties": {"tabId": "t.0"}, "documentTab": {
+        "namedStyles": {"styles": [{"namedStyleType": "NORMAL_TEXT", "paragraphStyle": {
+            "spacingMode": "COLLAPSE_LISTS" if native else "NEVER_COLLAPSE"}}]},
+        "body": {"content": [
+            {"startIndex": 2, "endIndex": 30, "table": {"tableRows": [
+                row(4, 0, 1), row(12, 84 if native else 74, 2)]}},
+            {"startIndex": 30, "endIndex": 40, "paragraph": {"paragraphStyle": {"namedStyleType": "NORMAL_TEXT", **item}}}]}}}]}
+
+
+def test_a_re_imported_docs_table_padding_row_heights_and_list_spacing_are_put_back():
+    from types import SimpleNamespace as NS
+    docs, sent = {"S": _quotation(True), "T": _quotation(False)}, []
+
+    def api(refuse=None):
+        def update(documentId, body):
+            if refuse and refuse in body["requests"][0]:
+                raise RuntimeError("400 Invalid requests[0]")
+            sent.append((documentId, body["requests"]))
+            return NS(execute=lambda: {})
+        return NS(documents=lambda: NS(get=lambda documentId, **kw: NS(execute=lambda: docs[documentId]), batchUpdate=update))
+    n = ns.realign("docs", api(), api(), "S", "T")
+    assert [d for d, _ in sent] == ["T", "T"]                      # the source is only read
+    text, tables = sent[0][1], sent[1][1]
+    assert n == len(text) + len(tables)
+    assert text == [{"updateParagraphStyle": {                      # its cells' spacing shows the same already
+        "range": {"startIndex": 30, "endIndex": 40, "tabId": "t.0"},
+        "paragraphStyle": {"spacingMode": "COLLAPSE_LISTS", "spaceBelow": _pt(12)}, "fields": "spacingMode,spaceBelow"}}]
+    rows = [r["updateTableRowStyle"] for r in tables if "updateTableRowStyle" in r]
+    assert [(r["rowIndices"], r["tableRowStyle"]["minRowHeight"]["magnitude"]) for r in rows] == [([1], 84)]
+    cells = [r["updateTableCellStyle"] for r in tables if "updateTableCellStyle" in r]
+    where = [(c["tableRange"]["tableCellLocation"]["rowIndex"], c["tableRange"]["tableCellLocation"]["columnIndex"],
+              c["tableRange"]["columnSpan"]) for c in cells]
+    assert where == [(0, 0, 1), (0, 1, 1), (1, 0, 2)]              # the merged cell once, whole
+    assert all(c["tableCellStyle"]["paddingTop"] == _pt(5) for c in cells)
+    assert ns.doc_requests(docs["S"], docs["S"]) == []
+    sent.clear()                                                    # a table Google refuses does not cost the rest
+    assert ns.realign("docs", api(), api("updateTableCellStyle"), "S", "T") == 1 and len(sent) == 1
+    assert ns.DOC_FIELDS.count("(") == ns.DOC_FIELDS.count(")")
