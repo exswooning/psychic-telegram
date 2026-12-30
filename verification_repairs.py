@@ -404,7 +404,8 @@ def enabled(db):
         return False
 
 
-REPAIR_CAPABILITY_VERSION = 14   # 14: a re-imported Doc's spacing and table layout (lesson 213)
+REPAIR_CAPABILITY_VERSION = 15   # 15: the answer Sheet of a relinked Form, and any Sheet with a link in a cell (lesson 219)
+                                 # 14: a re-imported Doc's spacing and table layout (lesson 213)
                                  # 13: the cell repair keeps an imported Sheet's padding and its time; one rewrite a release (151)
                                  # 12: a re-imported Sheet's merges, frozen rows and cell formats (lesson 149)
 # Bump it in the same commit that teaches a repair a new fix: a finding already tried waits for this number,

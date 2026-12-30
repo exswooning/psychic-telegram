@@ -1647,18 +1647,15 @@ class Verifier:
         mime = sm.get("mimeType") or ""
         try:
             if mime == "application/vnd.google-apps.spreadsheet":
+                from form_relink import linked_forms
                 from native_repair import compare_sheets_streamed
                 differences = compare_sheets_streamed(
                     self.auth.api("source", "sheets", self.src_user),
                     self.auth.api("target", "sheets", self.tgt_user), sid, tid,
                     self.db.target_for_source_id, fetch=lambda request: self._x(request.execute),
-                    pace=lambda: self._native_pace("sheets", "read"))
-                if differences and self.db.conn.execute(
-                        "SELECT 1 FROM audit_log WHERE item_type='form_link' AND status='RELINKED' "
-                        "AND error_message LIKE ?", (f"%-> sheet {tid}",)).fetchone():
+                    pace=lambda: self._native_pace("sheets", "read"),
                     # The operator's choice (2026-10-24): a linked Form over an identical Sheet.
-                    differences = [d + " -- includes the empty responses tab Google adds when a copied "
-                                       "Form is relinked" for d in differences]
+                    linked_forms=lambda: self._x(lambda: linked_forms(self.auth, self.db, sid, tid)))
                 ev.update(opened=True, how="native Sheet entered values, formulas, cell styles and structures; calculated results excluded",nativeFeaturesChecked=True,nativeFeaturesMatched=not differences)
                 return differences
             if mime == "application/vnd.google-apps.form":

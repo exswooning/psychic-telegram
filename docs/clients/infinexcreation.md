@@ -67,6 +67,11 @@ unticked. The source's box was done in the agent browser; the target's through t
 - One more, on the operator's word, on 28 Dec at 1:28 pm NPT (lesson 197).
 - Compared on 30 Dec at 3:27 pm NPT: all 3 people match. One accepted difference: the answer Sheet of a copied Form has one
   tab more, which Google adds.
+- That Sheet (Rohan's "Requirement Collection Form (Responses)") was accepted without a look at its cells: its answers are
+  all there, but its headings read black on dark purple, white in the old account. Bitport repairs it by itself once lesson
+  219 is live, with a backup in Rohan's new Drive.
+- 30 Dec, 3:52 pm NPT: the first catch-up with a new ordinary email since they run every half hour. One press, 1 email
+  imported, 11 minutes with its check (25-40 before); all 3 match.
 - Compared on 29 Dec at 1:34 pm NPT: all 3 people match.
 
 ## Before the domain switch (read-only check, 27 Dec 2026)

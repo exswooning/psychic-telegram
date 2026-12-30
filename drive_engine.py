@@ -3364,6 +3364,8 @@ class DriveMigrator:
         loses and the API can write back is put back (native_styles, as a first copy does). False when nothing was
         written (no export format, or a read or write that failed and was recorded).
         """
+        if _NATIVE_KIND.get(item.get("mimeType")) == "sheets" and self._collects_answers(item, target_id):
+            return self._carry_into_linked_sheet(item, target_id)
         if is_native:
             export_mime, _ext = EXPORT_MIME_MAP.get(item["mimeType"], (None, None))
             if not export_mime:
@@ -3418,7 +3420,36 @@ class DriveMigrator:
             # A restyle is a Sheets/Docs batchUpdate, and Google moves the file's time again minutes after one, over a
             # restore made at once (infinexcreation.com's Sheet after the 10:06 am catch-up, lesson 149): watched.
             self._restore_modified_time(target_id, item, 1, late_bump=restyled)
+        return self._content_replaced(item, target_id, is_native, size)
 
+    def _collects_answers(self, item: dict, target_id: str) -> bool:
+        """A relinked Form's answers land in this copied Sheet (form_relink)."""
+        from form_relink import linked_forms
+        try:
+            return bool(self._retry(lambda: linked_forms(self.auth, self.db, item["id"], target_id), label="forms.get",
+                                    write=False))
+        except (PermanentAPIError, RuntimeError) as exc:
+            log.warning("[%s] could not ask whether a Form writes to %s; it is written in place: %s", self.source_user,
+                        item.get("name"), exc)
+            return True
+
+    def _carry_into_linked_sheet(self, item: dict, target_id: str) -> bool:
+        """An edit of a Sheet whose copy collects its relinked Form's answers: an old Form that is still answered makes one
+        with every answer. Written in place, never imported over the copy (native_repair.carry_into_linked_sheet)."""
+        import native_repair
+        try:
+            self._retry(lambda: native_repair.carry_into_linked_sheet(
+                self.auth.api("source", "sheets", self.source_user), self.auth.api("target", "sheets", self.target_user),
+                item["id"], target_id, self.db.target_for_source_id,
+                pace=_native_project_limiter("sheets", "read").acquire), label="sheets.linked")
+        except (PermanentAPIError, RuntimeError) as exc:
+            self.db.log_audit(self.source_user, item["id"], "file", "FAILED", str(exc))
+            self._bump("failed")
+            return False
+        self._restore_modified_time(target_id, item, 1, late_bump=True)
+        return self._content_replaced(item, target_id, True, 0)
+
+    def _content_replaced(self, item: dict, target_id: str, is_native: bool, size: int) -> bool:
         self.db.log_audit(self.source_user, item["id"], "file", "SUCCESS",
                           modified_time=item.get("modifiedTime"), bytes_moved=size)
         self._bump("files")

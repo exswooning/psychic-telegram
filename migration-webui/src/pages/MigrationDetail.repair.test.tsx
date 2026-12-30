@@ -287,6 +287,9 @@ describe('MigrationDetail reports what was skipped', () => {
     render(<MigrationDetail />)
     expect(await screen.findByTestId('hand-map')).toHaveTextContent('My Maps: 2 — no API at all')
     expect(screen.queryByTestId('hand-jam')).toBeNull()
+    // Bitport has linked the new form itself since October when it can sign in as the new Workspace's admin.
+    expect(screen.getByTestId('hand-form')).toHaveTextContent('Bitport links the new form to it when it keeps an admin sign-in')
+    expect(screen.getByText(/The next check sees the link and takes the form off this list/)).toBeInTheDocument()
     expect(screen.getByText('Signup').closest('a')?.getAttribute('href')).toBe('https://docs.google.com/forms/d/TF/edit')
     expect(screen.getByText('Signup (Responses)').closest('a')?.getAttribute('href'))
       .toBe('https://docs.google.com/spreadsheets/d/TS/edit')

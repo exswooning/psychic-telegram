@@ -1183,8 +1183,13 @@ list and files.copy (through `ReadOnlyDrive`); cleanup deletes only its own targ
 
 **Forms are relinked to their responses Sheet** by repair's "form links" step (`form_relink.py`,
 the target admin in each Form's Responses tab, the Sheet's URL pasted into the picker; no API can).
-Google then adds an empty "Form Responses" tab to the Sheet, which the check names
-(`drive.form_relinked`).
+Google then adds a "Form Responses" tab of the Form's own to the Sheet, which the check names
+(`drive.form_relinked`). Only those tabs are accepted, one for each Form Google says is linked
+(`form_relink.linked_forms`, which records a link made by hand too); the rest is compared and repaired
+as any Sheet (`native_repair.without_form_tabs`). A catch-up never imports a newer old Sheet over such
+a copy: that would replace the tab the new Form's answers land in, and an old Form that is still
+answered changes the old Sheet with every answer. It writes the old tabs in place, in one batch
+(`native_repair.carry_into_linked_sheet`, lesson 219).
 
 **A domain switch, who does what (lessons 80, 81, 140, 206-208).** Google lets one Workspace have a domain, changes
 nobody's address by itself, and can take up to seven days between the old Workspace letting go and the new one getting it,

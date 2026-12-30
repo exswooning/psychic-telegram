@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import logging
 
+from native_repair import without_form_tabs
+
 log = logging.getLogger("native_styles")
 
 DOC_STYLE_KEYS = ("marginHeader", "marginFooter", "marginTop", "marginBottom", "marginLeft", "marginRight")
@@ -119,10 +121,11 @@ def sheet_requests(source: dict, target: dict) -> list:
     sp, tp = source.get("properties") or {}, target.get("properties") or {}
     if sp.get("timeZone") and sp["timeZone"] != tp.get("timeZone"):
         reqs.append({"updateSpreadsheetProperties": {"properties": {"timeZone": sp["timeZone"]}, "fields": "timeZone"}})
+    # Tabs are paired by position. The tab Google adds in front when a copied Form is relinked took the first tab's
+    # place, so a tab's size could be set on another one, and fewer rows than it holds deletes the rest. The padding
+    # was written again at every check too (infinexcreation.com, lesson 215).
+    target = without_form_tabs(source, target)
     if len(source.get("sheets") or []) != len(target.get("sheets") or []):
-        # Tabs are paired by position. The tab Google adds in front when a copied Form is relinked took the first tab's
-        # place, so a tab's size could be set on another one, and fewer rows than it holds deletes the rest. The padding
-        # was written again at every check too (infinexcreation.com, lesson 215).
         return reqs
     for ss, ts in zip(source.get("sheets") or [], target.get("sheets") or []):
         sg = (ss.get("properties") or {}).get("gridProperties") or {}
@@ -146,6 +149,8 @@ def padding_requests(source: dict, target: dict) -> list:
     paused P3.7 run 6 (21 Nov 2026). The check folds a format equal to the default away (native_repair).
     Also after the cell repair's rewrite, which clears it with every other cell format (lesson 151)."""
     # ponytail: whole sheets also overwrite a cell's own padding; the Sheets UI cannot set one, and the check names any.
+    # A table's cells then stand 3 px from the side, not its 8 (measured 30 Dec 2026): leave its range out, here and in
+    # the check, if anyone minds.
     pad = ((source.get("properties") or {}).get("defaultFormat") or {}).get("padding")
     if not pad or pad == ((target.get("properties") or {}).get("defaultFormat") or {}).get("padding"):
         return []
@@ -163,7 +168,7 @@ DOC_FIELDS = ("tabs(tabProperties(tabId),documentTab(documentStyle,"
               f"body(content({_PARA},table(tableRows(tableRowStyle(minRowHeight),tableCells("
               "tableCellStyle(rowSpan,columnSpan,paddingTop,paddingBottom,paddingLeft,paddingRight,contentAlignment),"
               f"content({_PARA}))))))))")
-SHEET_FIELDS = "properties(timeZone,defaultFormat(padding)),sheets(properties(sheetId,gridProperties),merges)"
+SHEET_FIELDS = "properties(timeZone,defaultFormat(padding)),sheets(properties(sheetId,title,gridProperties),merges)"
 
 
 def realign(kind: str, src_api, tgt_api, sid: str, tid: str, execute=lambda fn: fn()) -> int:

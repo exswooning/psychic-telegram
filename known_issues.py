@@ -124,7 +124,8 @@ ISSUES = [
      "Linking a copied Form to its copied responses Sheet makes Google add an empty "
      "\"Form Responses\" tab; no API links a Form, and no link adds none.",
      "None: the operator chose a linked Form over an identical Sheet (2026-10-24). Done by "
-     "form_relink.py as the target admin, in repair's \"form links\" step.", False),
+     "form_relink.py as the target admin, in repair's \"form links\" step, or by hand. Said only when nothing else in "
+     "the Sheet differs: its other tabs are compared and repaired as any Sheet's (lesson 219).", False),
     ("drive.native_structure", "drive", lambda t: ("native document content, formatting or structure differs" in t.lower()
                                                  or "native sheet entered values, formatting, or structures differ" in t.lower()
                                                  or "native sheet cell content/style differs" in t.lower()

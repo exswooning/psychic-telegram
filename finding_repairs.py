@@ -280,8 +280,9 @@ def _form_title(auth, db, settings, user, target, sid, tid):
 
 def _sheet_protection_editors(auth, db, settings, user, target, sid, tid):
     """Remove only target-only protected-range editors, after proving other Sheet structure matches."""
+    from form_relink import linked_forms
     from verify_sample import _stop_check
-    from native_repair import canonical_sheet
+    from native_repair import canonical_sheet, without_form_tabs
 
     if db.get_target_id(user, sid, "file") != tid or sid == tid:
         raise RuntimeError("Sheet mapping changed before structure repair")
@@ -291,14 +292,10 @@ def _sheet_protection_editors(auth, db, settings, user, target, sid, tid):
               "warningOnly,unprotectedRanges,editors(users,groups,domainUsersCanEdit)))")
     source = source_api.spreadsheets().get(spreadsheetId=sid, fields=fields).execute()
     before = target_api.spreadsheets().get(spreadsheetId=tid, fields=fields).execute()
+    if linked_forms(auth, db, sid, tid):      # its Form's own tab stands in front (infinexcreation.com, lessons 117, 219)
+        before = without_form_tabs(source, before)
     source_sheets, target_sheets = source.get("sheets") or [], before.get("sheets") or []
     if not source_sheets or len(source_sheets) != len(target_sheets):
-        if db.conn.execute("SELECT 1 FROM audit_log WHERE item_type='form_link' AND status='RELINKED' "
-                           "AND error_message LIKE ?", (f"%-> sheet {tid}",)).fetchone():
-            # The extra tab is the accepted one (drive.form_relinked); said so, it is not an unnamed failure
-            # (infinexcreation.com, 26 Dec 2026, lesson 117).
-            raise RuntimeError("a responses Sheet with the tab Google adds when a copied Form is relinked: its "
-                               "protected ranges are left as they are")
         raise RuntimeError("Sheet tabs differ; protected-range editors cannot be paired safely")
 
     def without_editors(document):

@@ -427,11 +427,10 @@ def test_a_source_form_with_no_title_is_a_named_google_limit(auth, db, settings,
                                  "Google's Forms API requires one") == "drive.form_untitled"
 
 
-def test_a_relinked_responses_sheets_extra_tab_is_named_the_accepted_relink(auth, db, settings, identity, monkeypatch):
-    """infinexcreation.com, 26 Dec 2026: relinking the copied Form added "Form Responses 2" as the target's first tab,
-    and the protected-range repair stopped "Sheet tabs differ", an unnamed failure. It is the accepted relink tab
-    (drive.form_relinked), said so, and nothing is written (lesson 117)."""
-    import known_issues
+def test_a_relinked_responses_sheets_editors_are_repaired_beside_the_forms_own_tab(auth, db, settings, identity, monkeypatch):
+    """infinexcreation.com, 26 Dec 2026: relinking the copied Form added "Form Responses 2" as the target's first tab, and
+    the protected-range repair stopped "Sheet tabs differ" (lesson 117). That tab is left out now, and the source's own
+    tabs are repaired as any Sheet's (lesson 219)."""
     settings.source_read_only = True
     source_drive = auth._get("source", "drive", SRC_USER)
     target_drive = auth.target_drive(TGT_USER)
@@ -446,12 +445,11 @@ def test_a_relinked_responses_sheets_extra_tab_is_named_the_accepted_relink(auth
     target_sheet = _Sheets(doc)
     monkeypatch.setattr(auth, "api", lambda side, name, user: source_sheet if side == "source" else target_sheet)
     report = _drive_result(differences=[{"source": sid, "target": tid, "diffs": [
-        "native Sheet structures differ", "sheets[0].protectedRanges: missing on target"]}])
+        "native Sheet structures differ", "sheets[0].protectedRanges[0].editors.users: length differs (1 source, 2 target)"]}])
     Q.enqueue_findings(db, SRC_USER, {"drive": report})
 
     got = F.repair_drive(auth, db, settings, SRC_USER, report, apply=True)
 
-    assert got["changed"] == 0 and target_sheet.writes == [] and source_sheet.writes == [], got
-    errors = [str(e) for e in got.get("errors") or []]
-    assert errors and all(known_issues.classify("drive", "Repair remains incomplete: " + e) == "drive.form_relinked"
-                          for e in errors), errors
+    assert got["changed"] == 1 and not got["errors"] and source_sheet.writes == [], got
+    assert target_sheet.document["sheets"][0] == {"properties": {"sheetId": 50, "title": "Form Responses 2"}}
+    assert target_sheet.document["sheets"][1]["protectedRanges"][0]["editors"]["users"] == [TGT_USER]

@@ -14,7 +14,7 @@ from link_rewrite import rewrite_text, _rewrite_importrange, DRIVE_ID, IMPORTRAN
 CELL_FIELDS = "userEnteredValue,userEnteredFormat,note,textFormatRuns,dataValidation"
 SHEET_FIELDS = (
     "properties,namedRanges,dataSources,dataSourceSchedules,developerMetadata,"
-    "sheets(properties,merges,conditionalFormats,bandedRanges,charts,basicFilter,filterViews,protectedRanges,"
+    "sheets(properties,merges,conditionalFormats,bandedRanges,tables(tableId,range),charts,basicFilter,filterViews,protectedRanges,"
     "data(startRow,startColumn,rowData(values(" + CELL_FIELDS + "))))"
 )
 
@@ -178,8 +178,10 @@ def _displayed_formats(doc):
             rows = data.get("rowData") or []
             for row in rows:
                 cells = row.get("values") or []
-                for cell in cells:
-                    _display_cell(cell, default, default_text)
+                for i, cell in enumerate(cells):
+                    # LINKED too: Google sets it by itself on a link the cell repair writes, so the repair's own check
+                    # failed every Sheet with a link in a cell (lesson 219).
+                    cells[i] = _same_display(_display_cell(cell, default, default_text))
                 while cells and cells[-1] == {}:
                     cells.pop()
                 if "values" in row and not cells:
@@ -191,6 +193,23 @@ def _displayed_formats(doc):
 
 
 _GRID_RANGE = ("startRowIndex", "endRowIndex", "startColumnIndex", "endColumnIndex")
+
+# Accepted as it is (known_issues drive.form_relinked): said only when nothing else in the Sheet differs.
+FORM_TAB = "a tab more than the source: the empty responses tab Google adds when a copied Form is relinked"
+
+
+def _titles(doc):
+    return [s["properties"].get("title") for s in doc.get("sheets") or []]
+
+
+def without_form_tabs(source, copied):
+    """The copy with the source's tabs only. Google puts a "Form Responses N" of its own in front when a copied Form is
+    linked to its copied Sheet (form_relink), so tabs paired by position stood one off, and the check accepted such a
+    Sheet without comparing one cell (infinexcreation.com, 30 Dec 2026: black headings on purple, white in the old
+    account; lesson 219). Unchanged unless the other tabs are the source's, by title and order."""
+    wanted = _titles(source)
+    theirs = [s for s in copied.get("sheets") or [] if s["properties"].get("title") in wanted]
+    return {**copied, "sheets": theirs} if _titles({"sheets": theirs}) == wanted else copied
 
 
 def canonical_sheet(document, lookup=lambda fid: None):
@@ -244,6 +263,8 @@ def canonical_sheet(document, lookup=lambda fid: None):
                 "dataExecutionStatus",
                 "errorMessage",
                 "requestingUserCanEdit",
+                "index",       # a tab's place in the list says it
+                "tables",      # read for their range only (_answer_rows); their bands are compared
             ):
                 out[k] = clean(v)
         return out
@@ -299,23 +320,91 @@ def compare_sheets(source, target, lookup):
     return out
 
 
+def _same_tabs(source, copied):
+    if _titles(source) != _titles(copied):
+        raise RuntimeError(
+            "Sheet tabs differ; lossless tab repair must preserve existing gid references"
+        )
+
+
+def _cell_requests(source, copied, lookup):
+    """Every cell of the source's tabs over the copy's, tabs paired by title. Only the cell fields are written: charts,
+    protections and tab ids stay."""
+    tabs = {s["properties"]["title"]: s for s in copied.get("sheets", [])}
+    requests = []
+
+    def write(rows, **where):
+        requests.append({"updateCells": {**where, "rows": _rewrite(rows, lookup), "fields": CELL_FIELDS}})
+    for original in source.get("sheets", []):
+        existing = tabs[original["properties"]["title"]]
+        if any(s["properties"].get("sheetType", "GRID") != "GRID" for s in (original, existing)):
+            if canonical_sheet({"sheets": [original]}, lookup) != canonical_sheet({"sheets": [existing]}):
+                raise RuntimeError(
+                    "Connected Sheets definition differs; source connectors need target authorization"
+                )
+            continue
+        gid = existing["properties"].get("sheetId", 0)      # Google leaves a 0 out (lesson 149)
+        blocks = [b for b in original.get("data", []) if b.get("rowData")]
+        first = blocks and not blocks[0].get("startRow") and not blocks[0].get("startColumn")
+        # The range is the whole tab, and Google clears what the rows leave out of it: one request, so the headings of a
+        # table are never empty in between.
+        write(blocks.pop(0)["rowData"] if first else [], range={"sheetId": gid})
+        for b in blocks:
+            write(b["rowData"], start={"sheetId": gid, "rowIndex": b.get("startRow", 0),
+                                       "columnIndex": b.get("startColumn", 0)})
+    return requests
+
+
+def _answer_rows(source, copied):
+    """A Form's answers stand in a table (in banded rows before Google had tables) that grows a row with each answer."""
+    out = []
+    for ss, ts in zip(source.get("sheets") or [], copied.get("sheets") or []):
+        gid = ts["properties"].get("sheetId", 0)
+        # A table's bands are its own, and Google moves them with it.
+        field, verb, key = (("tables", "updateTable", "tableId") if ts.get("tables") else
+                            ("bandedRanges", "updateBanding", "bandedRangeId"))
+        theirs, ours = ss.get(field) or [], ts.get(field) or []
+        for x, y in zip(theirs, ours) if len(theirs) == len(ours) else ():
+            want = {**x["range"], "sheetId": gid}
+            if want != {**y["range"], "sheetId": gid}:
+                out.append({verb: {field[:-1]: {key: y[key], "range": want}, "fields": "range"}})
+    return out
+
+
+def carry_into_linked_sheet(ss, ts, sid, tid, lookup, pace=lambda: None):
+    """A newer version of a Sheet whose copy collects its relinked Form's answers. Importing the file again replaces all
+    of it, the tab the new Form's answers land in too (lesson 219): the source's tabs are written in place, in one batch,
+    which Google applies whole or not at all."""
+    import native_styles
+    source = read_sheet(ss, sid, pace=pace)
+    copied = without_form_tabs(source, read_sheet(ts, tid, pace=pace))
+    _same_tabs(source, copied)
+    # The grid first, so that every cell has its place; the cells clear the padding, so that is repeated after them.
+    requests = (native_styles.sheet_requests(source, copied) + _answer_rows(source, copied)
+                + _cell_requests(source, copied, lookup) + native_styles.padding_requests(source, copied))
+    pace()
+    ts.spreadsheets().batchUpdate(spreadsheetId=tid, body={"requests": requests}).execute()
+
+
 def repair_sheet_cells(auth, db, settings, user, target, sid, tid, sm, tm, backup):
     from finding_repairs import _meta, record
+    from form_relink import linked_forms
 
     ss, ts = auth.api("source", "sheets", user), auth.api("target", "sheets", target)
-    source, before = read_sheet(ss, sid), read_sheet(ts, tid)
+    linked = linked_forms(auth, db, sid, tid)      # a relinked Form's own tab is left alone and never compared
+
+    def copied():
+        doc = read_sheet(ts, tid)
+        return without_form_tabs(source, doc) if linked else doc
+    source = read_sheet(ss, sid)
+    before = copied()
     if not compare_sheets(source, before, db.target_for_source_id):
         return {
             "changed": 0,
             "verified": 1,
             "scope": "native Sheet compared fields; calculated results excluded",
         }
-    target_sheets = {s["properties"]["title"]: s for s in before.get("sheets", [])}
-    source_sheets = {s["properties"]["title"]: s for s in source.get("sheets", [])}
-    if set(target_sheets) != set(source_sheets):
-        raise RuntimeError(
-            "Sheet tabs differ; lossless tab repair must preserve existing gid references"
-        )
+    _same_tabs(source, before)
 
     # Refuse a partial cell rewrite when the discrepancy is in a native
     # object this handler cannot reproduce. Keep the original intact.
@@ -331,49 +420,7 @@ def repair_sheet_cells(auth, db, settings, user, target, sid, tid, sm, tm, backu
         raise RuntimeError(
             "Non-cell native Sheet features differ; a lossless structure repair is required"
         )
-    requests = []
-    for title, original in source_sheets.items():
-        existing = target_sheets[title]
-        sp, tp = original["properties"], existing["properties"]
-        if (
-            sp.get("sheetType", "GRID") != "GRID"
-            or tp.get("sheetType", "GRID") != "GRID"
-        ):
-            if canonical_sheet(
-                {"sheets": [original]}, db.target_for_source_id
-            ) != canonical_sheet({"sheets": [existing]}):
-                raise RuntimeError(
-                    "Connected Sheets definition differs; source connectors need target authorization"
-                )
-            continue
-        sg, tg = sp.get("gridProperties", {}), tp.get("gridProperties", {})
-        if sg.get("rowCount") != tg.get("rowCount") or sg.get("columnCount") != tg.get(
-            "columnCount"
-        ):
-            raise RuntimeError(
-                "Sheet dimensions differ; automatic repair will not truncate target cells"
-            )
-        # Use the whole range with sparse blocks. Clearing/updateCells affects
-        # only these writable cell fields; charts, protections and tab IDs stay.
-        gid = tp.get("sheetId", 0)      # Google leaves a 0 out (lesson 149)
-        requests.append(
-            {"updateCells": {"range": {"sheetId": gid}, "fields": CELL_FIELDS}}
-        )
-        for block in original.get("data", []):
-            if block.get("rowData"):
-                requests.append(
-                    {
-                        "updateCells": {
-                            "start": {
-                                "sheetId": gid,
-                                "rowIndex": block.get("startRow", 0),
-                                "columnIndex": block.get("startColumn", 0),
-                            },
-                            "rows": _rewrite(block["rowData"], db.target_for_source_id),
-                            "fields": CELL_FIELDS,
-                        }
-                    }
-                )
+    requests = _cell_requests(source, before, db.target_for_source_id)
     if not requests:
         raise RuntimeError(
             "No supported native cell correction applies to these differences"
@@ -398,8 +445,7 @@ def repair_sheet_cells(auth, db, settings, user, target, sid, tid, sm, tm, backu
     ts.spreadsheets().batchUpdate(
         spreadsheetId=tid, body={"requests": requests}
     ).execute()
-    after = read_sheet(ts, tid)
-    remaining = compare_sheets(source, after, db.target_for_source_id)
+    remaining = compare_sheets(source, copied(), db.target_for_source_id)
     source_after, _ = _meta(auth.source_drive(user), sid)
     if source_after.get("version") != sm.get("version"):
         remaining.append("source changed during Sheet repair")
@@ -646,11 +692,12 @@ def repair_empty_doc(auth, db, settings, user, target, sid, tid, sm, tm, backup)
 
 def compare_sheets_streamed(source, target, sid, tid, lookup=lambda fid: None,
                             fetch=lambda request: request.execute(), pace=lambda: None,
-                            max_cells=None, window_cells=10000):
+                            max_cells=None, window_cells=10000, linked_forms=lambda: 0):
     """Compare every allocated cell in bounded windows; never retain whole grids.
 
     Request/cell limits still fail closed. Structures are compared independently;
-    diagnostics identify ranges and contain no cell contents.
+    diagnostics identify ranges and contain no cell contents. `linked_forms` says how many copied Forms were
+    linked to this copy: a tab for each is then left out, and named (FORM_TAB) when all else is equal.
     """
     fields = SHEET_FIELDS.split(',data(', 1)[0] + ')'
     def get(api, fid, **kwargs):
@@ -668,6 +715,11 @@ def compare_sheets_streamed(source, target, sid, tid, lookup=lambda fid: None,
             raise RuntimeError('Sheet metadata is incomplete')
         return {**doc, 'sheets': [{k:v for k,v in s.items() if k!='data'} for s in doc['sheets']]}
     a,b=metadata(a),metadata(b)
+    theirs=without_form_tabs(a,b)
+    more=len(b['sheets'])-len(theirs['sheets'])
+    form_tab=[FORM_TAB] if more and more<=linked_forms() else []
+    if form_tab:
+        b=theirs
     diffs = _sheet_differences(canonical_sheet(a, lookup), canonical_sheet(b))
     if diffs:
         return ['native Sheet structures differ'] + diffs
@@ -805,4 +857,4 @@ def compare_sheets_streamed(source, target, sid, tid, lookup=lambda fid: None,
                 area=width*actual_step
                 grown=max(step,min(step*4,max(1,int(area*response_budget/observed)//width)))
                 step=grown
-    return diffs
+    return diffs or form_tab

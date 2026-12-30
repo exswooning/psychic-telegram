@@ -772,8 +772,8 @@ export const MigrationDetail: React.FC = () => {
               ['site', 'Google Sites', 'no API can copy or export a Site (Drive gives its text only). Rebuild it on the target, or have the source admin share it with the target user so they can use Duplicate site.'],
               ['map', 'My Maps', 'no API at all. On the source: ⋮ → Export to KML/KMZ; on the target: My Maps → Create map → Import.'],
               ['jam', 'Jamboards', 'Jamboard is discontinued: export each to PDF while it still opens.'],
-              ['form', 'Forms', 'copied with their questions; their responses live in the linked Sheet, and the copy has to be relinked to it by hand (listed below once migrated).'],
-              ['oversized', 'Docs past the 10 MB export limit', 'copied as they are by the server-side copy — nothing to do unless that copy failed.'],
+              ['form', 'Forms', 'migrated with their questions; the answers are in the linked Sheet. Bitport links the new form to it when it keeps an admin sign-in for the new Workspace. Otherwise link it by hand: it is listed below once migrated.'],
+              ['oversized', 'Docs past the 10 MB export limit', 'migrated as they are. Nothing to do unless one is listed as failed.'],
             ]
             return (
               <Paper variant="outlined" sx={{ p: 2, mb: 3 }} data-testid="hand-work">
@@ -794,6 +794,7 @@ export const MigrationDetail: React.FC = () => {
                   <Box sx={{ mt: 1.5 }} data-testid="relink">
                     <Typography variant="body2" sx={{ fontWeight: 600 }}>
                       Relink each form to its responses Sheet: open the form → Responses → Link to Sheets → Select existing spreadsheet.
+                      The next check sees the link and takes the form off this list.
                     </Typography>
                     {d.relink.map((r) => (
                       <Typography key={r.formTargetId || r.formName} variant="body2" sx={{ ml: 1 }}>

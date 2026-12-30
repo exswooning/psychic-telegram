@@ -77,10 +77,8 @@ def test_the_cell_repair_puts_the_padding_back_after_its_rewrite(auth, db, setti
                     sent.append(r)
                     (kind, req), = r.items()
                     assert req.get("range", req.get("start"))["sheetId"] == 0
-                    if kind == "updateCells" and "rows" not in req:
-                        tab["data"] = []
-                    elif kind == "updateCells":
-                        tab["data"].append({"rowData": copy.deepcopy(req["rows"])})
+                    if kind == "updateCells":      # over the whole tab: what the rows leave out is cleared
+                        tab["data"] = [{"rowData": copy.deepcopy(req["rows"])}]
                     else:
                         for row in (row for block in tab["data"] for row in block["rowData"]):
                             for value in row.get("values", []):

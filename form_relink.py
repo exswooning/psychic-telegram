@@ -32,10 +32,42 @@ import os
 import re
 import sys
 
+from db import utc_now
+
 log = logging.getLogger("form_relink")
 
 STATUS = "RELINKED"
 
+
+def _linked_now(auth, db, user: str, form: str, copied_sheet: str) -> bool:
+    """Google's own answer: does this Form's copy write to that Sheet? A link is recorded, whoever made it."""
+    copied = db.get_target_id(user, form, "file")
+    if not copied:
+        return False
+    try:
+        got = auth.api("target", "forms", db.resolve_identity(user) or user).forms().get(
+            formId=copied, fields="linkedSheetId").execute()
+    except Exception as exc:
+        if getattr(getattr(exc, "resp", None), "status", None) == 404:      # the copied Form was deleted
+            return False
+        raise
+    if got.get("linkedSheetId") != copied_sheet:
+        return False
+    db.log_audit(user, form, "form_link", STATUS, f"{STATUS}: target form {copied} -> sheet {copied_sheet}")
+    return True
+
+
+def linked_forms(auth, db, sheet: str, copied_sheet: str) -> int:
+    """How many copied Forms write their answers to this copied Sheet. Each has a tab of its own there, beside the
+    source's tabs. A link made by hand (Migration detail asks for it when no admin sign-in is kept) was never noticed:
+    it stayed on the list, its tab read as a difference, and a catch-up would have imported over it (lesson 219)."""
+    def rows(status, text):
+        return {tuple(r) for r in db.conn.execute(
+            "SELECT source_user, item_id FROM audit_log WHERE item_type='form_link' AND status=? AND error_message LIKE ?",
+            (status, text))}
+    known = rows(STATUS, f"%-> sheet {copied_sheet}")
+    return len(known) + sum(_linked_now(auth, db, user, form, copied_sheet)
+                            for user, form in rows("RELINK_BY_HAND", f"sheet: {sheet}") - known)
 
 
 def _dump(name: str) -> str:
@@ -124,38 +156,42 @@ def relink(auth, db, settings, apply: bool, run_script=_link_in_browser) -> dict
     report = {"pairs": found, "linked": [], "errors": []}
     if not apply or not todo:
         return report
+    # Linked by hand since: there is no "Link to Sheets" to press there, and waiting for it stopped every other pair.
+    by_hand = [p for p in todo if _linked_now(auth, db, p["user"], p["sourceForm"], p["targetSheet"])]
+    report["linked"] += [p["targetForm"] for p in by_hand]
+    todo = [p for p in todo if p not in by_hand]
+    if not todo:
+        return report
     from scope_guard import _console_login
     login = _console_login(settings, "target")
     admin = (login.get("DWD_EMAIL") or "").lower()
     if not admin:
         raise RuntimeError(f"no kept admin login on {settings.target_domain} -- set one up first")
-    held = []                      # (owner drive, file id, permission id, modifiedTime)
+    held = []                      # (owner drive, file id, permission id, modifiedTime, person, source id)
     try:
         for p in todo:
             owner = db.resolve_identity(p["user"]) or p["user"]
             drv = auth.target_drive(owner)
-            for fid in (p["targetForm"], p["targetSheet"]):
+            for fid, sid in ((p["targetForm"], p["sourceForm"]), (p["targetSheet"], p["sourceSheet"])):
                 was = drv.files().get(fileId=fid, fields="modifiedTime", supportsAllDrives=True).execute()["modifiedTime"]
                 perm = drv.permissions().create(fileId=fid, sendNotificationEmail=False, supportsAllDrives=True,
                                                 body={"type": "user", "role": "writer", "emailAddress": admin},
                                                 fields="id").execute()
-                held.append((drv, fid, perm["id"], was))
+                held.append((drv, fid, perm["id"], was, p["user"], sid))
         os.environ.update(login)
         report["browser"] = run_script(admin, todo)
         for p in todo:
-            owner = db.resolve_identity(p["user"]) or p["user"]
-            got = auth.api("target", "forms", owner).forms().get(formId=p["targetForm"], fields="linkedSheetId").execute()
-            if got.get("linkedSheetId") == p["targetSheet"]:
-                db.log_audit(p["user"], p["sourceForm"], "form_link", STATUS,
-                             f"{STATUS}: target form {p['targetForm']} -> sheet {p['targetSheet']}")
+            if _linked_now(auth, db, p["user"], p["sourceForm"], p["targetSheet"]):
                 report["linked"].append(p["targetForm"])
             else:
-                report["errors"].append(f"{p['targetForm']} links to {got.get('linkedSheetId')}, not {p['targetSheet']}")
+                report["errors"].append(f"{p['targetForm']} is not linked to {p['targetSheet']}")
     finally:
-        for drv, fid, perm, was in held:
+        for drv, fid, perm, was, user, sid in held:
             try:
                 drv.permissions().delete(fileId=fid, permissionId=perm, supportsAllDrives=True).execute()
                 drv.files().update(fileId=fid, body={"modifiedTime": was}, supportsAllDrives=True).execute()
+                # Google can move the time to the link's own write minutes later: not a person's edit (lesson 214).
+                db.stamp_event(user, f"drive-write:{sid}", utc_now())
             except Exception as exc:      # noqa: BLE001 - every file gets its own attempt
                 report["errors"].append(f"{fid}: admin access or time not restored: {exc}")
     return report

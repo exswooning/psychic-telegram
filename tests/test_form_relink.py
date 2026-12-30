@@ -58,6 +58,8 @@ def test_a_link_leaves_no_access_and_no_moved_time_behind(monkeypatch, auth, db,
     out = form_relink.relink(auth, db, settings, apply=True, run_script=run_script)
 
     assert out["linked"] == [form] and not out["errors"], out["errors"]
+    assert form_relink.linked_forms(auth, db, "srcSheet", sheet) == 1
+    assert db.event_stamp(SRC_USER, "drive-write:srcSheet")      # a late move of its time is ours, not a person's edit
     assert [(p["targetForm"], p["targetSheet"]) for p in seen["todo"]] == [(form, sheet)]
     assert all("admin@tenantb.com" in seen["perms"][f] for f in (form, sheet))       # editor while it ran
     assert all("admin@tenantb.com" not in [p.get("emailAddress") for p in tgt.perms.get(f, [])] for f in (form, sheet))
@@ -70,6 +72,20 @@ def test_a_dry_run_changes_nothing(auth, db, settings):
     out = form_relink.relink(auth, db, settings, apply=False,
                              run_script=lambda *a: (_ for _ in ()).throw(AssertionError("ran")))
     assert out["linked"] == [] and len(out["pairs"]) == 3
+
+
+
+def test_a_form_linked_by_hand_is_noticed_and_never_opened_again(monkeypatch, auth, db, settings):
+    """Migration detail asks a person to link it when no admin sign-in is kept, and nothing saw that they had: it stayed
+    listed, and the browser step waited for a "Link to Sheets" that is no longer there (lesson 219)."""
+    import api_server
+    _, form, sheet = _ledger(db, auth)
+    monkeypatch.setattr(auth, "api", lambda tenant, name, user: _Forms({form: sheet}))
+    assert form in {r["formTargetId"] for r in api_server._relinks(db.conn)}
+    out = form_relink.relink(auth, db, settings, apply=True,
+                             run_script=lambda *a: (_ for _ in ()).throw(AssertionError("opened")))
+    assert out["linked"] == [form] and not out["errors"]
+    assert form not in {r["formTargetId"] for r in api_server._relinks(db.conn)}
 
 
 def test_repair_relinks_only_with_a_kept_admin_login(monkeypatch, auth, db, settings):
