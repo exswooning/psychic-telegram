@@ -33,7 +33,6 @@ def doc_requests(source: dict, target: dict) -> list:
     return reqs
 
 
-SPACING = ("spacingMode", "spaceAbove", "spaceBelow")
 CELL_STYLE = ("paddingTop", "paddingBottom", "paddingLeft", "paddingRight", "contentAlignment")
 
 
@@ -47,28 +46,30 @@ def _size(v):
     return (v.get("magnitude", 0), v.get("unit", "PT")) if isinstance(v, dict) else v
 
 
-def _spacing(paragraph: dict, named: dict) -> dict:
-    """What a paragraph shows: its own spacing, else its named style's, else Normal text's."""
+def _spacing_mode(paragraph: dict, named: dict):
+    """What a paragraph shows: its own spacing mode, else its named style's, else Normal text's.
+
+    Never spaceAbove/spaceBelow: the export carries what Google draws, and the API can report another value (a heading
+    drawn at its style's 20 pt read 24), so writing the reported one moved 7 headings that were right (lesson 213)."""
     own = paragraph.get("paragraphStyle") or {}
     levels = (own, named.get(own.get("namedStyleType")) or {}, named.get("NORMAL_TEXT") or {})
-    return {k: next((lv[k] for lv in levels if lv.get(k)), None) for k in SPACING}
+    return next((lv["spacingMode"] for lv in levels if lv.get("spacingMode")), None)
 
 
 def _content_requests(sc: list, tc: list, tab, sn: dict, tn: dict) -> list:
-    """Paragraph spacing, and a table's row heights and cell padding, inside its cells too. A catch-up's re-import of
-    infinexcreation.com's "Quotation Format" lost all of them: every row 10 pt lower, two lines on the wrong page
+    """Paragraph spacing modes, and a table's row heights and cell padding, inside its cells too. A catch-up's re-import of
+    infinexcreation.com's "Quotation Format" lost them: every row 10 pt shorter, two lines on the wrong page
     (30 Dec 2026, lesson 213). Styles only, so no index moves."""
     if len(sc) != len(tc):
         return []           # structure differs: pairing paragraphs by position would style the wrong ones
     reqs = []
     for sp, tp in zip(sc, tc):
         if "paragraph" in sp and "paragraph" in tp:
-            want, have = _spacing(sp["paragraph"], sn), _spacing(tp["paragraph"], tn)
-            style = {k: v for k, v in want.items() if v and _size(v) != _size(have[k])}
-            if style:
+            want = _spacing_mode(sp["paragraph"], sn)
+            if want and want != _spacing_mode(tp["paragraph"], tn):
                 reqs.append({"updateParagraphStyle": {
                     "range": {"startIndex": tp["startIndex"], "endIndex": tp["endIndex"], "tabId": tab},
-                    "paragraphStyle": style, "fields": ",".join(style)}})
+                    "paragraphStyle": {"spacingMode": want}, "fields": "spacingMode"}})
         elif "table" in sp and "table" in tp:
             srows, trows = (x["table"].get("tableRows") or [] for x in (sp, tp))
             if [len(r.get("tableCells") or []) for r in srows] != [len(r.get("tableCells") or []) for r in trows]:
@@ -151,9 +152,9 @@ def padding_requests(source: dict, target: dict) -> list:
 
 # Only what doc_requests reads: a full get of a Doc past the 10 MB export limit held 4 GB in one shard and
 # the memory watchdog drained P3.7 run 10 (22 Nov 2026).
-_PARA = "startIndex,endIndex,paragraph(paragraphStyle(namedStyleType,spacingMode,spaceAbove,spaceBelow))"
+_PARA = "startIndex,endIndex,paragraph(paragraphStyle(namedStyleType,spacingMode))"
 DOC_FIELDS = ("tabs(tabProperties(tabId),documentTab(documentStyle,"
-              "namedStyles(styles(namedStyleType,paragraphStyle(spacingMode,spaceAbove,spaceBelow))),"
+              "namedStyles(styles(namedStyleType,paragraphStyle(spacingMode))),"
               f"body(content({_PARA},table(tableRows(tableRowStyle(minRowHeight),tableCells("
               "tableCellStyle(rowSpan,columnSpan,paddingTop,paddingBottom,paddingLeft,paddingRight,contentAlignment),"
               f"content({_PARA}))))))))")

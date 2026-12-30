@@ -275,7 +275,7 @@ def _quotation(native):
             {"startIndex": 30, "endIndex": 40, "paragraph": {"paragraphStyle": {"namedStyleType": "NORMAL_TEXT", **item}}}]}}}]}
 
 
-def test_a_re_imported_docs_table_padding_row_heights_and_list_spacing_are_put_back():
+def test_a_re_imported_docs_table_padding_row_heights_and_list_mode_are_put_back():
     from types import SimpleNamespace as NS
     docs, sent = {"S": _quotation(True), "T": _quotation(False)}, []
 
@@ -292,7 +292,7 @@ def test_a_re_imported_docs_table_padding_row_heights_and_list_spacing_are_put_b
     assert n == len(text) + len(tables)
     assert text == [{"updateParagraphStyle": {                      # its cells' spacing shows the same already
         "range": {"startIndex": 30, "endIndex": 40, "tabId": "t.0"},
-        "paragraphStyle": {"spacingMode": "COLLAPSE_LISTS", "spaceBelow": _pt(12)}, "fields": "spacingMode,spaceBelow"}}]
+        "paragraphStyle": {"spacingMode": "COLLAPSE_LISTS"}, "fields": "spacingMode"}}]      # never its spaceBelow
     rows = [r["updateTableRowStyle"] for r in tables if "updateTableRowStyle" in r]
     assert [(r["rowIndices"], r["tableRowStyle"]["minRowHeight"]["magnitude"]) for r in rows] == [([1], 84)]
     cells = [r["updateTableCellStyle"] for r in tables if "updateTableCellStyle" in r]
