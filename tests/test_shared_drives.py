@@ -250,6 +250,42 @@ class TestReadingADriveTheAdminIsNotIn:
         sd._migrate_one({"id": "drv-1", "name": "Finance"})
         assert db.get_audit(SRC_USER, "drv-1", "shared_drive")["status"] == "SUCCESS"
 
+    def test_a_drive_whose_only_members_are_groups_is_read_and_copied_as_one_of_their_people(self, sd, db):
+        """Its members are people all the same: it was skipped whole, named but not migrated (lesson 212)."""
+        from types import SimpleNamespace as NS
+        from db import bulk_seed_identities
+
+        asked = []
+        people = {"eng@tenanta.com": [
+            {"email": "nested@tenanta.com", "type": "GROUP"},
+            {"email": "left@tenanta.com", "type": "USER", "status": "SUSPENDED"},
+            {"email": "guest@other.com", "type": "USER", "status": "ACTIVE"},
+            {"email": "dev@tenanta.com", "type": "USER", "status": "ACTIVE"}]}
+
+        def lst(groupKey, **kw):
+            asked.append((groupKey, kw["includeDerivedMembership"]))
+            if groupKey not in people:
+                raise RuntimeError("notFound: groupKey")
+            return NS(execute=lambda: {"members": people[groupKey]})
+        sd.auth.source_directory = lambda: NS(members=lambda: NS(list=lst))
+        bulk_seed_identities(db, [("dev@tenanta.com", "dev@tenantb.com")])
+        sd._members = lambda drive_id: [
+            {"type": "group", "role": "organizer", "emailAddress": "partners@other.com"},
+            {"type": "group", "role": "writer", "emailAddress": "eng@tenanta.com"}]
+
+        assert sd.reader_for("drv-1", "Finance") == "dev@tenanta.com"
+        assert asked == [("partners@other.com", True), ("eng@tenanta.com", True)]
+        assert sd.copiers_for("drv-1") == ["dev@tenanta.com"]
+        assert sd.copiers_for("drv-1", managers_only=True) == []       # its group is not a manager
+        assert db.get_audit(SRC_USER, "drv-1", "shared_drive") is None
+
+    def test_an_outside_partner_is_never_picked_before_this_tenants_own_people(self, sd):
+        """An outsider's organizer role sorted first, and nobody can act as them: the whole drive failed."""
+        sd._members = lambda drive_id: [
+            {"type": "user", "role": "organizer", "emailAddress": "partner@other.com"},
+            {"type": "user", "role": "reader", "emailAddress": "r@tenanta.com"}]
+        assert sd.reader_for("drv-1", "Finance") == "r@tenanta.com"
+
     def test_nothing_is_written_to_the_source_tenant(self, sd):
         """The whole point of the redesign: the source credential is
         read-only by construction and must stay that way."""

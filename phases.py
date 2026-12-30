@@ -314,8 +314,10 @@ def tally_tenant(auth: AuthManager, settings: Settings, phase: str,
     total["drives"] = len(drives)
     for d in drives:
         try:
-            got = mig.count_drive(d["id"]) if side == "source" else \
-                _count_target_drive(svc, d["id"])
+            if side == "source":      # as one of its people: the admin is not in every drive
+                got = mig.count_drive(d["id"], next(iter(mig.readers(mig._members(d["id"]))), None))
+            else:
+                got = _count_target_drive(svc, d["id"])
         except Exception as exc:  # noqa: BLE001
             total["_failed"] += 1
             total["_notes"].append(str(exc)[:110])

@@ -30,3 +30,8 @@ def test_adminless_lists_and_acts_only_as_people_who_signed_in(tmp_path, monkeyp
     assert m.reader_for("d1", "SD") == "ann@src.example"            # Bob is the organiser but never signed in
     assert m.copiers_for("d1") == ["ann@src.example"]
     assert all(kw.get("useDomainAdminAccess") is False for kw in seen[1:])
+
+
+def test_adminless_reads_a_drive_its_person_is_in_only_through_a_group(tmp_path):
+    m = _migrator(tmp_path, [])
+    assert m.readers([{"type": "group", "role": "writer", "emailAddress": "team@src.example"}]) == ["ann@src.example"]

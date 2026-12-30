@@ -356,9 +356,10 @@ SHARED_DRIVE_TABLE = ("CREATE TABLE IF NOT EXISTS discovery_shared_drives (drive
                       "read_as TEXT, error TEXT, scanned_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')))")
 
 
-def scan_shared_drives(admin_drive, drive_as, conn, domain: str) -> list[dict]:
+def scan_shared_drives(admin_drive, drive_as, conn, domain: str, readers=None) -> list[dict]:
     """Every shared drive of the tenant: files, folders, bytes, members. `drive_as(email)` is a Drive client for
-    that user. A drive no member of this domain can read is recorded with its error, never left out."""
+    that user; `readers(members)` names who else can read it (people in its groups). A drive no member of this domain
+    can read is recorded with its error, never left out."""
     conn.execute(SHARED_DRIVE_TABLE)
     out, token = [], None
     while True:
@@ -380,6 +381,8 @@ def scan_shared_drives(admin_drive, drive_as, conn, domain: str) -> list[dict]:
                 row["member_count"] = len(perms)
                 reader = next((p["emailAddress"] for p in perms if p.get("type") == "user"
                                and str(p.get("emailAddress", "")).lower().endswith("@" + domain.lower())), None)
+                if not reader and readers:
+                    reader = next(iter(readers(perms)), None)
                 if not reader:
                     raise RuntimeError("no member of this domain can read it")
                 row["read_as"] = reader

@@ -202,10 +202,7 @@ class TenantCheck:
                   if m != ("user", (s.target_admin or "").lower())]
             # A member reads it (domain-admin access cannot list a drive's files). Picked
             # here, not by sd.reader_for, which records a skip in the ledger: a check writes nothing.
-            people = sorted((p for p in members if p.get("type") == "user" and p.get("emailAddress")),
-                            key=lambda p: shared_drives.ROLE_ORDER.index(p["role"])
-                            if p.get("role") in shared_drives.ROLE_ORDER else 9)
-            reader = people[0]["emailAddress"] if people else None
+            reader = next(iter(sd.readers(members)), None)
             if reader is None:
                 notes.append(f"{label}: no member can read its items, so they were not compared")
             else:

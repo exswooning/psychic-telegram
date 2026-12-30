@@ -52,8 +52,9 @@ Granting the admin access is not the answer: SOURCE_SCOPES is
 (insufficientPermissions), and widening that scope would break both the
 read-only guarantee and every deployment whose Admin Console grant does not
 already include it. Instead each drive is read as one of its own members
-(`reader_for`), which needs no write and no new scope. A drive with no user
-member is reported and skipped, not fatal.
+(`reader_for`), or as a person in one of its member groups (`readers`), which
+needs no write and no new scope. A drive nobody can read is reported and
+skipped, not fatal.
 
     python3 shared_drives.py --inventory --all-drives
     python3 shared_drives.py --migrate --all-drives
@@ -183,6 +184,50 @@ class SharedDriveMigrator:
                 return totals
 
     # -- access ---------------------------------------------------------------
+    def _own(self, email: str) -> bool:
+        """This tenant's own person: delegation can act as nobody else, an outside partner least of all."""
+        domain = (getattr(self.settings, "source_domain", "") or "").lower()
+        return bool(self.db.resolve_identity(email)) or bool(domain and email.lower().endswith("@" + domain))
+
+    def _group_people(self, members: list[dict], roles: list[str] = ROLE_ORDER) -> list[str]:
+        """This tenant's people in the drive's member groups, best role first: a group's people are members too.
+        Read-only, with the group scope the group migration already holds; groups inside groups included."""
+        if self._adminless():
+            return []
+        out: list[str] = []
+        for g in sorted((p for p in members if p.get("type") == "group" and p.get("role") in roles
+                         and p.get("emailAddress")), key=lambda p: roles.index(p["role"])):
+            try:
+                # ponytail: a group's first 200 people; one is enough to read, 200 copy 150 TB a day.
+                resp = self._retry(lambda g=g: self.auth.source_directory().members().list(
+                    groupKey=g["emailAddress"], includeDerivedMembership=True, maxResults=200).execute(),
+                    "directory.members.list")
+            except Exception as exc:      # noqa: BLE001 - another organisation's group, or no scope for groups
+                log.warning("cannot list the people in %s: %s", g["emailAddress"], str(exc)[:120])
+                continue
+            out += [m["email"].lower() for m in resp.get("members", [])
+                    if m.get("type", "USER") == "USER" and m.get("status", "ACTIVE") == "ACTIVE"
+                    and m.get("email") and self._own(m["email"])]
+        return list(dict.fromkeys(out))
+
+    def readers(self, members: list[dict]) -> list[str]:
+        """Whom Bitport can read a drive with these members as, best first. Writes nothing.
+
+        The admin where it is a member (fewer impersonations, and the access least likely to be revoked), then this
+        tenant's own members by role, then people in its groups. Somebody outside comes last: kept only because an
+        unmapped person on a second domain of this tenant looks the same."""
+        users = sorted((p for p in members if p.get("type") == "user" and p.get("emailAddress")
+                        and self._can_act(p["emailAddress"])),
+                       key=lambda p: ROLE_ORDER.index(p["role"]) if p.get("role") in ROLE_ORDER else len(ROLE_ORDER))
+        emails = [p["emailAddress"] for p in users]
+        if any(e.lower() == self.admin_user.lower() for e in emails):
+            return [self.admin_user]
+        if self._adminless():
+            # Listed without admin access, so whoever listed the drive is in it, through a group if not by name.
+            return emails or ([self.admin_user] if self._can_act(self.admin_user) else [])
+        own = [e for e in emails if self._own(e)]
+        return own or self._group_people(members) + emails
+
     def reader_for(self, drive_id: str, name: str = "") -> str | None:
         """Someone who can actually read this drive, or None if nobody can.
 
@@ -219,21 +264,14 @@ class SharedDriveMigrator:
             self.db.log_audit(self.admin_user, drive_id, "shared_drive", "FAILED",
                               f"{name}: its members could not be listed, so nothing was copied: {str(exc)[:200]}")
             return None
-        users = [p for p in members if p.get("type") == "user"
-                 and p.get("emailAddress") and self._can_act(p["emailAddress"])]
-        # Already a member? Stay as the admin -- fewer impersonations, and the
-        # admin is the account whose access is least likely to be revoked.
-        if any(p["emailAddress"].lower() == self.admin_user.lower() for p in users):
-            return self.admin_user
-        users.sort(key=lambda p: ROLE_ORDER.index(p.get("role"))
-                   if p.get("role") in ROLE_ORDER else len(ROLE_ORDER))
-        if not users:
+        people = self.readers(members)
+        if not people:
             self.db.log_audit(self.admin_user, drive_id, "shared_drive",
                               "SKIPPED_NO_READABLE_MEMBER",
-                              f"{name}: no user member to read it as")
+                              f"{name}: nobody to read it as, by name or in its groups")
             log.warning("no member can read %r -- skipping", name or drive_id)
             return None
-        return users[0]["emailAddress"]
+        return people[0]
 
     def copiers_for(self, drive_id: str, managers_only: bool = False) -> list[str]:
         """Who can copy this drive's files out: its managers first, then content
@@ -254,7 +292,10 @@ class SharedDriveMigrator:
                  and p.get("role") in can_copy and p.get("emailAddress")
                  and self.db.resolve_identity(p["emailAddress"]) and self._can_act(p["emailAddress"])]
         found.sort(key=lambda p: can_copy.index(p["role"]))
-        return [p["emailAddress"] for p in found]
+        if found:
+            return [p["emailAddress"] for p in found]
+        # Nobody by name: the people in its groups hold the group's role.
+        return [e for e in self._group_people(members, can_copy) if self.db.resolve_identity(e)]
 
     def _members(self, drive_id: str, svc=None) -> list[dict]:
         out, token = [], None
