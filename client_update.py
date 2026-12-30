@@ -107,7 +107,7 @@ def build(conn, db, domains: tuple[str, str], now: datetime | None = None, appro
         todo.append(f"• {u['user']}: {u['note']}")
     lines += ["", "*Not migrated yet, and what to do:*"] + (todo or ["• Nothing so far."])
     if st["headline"]["state"] in ("all_moved", "approved"):
-        lines += ["", "*No tool can migrate these:*"] + [f"• {k}: {v}" for k, v in client_report.NOT_BY_ANY_TOOL]
+        lines += ["", "*Left in the old account:*"] + [f"• {k}: {v}" for k, v in rep["left_behind"]]
     lines += ["", "Reply STATUS any time for this update. The full report (every item with its link) is ready on request."]
     text = "\n".join(lines)
     if len(text) > MAX_CHARS:

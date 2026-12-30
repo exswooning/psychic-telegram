@@ -146,3 +146,12 @@ class TestEveryRunSaysWhatItCanDoToTheSource:
     def test_the_runner_says_it(self):
         import inspect, main
         assert "_say_source_access(settings)" in inspect.getsource(main._run_with_memory_pause)
+
+
+def test_the_scope_list_states_the_real_defaults(st):
+    """It said Chat is on by default for two months after the operator switched it off (lesson 218)."""
+    import scope
+    said = [(item.item, word == "On", getattr(st, var.lower())) for item in scope.SCOPE_MATRIX
+            for word, var in re.findall(r"\b(On|Off) by default \((MIGRATE_\w+)=", item.note)]
+    assert "Google Chat spaces and messages" in {name for name, _, _ in said} and len(said) > 5
+    assert [row for row in said if row[1] != bool(row[2])] == []

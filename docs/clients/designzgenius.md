@@ -54,7 +54,9 @@ info@'s 115 emails in the new Trash are the import's extra copies of its drafts,
 ## Open
 
 - Customer: DNS fixes in `designzgenius-dns-fixes.md` (SPF, DKIM, DMARC; DNS on Cloudflare); fix the declined card
-  or let the old Workspace lapse (nothing left only there); change both admin passwords.
+  or let the old Workspace lapse; change both admin passwords.
+- Google Chat was not migrated (it is, only when asked for) and may be left only in the old Workspace: ask whether the
+  two people used it before that Workspace lapses. Bitport cannot look, its access there is removed (30 Dec, lesson 218).
 - Operator: say when to remove the grants above and the BrowserOS sessions.
 
 ## 27 Dec 2026: emails whose Drive links still open the old Workspace (lesson 169)

@@ -149,7 +149,7 @@ export const MigrationDetail: React.FC = () => {
   const [quickUsers, setQuickUsers] = useState('')
   const [quickLimit, setQuickLimit] = useState('20')
   const [quickTransfer, setQuickTransfer] = useState<TransferMode | ''>('')
-  const [quickServices, setQuickServices] = useState<string[]>(QUICK_SERVICES)
+  const [quickServices, setQuickServices] = useState<string[]>(QUICK_SERVICES.filter((s) => s !== 'chat'))   // Chat only when asked for
   const [quickBusy, setQuickBusy] = useState(false)
   const [quickError, setQuickError] = useState<string | null>(null)
   const [fullError, setFullError] = useState<string | null>(null)

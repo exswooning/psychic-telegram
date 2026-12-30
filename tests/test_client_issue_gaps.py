@@ -149,6 +149,10 @@ def test_the_client_report_lists_what_the_client_must_do(db, identity, tmp_path)
     page = open(path).read()
     assert "NGOs to import" in page and "check by hand" in page.lower()
     assert (tmp_path / "incoming.csv").exists()
+    # Chat is migrated only when asked for: the client is told while the old Workspace still has it (lesson 218).
+    assert "<td>Google Chat</td>" in page
+    db.record_mapping(SRC_USER, "spaces/A", "spaces/B", "chat_space")
+    assert "Google Chat" not in dict(client_report.collect(db.conn)["left_behind"])
 
 
 def test_an_outsiders_share_is_recorded_with_owner_and_role(migrator, auth, db):

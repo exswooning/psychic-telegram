@@ -63,3 +63,8 @@ def test_many_owners_are_named_up_to_five_and_counted_after(db, identity):
     assert text.count("only the owner can share them. To fix") == 5 and "o7@gmail.com" in text and "o0@gmail.com" not in text
     assert "3 more owner(s), 3 item(s), 6.0 GB" in text and "8 item(s) need your action" in summary
     assert "0 emails" not in text and "0 emails" not in summary
+
+
+def test_the_last_update_names_what_stayed_in_the_old_account(db, identity):
+    text, _ = client_update.build(_ledger(db), db, ("s.example", "t.example"), approved_at="2026-12-20T00:00:00Z")
+    assert "*Left in the old account:*" in text and "• Google Chat: Not migrated" in text and "• Google Photos" in text

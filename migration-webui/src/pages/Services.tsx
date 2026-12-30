@@ -33,9 +33,8 @@ const Services: React.FC = () => {
   const [actions, setActions] = useState<Record<string, ActionSpec>>({})
   const [err, setErr] = useState<string | null>(null)
   // The phased actions below read these from the server, not from the
-  // per-run --services flag. They default OFF, so without this the
-  // full-scope button silently skipped Chat, Contacts and Tasks and
-  // nothing on screen said so.
+  // per-run --services flag. Without them on screen the full-scope button
+  // skipped what was off and nothing said so.
   const [svc, setSvc] = useState<Record<string, boolean>>({})
   const [dry, setDry] = useState(false)
   // Null until the shared-drive pass has actually run: a row of zeros
@@ -217,10 +216,8 @@ const Services: React.FC = () => {
               Full-scope run
             </Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-              Which services these two cover. Drive, Gmail and Calendar are on
-              by default; Chat, Contacts and Tasks each widen the OAuth grant,
-              and a scope the Admin console has not authorised fails every
-              call for that service — so they start off.
+              Which services these two cover. All of them start ticked except
+              Chat, which is migrated only when the client asks for it.
             </Typography>
             <Stack direction="row" spacing={2} sx={{ mb: 1, flexWrap: 'wrap' }}>
               {['drive', 'gmail', 'calendar', 'chat', 'contacts', 'tasks'].map((k) => (

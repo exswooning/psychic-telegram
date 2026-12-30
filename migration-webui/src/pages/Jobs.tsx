@@ -48,9 +48,9 @@ const SEEDABLE_SERVICES = ['drive', 'gmail', 'calendar', 'chat', 'contacts',
 const SERVICE_LABELS: Record<string, string> = { gmail_settings: 'gmail settings' }
 // main.py migrate --services help text is the source of truth: "drive,
 // gmail,calendar,chat,contacts,tasks -- or 'all' for every per-user
-// service." Its default is 'all', and so is this one: Chat included.
+// service." Its default is 'all', which leaves Chat out: it is migrated only when asked for, so it starts unticked.
 const MIGRATE_SERVICES = ['drive', 'gmail', 'calendar', 'chat', 'contacts', 'tasks']
-const DEFAULT_MIGRATE_SERVICES = MIGRATE_SERVICES
+const DEFAULT_MIGRATE_SERVICES = MIGRATE_SERVICES.filter((s) => s !== 'chat')
 
 type Health = 'running' | 'healthy' | 'propagating' | 'attention' | 'not_set_up' | 'unknown'
 

@@ -78,6 +78,15 @@ describe('a protected domain can be declared a sandbox from this page', () => {
   })
 })
 
+describe('what a migration started here covers', () => {
+  it('starts with everything ticked but Chat, which is migrated only when asked for (lesson 218)', async () => {
+    view()
+    fireEvent.click(await screen.findByTestId('tenant-card-source'))
+    expect(await screen.findByRole('checkbox', { name: 'chat' })).not.toBeChecked()
+    for (const s of ['drive', 'gmail', 'calendar', 'contacts', 'tasks']) expect(screen.getByRole('checkbox', { name: s })).toBeChecked()
+  })
+})
+
 describe('the advanced seed options are all present', () => {
   it('exposes every ability the seeder has', async () => {
     await openAdvanced()

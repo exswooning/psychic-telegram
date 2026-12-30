@@ -22,6 +22,8 @@ it('answers what a person wants to do, and says how it works inside only when as
   expect(screen.getByRole('button', { name: /Why is Drive so much slower/ })).toBeInTheDocument()
   fireEvent.change(screen.getByLabelText('Search help'), { target: { value: 'forgot password' } })
   expect(screen.getAllByRole('button', { name: /password/ })).toHaveLength(1)
+  fireEvent.change(screen.getByLabelText('Search help'), { target: { value: 'chat' } })
+  expect(screen.getByRole('button', { name: 'Are Google Chat conversations migrated?' })).toBeInTheDocument()
 })
 it('explains Simple and Full where they are chosen, and keeps the server out of Simple', () => {
   show(<Settings />)

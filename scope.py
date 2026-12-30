@@ -364,7 +364,8 @@ OTHER_SCOPE = [
               "cosmetic, since the dates people read (due, completed) survive"),
     ScopeItem("other", "Google Keep", NONE, "Keep API is admin-export only"),
     ScopeItem("other", "Google Chat spaces and messages", PARTIAL,
-              "On by default (MIGRATE_CHAT=false turns it off). Named spaces are recreated in "
+              "Off by default (MIGRATE_CHAT=true, or naming chat for one run, turns it on). "
+              "Named spaces are recreated in "
               "import mode and each message is replayed as its ORIGINAL "
               "sender, so a group conversation stays attributable rather than "
               "collapsing into one voice. In import mode each message keeps "

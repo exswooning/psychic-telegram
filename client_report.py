@@ -34,6 +34,9 @@ NOT_BY_ANY_TOOL = [
      "Access belongs to the old Google account. Before it is suspended, each old admin of those properties "
      "adds the new address (Analytics: Admin -> Account access management -> + -> Administrator)."),
 ]
+# Migrated only when asked for (config.chat_by_default), so a migration without it says so while there is still time.
+CHAT_LEFT = ("Google Chat", "Not migrated, because it was not asked for. Ask for it before the old Workspace is closed: "
+             "the conversations are lost with it.")
 # The Admin console settings Google exposes to no API: compared in both consoles by a person.
 CHECK_BY_HAND = [
     ("Gmail", "Routing: routing rules, default routing, catch-all, split delivery"),
@@ -157,7 +160,8 @@ def collect(conn, target_domain: str = "") -> dict:
               "GROUP BY source_id HAVING COUNT(*) > 1 ORDER BY 2 DESC")]
 
     checks = collections.Counter(r[0] for r in _rows(conn, "SELECT kind FROM fidelity_audit"))
-    return {"per_user": per_user, "not_copied": not_copied, "incoming": incoming, "messages": messages,
+    chat = _rows(conn, "SELECT 1 FROM id_mapping WHERE type='chat_space' LIMIT 1")
+    return {"left_behind": ([] if chat else [CHAT_LEFT]) + NOT_BY_ANY_TOOL, "per_user": per_user, "not_copied": not_copied, "incoming": incoming, "messages": messages,
             "outsiders": outsiders, "forms": forms, "gmail": gmail, "no_service": no_service,
             "at_root": at_root, "dups": dups, "checks": dict(checks)}
 
@@ -208,7 +212,7 @@ def write(data: dict, out: str, title: str, todo: list[tuple[str, str, str]]) ->
         if rows:
             with open(os.path.join(out, f"{key}.csv"), "w", newline="", encoding="utf-8") as fh:
                 csv.writer(fh).writerows([header] + rows)
-    parts.append("<h2>Not moved by any tool</h2>" + table(["What", "Note"], NOT_BY_ANY_TOOL))
+    parts.append("<h2>Left in the old account</h2>" + table(["What", "Note"], data["left_behind"]))
     parts.append("<h2>Admin console: check by hand in both consoles</h2><p>Google exposes these to no API.</p>"
                  + table(["Area", "Check"], CHECK_BY_HAND))
     path = os.path.join(out, "index.html")

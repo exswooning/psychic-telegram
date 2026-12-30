@@ -927,7 +927,10 @@ secondary calendars, groups, Gmail settings, calendar ACLs, rooms, comments,
 contacts, tasks, SSO profiles, form links -- defaults ON in config.py. **Chat is OFF by default
 (operator, 2026-10-31):** `MIGRATE_CHAT` defaults false, `--services all` expands without it
 (`main.resolve_services`, `api_server._expand_all`, both via `config.chat_by_default`), and
-naming `chat` or setting `MIGRATE_CHAT=true` still turns it on. Its findings are Chat API limits
+naming `chat` or setting `MIGRATE_CHAT=true` still turns it on. So no start screen may tick it by itself (three did until
+lesson 218: the Jobs page, the quick check and the saved run switches, which no longer restore a Chat tick). The client is
+asked in the message from Get started, and `client_report` / `client_update` name it under "Left in the old account"
+when no space was migrated. Its findings are Chat API limits
 (DM becomes a group chat, a bot cannot post or join -- `known_issues` chat.*). A run mints ONE token for every
 scope and one ungranted scope fails every call, so: the launch probes each pass's extra
 scopes and writes it on or off (`plan`, named in the launch detail); the run's own gate

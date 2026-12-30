@@ -155,12 +155,10 @@ class TestThePhasedRunCanChooseItsServices:
                    encoding="utf-8").read()
         assert "export async function fetchToggles" in src
 
-    def test_the_page_says_why_they_are_opt_in(self):
-        # A scope the console has not granted fails every call for that
-        # service -- that is why these are not simply on.
+    def test_the_page_says_which_one_starts_off(self):
+        # The switches themselves: test_webui_actions::TestServiceToggleDefaults.
         import re
-        src = re.sub(r"\s+", " ", self._page())
-        assert "widen the OAuth grant" in src
+        assert "All of them start ticked except Chat" in re.sub(r"\s+", " ", self._page())
 
     def test_a_failed_toggles_fetch_does_not_break_the_page(self):
         src = self._page()

@@ -39,7 +39,7 @@ const store = new Map<string, string>()
 vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null,
   setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) })
 
-import GetStarted from './GetStarted'
+import GetStarted, { CLIENT_MESSAGE } from './GetStarted'
 const show = () => render(<MemoryRouter><GetStarted /></MemoryRouter>)
 
 describe('GetStarted', () => {
@@ -154,5 +154,9 @@ describe('GetStarted', () => {
     expect(await screen.findByText("No: each of the client's people will sign in once instead.")).toBeInTheDocument()
     expect(screen.getByTestId('needs')).toHaveTextContent('Each person on the old Workspace signs in once and clicks Allow')
     await waitFor(() => expect(screen.getByTestId('start')).toBeEnabled())
+  })
+
+  it('asks the client about Google Chat, which is migrated only when they want it (lesson 218)', () => {
+    expect(CLIENT_MESSAGE).toMatch(/Google Chat conversations are migrated only if you ask for them\..*please tell us before we start/)
   })
 })

@@ -121,7 +121,8 @@ def _load_run_state() -> None:
 
     Merged rather than replaced, so a key added in a later version gets its
     default instead of being absent, and a file written by an older one does
-    not resurrect a setting that no longer exists.
+    not resurrect a setting that no longer exists. A Chat tick is not carried
+    over: one client asked for it, and this file serves every client.
     """
     try:
         with open(core._RUN_STATE_PATH, encoding="utf-8") as fh:
@@ -135,7 +136,7 @@ def _load_run_state() -> None:
             continue                              # dropped setting; ignore it
         if isinstance(core._RUN_STATE[k], dict) and isinstance(v, dict):
             core._RUN_STATE[k].update(
-                {sk: sv for sk, sv in v.items() if sk in core._RUN_STATE[k]})
+                {sk: sv for sk, sv in v.items() if sk in core._RUN_STATE[k] and sk != "chat"})
         elif type(v) is type(core._RUN_STATE[k]):
             core._RUN_STATE[k] = v
 

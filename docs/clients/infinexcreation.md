@@ -78,6 +78,8 @@ unticked. The source's box was done in the agent browser; the target's through t
 - DNS: infinexcreation.com has MX, SPF and DKIM; no DMARC record. After the switch, generate and start DKIM in the
   new Workspace's Admin console and publish the new key.
 - No groups or aliases on either side. Nothing has to be recorded on the day: Bitport sees the change in Google itself.
+- Google Chat is not migrated, and nothing is lost: on 30 Dec each of the 3 had one conversation in the old Workspace, with an
+  app, 7 messages in all (read-only count, lesson 218).
 
 ## The day of the switch (rehearsed on copies, 29 Dec 2026, lesson 206)
 

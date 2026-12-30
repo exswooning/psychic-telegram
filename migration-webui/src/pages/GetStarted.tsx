@@ -168,6 +168,7 @@ HOW LONG IT TAKES
 From a few hours to a few days, depending on how much there is. Larger Workspaces are migrated in stages over several days. You do not need to do anything while it runs.
 
 WHAT MAY NOT COME ACROSS
+Google Chat conversations are migrated only if you ask for them. If your team uses Google Chat, please tell us before we start.
 Files that people outside your company own and have shared with you stay with their owners. If anything cannot be migrated, we will list it for you rather than leave it out quietly.
 
 YOUR PRIVACY

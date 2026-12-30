@@ -733,10 +733,18 @@ describe('MigrationDetail: quick migrate', () => {
     await open(); await send()
     await waitFor(() => expect(startMigration).toHaveBeenCalled())
     const [, services, users, dry, account, mode, sample] = startMigration.mock.calls[0]
-    // Chat too, now that it honours the sample limit (one item per message).
-    expect(services).toEqual(['drive', 'gmail', 'calendar', 'contacts', 'tasks', 'chat'])
+    // Not Chat: naming it counts as the client having asked for it (lesson 218).
+    expect(services).toEqual(['drive', 'gmail', 'calendar', 'contacts', 'tasks'])
     expect(users).toEqual(['zane@source.example.com', 'ada@source.example.com'])
     expect([dry, account, mode, sample]).toEqual([false, 7, 'engine', 20])
+  })
+
+  it('checks Chat too once it is ticked', async () => {
+    await open()
+    fireEvent.click(screen.getByTestId('quick-svc-chat'))
+    await send()
+    await waitFor(() => expect(startMigration).toHaveBeenCalled())
+    expect(startMigration.mock.calls[0][1]).toContain('chat')
   })
 
   it('takes a bare name as the address on the SOURCE tenant', async () => {
@@ -792,7 +800,7 @@ describe('MigrationDetail: quick migrate', () => {
 
   it('refuses no services', async () => {
     await open()
-    for (const svc of ['drive', 'gmail', 'calendar', 'contacts', 'tasks', 'chat']) fireEvent.click(screen.getByTestId(`quick-svc-${svc}`))
+    for (const svc of ['drive', 'gmail', 'calendar', 'contacts', 'tasks']) fireEvent.click(screen.getByTestId(`quick-svc-${svc}`))
     await send()
     expect(await screen.findByText(/Tick at least one service/)).toBeInTheDocument()
     expect(startMigration).not.toHaveBeenCalled()

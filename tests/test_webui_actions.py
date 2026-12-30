@@ -91,12 +91,13 @@ class TestNewActionsAreWellFormed:
 
 
 class TestServiceToggleDefaults:
-    def test_chat_contacts_and_tasks_are_on_like_everything_else(self):
+    def test_contacts_and_tasks_are_on_like_everything_else_and_chat_is_not(self):
         """Full scope by default. An ungranted scope no longer fails every call:
         the run's gate re-grants it, or switches off that one pass by name
-        (fidelity.drop_ungranted) -- so off-by-default only ever lost data."""
+        (fidelity.drop_ungranted) -- so off-by-default only ever lost data.
+        Chat alone is migrated only when asked for (operator, 31 Oct 2026; lesson 218)."""
         svcs = webui._RUN_STATE["services"]
-        assert svcs["chat"] is True
+        assert svcs["chat"] is False
         assert svcs["contacts"] is True
         assert svcs["tasks"] is True
 

@@ -1607,17 +1607,12 @@ from webui_cache import (
 
 # dry-run + which services "Migrate"/"Delta" run. Mirrors the TUI's
 # d/t/s keys so the web buttons behave identically to the keyboard.
-#
-# contacts/tasks off by default like chat: each widens the OAuth grant, and a
-# scope the Admin Console has not authorised fails every call outright, so
-# enabling one must be a deliberate click, never a default.
 _RUN_STATE: dict = {
     "dry_run": False,
-    # Every per-user service on, Chat included: full scope by default
-    # (fidelity.py). A pass the tenant cannot grant is switched off at run
-    # time, by name -- never by a default nobody changed.
+    # Full scope by default (fidelity.py), except Chat: it is migrated only when asked for (config.chat_by_default),
+    # and naming it here counts as asking. A pass the tenant cannot grant is switched off at run time, by name.
     "services": {"drive": True, "gmail": True, "calendar": True,
-                "chat": True, "contacts": True, "tasks": True},
+                "chat": False, "contacts": True, "tasks": True},
     # Who carries the mail: this engine, or Google's Data Migration Service.
     #
     # One setting rather than two toggles, because the two independent ones
