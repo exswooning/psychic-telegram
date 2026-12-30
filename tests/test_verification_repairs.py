@@ -399,3 +399,23 @@ def test_a_user_left_only_with_files_edited_in_the_old_workspace_starts_no_repai
     monkeypatch.setattr(api,'_start_admitted',lambda *a:launches.append(a) or (True,'started'))
     api._dispatch_verification_repairs()
     assert not launches
+
+
+def test_a_check_that_finds_only_accepted_differences_starts_no_repair(db, settings, monkeypatch):
+    """infinexcreation.com, 26-30 Dec 2026: ten repairs inside a check of one person, 4 to 8 minutes each, changed
+    nothing. The background repairs have left these alone since lesson 134 (lesson 215)."""
+    R.enable(db)
+    ran = []
+    monkeypatch.setattr(R, 'reconcile_target_copies', lambda *a: 0)
+    monkeypatch.setattr(R, 'scoped_repair', lambda *a, **k: ran.append(a[3]) or {})
+    def drive(*diffs):
+        return {'drive': {**blank(), 'differences': [{'source': f's{n}', 'target': f't{n}', 'diffs': [d]}
+                                                     for n, d in enumerate(diffs)]}}
+    accepted = 'one tab more: Google adds it when a copied Form is relinked'
+    check = lambda user, per, **k: R.finished_user(None, db, settings, user, per, None, lambda f: f, lambda m: None, **k)  # noqa: E731
+    check('u@src', drive(accepted))
+    assert ran == []
+    check('other@src', drive(accepted, 'modified time not preserved'))      # one more that a repair can change
+    assert ran == ['other@src']
+    check('u@src', drive(accepted), requested=True)                         # a person asked for it
+    assert ran == ['other@src', 'u@src']

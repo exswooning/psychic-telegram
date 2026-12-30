@@ -34,7 +34,8 @@ const Outcome: React.FC<{ r: HistoryRun; full: boolean }> = ({ r, full }) => {
 /**
  * Every run one client has had, or every client's when none is named: migrate, delta, seed, reset, setup, dms... newest
  * first, as far back as the record goes. Runs that only compare or count outnumber the rest two to one, so they wait
- * behind the box; "Show older runs" fetches further back.
+ * behind the box; "Show older runs" fetches further back. Catch-ups that ended clean one after another are one row: at
+ * one every half hour they would push everything else off the page.
  */
 const RunsTable: React.FC<{ accountId?: number }> = ({ accountId }) => {
   const full = useFullView()
@@ -44,7 +45,7 @@ const RunsTable: React.FC<{ accountId?: number }> = ({ accountId }) => {
   const [view, setView] = useState<HistoryView | null>(null)
   const [error, setError] = useState('')
   const load = useCallback(() => {
-    fetchHistory(accountId, { checks, limit }).then((v) => { setView(v); setError('') })
+    fetchHistory(accountId, { checks, limit, fold: true }).then((v) => { setView(v); setError('') })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
   }, [accountId, checks, limit])
   useEffect(() => { load(); const t = setInterval(load, 30_000); return () => clearInterval(t) }, [load])
@@ -66,7 +67,12 @@ const RunsTable: React.FC<{ accountId?: number }> = ({ accountId }) => {
           <TableBody>
             {runs.map((r, i) => (
               <TableRow key={`${r.accountId}-${r.jobName}-${r.pid}-${r.startedAt}-${i}`} hover data-testid={`history-row-${i}`}>
-                <TableCell>{full ? <Chip size="small" variant="outlined" label={r.jobName} title={runWords(r.jobName)} /> : runWords(r.jobName)}</TableCell>
+                <TableCell>
+                  {full ? <Chip size="small" variant="outlined" label={r.jobName} title={runWords(r.jobName)} /> : runWords(r.jobName)}
+                  {(r.times ?? 1) > 1 && <Typography variant="caption" color="text.secondary" component="div">
+                    The last of {r.times} since {spokenTime(r.since)}
+                  </Typography>}
+                </TableCell>
                 {!accountId && <TableCell>
                   <Link component={RouterLink} to={`/migrations/${r.accountId}?tab=history`} underline="hover">{client(r)}</Link>
                 </TableCell>}

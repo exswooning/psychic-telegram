@@ -41,6 +41,16 @@ def test_sheet_time_zone_and_grid_are_put_back():
                                    "fields": "gridProperties.rowCount,gridProperties.columnCount"}}]
 
 
+def test_a_sheet_with_another_number_of_tabs_gets_no_tabs_settings():
+    """infinexcreation.com, 27-30 Dec 2026: relinking a copied Form adds a tab in front, and tabs are paired by position:
+    a small tab's size set on a big one deletes its rows, and the padding was written again at every check (lesson 215)."""
+    tab = lambda gid, rows: {"properties": {"sheetId": gid, "gridProperties": {"rowCount": rows, "columnCount": 26}}}  # noqa: E731
+    pad = {"defaultFormat": {"padding": {"top": 2, "right": 3, "bottom": 2, "left": 3}}}
+    source = {"properties": {"timeZone": "Asia/Kathmandu", **pad}, "sheets": [tab(1, 10), tab(2, 5000)]}
+    copy = {"properties": {"timeZone": "Etc/GMT"}, "sheets": [tab(9, 100), tab(1, 10), tab(2, 5000)]}
+    assert [list(r) for r in ns.sheet_requests(source, copy)] == [["updateSpreadsheetProperties"]]
+
+
 def test_the_unwritable_custom_margin_flag_is_not_a_difference():
     a = nf.canonical_native(_doc(None, {"magnitude": 36, "unit": "PT"}))
     b = nf.canonical_native(_doc(None, {"magnitude": 36, "unit": "PT"}, custom=True))

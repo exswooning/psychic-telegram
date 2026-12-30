@@ -93,6 +93,7 @@ def apply_migrations(db_path: str | None = None) -> list[str]:
             conn.executescript(script)
             applied.append(name)
         _apply_column_upgrades(conn)
+        _allow_half_an_hour(conn)
         conn.commit()
     finally:
         conn.close()
@@ -219,6 +220,21 @@ def _apply_column_upgrades(conn: sqlite3.Connection) -> None:
         for name, decl in cols:
             if name not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+
+
+def _allow_half_an_hour(conn: sqlite3.Connection) -> None:
+    """SQLite cannot change a CHECK in place, and catch_up_schedules took 1 to 168 hours until 30 Dec 2026: such a table
+    is made again as 022 has it now, with its rows, in one transaction (lesson 215)."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='catch_up_schedules' "
+                        "AND sql LIKE '%BETWEEN 1 AND 168%'").fetchone():
+        return
+    with open(os.path.join(MIGRATIONS_DIR, "022_catch_up_schedules.sql"), encoding="utf-8") as fh:
+        create = fh.read()
+    conn.execute("BEGIN IMMEDIATE")
+    rows = conn.execute("SELECT * FROM catch_up_schedules").fetchall()
+    conn.execute("DROP TABLE catch_up_schedules")
+    conn.execute(create)
+    conn.executemany("INSERT INTO catch_up_schedules VALUES (?,?,?,?,?,?)", rows)
 
 
 def ledger_stamp(path: str | None) -> tuple:

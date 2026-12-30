@@ -10,6 +10,7 @@ import copy
 import hashlib
 import json
 import os
+import sqlite3
 import time
 
 from db import utc_now
@@ -253,6 +254,20 @@ def queued_repairable(db, user) -> dict:
         if isinstance(item, dict) and item.get("id"):
             out.setdefault(r["service"], []).append(item)
     return out
+
+
+def only_accepted(conn, user: str) -> bool:
+    """Every open finding of this user is a kind the gate counts as matching (parity_gate.ACCEPTED_KINDS): a repair
+    has nothing it may change. Started anyway, it wrote nothing, read INCOMPLETE and was checked again a minute
+    later, two checks each time the findings changed (infinexcreation.com, 26 Dec 2026, lesson 134)."""
+    import parity_gate
+    try:
+        kinds = {r[0] for r in conn.execute("SELECT issue FROM verification_repair_queue WHERE source_user=? AND "
+                                            + ACTIVE_QUEUE_SQL, (user,))}
+    except sqlite3.Error:
+        return False
+    # A file edited in the old Workspace after its copy: the next catch-up copies it, nothing to repair (lesson 144).
+    return bool(kinds) and kinds <= parity_gate.ACCEPTED_KINDS | parity_gate.CATCH_UP_KINDS
 
 
 DEPLOY_FLAG = os.getenv("BITPORT_DEPLOY_FLAG", os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -683,6 +698,11 @@ def finished_user(auth, db, settings, user, per, limit, retry, progress=print, r
     queued = queued_repairable(db, user)
     verdict, _ = V.verdict_of(initial["users"], tuple(per))
     if verdict == "IDENTICAL" and not queued:
+        return None
+    if not requested and only_accepted(db.conn, user):
+        # The rule the background dispatcher has had since lesson 134; the repair inside a check did not: ten in four
+        # days for rohanbhandari@infinexcreation.com, 4 to 8 minutes each, that changed nothing (lesson 215).
+        progress(f"repair: {user} has only accepted differences left; nothing to repair")
         return None
     # What the handlers read: this check's findings plus the queue's open not-copied items. The
     # saved results stay this check's own.

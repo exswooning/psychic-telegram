@@ -247,6 +247,30 @@ class TestListRuns:
     def test_no_runs_is_an_empty_list_not_an_error(self, cp):
         assert W.list_runs(2) == []
 
+    def test_clean_catch_ups_in_a_row_are_one_row_and_any_other_run_keeps_them_apart(self):
+        """One every half hour filled the History's latest 200 within two days (lesson 215)."""
+        run = lambda name, at, rc=0: {"jobName": name, "startedAt": at, "rc": rc}      # noqa: E731
+        runs = [run("dms", 11, None), run("delta", 10), run("dms", 9), run("delta", 8), run("dms", 7), run("delta", 6),
+                run("delta", 5, 1), run("delta", 4), run("migrate", 3), run("delta", 2)]
+        assert [(r["jobName"], r["startedAt"], r.get("times"), r.get("since")) for r in W.fold_repeats(runs)] == [
+            ("dms", 11, None, None), ("delta", 10, 3, 6), ("dms", 9, 2, 7), ("delta", 5, None, None),
+            ("delta", 4, None, None), ("migrate", 3, None, None), ("delta", 2, None, None)]
+
+
+def test_a_clean_catch_up_of_a_client_on_a_schedule_sends_no_note(cp):
+    """Every half hour is up to 48 a day; one that failed still opens its incident (lesson 215)."""
+    import catch_up
+    b = Box(); b.reports["delta"] = report("PASS"); w = b.watcher()
+
+    def notes(account, pid, rc=0):
+        cp.clear()
+        b.jobs = [job("delta", account, pid)]; w.tick(); b.jobs = []; b.rc = {"delta": rc}; w.tick()
+        return len(cp)
+    catch_up.set_every(2, 0.5, "boss")
+    assert notes(2, 100) == 0
+    assert notes(3, 101) == 1             # no schedule: somebody started it
+    assert notes(2, 102, rc=1) == 1
+
 
 class TestIncidents:
     def _open(self, fp="fp1", **kw):

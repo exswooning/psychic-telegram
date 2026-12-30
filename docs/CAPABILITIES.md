@@ -61,8 +61,8 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 | POST | `/api/v2/benchmark/start` | benchmark.start | api_server.py | Launch benchmark_run.py detached, so it survives this request, a browser close, and an api_server restart -- the run takes hours and must not be tied… |
 | GET | `/api/v2/cap-schedule` | login | api_routes_adminless.py | The daily-limit schedule of one account: its batches, whether it sleeps or is paused, and what the last 24 h already copied. |
 | POST | `/api/v2/cap-schedule` | cap_schedule.{body.action} | api_routes_adminless.py | Make, pause, resume or clear the plan. `plan` cuts the users still not DONE into batches sized to the daily budget (largest first, from the source sc… |
-| GET | `/api/v2/catch-up` | login | api_routes_write.py | This migration's catch-up schedule: every N hours (0 = off), the last and next catch-up, and why it stopped. |
-| PUT | `/api/v2/catch-up` | catch_up.settings | api_routes_write.py | Catch up every N hours (1-168; 0 turns it off): a Delta with split mail, then Google's import, until the migration is approved or a domain switch is … |
+| GET | `/api/v2/catch-up` | login | api_routes_write.py | This migration's catch-up schedule: every N hours (0.5 = half an hour, 0 = off), the last and next catch-up, and why it stopped. |
+| PUT | `/api/v2/catch-up` | catch_up.settings | api_routes_write.py | Catch up every half hour (0.5) or every N hours (to 168; 0 turns it off): a Delta with split mail, then Google's import, until the migration is appro… |
 | GET | `/api/v2/claims` | login | api_routes_incidents.py | Who is migrating what, for this account. Operator-facing, so it goes through the session dependency rather than the node token. |
 | POST | `/api/v2/claims/acquire` | node token | api_routes_claims.py | A node asks to migrate one user (multi-node runs): granted with a lease, or refused with the reason. |
 | POST | `/api/v2/claims/finish` | node token | api_routes_claims.py | A node reports a user done or failed, which ends its claim. |
@@ -486,7 +486,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 
 ## Settings (environment variables)
 
-242 settings read from the environment (root modules). An empty default means unset unless the systemd unit or `/etc/bitport/*.env` sets it.
+243 settings read from the environment (root modules). An empty default means unset unless the systemd unit or `/etc/bitport/*.env` sets it.
 
 | setting | default | read in |
 |---|---|---|
@@ -555,6 +555,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 | `DMS_ALIGN_LABELS` | '1' | dms_pipeline.py |
 | `DMS_AT_MAIL_PASS` | '0' | api_server.py |
 | `DMS_DELTA_ATTEMPTS` | '5' | dms_pipeline.py |
+| `DMS_DELTA_FIRST_LOOK_SEC` | '180' | dms_migrate.py |
 | `DMS_LIGHT_SAMPLE` | '50' | dms_light_proof.py |
 | `DMS_LOCK_FILE` | '/tmp/bitport-dms.lock' | dms_migrate.py |
 | `DMS_METRICS_FILE` | (computed) | dms_migrate.py, webui.py, webui_jobs.py |

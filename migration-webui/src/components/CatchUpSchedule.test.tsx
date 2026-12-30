@@ -13,14 +13,14 @@ const onOnce = vi.fn()
 describe('CatchUpSchedule', () => {
   beforeEach(() => { vi.clearAllMocks(); setCatchUp.mockResolvedValue({ ok: true, detail: 'saved' }) })
 
-  it('says it is off and saves a number of hours', async () => {
+  it('says it is off and saves how often', async () => {
     fetchCatchUp.mockResolvedValue({ accountId: 13, everyHours: 0 })
     render(<CatchUpSchedule accountId={13} onOnce={onOnce} />)
     expect(screen.queryByText(/^Off\./)).toBeNull()      // not known yet: one that is on read "Off" until its answer came
     expect(await screen.findByText(/^Off\./)).toBeInTheDocument()
-    fireEvent.change(screen.getByTestId('catch-up-hours'), { target: { value: '4' } })
+    fireEvent.change(screen.getByLabelText('How often'), { target: { value: '0.5' } })
     fireEvent.click(screen.getByTestId('catch-up-save'))
-    await waitFor(() => expect(setCatchUp).toHaveBeenCalledWith(13, 4, 'catch up every 4 h (Migration page)'))
+    await waitFor(() => expect(setCatchUp).toHaveBeenCalledWith(13, 0.5, 'catch-up every half hour (Migration page)'))
     fireEvent.click(screen.getByRole('button', { name: 'Catch up once…' }))
     expect(onOnce).toHaveBeenCalled()
   })
@@ -34,6 +34,18 @@ describe('CatchUpSchedule', () => {
     fetchCatchUp.mockResolvedValue({ ...s, lastResult: 'started: pid 7' })
     render(<CatchUpSchedule accountId={13} onOnce={onOnce} />)
     expect(await screen.findByTestId('catch-up-state')).not.toHaveTextContent('pid')
+  })
+
+  it('says what happens when one takes longer than half an hour, and keeps a time it does not offer', async () => {
+    fetchCatchUp.mockResolvedValue({ accountId: 13, everyHours: 0.5, stopped: null })
+    const { unmount } = render(<CatchUpSchedule accountId={13} onOnce={onOnce} />)
+    expect(await screen.findByTestId('catch-up-state')).toHaveTextContent(/^Every half hour\..*the next starts right after it\.$/)
+    expect(screen.getByLabelText('How often')).toHaveValue('0.5')
+    unmount()
+    fetchCatchUp.mockResolvedValue({ accountId: 13, everyHours: 6, stopped: null })
+    render(<CatchUpSchedule accountId={13} onOnce={onOnce} />)
+    expect(await screen.findByTestId('catch-up-state')).toHaveTextContent('Every 6 hours.')
+    expect(screen.getByLabelText('How often')).toHaveValue('6')
   })
 
   it('says why it stopped', async () => {

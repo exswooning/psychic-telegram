@@ -46,29 +46,37 @@ describe('what it shows', () => {
     show()
     expect(await screen.findByRole('link', { name: 'Everest Foods' })).toHaveAttribute('href', '/migrations/3?tab=history')
     expect(screen.getByRole('link', { name: 'a.example to b.example' })).toHaveAttribute('href', '/migrations/5?tab=history')
-    expect(cp.view).toHaveBeenCalledWith(undefined, { checks: false, limit: 200 })
+    expect(cp.view).toHaveBeenCalledWith(undefined, { checks: false, limit: 200, fold: true })
   })
 
   it('shows one client alone without repeating its name', async () => {
     show(<RunsTable accountId={3} />)
     expect(await screen.findByText('Migration')).toBeInTheDocument()
     expect(screen.queryByRole('link')).toBeNull()
-    expect(cp.view).toHaveBeenCalledWith(3, { checks: false, limit: 200 })
+    expect(cp.view).toHaveBeenCalledWith(3, { checks: false, limit: 200, fold: true })
   })
 
   it('goes further back when asked, and shows the comparisons when asked', async () => {
     cp.view.mockResolvedValue(view([run()], { more: true }))
     show()
     fireEvent.click(await screen.findByRole('button', { name: 'Show older runs' }))
-    await waitFor(() => expect(cp.view).toHaveBeenLastCalledWith(undefined, { checks: false, limit: 400 }))
+    await waitFor(() => expect(cp.view).toHaveBeenLastCalledWith(undefined, { checks: false, limit: 400, fold: true }))
     fireEvent.click(screen.getByRole('checkbox', { name: /comparisons, counts and repairs/ }))
-    await waitFor(() => expect(cp.view).toHaveBeenLastCalledWith(undefined, { checks: true, limit: 200 }))
+    await waitFor(() => expect(cp.view).toHaveBeenLastCalledWith(undefined, { checks: true, limit: 200, fold: true }))
   })
 
   it('lists whatever job kinds it is handed, not a fixed set', async () => {
     cp.view.mockResolvedValue(view([run({ jobName: 'repair' }), run({ jobName: 'dms' }), run({ jobName: 'trim-filler' })]))
     show()
     for (const name of ['Repair', "Google's import", 'trim-filler']) expect(await screen.findByText(name)).toBeInTheDocument()
+  })
+
+  it('says how many clean catch-ups one row stands for', async () => {
+    cp.view.mockResolvedValue(view([run({ jobName: 'delta', times: 14, since: '2026-09-25T01:00:00Z' }), run()]))
+    show()
+    const rows = await screen.findAllByTestId(/history-row-/)
+    expect(rows[0]).toHaveTextContent(/The last of 14 since /)
+    expect(rows[1]).not.toHaveTextContent('since')
   })
 
   it('says when nothing has ever run, rather than an empty table with no explanation', async () => {

@@ -3,8 +3,10 @@ hours, counted from the account's last Delta however it started, waiting while a
 stopping at approval or a recorded domain switch. infinexcreation.com ran on a box timer first (26 Dec 2026)."""
 import asyncio
 import json
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
+import pytest
 
 import catch_up
 import control_plane_db as cpdb
@@ -53,6 +55,36 @@ def test_it_stops_at_approval_and_at_a_recorded_domain_switch():
                   ((T0 + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z"),))
     assert "domain switch" in catch_up.state(9304)["stopped"]
     assert 9304 not in catch_up.due(now=T0 + timedelta(days=1))
+
+
+def test_every_half_hour():
+    catch_up.set_every(9308, 0.5, "boss", now=T0)
+    catch_up.note(9308, "started: pid 1", started=True, now=T0)
+    assert 9308 not in catch_up.due(now=T0 + timedelta(minutes=29))
+    assert 9308 in catch_up.due(now=T0 + timedelta(minutes=30))
+    assert catch_up.state(9308)["nextAt"] == "2026-12-26T17:00:00Z"
+    assert [catch_up.words(h) for h in (0.5, 1, 4)] == ["every half hour", "every hour", "every 4 hours"]
+
+
+def test_a_table_that_only_took_whole_hours_is_made_again_with_its_rows(tmp_path):
+    """The live table refused half an hour: its CHECK said 1 to 168 (lesson 215)."""
+    path = str(tmp_path / "older.db")
+    row = (13, 4, "boss", "2026-12-26T16:44:08Z", "2026-12-30T07:45:22Z", "started: pid 1")
+    with sqlite3.connect(path) as c:
+        c.execute("CREATE TABLE catch_up_schedules (account_id INTEGER PRIMARY KEY, every_hours INTEGER NOT NULL "
+                  "CHECK (every_hours BETWEEN 1 AND 168), set_by TEXT NOT NULL, set_at TEXT NOT NULL, "
+                  "last_started_at TEXT, last_result TEXT)")
+        c.execute("INSERT INTO catch_up_schedules VALUES (?,?,?,?,?,?)", row)
+    c.close()
+    for _ in range(2):                                    # every start of the API runs it again
+        cpdb.apply_migrations(path)
+    with sqlite3.connect(path) as c:
+        assert c.execute("SELECT * FROM catch_up_schedules").fetchall() == [row]
+        c.execute("UPDATE catch_up_schedules SET every_hours=0.5")
+        assert c.execute("SELECT every_hours FROM catch_up_schedules").fetchone() == (0.5,)
+        with pytest.raises(sqlite3.IntegrityError):
+            c.execute("UPDATE catch_up_schedules SET every_hours=0.25")
+    c.close()
 
 
 def test_zero_turns_it_off():
@@ -111,7 +143,7 @@ def test_a_due_catch_up_starts_a_split_delta_with_the_import_unless_the_account_
     asyncio.run(api._start_due_catch_ups())
     body, op = sent[0]
     assert (body.account_id, body.mail_mode, body.catch_up, body.services) == (9306, "split", True, ["all"])
-    assert op.name == "catch-up schedule set by boss"
+    assert op.name == "catch-up schedule set by boss" and body.reason == "scheduled catch-up, every 4 hours"
     assert catch_up.state(9306)["lastResult"] == "started: started pid 7"
 
 
@@ -123,6 +155,12 @@ def test_the_setting_is_read_and_written_through_the_api(cp):
     v = cp.get(f"/api/v2/catch-up?account_id={me}").json()
     assert v["everyHours"] == 4 and v["setBy"] and v["stopped"] is None
     assert cp.put("/api/v2/catch-up", json={"reason": "x", "every_hours": 4}).status_code == 422   # reason too short
+    r = cp.put("/api/v2/catch-up", json={"reason": "a half hour behind", "every_hours": 0.5, "account_id": me})
+    assert r.status_code == 200 and "every half hour" in r.json()["detail"], r.text
+    assert cp.get(f"/api/v2/catch-up?account_id={me}").json()["everyHours"] == 0.5
+    for wrong in (0.3, 169, -1):
+        assert cp.put("/api/v2/catch-up", json={"reason": "not a time we keep", "every_hours": wrong,
+                                                "account_id": me}).status_code == 422
     assert cp.put("/api/v2/catch-up", json={"reason": "off now", "every_hours": 0, "account_id": me}).json()["ok"]
     assert cp.get(f"/api/v2/catch-up?account_id={me}").json()["everyHours"] == 0
 

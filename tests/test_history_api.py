@@ -181,3 +181,20 @@ class TestPastClients:
         assert ask(checks=False, limit=2) == (["migrate"], False)
         assert ask(limit=2) == (["repair", "verify"], True)
         assert ask(limit=0) == (["repair"], True)            # never an empty page for a client that has runs
+
+    def test_clean_catch_ups_in_a_row_are_one_row_before_the_limit(self, cp):
+        """A client with a catch-up every half hour would push every other run off the page (lesson 215)."""
+        aid = _signup(cp)
+        run_watch.record_started(aid, "migrate", 1, "2026-12-26T09:00:00Z")
+        run_watch.record_finished(aid, "migrate", 0, 1)
+        for n in range(8):
+            for i, name in enumerate(("delta", "dms")):
+                run_watch.record_started(aid, name, 10 + 2 * n + i, f"2026-12-30T0{n}:{i}0:00Z")
+                run_watch.record_finished(aid, name, 0, 10 + 2 * n + i)
+
+        def ask(**kw):
+            v = cp.get("/api/v2/history", params={"limit": 3, **kw}).json()
+            return [(r["jobName"], r.get("times"), r.get("since")) for r in v["runs"]], v["more"]
+        folded = ([("dms", 8, "2026-12-30T00:10:00Z"), ("delta", 8, "2026-12-30T00:00:00Z"), ("migrate", None, None)], False)
+        assert ask(account_id=aid, fold=True) == ask(everyone=True, fold=True) == folded
+        assert ask(account_id=aid) == ([("dms", None, None), ("delta", None, None), ("dms", None, None)], True)

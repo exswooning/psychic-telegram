@@ -453,7 +453,7 @@ export const experimentAction = (name: string, action: 'start' | 'digest', accou
   cpFetch<ActionResult>(`/api/v2/experiments/${encodeURIComponent(name)}/${action}`,
     { method: 'POST', body: JSON.stringify({ reason, account_id: accountId }) })
 
-/** A migration's catch-up every N hours (catch_up.py): 0 = off; `stopped` says why it no longer runs. */
+/** A migration's catch-up every N hours (catch_up.py): 0.5 = half an hour, 0 = off; `stopped` says why it no longer runs. */
 export interface CatchUpSchedule {
   accountId: number; everyHours: number; setBy?: string; setAt?: string; lastCatchUpAt?: string | null
   nextAt?: string; lastResult?: string | null; stopped?: string | null
@@ -2430,14 +2430,18 @@ export interface HistoryRun {
   running: boolean
   /** Whose run it is, when every client's are listed. */
   accountId?: number
+  /** Folded: how many clean ones in a row this one stands for, and when the first of them began. */
+  times?: number
+  since?: string | null
 }
 export interface HistoryView {
   accountId: number | null; runs: HistoryRun[]; more?: boolean
   clients?: Record<string, { name: string; source: string; target: string }>
 }
-/** One client's runs, or every client's. `checks`: also the runs that only compare or count. */
-export const fetchHistory = (accountId?: number, { checks = true, limit = 200 } = {}) =>
-  cpFetch<HistoryView>(`/api/v2/history?${accountId ? `account_id=${accountId}` : 'everyone=true'}&checks=${checks}&limit=${limit}`)
+/** One client's runs, or every client's. `checks`: also the runs that only compare or count. `fold`: catch-ups that ended
+ *  clean one after another are one row. */
+export const fetchHistory = (accountId?: number, { checks = true, limit = 200, fold = false } = {}) =>
+  cpFetch<HistoryView>(`/api/v2/history?${accountId ? `account_id=${accountId}` : 'everyone=true'}&checks=${checks}&limit=${limit}&fold=${fold}`)
 
 /* Status: where a migration stands, in plain words (status_view.py). `internal` -- running jobs, the daily-limit schedule,
  * open incidents -- comes only to a superadmin: it says how the work is done, which a client is never told. */

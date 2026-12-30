@@ -119,6 +119,11 @@ def sheet_requests(source: dict, target: dict) -> list:
     sp, tp = source.get("properties") or {}, target.get("properties") or {}
     if sp.get("timeZone") and sp["timeZone"] != tp.get("timeZone"):
         reqs.append({"updateSpreadsheetProperties": {"properties": {"timeZone": sp["timeZone"]}, "fields": "timeZone"}})
+    if len(source.get("sheets") or []) != len(target.get("sheets") or []):
+        # Tabs are paired by position. The tab Google adds in front when a copied Form is relinked took the first tab's
+        # place, so a tab's size could be set on another one, and fewer rows than it holds deletes the rest. The padding
+        # was written again at every check too (infinexcreation.com, lesson 215).
+        return reqs
     for ss, ts in zip(source.get("sheets") or [], target.get("sheets") or []):
         sg = (ss.get("properties") or {}).get("gridProperties") or {}
         tg = (ts.get("properties") or {}).get("gridProperties") or {}

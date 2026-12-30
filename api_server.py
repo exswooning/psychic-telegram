@@ -2344,20 +2344,6 @@ def _not_waiting_on_the_import(conn, path: str, users: list[str]) -> list[str]:
     return out
 
 
-def _only_accepted(conn, user: str) -> bool:
-    """Every open finding of this user is a kind the gate counts as matching (parity_gate.ACCEPTED_KINDS): a repair
-    has nothing it may change. Started anyway, it wrote nothing, read INCOMPLETE and was checked again a minute
-    later, two checks each time the findings changed (infinexcreation.com, 26 Dec 2026, lesson 134)."""
-    import parity_gate
-    try:
-        kinds = {r[0] for r in conn.execute("SELECT issue FROM verification_repair_queue WHERE source_user=? "
-                                            "AND state NOT IN ('RESOLVED','OUT_OF_SCOPE')", (user,))}
-    except sqlite3.Error:
-        return False
-    # A file edited in the old Workspace after its copy: the next catch-up copies it, nothing to repair (lesson 144).
-    return bool(kinds) and kinds <= parity_gate.ACCEPTED_KINDS | parity_gate.CATCH_UP_KINDS
-
-
 def _dispatch_verification_repairs():
     from db import MigrationDB
     import verification_repairs
@@ -2400,7 +2386,7 @@ def _dispatch_verification_repairs():
             # frees up, so one big mailbox no longer holds three finished slots idle for hours (info@'s
             # 40,000 messages kept the batch open 90 minutes after the other three users were done).
             users = [u for u in _not_waiting_on_the_import(d.conn, path, verification_repairs.due_users(d))
-                     if not _only_accepted(d.conn, u)][:BACKLOG_USERS]
+                     if not verification_repairs.only_accepted(d.conn, u)][:BACKLOG_USERS]
         finally:
             d.close()
         if not users:
@@ -2554,12 +2540,12 @@ def _open_accounts(op) -> list[dict]:
 CHECK_RUNS = ("verify", "verify-tenant", "user-tally", "tally", "repair", "discover")
 
 
-def _history_of_everyone(op, limit: int = 200, skip: tuple = ()) -> dict:
+def _history_of_everyone(op, limit: int = 200, skip: tuple = (), fold: bool = False) -> dict:
     """The runs of every migration this login may open, newest first, each naming its account; `clients` names those."""
     runs, clients = [], {}
     for a in _open_accounts(op):
         aid = a["id"]
-        got = _history_view(aid, limit + 1, skip)["runs"]
+        got = _history_view(aid, limit + 1, skip, fold)["runs"]
         if got:
             runs += [{**r, "accountId": aid} for r in got]
             clients[aid] = {"name": accounts_auth.client_name(a), **{
@@ -2568,10 +2554,11 @@ def _history_of_everyone(op, limit: int = 200, skip: tuple = ()) -> dict:
     return {"accountId": None, "runs": runs[:limit], "more": len(runs) > limit, "clients": clients}
 
 
-def _history_view(account_id: int | None, limit: int = 200, skip: tuple = ()) -> dict:
+def _history_view(account_id: int | None, limit: int = 200, skip: tuple = (), fold: bool = False) -> dict:
     """Every run this account has ever had -- migrate, delta, seed, reset, wipe,
     full-setup, verify, tally, dms, trim-filler, repair -- newest first, `skip`ped
-    kinds aside, `limit` at a time; `more` says older ones exist.
+    kinds aside, `limit` at a time; `more` says older ones exist. `fold`: catch-ups that
+    ended clean one after another are one row (run_watch.fold_repeats), before the limit.
 
     Almost all of it comes from run_watch.list_runs: every job that has ever passed
     through job admission registers in run_events regardless of which process
@@ -2582,14 +2569,14 @@ def _history_view(account_id: int | None, limit: int = 200, skip: tuple = ()) ->
     than changing how repair is launched.
     """
     import run_watch
-    runs = run_watch.list_runs(account_id, limit=limit + 1, skip=skip)
+    runs = run_watch.list_runs(account_id, limit=None if fold else limit + 1, skip=skip)
     path = _ledger_path(account_id)
     if os.path.isfile(path) and "repair" not in skip:
         try:
             with cpdb.ro(path) as conn:
                 for r in conn.execute(
                         "SELECT started_at, finished_at, summary, error FROM repair_runs "
-                        "ORDER BY id DESC LIMIT ?", (limit + 1,)).fetchall():
+                        "ORDER BY id DESC LIMIT ?", (-1 if fold else limit + 1,)).fetchall():
                     runs.append({
                         "jobName": "repair", "pid": None,
                         "startedAt": r["started_at"], "finishedAt": r["finished_at"],
@@ -2600,6 +2587,8 @@ def _history_view(account_id: int | None, limit: int = 200, skip: tuple = ()) ->
         except Exception:      # noqa: BLE001 - a ledger from before repair_runs existed
             logging.getLogger(__name__).debug("ignored an error", exc_info=True)
     runs.sort(key=lambda r: r["startedAt"] or "", reverse=True)
+    if fold:
+        runs = run_watch.fold_repeats(runs)
     return {"accountId": account_id, "runs": runs[:limit], "more": len(runs) > limit}
 
 
@@ -2973,8 +2962,8 @@ _PHASE_OF_JOB = {"dms": "dms", "user-tally": "tally"}
 
 
 class CatchUpSettings(WriteAction):
-    """Catch up every N hours (catch_up.py): 1-168, 0 turns it off."""
-    every_hours: int = Field(ge=0, le=168)
+    """Catch up every half hour (0.5) or every N hours, to 168 (catch_up.py); 0 turns it off."""
+    every_hours: float = Field(ge=0, le=168, multiple_of=0.5)
     account_id: int | None = None
 
 
@@ -3023,7 +3012,7 @@ async def _start_due_catch_ups() -> None:
         s = await _off_loop(catch_up.state, aid)
         op = Operator(name=f"catch-up schedule set by {s['setBy']}", role="admin",
                       account_id=aid, login_id=aid, is_superadmin=True)
-        body = StartDelta(reason=f"scheduled catch-up, every {s['everyHours']} h", services=["all"],
+        body = StartDelta(reason=f"scheduled catch-up, {catch_up.words(s['everyHours'])}", services=["all"],
                           mail_mode="split", catch_up=True, account_id=aid)
         try:
             res = await migrate_delta(body, op)

@@ -590,3 +590,63 @@ def test_a_complete_this_watch_saw_running_is_accepted_whatever_its_user_count(d
                   {"status": "complete", "metrics": {"Users processed": 2}}])
     monkeypatch.setattr(dms_migrate, "status", lambda *a, **k: next(reads))
     assert dms_migrate.wait_then_tally(1, 10, False, tally=False, users=None) == 0
+
+
+def test_a_started_import_is_not_approved_or_pressed_again(monkeypatch):
+    """infinexcreation.com, 26-30 Dec 2026: "step4-start" is also where a started import stands, so every delta looked
+    for an approval email, signed in again and pressed "Run delta import" a second time (lesson 215)."""
+    import dms_migrate
+    monkeypatch.delenv("TARGET_DOMAIN", raising=False)
+    presses, waits = [], []
+    monkeypatch.setattr(dms_migrate, "start", lambda *a, **k: presses.append(1) or {
+        "ok": True, "step": "step4-start", "detail": "delta import started", "did": [], "manual": "",
+        "started": True, "delta": True})
+    monkeypatch.setattr(dms_migrate, "approve_as_source", lambda *a: pytest.fail("signed in to approve a started import"))
+    monkeypatch.setattr(dms_migrate, "wait_then_tally", lambda *a, **k: waits.append(k["pressed_delta"]) or 0)
+    assert dms_migrate.main(["--apply", "--until-done", "5", "--identities", "none.csv"]) == 0
+    assert presses == [1] and waits == [True]
+
+
+def _quick_look(monkeypatch, db, settings, states, pressed=True, users=None, short=(0,), counted=True):
+    """What a finished delta's watch slept, and what it let the count copy by itself, reading `states` one by one."""
+    import config
+    import dms_migrate
+    import mail_completion
+    settings.mail_completion_check = "counts" if counted else "full"
+    slept, repaired, short = [], [], iter(short)
+    monkeypatch.setattr(config, "Settings", lambda *a, **k: settings)
+    monkeypatch.setattr(dms_migrate, "DONE_POLL_SEC", 900)
+    monkeypatch.setattr(dms_migrate, "DELTA_FIRST_LOOK_SEC", 180)
+    monkeypatch.setattr(dms_migrate.time, "sleep", lambda s: slept.append(round(s)))
+    states = iter(states)
+    monkeypatch.setattr(dms_migrate, "status", lambda *a, **k: {"status": next(states)})
+    monkeypatch.setattr(dms_migrate, "record_deliveries", lambda *a: next(short))
+    monkeypatch.setattr(mail_completion, "compare_mail_counts",
+                        lambda *a, **k: repaired.append(k["repair_max"]) or {"blocked": next(short)})
+    rc = dms_migrate.wait_then_tally(240, 10, False, tally=False, users=users, pressed_delta=pressed)
+    return rc, slept, repaired
+
+
+def test_a_delta_is_looked_at_after_three_minutes_and_that_look_can_only_pass(db, settings, monkeypatch):
+    """A few people's delta is over in a minute or two; a quarter of an hour passed before anyone looked (lesson 215).
+    The console may still show the import before this one then, so what is short is looked for again, not copied."""
+    look = lambda *a, **k: _quick_look(monkeypatch, db, settings, *a, **k)      # noqa: E731
+    assert look(["complete"]) == (0, [180], [0])                                         # everything is there: done
+    assert look(["complete", "complete"], short=(1, 0)) == (0, [180, 900], [0, 25])      # short: looked for again
+    assert look(["complete", "complete"], short=(1, 1)) == (2, [180, 900], [0, 25])      # still short: said so
+    assert look(["Stopped", "In progress", "complete"]) == (0, [180, 900, 900], [25])    # the one before, stopped
+    assert look(["complete"], pressed=False) == (0, [900], [25])                         # not a delta: as before
+    assert look(["complete", "complete"], short=(1, 0), counted=False) == (0, [180, 900], [])
+
+
+def test_a_console_that_cannot_be_read_ends_the_watch_instead_of_holding_it_for_days(monkeypatch):
+    """The watch keeps the account's place, so a sign-in Google stopped held every later catch-up back (lesson 215)."""
+    import dms_migrate
+    now = [1000.0]
+    monkeypatch.setattr(dms_migrate.time, "time", lambda: now[0])
+    monkeypatch.setattr(dms_migrate.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    reads = iter([False, False, False, True, False, False, False, False])       # one that works starts the count again
+    monkeypatch.setattr(dms_migrate, "status", lambda *a: {"ok": (ok := next(reads)), "detail": "sign-in did not complete",
+                                                           "status": "In progress" if ok else "unknown"})
+    assert dms_migrate.wait_then_tally(4320, 10, False) == 1
+    assert next(reads, None) is None and now[0] == 1000 + 8 * dms_migrate.DONE_POLL_SEC

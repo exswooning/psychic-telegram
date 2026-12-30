@@ -231,7 +231,7 @@ def mark_handled(event_id: int) -> None:
         c.execute("UPDATE run_events SET handled_at=? WHERE id=?", (_now_iso(), event_id))
 
 
-def list_runs(account_id, limit: int = 200, skip: tuple = ()) -> list[dict]:
+def list_runs(account_id, limit: int | None = 200, skip: tuple = ()) -> list[dict]:
     """Every run this account has had, newest first, `skip`ped kinds aside -- for a History page, not for
     anything that decides an incident (open_runs/unhandled_finished above still own
     that). Paired the same way a finished event is matched to its own started one
@@ -272,6 +272,36 @@ def list_runs(account_id, limit: int = 200, skip: tuple = ()) -> list[dict]:
     runs.sort(key=lambda run: started if (started := _epoch(run["startedAt"])) is not None
               else float("-inf"), reverse=True)
     return runs[:limit]
+
+
+# What a catch-up or a mirror runs, time after time.
+REPEATING = ("delta", "dms", "verify", "mirror")
+
+
+def fold_repeats(runs: list[dict]) -> list[dict]:
+    """Runs of a kind in REPEATING that ended clean, one after another, as one row: the newest, with how many (`times`)
+    and when the first of them began (`since`). Any other run between two of them keeps them apart. `runs` newest first.
+    At one catch-up every half hour they filled the History's latest 200 within two days (lesson 215)."""
+    out, newest = [], {}
+    for r in runs:
+        name = r["jobName"]
+        if name not in REPEATING or r["rc"] != 0:
+            newest = {}
+        elif name in newest:
+            newest[name].update(times=newest[name].get("times", 1) + 1, since=r["startedAt"])
+            continue
+        else:
+            newest[name] = r
+        out.append(r)
+    return out
+
+
+def _scheduled_catch_up(aid, name: str) -> bool:
+    """A Delta of a client with a catch-up schedule: up to 48 a day, so a clean one is no news (lesson 215)."""
+    if name != "delta" or aid is None:
+        return False
+    import catch_up
+    return bool(catch_up.state(aid).get("everyHours"))
 
 
 # ---------------------------------------------------------------------------
@@ -928,7 +958,8 @@ class Watcher:
             _feed(f"FINISHED account={aid} job={name} rc={rc} verdict={verdict} report={run_id}")
             if kind:                      # a success is worth one quiet note, not an incident
                 try:
-                    notify.send(f"{name} finished: {verdict or 'no report'}", msg, "info")
+                    if not _scheduled_catch_up(aid, name):
+                        notify.send(f"{name} finished: {verdict or 'no report'}", msg, "info")
                 except Exception as exc:      # noqa: BLE001
                     log.warning("notify failed: %s", exc)
         mark_handled(ev["id"])

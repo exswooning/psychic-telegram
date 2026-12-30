@@ -602,20 +602,21 @@ async def run_phases_view(account_id: int, op: core.Operator = core.Depends(core
 
 @app.get("/api/v2/history")
 async def history(account_id: int | None = None, everyone: bool = False, checks: bool = True, limit: int = 200,
-                  op: core.Operator = core.Depends(core.operator)):
+                  fold: bool = False, op: core.Operator = core.Depends(core.operator)):
     """Every run this account has ever had, newest first -- migrate, delta, seed,
     reset, wipe, full-setup, verify, tally, dms, trim-filler, repair -- or, with `everyone`,
     those of every migration this login may open. `checks=false` leaves out the runs that only
-    look; `limit` at a time, `more` when there are older ones. See _history_view."""
+    look; `fold=true` shows catch-ups that ended clean one after another as one row, with how many (`times`) and
+    `since` when; `limit` at a time, `more` when there are older ones. See _history_view."""
     core.require_login(op)
     limit, skip = max(1, min(limit, 5000)), () if checks else core.CHECK_RUNS
     if everyone:
-        return await core._off_loop(core._history_of_everyone, op, limit, skip)
+        return await core._off_loop(core._history_of_everyone, op, limit, skip, fold)
     aid = account_id if account_id is not None else op.account_id
     if not aid:
         return {"accountId": None, "runs": [], "more": False}
     core._require_account_access(aid, op)
-    return await core._off_loop(core._history_view, aid, limit, skip)
+    return await core._off_loop(core._history_view, aid, limit, skip, fold)
 
 
 @app.get("/api/v2/quick/latest")
@@ -662,7 +663,8 @@ async def quick_latest_markdown(account_id: int | None = None, op: core.Operator
 
 @app.get("/api/v2/catch-up")
 async def catch_up_view(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
-    """This migration's catch-up schedule: every N hours (0 = off), the last and next catch-up, and why it stopped."""
+    """This migration's catch-up schedule: every N hours (0.5 = half an hour, 0 = off), the last and next catch-up, and
+    why it stopped."""
     core.require_login(op)
     aid = account_id if account_id is not None else op.account_id
     core._require_account_access(aid, op)
@@ -672,15 +674,15 @@ async def catch_up_view(account_id: int | None = None, op: core.Operator = core.
 
 @app.put("/api/v2/catch-up")
 async def catch_up_set(body: core.CatchUpSettings, op: core.Operator = core.Depends(core.operator)):
-    """Catch up every N hours (1-168; 0 turns it off): a Delta with split mail, then Google's import, until the
-    migration is approved or a domain switch is recorded (catch_up.py)."""
+    """Catch up every half hour (0.5) or every N hours (to 168; 0 turns it off): a Delta with split mail, then Google's
+    import, until the migration is approved or a domain switch is recorded (catch_up.py)."""
     core.require_admin(op)
     aid = core._resolve_account(body, op)
     import catch_up
 
     def _set() -> tuple[bool, str]:
         catch_up.set_every(aid, body.every_hours, op.name)
-        return True, (f"catch-up every {body.every_hours} h for account {aid}" if body.every_hours
+        return True, (f"catch-up {catch_up.words(body.every_hours)} for account {aid}" if body.every_hours
                       else f"catch-up schedule off for account {aid}")
     return await core._gated(op, "catch_up.settings", body, f"account:{aid}", _set)
 

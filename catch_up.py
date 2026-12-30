@@ -1,5 +1,5 @@
 """
-catch_up.py -- a migration's catch-up every N hours, until it is approved or a domain switch is recorded.
+catch_up.py -- a migration's catch-up every half hour or every N hours, until it is approved or a domain switch is recorded.
 
 Between the bulk copy and the cutover the client still works in the old Workspace, so new mail and files keep
 arriving there. A Delta every N hours (split mail, then Google's import for the rest) keeps the new Workspace close,
@@ -8,7 +8,8 @@ through the Delta endpoint, gated and audited like a click (api_server._start_du
 ran on a box timer first (lesson 135).
 
 The next one is due N hours after the account's last Delta, however that started (a click, a box timer, this
-schedule), so two of them never double up; a due one waits while any job of the account runs or waits.
+schedule), so two of them never double up; a due one waits while any job of the account runs or waits. One that takes
+longer than the time between two is followed by the next at once.
 """
 from __future__ import annotations
 
@@ -27,8 +28,12 @@ def _parse(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
 
 
-def set_every(account_id: int, hours: int, by: str, now: datetime | None = None) -> None:
-    """Every `hours` hours (1-168); 0 turns the schedule off."""
+def words(hours: float) -> str:
+    return {0.5: "every half hour", 1: "every hour"}.get(hours, f"every {hours:g} hours")
+
+
+def set_every(account_id: int, hours: float, by: str, now: datetime | None = None) -> None:
+    """Every `hours` hours (0.5, half an hour, to 168); 0 turns the schedule off."""
     with cpdb.rw() as c:
         if not hours:
             c.execute("DELETE FROM catch_up_schedules WHERE account_id=?", (account_id,))

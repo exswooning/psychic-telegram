@@ -19,7 +19,8 @@ Live at `/app/` since 28 December 2026. It was built beside the earlier one from
 - **A migration's page** has five tabs: Overview, Migrate, People, Checks and problems, History and access. Its Overview and Home share
   `MigrationSummary.tsx`. The last one has its runs (`RunsTable.tsx`) and what Bitport still has in each Workspace (`AccessPanel.tsx`:
   it asks Google only when pressed, since an approved client is not watched). Migrate has "Keep the new Workspace up to date"
-  (`CatchUpSchedule.tsx`): every N hours, or Catch up once, now or at a set time; what is set to start is listed above it.
+  (`CatchUpSchedule.tsx`): every half hour to once a day, or Catch up once, now or at a set time; what is set to start is listed
+  above it. In a list of runs, catch-ups that ended clean one after another are one row ("The last of 14 since ...").
 - **People** (`Users.tsx`, `UserDetail.tsx`): whoever is stuck first, with what is in their way; `ReopenUser.tsx` looks at one person again.
 - **Help** (`HelpSystem.tsx`): what a person wants to do, in the words on the buttons, each with a link. Technical answers come with Full,
   or with a search. Change an answer together with what it describes.

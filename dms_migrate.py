@@ -1110,6 +1110,9 @@ def approve_as_source(timeout: int, headful: bool) -> list[str]:
 # How often to read a running import. Each read is a fresh sign-in, and an
 # import runs for hours, so this is slow on purpose.
 DONE_POLL_SEC = int(os.getenv("DMS_POLL_SEC", "900"))
+# One quick look at a delta before that: for a few people it is over in a minute or two (161 emails, infinexcreation.com,
+# lesson 215), and a quarter of an hour passed before anyone looked.
+DELTA_FIRST_LOOK_SEC = int(os.getenv("DMS_DELTA_FIRST_LOOK_SEC", "180"))
 
 
 def identity_sources(identities: str | None) -> list[str] | None:
@@ -1207,12 +1210,25 @@ def wait_then_tally(minutes: int, timeout: int, headful: bool, tally: bool = Tru
     # A delta this process pressed itself is this run's import even when it ends before the first reading: with fewer
     # users touched than mapped, a quick one was refused as "another import's result" (lesson 168).
     ran = pressed_delta         # this watch saw the import running: its "complete" is this import's own
+    quick = pressed_delta and DELTA_FIRST_LOOK_SEC < DONE_POLL_SEC
+    unread = 0
     while time.time() < deadline:
-        time.sleep(min(DONE_POLL_SEC, max(deadline - time.time(), 0)))
+        early, quick = quick, False
+        time.sleep(min(DELTA_FIRST_LOOK_SEC if early else DONE_POLL_SEC, max(deadline - time.time(), 0)))
         got = status(timeout, headful)
         state = got.get("status", "unknown")
         log(f"import status: {state} {got.get('metrics') or ''}")
         ran = ran or state == "In progress"
+        # Asked again for three days, a sign-in Google stopped held the account's place, so no catch-up could start and
+        # nothing said so (lesson 215).
+        unread = unread + 1 if got.get("ok") is False else 0
+        if unread == 4:
+            log(f"gave up: the console could not be read {unread} times in a row ({got.get('detail')})")
+            return 1
+        # The quick look can only pass: the console may still show the import before this one, so what is short is
+        # looked for again, and nothing is copied for it (Google would bring it too, and it would be there twice).
+        if early and state == "Stopped":
+            continue
         if state in ("complete", "Stopped"):
             if not tally and state != "complete":
                 return 1
@@ -1245,10 +1261,14 @@ def wait_then_tally(minutes: int, timeout: int, headful: bool, tally: bool = Tru
                                                       source_users=users or (),
                                                       # A handful of messages the import lost are copied by the engine; more
                                                       # than this is the DMS's to redo, never the engine's (0 = report only).
-                                                      repair_max=int(os.getenv("MAIL_GAP_REPAIR_MAX", "25")))
+                                                      repair_max=0 if early else int(os.getenv("MAIL_GAP_REPAIR_MAX", "25")))
                         log("DMS count completion (not 1:1): " + json.dumps(checked))
+                        if checked["blocked"] and early:
+                            continue
                         return 2 if checked["blocked"] else 0
                     if record_deliveries(st, db, users):
+                        if early:
+                            continue
                         return 2
                 finally:
                     db.close()
@@ -1363,7 +1383,10 @@ def _main(argv: list[str] | None = None) -> int:
     # "Start import" still disabled after steps 1-3 is step 1 waiting too: the console lets steps 2-3
     # proceed before the source admin has approved, and only the last button says so (9 Nov 2026: the
     # connection was requested, never approved, and the run gave up at step 4).
-    if args.apply and out.get("step") in ("step1-pending", "step4-start"):
+    # Not when it started: "step4-start" is also where a started import stands, so every delta looked for an approval
+    # email, signed in again and, once a small one had ended, pressed "Run delta import" a second time; the numbers
+    # shown were that empty second import's ("Emails imported: 0", infinexcreation.com, 26-30 Dec 2026, lesson 215).
+    if args.apply and not out.get("started") and out.get("step") in ("step1-pending", "step4-start"):
         # The one step that was a person's: approve as the source admin, then
         # look again at once rather than a watch interval later.
         for d in approve_as_source(args.timeout, args.headful):
