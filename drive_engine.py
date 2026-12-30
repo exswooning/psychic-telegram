@@ -551,6 +551,9 @@ LEDGER_MIN_FREE_MB = int(os.getenv("LEDGER_MIN_FREE_MB", "200"))
 
 # The audit prefix for a copy that landed in staging but did not move out.
 STRANDED_IN_STAGING = "copied to staging but move to My Drive failed"
+# How long a staging drive made in the middle of a catch-up gets before the first copy into it. Made at the start of a
+# pass, the first listings give it that.
+STAGING_SETTLE_SEC = 3
 SCRIPT_MIME = "application/vnd.google-apps.script"
 
 
@@ -942,7 +945,9 @@ class DriveMigrator:
                     tgt_root, self.consolidate_under)
 
         self._tgt_root = tgt_root
-        if self.server_side and not self.settings.dry_run:
+        # A catch-up makes its staging drive with the first file it copies (_sync_with_fallback): made at every start, it
+        # came and went in both people's Drive 48 times a day with nothing to copy (lesson 216).
+        if self.server_side and not self.settings.dry_run and (self.move or not delta):
             self._ensure_staging_drive()
             if self.move:
                 self._resume_moves()
@@ -1061,6 +1066,8 @@ class DriveMigrator:
             if self._staging_drive_id:
                 return
             self._ensure_staging_drive_locked()
+            if self.delta:
+                time.sleep(STAGING_SETTLE_SEC)
 
     def _ensure_staging_drive_locked(self) -> None:
         name = self._staging_drive_name()

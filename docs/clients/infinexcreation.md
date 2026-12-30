@@ -59,10 +59,14 @@ unticked. The source's box was done in the agent browser; the target's through t
   4:26 pm NPT. Only the first holds the copy as it was before the rewrites. Deleting them waits for the operator.
 - Automatic repairs were paused 4:08 pm (a rewrite loop, lesson 151) and turned back on at 4:45 pm once fixed.
 
-## 28-29 Dec 2026: catch-ups
+## 28-30 Dec 2026: catch-ups
 
-- Every 4 hours, by Bitport's own schedule; each one so far ended clean. One more, on the operator's word, on 28 Dec at
-  1:28 pm NPT (lesson 197).
+- Every half hour since 30 Dec, 3:22 pm NPT, on the operator's word (every 4 hours before), by Bitport's own schedule
+  (lesson 215). A quiet one takes about 5 minutes with its check. One that takes longer than half an hour is followed by the
+  next at once; two never overlap. Each one so far ended clean.
+- One more, on the operator's word, on 28 Dec at 1:28 pm NPT (lesson 197).
+- Compared on 30 Dec at 3:27 pm NPT: all 3 people match. One accepted difference: the answer Sheet of a copied Form has one
+  tab more, which Google adds.
 - Compared on 29 Dec at 1:34 pm NPT: all 3 people match.
 
 ## Before the domain switch (read-only check, 27 Dec 2026)

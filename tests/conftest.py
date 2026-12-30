@@ -347,6 +347,13 @@ def _profiles_read_back_at_once(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _staging_drives_settle_at_once(monkeypatch):
+    """A catch-up gives a staging drive it just made a moment before the first copy; tests do not."""
+    import drive_engine
+    monkeypatch.setattr(drive_engine, "STAGING_SETTLE_SEC", 0)
+
+
+@pytest.fixture(autouse=True)
 def _no_run_env_leaks():
     """A run exports per-run state to its own children through os.environ
     (DRIVE_FAILED_USERS: whose mail an ordered run holds back; SCOPE_DROPPED: the

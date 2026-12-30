@@ -2003,6 +2003,28 @@ def test_the_staging_drive_is_looked_up_once_not_per_file(auth, db, settings, id
     assert tgt.call_count("drives.list") == 1
 
 
+def test_a_catch_up_makes_its_staging_drive_only_for_a_file_it_copies(auth, db, settings, identity, quota):
+    """infinexcreation.com, 26-30 Dec 2026: 100 of 106 came and went with nothing to copy, in both people's Drive, and a
+    catch-up every half hour makes that 48 times a day (lesson 216)."""
+    import drive_engine
+
+    _server_side(settings)
+    src, tgt = auth.source_drive(SRC_USER), auth.target_drive(TGT_USER)
+
+    def drives_made(**kw):
+        tgt.reset_calls()
+        drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota).run(**kw)
+        assert not tgt.shared_drives                                 # and none is left behind
+        return tgt.call_count("drives.create")
+    src.add_binary("first.pdf")
+    assert drives_made() == 1
+    assert drives_made(delta=True) == 0
+    for name in ("new.pdf", "newer.pdf"):
+        src.add_binary(name)
+    assert drives_made(delta=True) == 1
+    assert src.call_count("files.copy") == 3 and tgt.by_name("new.pdf") and tgt.by_name("newer.pdf")
+
+
 def test_a_stranded_staged_copy_is_adopted_not_copied_again(auth, db, settings, identity, quota):
     """A failed move left the copy in the staging drive; the retry copied the
     file again and the first copy became an orphan (128 of them on account 3)."""
