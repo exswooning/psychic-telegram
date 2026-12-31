@@ -279,7 +279,9 @@ class TestGmailInsertIsSafeToRetry:
         import gmail_engine
         from tests.conftest import SRC_USER, TGT_USER
 
-        return gmail_engine.GmailMigrator(auth, db, settings, SRC_USER, TGT_USER)
+        m = gmail_engine.GmailMigrator(auth, db, settings, SRC_USER, TGT_USER)
+        m._unknown_target_mail = False      # Google answered: nothing unknown in this mailbox (else it always looks)
+        return m
 
     def test_the_message_id_is_read_out_of_the_raw_payload(self, auth, db,
                                                             settings, identity):
