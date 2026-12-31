@@ -115,7 +115,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 | GET | `/api/v2/gcp/status` | reader | api_routes_cloud.py | Progress of the most recent provisioning run. |
 | GET | `/api/v2/history` | login | api_routes_write.py | Every run this account has ever had, newest first -- migrate, delta, seed, reset, wipe, full-setup, verify, tally, dms, trim-filler, repair -- or, wi… |
 | POST | `/api/v2/identities/auto-map` | identities.auto_map | api_routes_nodes.py | Build identity_map by matching localparts across the two tenants. |
-| GET | `/api/v2/identities/map` | login | api_routes_nodes.py | Every source -> target pair of one migration, with any mail override, for the User map page. |
+| GET | `/api/v2/identities/map` | login | api_routes_nodes.py | Every source -> target pair of one migration, with any mail override, for the User map page; and who is in the old Workspace without being in it (tar… |
 | POST | `/api/v2/identities/map` | identities.map_edit | api_routes_nodes.py | Save hand-drawn pairs. Refused while a job runs on this migration (a pass reads the map as it goes), and for anyone whose items are already migrated:… |
 | GET | `/api/v2/identities/status` | login | api_routes_nodes.py | How many users are mapped, and how the last build went. |
 | GET | `/api/v2/incidents` | login | api_routes_incidents.py | Open problems, newest first. An ordinary account sees its own; a superadmin sees everyone's. |

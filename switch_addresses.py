@@ -115,10 +115,38 @@ def note(account_id: int, *, settings=None, auth=None, now: datetime | None = No
             elif not dom.endswith(("." + domain, ".test-google-a.com")):      # its own new name, Google's test address
                 others[dom] += 1
     old_enough = f"{now - timedelta(days=KEEP_DAYS):%Y-%m-%d}"
-    kept = {a: n for a, n in (before.get("addresses") or {}).items()
-            if before.get("domain") == domain and n["seen"] > old_enough}
+    was = before.get("addresses") or {} if before.get("domain") == domain else {}
+    kept = {a: n for a, n in was.items() if n["seen"] > old_enough}
     return _save(account_id, domain=domain, at=_at(now), triedAt=_at(now), error="", groupsUnread=unread,
-                 others=dict(others), addresses={**kept, **found})
+                 others=dict(others), addresses={**kept, **found}, joined=_joined(account_id, was, found, before))
+
+
+def _joined(account_id: int, was: dict, found: dict, before: dict) -> list[str]:
+    """Who came into the old Workspace since an earlier look and is not in this migration: said once, on the day it is
+    seen. Until 31 Dec 2026 only the list before a switch named them, which nobody opens for weeks (lesson 222). Who was
+    left out from the start is nobody new. Closed once they are migrated too, or gone."""
+    out = {a for a, n in found.items() if a == n["of"] and not n["to"]}
+    new = sorted(a for a in out - set(was) if not (found[a]["group"] and before.get("groupsUnread"))) if was else []
+    waiting = sorted(out & {*before.get("joined", []), *new})
+    if new:
+        domain_rename._incident(account_id, "joined", "Someone new in the old Workspace is not in this migration", (
+            f"New there: {', '.join(a + (' (a group)' if found[a]['group'] else '') for a in waiting)}. What they have stays in "
+            "the old Workspace until they are migrated too: on the User map page, connect each person to their account in the "
+            "new Workspace, then start the migration again (it takes only who is not finished yet). If they should stay out, "
+            "close this problem."))
+    elif before.get("joined") and not waiting:
+        domain_rename._close(account_id, ("joined",), "everyone new in the old Workspace is in the migration now, or gone")
+    return waiting
+
+
+def left_out(account_id: int, pairs: dict[str, str]) -> list[str]:
+    """The people of the old Workspace, as last noted, whom `pairs` ({old address: new one}) does not migrate, for the User
+    map. None once the domain has moved: the note names the addresses from before it."""
+    saved = _load(account_id)
+    if not saved.get("at") or saved["domain"] != (cutover._config(account_id)["source"] or "").lower():
+        return []
+    return [a for a, n in sorted(saved["addresses"].items()) if a == n["of"] and not n["group"]
+            and n["seen"] == saved["at"][:10] and a not in pairs and n["to"] not in pairs.values()]
 
 
 def due(now: datetime | None = None) -> list[int]:

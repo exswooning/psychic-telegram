@@ -327,14 +327,35 @@ def _same_tabs(source, copied):
         )
 
 
+def _own_links(rows, gid, row0=0, col0=0):
+    """Each cell's own link once more, in a request of its own. The one that writes the whole cell writes its text runs
+    too, and Google lets those win: the address stayed and no longer opened (the link to an uploaded file in
+    infinexcreation.com's answer Sheet, 31 Dec 2026, lesson 223). Google underlines and colours what it links, so the
+    source's look follows."""
+    # ponytail: two requests a linked cell; join neighbours if a Sheet with tens of thousands of links is slow.
+    look, out = ("foregroundColor", "foregroundColorStyle", "underline"), []
+    for r, row in enumerate(rows, row0):
+        for c, cell in enumerate(row.get("values") or [], col0):
+            text = (cell.get("userEnteredFormat") or {}).get("textFormat") or {}
+            if text.get("link"):
+                at = {"sheetId": gid, "startRowIndex": r, "endRowIndex": r + 1, "startColumnIndex": c, "endColumnIndex": c + 1}
+                for fields in (("link",), look):
+                    own = {k: text[k] for k in fields if k in text}
+                    out.append({"updateCells": {"range": at, "rows": [{"values": [{"userEnteredFormat": {"textFormat": own}}]}],
+                                                "fields": ",".join(f"userEnteredFormat.textFormat.{k}" for k in fields)}})
+    return out
+
+
 def _cell_requests(source, copied, lookup):
     """Every cell of the source's tabs over the copy's, tabs paired by title. Only the cell fields are written: charts,
     protections and tab ids stay."""
     tabs = {s["properties"]["title"]: s for s in copied.get("sheets", [])}
     requests = []
 
-    def write(rows, **where):
-        requests.append({"updateCells": {**where, "rows": _rewrite(rows, lookup), "fields": CELL_FIELDS}})
+    def write(rows, row0=0, col0=0, **where):
+        rows = _rewrite(rows, lookup)
+        requests.append({"updateCells": {**where, "rows": rows, "fields": CELL_FIELDS}})
+        requests.extend(_own_links(rows, gid, row0, col0))
     for original in source.get("sheets", []):
         existing = tabs[original["properties"]["title"]]
         if any(s["properties"].get("sheetType", "GRID") != "GRID" for s in (original, existing)):
@@ -350,8 +371,8 @@ def _cell_requests(source, copied, lookup):
         # table are never empty in between.
         write(blocks.pop(0)["rowData"] if first else [], range={"sheetId": gid})
         for b in blocks:
-            write(b["rowData"], start={"sheetId": gid, "rowIndex": b.get("startRow", 0),
-                                       "columnIndex": b.get("startColumn", 0)})
+            row0, col0 = b.get("startRow", 0), b.get("startColumn", 0)
+            write(b["rowData"], row0, col0, start={"sheetId": gid, "rowIndex": row0, "columnIndex": col0})
     return requests
 
 

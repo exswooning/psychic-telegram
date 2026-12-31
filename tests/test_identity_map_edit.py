@@ -61,6 +61,35 @@ def test_refused_for_someone_already_migrated_while_a_job_runs_or_for_a_non_addr
     assert _state(path) == ({"a@s.com": "a@t.com", "b@s.com": "b@t.com"}, {})
 
 
+def test_who_is_not_in_the_migration_is_on_the_map_and_can_be_added(cp, monkeypatch, tmp_path):  # noqa: F811
+    """Lesson 222: the page listed only who is in the migration, so a new colleague could not be added there."""
+    import cutover
+    import switch_addresses
+    aid, path, _ = _setup(cp, monkeypatch, tmp_path)
+    monkeypatch.setattr(cutover, "HERE", tmp_path)
+    monkeypatch.setattr(cutover, "_config", lambda _aid: {"source": "s.com"})
+    looked = []
+    monkeypatch.setattr(switch_addresses, "note", looked.append)
+
+    def noted(address, to, of="", group=False, seen="2026-12-31"):
+        return {address: {"of": of or address, "group": group, "to": to, "seen": seen}}
+    switch_addresses._save(aid, domain="s.com", at="2026-12-31T06:00:00Z", joined=["nina@s.com"], addresses={
+        **noted("a@s.com", "a@t.com"), **noted("nina@s.com", None), **noted("team@s.com", None, group=True),
+        **noted("sales@s.com", "a@t.com", of="a@s.com"), **noted("bea@s.com", "b@t.com"),      # b@, renamed there since
+        **noted("gone@s.com", None, seen="2026-12-29")})
+
+    def out():
+        rows = cp.get(f"/api/v2/identities/map?account_id={aid}", headers=ADMIN).json()["rows"]
+        return [r["source_email"] for r in rows if not r["target_email"]]
+    assert out() == ["nina@s.com"]
+    assert _post(cp, aid, {"source": "nina@s.com", "target": "nina@t.com"}).json()["ok"] is True
+    assert out() == [] and looked == [aid]                                     # and the problem that named her can close
+    assert _post(cp, aid, {"source": "a@s.com", "target": ""}).json()["ok"] is True
+    assert out() == ["a@s.com"]                                                # taken out by hand: can be brought back
+    switch_addresses._save(aid, domain="before-the-switch.com")
+    assert out() == []
+
+
 def _split(tmp_path):
     path = str(tmp_path / "l.db")
     db = MigrationDB(path)

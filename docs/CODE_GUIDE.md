@@ -1210,6 +1210,7 @@ dms_user_verify, mail_dead_links, dms_link_rewrite, dms_label_alignment and tras
 list still knows one target, so `GmailMigrator` refuses a split person's mail into any other mailbox by name, and
 reset_target, wipe_target, wipe_dms_mail and undo_migration refuse split people (`db.split_refusal`).
 The User map refuses to re-point anyone already migrated: the ledger maps their items into the old account,
-so the next run would skip them.
+so the next run would skip them. It also lists, without a wire, who is in the old Workspace but not in the migration
+(`switch_addresses.left_out`, from the daily look); someone new there opens a problem the same day (lesson 222).
 
 Open work and the handoff to Codex: `docs/CODEX_HANDOFF.md`.

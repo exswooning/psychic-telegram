@@ -104,6 +104,7 @@ const UserMap: React.FC = () => {
   const shownTargets = targets.filter((t) => !f || t.includes(f) || shownSources.some((s) => w(s).target === t || w(s).mail === t))
   const same = (a?: Wire, b?: Wire) => (a?.target || '') === (b?.target || '') && ((a?.target && a?.mail) || '') === ((b?.target && b?.mail) || '')
   const changes = sources.filter((s) => !same(wires[s], original[s]))
+  const out = sources.filter((s) => !original[s]?.target).length
   const fanIn = useMemo(() => {
     const c: Record<string, Set<string>> = {}
     Object.entries(wires).forEach(([s, x]) => [x.target, x.mail || x.target].forEach((t) => { if (t) (c[t] ||= new Set()).add(s) }))
@@ -205,7 +206,7 @@ const UserMap: React.FC = () => {
       <Typography color="text.secondary" sx={{ mb: 2 }}>
         Drag a person's <b style={{ color: COLORS.drive }}>Drive &amp; rest</b> socket or <b style={{ color: COLORS.mail }}>Mail</b> socket
         onto an account on the new Workspace: mail can go to a different account from everything else. Amber wires are not
-        saved yet. Click a wire and press Delete, or right-click a socket, to undo it.
+        saved yet. Click a wire and press Delete, or right-click a socket, to undo it. Someone without a wire is not migrated.
       </Typography>
       {msg && <Alert severity={msg.ok ? 'success' : 'error'} sx={{ mb: 2 }} onClose={() => setMsg(null)}>{msg.text}</Alert>}
       {sources.length === 0 ? (
@@ -221,7 +222,7 @@ const UserMap: React.FC = () => {
               sx={{ minWidth: 280 }} helperText="Enter adds it as a node to wire to" />
             <Box sx={{ flex: 1 }} />
             <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
-              {sources.length} people · {sources.filter((s) => w(s).mail && w(s).target).length} with mail apart
+              {sources.length} people · {sources.filter((s) => w(s).mail && w(s).target).length} with mail apart{out ? ` · ${out} not in this migration` : ''}
             </Typography>
           </Stack>
           <Box sx={{ position: 'relative', height: '68vh', overflow: 'auto', borderRadius: 2, border: '1px solid', borderColor: 'divider',

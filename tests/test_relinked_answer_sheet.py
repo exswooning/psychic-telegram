@@ -87,13 +87,25 @@ class Sheets:
                     assert req["table"]["range"]["endRowIndex"] <= tab["properties"]["gridProperties"]["rowCount"]
                     assert tab["tables"][0]["tableId"] == req["table"]["tableId"]
                     tab["tables"][0]["range"] = tab["bandedRanges"][0]["range"] = req["table"]["range"]      # its bands go with it
-                elif verb == "updateCells":
+                elif verb == "updateCells" and "textFormatRuns" in req["fields"]:
                     assert set(req["range"]) == {"sheetId"} and "start" not in req      # the whole tab
                     rows = copy.deepcopy(req["rows"])
                     for cell in (c for row in rows for c in row.get("values", [])):
-                        if ((cell.get("userEnteredFormat") or {}).get("textFormat") or {}).get("link"):
-                            cell["userEnteredFormat"]["hyperlinkDisplayType"] = "LINKED"      # Google does so by itself
+                        own = cell.get("userEnteredFormat") or {}
+                        if (own.get("textFormat") or {}).pop("link", None) and not own["textFormat"]:
+                            del own["textFormat"]      # the runs win, even none (measured 31 Dec 2026, lesson 223)
                     tabs[req["range"]["sheetId"]]["data"] = [{"rowData": rows}]
+                elif verb == "updateCells":      # one cell's own link, then its look
+                    at, own = req["range"], req["rows"][0]["values"][0]["userEnteredFormat"]["textFormat"]
+                    assert (at["endRowIndex"] - at["startRowIndex"], at["endColumnIndex"] - at["startColumnIndex"]) == (1, 1)
+                    cell = tabs[at["sheetId"]]["data"][0]["rowData"][at["startRowIndex"]]["values"][at["startColumnIndex"]]
+                    text = cell.setdefault("userEnteredFormat", {}).setdefault("textFormat", {})
+                    for field in (f.rpartition(".")[2] for f in req["fields"].split(",")):
+                        text.pop(field, None)
+                    text.update(own)
+                    if "link" in own:      # Google does these by itself
+                        text.update(underline=True, foregroundColorStyle={"themeColor": "LINK"})
+                        cell["userEnteredFormat"]["hyperlinkDisplayType"] = "LINKED"
                 elif verb == "repeatCell":
                     tab = tabs[req["range"]["sheetId"]]
                     grid, rows = tab["properties"]["gridProperties"], tab["data"][0]["rowData"]
@@ -166,6 +178,8 @@ def test_the_repair_gives_the_answers_their_look_back_and_leaves_the_forms_own_t
     assert world.own() == theirs and world.check() == [nr.FORM_TAB]
     head = world.sheets.docs[world.tid]["sheets"][1]["data"][0]["rowData"][0]["values"][0]
     assert head["userEnteredFormat"] == {"padding": NATIVE}          # the table's own colours show again
+    upload = world.sheets.docs[world.tid]["sheets"][1]["data"][0]["rowData"][1]["values"][2]
+    assert upload["userEnteredFormat"]["textFormat"] == {"link": {"uri": URL + NEW_FILE}}      # still opens (lesson 223)
     # An accepted tab alone is nothing to repair: it was realigned again at every check.
     writes = len(world.sheets.writes)
     out = F.repair_drive(auth, db, settings, SRC_USER,

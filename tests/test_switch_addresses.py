@@ -225,6 +225,32 @@ def test_what_goes_from_the_old_workspace_on_the_day_is_not_forgotten(day):
     assert "sales@x.example" not in S._load(AID)["addresses"]          # given up long ago: not brought back
 
 
+def test_who_joins_the_old_workspace_later_is_said_the_same_day(day):
+    """Lesson 222: named only on the list before a switch, which nobody opens for weeks."""
+    def problems():
+        with cpdb.ro() as c:
+            return [tuple(r) for r in c.execute("SELECT status, occurrences, summary FROM incidents WHERE fingerprint LIKE '%:joined'")]
+    day.old.no_groups = True
+    S.note(AID, auth=day.auth)
+    day.old.no_groups = False
+    day.old.all["C_OLD-8"] = {"what": "groups", "main": "board@x.example", "aliases": []}
+    S.note(AID, auth=day.auth)
+    assert problems() == []                                            # temp@ was left out from the start, board@ not readable
+    day.old.all["C_OLD-9"] = {"what": "users", "main": "nina@x.example", "aliases": []}
+    day.old.all["C_OLD-10"] = {"what": "groups", "main": "news@x.example", "aliases": []}
+    S.note(AID, auth=day.auth)
+    S.note(AID, auth=day.auth)
+    (status, times, said), = problems()
+    assert (status, times) == ("open", 1) and "news@x.example (a group), nina@x.example." in said and "temp@" not in said
+    day.old.all.pop("C_OLD-10")
+    d = MigrationDB(day.ledger)
+    with d.write() as c:
+        c.execute("INSERT INTO identity_map(source_email, target_email, entity_type) VALUES ('nina@x.example','nina@new.x.example','user')")
+    d.close()
+    S.note(AID, auth=day.auth)
+    assert [p[0] for p in problems()] == ["resolved"]
+
+
 def test_an_address_someone_else_has_is_left_with_them_and_said(day, monkeypatch):
     stopped = []
     monkeypatch.setattr(domain_rename, "stop_jobs", lambda aid, why: stopped.append(aid) or 1)

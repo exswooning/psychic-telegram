@@ -37,6 +37,14 @@ describe('UserMap', () => {
       { source: 'a@old.com', target: '', mail: '' }, { source: 'b@old.com', target: 'b@new.com', mail: '' }], 5))
   })
 
+  it('shows who is in the old Workspace but not in the migration (lesson 222)', async () => {
+    rows = [...rows, { source_email: 'nina@old.com', target_email: '', entity_type: 'user', status: 'NOT MIGRATED' }]
+    show()
+    await waitFor(() => expect(screen.getByTestId('source-nina@old.com')).toHaveTextContent('not migrated'))
+    expect(screen.getByText(/3 people · 1 with mail apart · 1 not in this migration/)).toBeTruthy()
+    expect((screen.getByTestId('save-map') as HTMLButtonElement).disabled).toBe(true)
+  })
+
   it('sends an empty map to the Setup Wizard', async () => {
     rows = []
     show()

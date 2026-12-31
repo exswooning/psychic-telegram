@@ -4,6 +4,7 @@ Handlers only: their helpers, request models and state stay in api_server and ev
 that monkeypatches api_server still reaches them. Imported by api_server where this section was."""
 from __future__ import annotations
 
+import contextlib
 import control_plane_db as cpdb
 import json
 import logging
@@ -263,7 +264,8 @@ class EditIdentityMap(core.WriteAction):
 
 @app.get("/api/v2/identities/map")
 async def identities_map(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
-    """Every source -> target pair of one migration, with any mail override, for the User map page."""
+    """Every source -> target pair of one migration, with any mail override, for the User map page; and who is in the old
+    Workspace without being in it (target "")."""
     core.require_login(op)
     aid = account_id if account_id is not None else op.account_id
     core._require_account_access(aid, op)
@@ -273,10 +275,13 @@ async def identities_map(account_id: int | None = None, op: core.Operator = core
         if not os.path.isfile(path):
             return {"rows": []}
         from db import MigrationDB
+        import switch_addresses
         db = MigrationDB(path)
         mail = db.mail_overrides()
-        return {"rows": [dict(r) | {"mail_email": mail.get(r["source_email"])} for r in db.conn.execute(
-            "SELECT source_email, target_email, entity_type, status FROM identity_map ORDER BY source_email")]}
+        rows = [dict(r) | {"mail_email": mail.get(r["source_email"])} for r in db.conn.execute(
+            "SELECT source_email, target_email, entity_type, status FROM identity_map ORDER BY source_email")]
+        return {"rows": rows + [{"source_email": a, "target_email": "", "entity_type": "user", "status": "NOT MIGRATED"} for a
+                                in switch_addresses.left_out(aid, {r["source_email"]: r["target_email"] for r in rows})]}
     return await core._off_loop(read)
 
 
@@ -333,6 +338,10 @@ async def identities_map_edit(body: EditIdentityMap, op: core.Operator = core.De
                 if mail:
                     conn.execute("INSERT INTO mail_target_map (source_email, target_email) VALUES (?,?)", (src, mail))
         db._identity_cache = None
+        import switch_addresses
+        if switch_addresses._load(aid).get("joined"):      # the problem that asked for this closes now, not tomorrow
+            with contextlib.suppress(Exception):
+                switch_addresses.note(aid)
         return True, f"{len(edits)} change(s) saved to the identity map"
 
     return await core._gated(op, "identities.map_edit", body, "identity_map", _apply)
