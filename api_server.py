@@ -3025,12 +3025,24 @@ async def _start_due_catch_ups() -> None:
             await _off_loop(catch_up.note, aid, f"not started: {exc!r}")
 
 
+async def _start_what_is_due() -> None:
+    """Nothing starts while this server cannot reach Google: a run set for a time was refused and lost, and a catch-up
+    started 90 seconds into a Wi-Fi drop failed (infinexcreation.com, 31 Dec 2026, lesson 220). The next round asks again."""
+    import start_checks
+    if (await _off_loop(start_checks.check_network))["ok"]:
+        await _start_due_runs()
+        await _start_due_catch_ups()
+        return
+    import catch_up
+    for aid in await _off_loop(catch_up.due):
+        await _off_loop(catch_up.note, aid, "waiting: this server cannot reach Google")
+
+
 async def _scheduled_runs_loop() -> None:
     while True:
         try:
             await asyncio.sleep(SCHEDULE_POLL_SEC)
-            await _start_due_runs()
-            await _start_due_catch_ups()
+            await _start_what_is_due()
         except asyncio.CancelledError:
             raise
         except Exception as exc:      # noqa: BLE001 - the loop must outlive a bad pass

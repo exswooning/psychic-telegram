@@ -67,8 +67,8 @@ def drop_ungranted(settings, probe, export_env: bool = False) -> list[str]:
     notes: list[str] = []
     for tenant, run_scopes in (("source", config.source_scopes),
                                ("target", config.target_scopes)):
-        if probe(tenant, run_scopes(settings))[0]:
-            continue
+        if probe(tenant, run_scopes(settings))[0] is not False:
+            continue      # granted, or no answer, which switches nothing off (lesson 220)
         for flag, var in OPTIONAL.items():
             if not getattr(settings, flag, False):
                 continue
@@ -76,7 +76,7 @@ def drop_ungranted(settings, probe, export_env: bool = False) -> list[str]:
             if not extra:
                 continue
             ok, detail = probe(tenant, extra)
-            if ok:
+            if ok is not False:
                 continue
             setattr(settings, flag, False)
             notes.append(f"{var} off: {tenant} has not granted "
@@ -116,7 +116,7 @@ def plan(settings, probe, can_grant=None) -> tuple[dict, list[str]]:
         for tenant, scopes in extra_scopes(settings, flag).items():
             if scopes:
                 ok, detail = probe(tenant, scopes)
-                if not ok:
+                if ok is False:      # no answer leaves it on: the run's own start-up check asks again
                     names = ', '.join(s.rsplit('/', 1)[-1] for s in scopes)
                     if can_grant is not None and can_grant(tenant):
                         off.append(f"{var}: not granted on {tenant} yet ({names}); "

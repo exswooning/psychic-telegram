@@ -39,6 +39,7 @@ from __future__ import annotations
 import logging
 
 import argparse
+import functools
 import json
 import os
 import sys
@@ -54,9 +55,16 @@ def _key_and_subject(settings: Settings, tenant: str) -> tuple[str, str]:
     return settings.target_sa_key, settings.target_admin
 
 
+NO_ANSWER = "Google did not answer"
+
+
 def probe_scope(key_path: str, subject: str, scope: str | list[str],
-                timeout: int = 30) -> tuple[bool, str]:
+                timeout: int = 30) -> tuple[bool | None, str]:
     """Mint a token for exactly this one scope. (ok, detail).
+
+    ok is None when the failure says nothing about the scope: no answer, or the admin, the key or this server's clock was
+    rejected. Read as "not granted", a Wi-Fi drop made a catch-up open a client's Admin console to grant everything again,
+    with a list that left out whatever else was live (infinexcreation.com, 31 Dec 2026, lesson 220).
 
     A list may be passed instead, which mints one token for the whole set.
     That is deliberately the *opposite* of what this module is for -- a
@@ -68,22 +76,30 @@ def probe_scope(key_path: str, subject: str, scope: str | list[str],
     """
     from google.auth.transport.requests import Request
     from google.oauth2 import service_account
+    from resilience import TRANSPORT_ERRORS
 
     wanted = [scope] if isinstance(scope, str) else list(scope)
     try:
         creds = service_account.Credentials.from_service_account_file(
             key_path, scopes=wanted).with_subject(subject)
-        creds.refresh(Request())
+        creds.refresh(functools.partial(Request(), timeout=timeout))
         return True, ""
     except Exception as exc:      # noqa: BLE001 - the failure IS the result
         msg = str(exc)
         if "unauthorized_client" in msg:
             return False, "not delegated"
         if "invalid_grant" in msg:
-            return False, f"subject rejected ({subject})"
+            return None, f"subject rejected ({subject})"
         if "access_denied" in msg:
             return False, "access_denied — scope refused for this subject"
+        if isinstance(exc, TRANSPORT_ERRORS) or getattr(exc, "retryable", False):
+            return None, f"{NO_ANSWER}: {msg[-110:]}"      # the end names the cause
         return False, msg[:110]
+
+
+def unanswered(rows: list[dict]) -> str:
+    """Why these rows do not say what is granted; "" when each is Google's own yes or no."""
+    return next((r["detail"] for r in rows if r["ok"] is None), "")
 
 
 def verify(settings: Settings, tenant: str,
@@ -98,9 +114,12 @@ def verify(settings: Settings, tenant: str,
         raise ValueError(f"no service-account key for {tenant} at {key}")
     if not subject:
         raise ValueError(f"{tenant.upper()}_ADMIN is not set")
-    out = []
+    out, silent = [], ""
     for sc in scopes:
-        ok, detail = probe_scope(key, subject, sc)
+        ok, detail = (None, silent) if silent else probe_scope(key, subject, sc)
+        if ok is None and not silent:
+            ok, detail = probe_scope(key, subject, sc)      # one lost request is asked again
+            silent = detail if ok is None else ""           # the rest would wait as long for the same
         out.append({"scope": sc, "ok": ok, "detail": detail})
     return out
 
@@ -434,6 +453,8 @@ def main(argv: list[str] | None = None) -> int:
         rows = verify(settings, args.tenant, scopes)
     except ValueError as exc:
         raise SystemExit(str(exc))
+    if unanswered(rows):
+        raise SystemExit(f"could not check {args.tenant}, this says nothing about its scopes: {unanswered(rows)}")
     live = [r["scope"] for r in rows if r["ok"]]
     missing = [r for r in rows if not r["ok"]]
 

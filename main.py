@@ -1314,9 +1314,9 @@ def _gate_on_delegation(settings: Settings) -> None:
     except scope_guard.ScopeGapError as gap:
         # Deliberately not a traceback: this is an operator-facing
         # instruction, and the stack tells them nothing they can act on.
-        sys.exit("\nDelegation is incomplete — nothing has been migrated.\n"
+        sys.exit("\nNot started — nothing has been migrated.\n"
                  f"{scope_guard.describe(gap.gaps)}\n\n"
-                 "Re-run this command once the grant is in place. "
+                 "Run this again once that is put right. "
                  "Set MIGRATE_SKIP_SCOPE_CHECK=1 to bypass this check.")
     except Exception as exc:      # noqa: BLE001 - advisory, never blocking
         # A probe that itself fails (network, clock skew) must not stop a

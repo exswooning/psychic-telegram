@@ -98,7 +98,7 @@ keeping those two honest.
 | `provision.py` | Creates user accounts via the Directory API. Only ever `users().insert()`. |
 | `ensure_apis.py` | Are the Cloud APIs this migration calls actually enabled? |
 | `verify_scopes.py` | Which DWD scopes are *actually* authorised, one at a time. |
-| `scope_guard.py` | Refuses to start a run that will die on a missing scope. |
+| `scope_guard.py` | Refuses to start a run that will die on a missing scope. Only Google's own refusal is one: no answer (`ok` None) is waited out, and never signs in, rewrites a grant or switches a service off (lesson 220). |
 | `oauth_store.py` | Tenant-wide OAuth credentials, for the admin-consent path. |
 
 ### Verification and repair

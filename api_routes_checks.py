@@ -192,6 +192,8 @@ async def dwd_status(tenant: str = "source", account_id: int | None = None,
                        "error": f"{tenant.upper()}_ADMIN is not set"}
             scopes = verify_scopes.required_scopes(s, tenant)
             rows = verify_scopes.verify(s, tenant, scopes)
+            if verify_scopes.unanswered(rows):
+                return {"tenant": tenant, "checked": False, "error": verify_scopes.unanswered(rows)}
             missing = [r["scope"] for r in rows if not r["ok"]]
             client_id = ""
             try:

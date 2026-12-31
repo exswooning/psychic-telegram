@@ -147,6 +147,26 @@ def test_a_due_catch_up_starts_a_split_delta_with_the_import_unless_the_account_
     assert catch_up.state(9306)["lastResult"] == "started: started pid 7"
 
 
+def test_nothing_scheduled_starts_while_the_server_is_offline(monkeypatch):
+    """Lesson 220: a catch-up started 90 seconds into a Wi-Fi drop failed; it starts in the round after the line is back."""
+    import api_server as api
+    import start_checks
+    catch_up.set_every(9308, 0.5, "boss", now=T0)
+    monkeypatch.setattr(catch_up, "due", lambda now=None: [9308])
+    started = []
+
+    async def start():
+        started.append(1)
+    monkeypatch.setattr(api, "_start_due_runs", start)
+    monkeypatch.setattr(api, "_start_due_catch_ups", start)
+    monkeypatch.setattr(start_checks, "check_network", lambda: start_checks._row("network", False, "unreachable"))
+    asyncio.run(api._start_what_is_due())
+    assert started == [] and catch_up.state(9308)["lastResult"] == "waiting: this server cannot reach Google"
+    monkeypatch.setattr(start_checks, "check_network", lambda: start_checks._row("network", True, "up"))
+    asyncio.run(api._start_what_is_due())
+    assert started == [1, 1]
+
+
 def test_the_setting_is_read_and_written_through_the_api(cp):
     me = _signed_in(cp, "boss11@example.com", superadmin=True)
     r = cp.put("/api/v2/catch-up", json={"reason": "client still on the old Workspace", "every_hours": 4,

@@ -246,6 +246,8 @@ def _merge_with_live(st, tenant: str, scopes: str) -> tuple[list[str], list[str]
     probe = sorted(set(want) | _every_known_scope()
                    | set(verify_scopes.required_scopes(st, tenant)))
     rows = verify_scopes.verify(st, tenant, probe)
+    if verify_scopes.unanswered(rows):      # an unread scope is one the Overwrite would revoke (lesson 220)
+        raise RuntimeError(verify_scopes.unanswered(rows))
     live = {r["scope"] for r in rows if r["ok"]}
     merged = sorted(set(want) | live)
     return merged, sorted(set(merged) - live), live

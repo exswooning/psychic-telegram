@@ -66,6 +66,33 @@ class TestProbeClassification:
         assert not ok
         assert "connection reset" in detail
 
+    def test_no_answer_is_neither_granted_nor_refused(self, monkeypatch):
+        """Lesson 220: a Wi-Fi drop read as every permission missing."""
+        from google.auth.exceptions import RefreshError, TransportError
+        down = TransportError("HTTPSConnectionPool(host='oauth2.googleapis.com', port=443): Max retries exceeded with url: "
+                              "/token (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at "
+                              "0x7f00>: Failed to resolve 'oauth2.googleapis.com' ([Errno -3] Temporary failure in name "
+                              "resolution)\"))")
+        ok, detail = self._probe_with(monkeypatch, down)
+        assert ok is None and detail.startswith(vs.NO_ANSWER) and "failure in name resolution" in detail
+        assert self._probe_with(monkeypatch, RefreshError("backendError", retryable=True))[0] is None
+        assert self._probe_with(monkeypatch, RefreshError("invalid_grant: Invalid JWT Signature."))[0] is None
+        assert self._probe_with(monkeypatch, RefreshError("unauthorized_client: x"))[0] is False
+
+
+def test_a_lost_request_is_asked_again_and_a_dead_line_only_once_more(monkeypatch, tmp_path, settings):
+    key = tmp_path / "source-sa.json"
+    key.write_text("{}")
+    settings.source_sa_key, settings.source_admin = str(key), "admin@x.com"
+    answers = iter([(True, ""), (None, "reset"), (False, "not delegated")])
+    monkeypatch.setattr(vs, "probe_scope", lambda *a: next(answers))
+    rows = vs.verify(settings, "source", ["a", "b"])
+    assert [r["ok"] for r in rows] == [True, False] and vs.unanswered(rows) == ""
+    asked = []
+    monkeypatch.setattr(vs, "probe_scope", lambda k, who, sc: asked.append(sc) or (None, "down"))
+    rows = vs.verify(settings, "source", ["a", "b", "c"])
+    assert asked == ["a", "a"] and [r["ok"] for r in rows] == [None] * 3 and vs.unanswered(rows) == "down"
+
 
 class TestRequiredScopesIsAUnion:
     """The scope list a token request needs is everything the CODE will ask

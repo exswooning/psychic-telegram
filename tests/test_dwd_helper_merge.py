@@ -47,6 +47,15 @@ def test_a_probe_that_fails_refuses_rather_than_overwriting(monkeypatch):
     assert rc == 1 and ran == []
 
 
+def test_a_scope_google_did_not_answer_for_refuses_the_overwrite(settings, monkeypatch):
+    """Lesson 220: with the Wi-Fi down the live set read as empty, so the line would have been the asked scopes alone."""
+    import verify_scopes
+    monkeypatch.setattr(verify_scopes, "verify", lambda st, tenant, scopes: [
+        {"scope": s, "ok": None if s.endswith("/drive") else False, "detail": "Google did not answer: down"} for s in scopes])
+    monkeypatch.setattr(dwd_helper, "run", lambda *a, **k: pytest.fail("wrote the list"))
+    assert dwd_helper.main(["--tenant", "target", "--client-id", "123", "--scopes", "x"]) == 1
+
+
 class TestTheSourceConsoleSignsInAsTheSourceAdmin:
     def test_its_own_admin_when_on_its_own_domain(self, settings, monkeypatch):
         settings.source_domain = "source.example"

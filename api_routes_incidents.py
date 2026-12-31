@@ -1034,6 +1034,8 @@ async def verified_domains(account_id: int | None = None,
         try:
             scopes = verify_scopes.required_scopes(s, side)
             rows = verify_scopes.verify(s, side, scopes)
+            if verify_scopes.unanswered(rows):
+                raise RuntimeError(verify_scopes.unanswered(rows))
             missing = [r["scope"] for r in rows if not r["ok"]]
             live = len(rows) - len(missing)
             status = ("verified" if not missing

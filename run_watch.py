@@ -449,8 +449,9 @@ def _run_started(ev: dict) -> str | None:
 # ---------------------------------------------------------------------------
 SWEEP_SEC = 60
 # A later run of the same job exiting 0 says the process no longer crashes, stalls or
-# throws. (A seed's warning burst is the same: its log is all there is to go on.)
-_CLEARED_BY_A_CLEAN_RUN = {"crashed", "stalled", "traceback"}
+# throws. (A seed's warning burst is the same: its log is all there is to go on.) Its follow-ons start with it, so
+# those an earlier run left out are owed no more (lesson 220).
+_CLEARED_BY_A_CLEAN_RUN = {"crashed", "stalled", "traceback", "follow_on_skipped"}
 
 
 def resolve(incident_id: int, reason: str) -> None:

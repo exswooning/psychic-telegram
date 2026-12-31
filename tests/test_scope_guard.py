@@ -386,6 +386,48 @@ class TestEnsure:
         assert called["n"] == 0
 
 
+class TestALostConnection:
+    """infinexcreation.com, 31 Dec 2026, 3:52 am: the server's Wi-Fi had dropped, 28 permissions read as missing on both
+    sides, and the run opened the old Workspace's Admin console to grant them again (lesson 220)."""
+
+    @pytest.fixture
+    def clock(self, monkeypatch):
+        import types
+        now = [0.0]
+        monkeypatch.setattr(scope_guard, "time", types.SimpleNamespace(
+            monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)), raising=False)
+        monkeypatch.setattr(scope_guard, "repair", lambda *a, **k: pytest.fail("signed in to an Admin console"))
+        return now
+
+    def test_it_is_waited_out(self, wired, clock):
+        settings, install = wired
+        install(lambda key, who, scope, timeout=30: (
+            (None, "Google did not answer: x") if clock[0] < 120 else (True, "")))
+        assert scope_guard.ensure(settings) == [] and clock[0] == 120
+
+    def test_one_that_stays_down_stops_the_run_and_nobody_signs_in(self, wired, clock):
+        settings, install = wired
+        install(lambda key, who, scope, timeout=30: (None, "Google did not answer: x"))
+        with pytest.raises(scope_guard.ScopeGapError) as err:
+            scope_guard.ensure(settings)
+        assert str(err.value).count("could not be checked: Google did not answer: x") == 2
+        assert clock[0] == scope_guard.NETWORK_DOWN_BUDGET_SEC      # one wait, not one for each side
+
+    def test_one_lost_while_naming_the_gap_names_none(self, wired, clock):
+        settings, install = wired
+        install(lambda key, who, scope, timeout=30: (
+            (False, "not delegated") if isinstance(scope, list) or scope == "scope/a" else (None, "Google did not answer: x")))
+        gap = scope_guard.audit(settings, ("source",))[0]
+        assert gap.missing == [] and not gap.fixable_by_grant and "could not be checked" in gap.blocked
+
+    def test_a_rejected_admin_is_not_waited_for_and_not_a_missing_scope(self, wired, clock):
+        settings, install = wired
+        install(lambda key, who, scope, timeout=30: (None, f"subject rejected ({who})"))
+        with pytest.raises(scope_guard.ScopeGapError, match="subject rejected"):
+            scope_guard.ensure(settings, ("source",))
+        assert clock[0] == 0
+
+
 class TestGrantLinesCannotDrift:
     """The prevention half.
 

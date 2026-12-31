@@ -489,6 +489,14 @@ class TestIncidentsCloseThemselves:
         assert inc["status"] == "resolved" and "exited 0" in inc["note"]
         assert f"RESOLVED #{i} automatically" in open(W.feed_path()).read()
 
+    def test_the_follow_ons_a_failed_run_left_out_close_with_its_next_clean_run(self, cp, tmp_path):
+        """Lesson 220: 15 catch-ups had started their import since, and "dms not started" was still open."""
+        i = self._open("follow_on_skipped", job="delta")
+        W.record_finished(2, "delta", 1, pid=5)
+        assert W.sweep_cleared(self._ledger(tmp_path)) == []
+        W.record_finished(2, "delta", 0, pid=6)
+        assert [x[0] for x in W.sweep_cleared(self._ledger(tmp_path))] == [i]
+
     def test_a_failed_benchmark_closes_when_a_later_report_passes_that_check(self, cp, tmp_path, monkeypatch):
         import run_report
         i = self._open("verdict_fail", fp="verdict:2:migrate:items_per_min_per_worker")

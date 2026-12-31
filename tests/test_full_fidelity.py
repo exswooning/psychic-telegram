@@ -128,6 +128,18 @@ class TestEverythingOnByDefault:
         import os
         assert "MIGRATE_RESOURCES" not in os.environ      # not exported unless asked
 
+    def test_no_answer_switches_nothing_off(self, settings, monkeypatch):
+        """Lesson 220: a process whose first question fell in a Wi-Fi drop ran without any optional pass."""
+        monkeypatch.setenv(fidelity.DROPPED_ENV, "")
+        for flag in fidelity.OPTIONAL:
+            setattr(settings, flag, True)
+        assert fidelity.drop_ungranted(settings, lambda t, s: (None, "Google did not answer")) == []
+        first = iter([(False, "not delegated")])      # the line drops after the first answer
+        assert fidelity.drop_ungranted(settings, lambda t, s: next(first, (None, "Google did not answer"))) == []
+        assert all(getattr(settings, flag) for flag in fidelity.OPTIONAL)
+        env, off = fidelity.plan(settings, lambda t, s: (None, "Google did not answer"))
+        assert set(env.values()) == {"true"} and off == []
+
     def test_a_run_hands_the_switch_off_to_the_processes_it_starts(self, settings, monkeypatch):
         import os
 
