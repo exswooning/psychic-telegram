@@ -1514,6 +1514,18 @@ def _after_drive(db, auth, settings, only, more_passes: bool, delta: bool = Fals
     # scans the entire account, so only a whole-tenant run can request it.
     if more_passes and not only:
         _repair_between_passes(db, auth, settings)
+    # Every folder this pass brought is there now, so what people keep in each other's can go in: after every Drive pass,
+    # a catch-up's and one for named people too, and with repairs switched off -- it is part of the migration (lesson 254).
+    try:
+        import repair
+        if settings.dry_run:
+            return
+        pl = repair.place_unreached(auth, db, settings, apply=True)
+        if pl["moved"] or pl["shortcut"] or pl["errors"]:
+            log.info("placed %d item(s) in colleagues' folders, %d by shortcut, %d error(s): %s",
+                     pl["moved"], pl["shortcut"], len(pl["errors"]), "; ".join(pl["errors"][:3]))
+    except Exception as exc:      # noqa: BLE001 - what is migrated stays; the next pass tries again
+        log.warning("items not placed in colleagues' folders: %s", str(exc)[:200])
 
 
 def _run_with_memory_pause(auth, db, settings, services, delta, delta_days,
@@ -2514,11 +2526,6 @@ def _repair_between_passes(db, auth, settings) -> None:
             applied = acl_repair.repair_until_settled(auth, db, settings)
             log.info("between passes: acl reconciled=%s reapplied=%s",
                      stats.get("resolved", 0), applied.get("applied", 0))
-        # Every user's Drive is on the target now, so a colleague's folder an item sat in exists.
-        pl = repair.place_unreached(auth, db, settings, apply=True)
-        if pl["moved"] or pl["shortcut"] or pl["errors"]:
-            log.info("between passes: placed %d item(s) back in colleagues' folders, %d by shortcut, "
-                     "%d error(s)", pl["moved"], pl["shortcut"], len(pl["errors"]))
     except Exception as exc:      # noqa: BLE001 - advisory; must never break the run
         log.warning("between-passes repair skipped: %s", str(exc)[:200])
 

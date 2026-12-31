@@ -85,7 +85,8 @@ def test_a_repair_reports_each_step_in_order(monkeypatch, auth, db, settings):
     n = len(repair.REPAIR_STEPS)
     assert seen == [(1, n, "file times"), (2, n, "owed shares"), (3, n, "leftover staging drives"),
                     (4, n, "form links"), (5, n, "form editor"), (6, n, "proven link-mail holds"),
-                    (7, n, "failure survey")]  # nothing failed: stops
+                    (7, n, "failure survey"),  # nothing failed: only what waits for a folder is left
+                    (12, n, "items back in colleagues' folders")]
 
 
 def test_a_running_repair_is_listed_with_its_step_and_no_pid(monkeypatch):

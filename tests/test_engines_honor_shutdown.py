@@ -201,6 +201,7 @@ class TestDriveStopsMidTreeWalk:
         m = object.__new__(drive_engine.DriveMigrator)
         m.settings = settings
         m.source_user = "u@src.test"
+        m._waits = {}
         m._sync_folder = lambda item, tgt_parent: None
         m._defer_shortcut = lambda item, tgt_parent: None
         return m

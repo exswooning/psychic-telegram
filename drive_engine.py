@@ -607,6 +607,8 @@ class DriveMigrator:
         # comment re-syncs) had none, so _restore_modified_time recorded nothing and _verify_modified_times raised
         # AttributeError (VM re-runs, 29 Nov 2026).
         self._mtime_checks: list = []
+        self._src_root: str | None = None
+        self._waits: dict[str, str | None] = {}      # run() reads them: _placements
         # NOT captured here -- see the `src`/`tgt` properties below.
         self._src_override = None
         self._tgt_override = None
@@ -947,7 +949,8 @@ class DriveMigrator:
                 tgt_root = self._ensure_consolidation_folder(
                     tgt_root, self.consolidate_under)
 
-        self._tgt_root = tgt_root
+        self._src_root, self._tgt_root = src_root, tgt_root
+        self._waits = {} if self.shared_drive else self._placements()
         # A catch-up makes its staging drive with the first file it copies (_sync_with_fallback): made at every start, it
         # came and went in both people's Drive 48 times a day with nothing to copy (lesson 216).
         if self.server_side and not self.settings.dry_run and (self.move or not delta):
@@ -966,8 +969,7 @@ class DriveMigrator:
                         self._walk_shared_with_me(tgt_root)
                 self._drain_file_pool()
                 # After the drain: a file still in flight has no ledger row yet and would be swept twice.
-                if not self.shared_drive and not self.delta and not self.budget.limited:
-                    self._src_root = src_root
+                if not self.shared_drive and not self.budget.limited:
                     self._sweep_owned_unreached(tgt_root)
                     self._drain_file_pool()
             finally:
@@ -1493,71 +1495,85 @@ class DriveMigrator:
         (a similar tool left such files as bare shortcuts the folder's owner could not open --
         hr@yipl.com.np, Dec 2026)."""
         if not self.settings.dry_run:
+            self._waits[source_id] = source_parent
             where = json.dumps({"parent": source_parent})
             self.db.log_audit(self.source_user, source_id, "placement", PLACE_PENDING, where)
 
-    def _sweep_owned_unreached_folders(self, tgt_root: str) -> None:
-        """Folders this user owns that sit in a colleague's folder: no walk from the user's root
-        reaches them, so before this their files were swept to the root one by one and the tree
-        was lost. Each top-most one is copied to the root, walked, and placed later."""
-        q = "'me' in owners and trashed = false and mimeType = '%s'" % FOLDER_MIME
-        mine, token, seen = [], None, set()
+    def _placements(self) -> dict[str, str | None]:
+        """{item: the colleague's folder it was last noted for}; None where an older record does not say, or where the copy
+        it speaks of is no longer ours (lost in the new Workspace, to be migrated again)."""
+        out = {}
+        for sid, note, holds in self.db.conn.execute(
+                "SELECT item_id, error_message, status=? OR EXISTS (SELECT 1 FROM id_mapping m WHERE m.source_user=a.source_user"
+                " AND m.source_id=a.item_id) FROM audit_log a WHERE source_user=? AND item_type='placement'",
+                (PLACE_PENDING, self.source_user)):
+            try:
+                out[sid] = json.loads(note or "{}").get("parent") if holds else None
+            except ValueError:
+                out[sid] = None
+        return out
+
+    def _place_of_stray(self, item: dict, kind: str, tgt_root: str) -> str:
+        """Where an item goes that lies in somebody else's folder: into the copy of it this user holds (an outsider's,
+        shared with them), else where its own copy lies by now, a new one to the top of the Drive. It is noted for
+        repair.place_unreached once for each folder it was put in: a copy they moved elsewhere since is theirs."""
+        parent = (item.get("parents") or [None])[0]
+        if (mine := parent and self.db.get_target_id(self.source_user, parent, "folder")):
+            return mine
+        row = self.db.conn.execute("SELECT parent_target_id FROM id_mapping WHERE source_user=? AND source_id=? AND type=?",
+                                   (self.source_user, item["id"], kind)).fetchone()
+        lies = (row and row[0]) or tgt_root
+        if (parent not in (None, self._src_root) and self._waits.get(item["id"]) != parent
+                and lies not in self.db.targets_for_source_id(parent, ("folder",))):
+            self._place_later(item["id"], parent)
+        return lies
+
+    def _own_items(self, only: str, what: str):
+        """Every item this user owns, a page at a time."""
+        token, seen = None, set()
         while not shutdown_requested():
             r = self._retry(lambda t=token: self.src.files().list(
-                q=q, pageSize=1000, pageToken=t, fields=f"nextPageToken,files({ITEM_FIELDS})").execute(),
-                write=False, tenant="source")
-            mine += [f for f in r.get("files", []) if f.get("mimeType") == FOLDER_MIME]
-            token = next_page_token(r, token, seen, "Drive unreached-folder inventory")
+                q=f"'me' in owners and trashed = false and {only}", pageSize=1000, pageToken=t,
+                fields=f"nextPageToken,files({ITEM_FIELDS})").execute(), write=False, tenant="source")
+            yield r.get("files", [])
+            token = next_page_token(r, token, seen, what)
             if not token:
-                break
-        owned = {f["id"] for f in mine}
-        for f in mine:
-            parent = (f.get("parents") or [None])[0]
-            # Only a folder whose parent is NOT one of this user's own: a colleague's folder, or none at all -- an
-            # orphan (designzgenius.com, 11 Dec 2026: two such folders were never copied and their files landed
-            # loose at the root). One inside the user's own tree was walked (or pruned at the depth limit, and
-            # stays so).
-            if (shutdown_requested() or parent in owned
-                    or (parent and parent == getattr(self, "_src_root", None))
-                    or self.db.get_target_id(self.source_user, f["id"], "folder")):
-                continue
-            tgt = self._sync_folder(f, tgt_root)
-            if tgt is not None:
-                if parent:
-                    self._place_later(f["id"], parent)
-                self._walk(f["id"], tgt, 1)
+                return
 
     def _sweep_owned_unreached(self, tgt_root: str) -> None:
-        """Files the user owns that no walk reached: an orphan with no parent (Forms leaves its responses Sheet so),
-        or one inside a folder someone outside the org owns. dharan.gov.np, 23 Nov 2026: both were never attempted
-        and read UNMAPPED_SOURCE at the end. Each goes into the copy of its folder this user holds, else the root."""
-        self._sweep_owned_unreached_folders(tgt_root)
+        """What the user owns that no walk from their root reaches, in a full run and in every catch-up: an orphan with no
+        parent (Forms leaves its responses Sheet so), and what lies in somebody else's folder. dharan.gov.np, 23 Nov
+        2026: neither was ever attempted. Swept in the first run only, an edit, a new file or a new name in a colleague's
+        folder stayed in the old Workspace, and shortcuts were never asked for (lesson 254).
+
+        The top-most folders first, each walked with what is in it: one by one, their files lost the tree (designzgenius.com,
+        11 Dec 2026). A folder in the user's own tree was walked, or pruned at the depth limit, and stays so."""
+        folders = [f for page in self._own_items(f"mimeType = '{FOLDER_MIME}'", "Drive unreached-folder inventory")
+                   for f in page if f.get("mimeType") == FOLDER_MIME]
+        own = {self._src_root, *(f["id"] for f in folders)}
+        stray = lambda f: (f.get("parents") or [None])[0] not in own      # noqa: E731
+        for f in filter(stray, folders):
+            if shutdown_requested():
+                return
+            tgt = self._sync_folder(f, self._place_of_stray(f, "folder", tgt_root))
+            if tgt is not None:
+                self._walk(f["id"], tgt, 1)
         self._drain_file_pool()      # the orphan folders' files are in flight: unmapped yet, they would be swept twice
-        files, token, seen = [], None, set()
-        q = ("'me' in owners and trashed = false and mimeType != '%s' and mimeType != '%s'"
-             % (FOLDER_MIME, SHORTCUT_MIME))
-        while not shutdown_requested():
-            r = self._retry(lambda t=token: self.src.files().list(
-                q=q, pageSize=1000, pageToken=t, fields=f"nextPageToken,files({ITEM_FIELDS})").execute(),
-                write=False, tenant="source")
-            # Never attempted only: a file the walk copied, failed or decided to skip has a ledger row already.
-            files += [f for f in r.get("files", []) if f.get("mimeType") not in (FOLDER_MIME, SHORTCUT_MIME)
-                      and not self.db.get_target_id(self.source_user, f["id"], "file")
-                      and not self.db.conn.execute("SELECT 1 FROM audit_log WHERE source_user=? AND item_id=? LIMIT 1",
-                                                   (self.source_user, f["id"])).fetchone()]
-            token = next_page_token(r, token, seen, "Drive unreached-file inventory")
-            if not token:
-                break
         by_parent: dict[str, list] = {}
-        for f in files:
-            parent = (f.get("parents") or [None])[0]
-            tgt = (parent and self.db.get_target_id(self.source_user, parent, "folder")) or tgt_root
-            if parent and tgt == tgt_root and parent != getattr(self, "_src_root", None):
-                self._place_later(f["id"], parent)
-            by_parent.setdefault(tgt, []).append(f)
+        for page in self._own_items(f"mimeType != '{FOLDER_MIME}'", "Drive unreached-file inventory"):
+            for f in page:
+                if f.get("mimeType") == SHORTCUT_MIME:
+                    if stray(f):
+                        self._defer_shortcut(f, self._place_of_stray(f, "shortcut", tgt_root))
+                # And what the first run never attempted: a file the walk copied, failed or decided to skip has a record.
+                elif f.get("mimeType") != FOLDER_MIME and (stray(f) or not self.delta
+                        and not self.db.get_target_id(self.source_user, f["id"], "file") and not self.db.conn.execute(
+                            "SELECT 1 FROM audit_log WHERE source_user=? AND item_id=? LIMIT 1", (self.source_user, f["id"])).fetchone()):
+                    by_parent.setdefault(self._place_of_stray(f, "file", tgt_root), []).append(f)
         for tgt, items in by_parent.items():
-            log.info("[%s] %d owned file(s) no walk reached, copied into %s", self.source_user, len(items), tgt)
-            self.stats["unreached_swept"] = self.stats.get("unreached_swept", 0) + len(items)
+            if new := sum(not self.db.get_target_id(self.source_user, f["id"], "file") for f in items):
+                log.info("[%s] %d owned file(s) no walk reached, copied into %s", self.source_user, new, tgt)
+                self.stats["unreached_swept"] = self.stats.get("unreached_swept", 0) + new
             self._sync_files(items, tgt)
 
     def _walk(self, src_parent: str, tgt_parent: str, depth: int) -> None:
@@ -1584,6 +1600,9 @@ class DriveMigrator:
             # folders nothing will be put in.
             if self.budget.exhausted:
                 break
+            if item["id"] in self._waits and not self.settings.dry_run:      # it lies in a folder of their own by now
+                del self._waits[item["id"]]
+                self.db.forget_grants(self.source_user, [item["id"]], "placement")
             mime = item.get("mimeType")
             if mime == FOLDER_MIME:
                 tgt_id = self._sync_folder(item, tgt_parent)
@@ -2201,6 +2220,7 @@ class DriveMigrator:
                 # a Form rebuild that raised read as "no export mapping").
                 self.db.log_audit(self.source_user, item["id"], "file", "FAILED",
                                   f"{name}: {type(exc).__name__}: {str(exc)[:1500]}")
+                self._bump("failed")      # uncounted, a person whose every file broke read as done, to be skipped from then on
                 # This server's disk is full: no route is at fault. Drive's own server-side copy needs no disk and
                 # still goes; a route that stages bytes here, or the lossy Docs API rebuild (a Doc without its images;
                 # F-disk, 13 Dec 2026), does not. With none left the file stays FAILED for the retry once space is back.
@@ -3858,8 +3878,9 @@ class DriveMigrator:
         # 249). Only a copy that lies outside its folder needs the folder's shares as its own: one that waits at the top of
         # its owner's Drive for a colleague's folder (_place_later), and what an outsider shared.
         in_drive = bool(self.shared_drive) or any(d.get("inheritedFrom") for p in perms for d in p.get("permissionDetails") or [])
+        placed = self.db.get_audit(self.source_user, source_id, "placement")
         keep_inherited = (not in_drive and _inherited_grants(perms) <= STRAY_GRANTS_LIMIT
-                          and (self.db.get_audit(self.source_user, source_id, "placement") is not None
+                          and (placed is not None and placed["status"] != "SUCCESS"
                                or not self._owned_by_source_org({"owners": [p for p in perms if p.get("role") == "owner"]})))
 
         for p in perms:

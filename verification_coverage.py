@@ -278,6 +278,7 @@ def drive(v, result):
                 for kind in ("file", "folder", "shortcut")
                 for a, b, _ in v._pairs(kind)
             }
+            at_top = v.at_top()
             matched = 0
             # An item the ledger decided not to copy, with a reason (a My Maps, a Site) has no target to compare;
             # it is named in the report's remainder. c09's Ward Boundary Map read "absent from target" for ever
@@ -299,7 +300,9 @@ def drive(v, result):
                         if parent == source_root
                         else mapping.get(parent) or v.db.target_for_source_id(parent)
                         for parent in item.get("parents", [])
-                    }
+                    } or {target_root}      # it lay in no folder at all
+                    if None in wanted and sid in at_top or at_top.get(sid, "").startswith("SKIPPED"):
+                        wanted = {target_root}
                     if None in wanted or wanted != set(target.get("parents", [])):
                         diffs.append("mapped parent folder IDs differ")
                     shortcut = item.get("shortcutDetails", {})

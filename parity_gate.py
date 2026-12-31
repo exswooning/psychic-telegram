@@ -85,6 +85,8 @@ REMAINDER = {
     "SKIPPED_EXPORT_TOO_LARGE": "over Google's export limit and not copyable; download it by hand",
     "SKIPPED_UNRESOLVED_TARGET": "a shortcut to a file that has no copy",
     "SKIPPED_PARENT_NOT_MIGRATED": "copied, but its folder was not: it sits at the top of the Drive",
+    "SKIPPED_PARENT_READ_ONLY": "copied to the top of its owner's Drive: they may no longer write in the folder it was in, "
+                                "which has a shortcut to it",
     "SKIPPED_ORPHAN_EXCEPTION": "a changed day of a repeating event whose series is not on the target",
     "SKIPPED_NO_ACCESS": "the person has no licence or mailbox for that service",
     "SKIPPED_SERVICE_UNAVAILABLE": "the service is off for that person on the target",

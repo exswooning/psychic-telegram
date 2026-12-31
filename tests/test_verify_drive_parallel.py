@@ -52,7 +52,7 @@ def test_a_files_budget_and_not_owner_flag_stay_with_that_file(db, settings, mon
         return []
     monkeypatch.setattr(V.Verifier, "_content", content)
     monkeypatch.setattr(V.Verifier, "_sharing", sharing)
-    monkeypatch.setattr(V.Verifier, "_drive_path", lambda self, svc, fid, cache: "/")
+    monkeypatch.setattr(V.Verifier, "_drive_path", lambda self, svc, fid, cache, **kw: "/")
     r = v._drive_reads("file", "s1", "t1", {"name": "a", "mimeType": "text/plain"}, {"name": "a"},
                        None, None, {}, {})
     assert r["notOwner"] is True and r["local"]["not_owner"] == 1

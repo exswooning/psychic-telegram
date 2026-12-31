@@ -1,5 +1,5 @@
 """Random work on both sides of a migrated Drive, or of a shared drive, judged after every catch-up (lessons 229 to 232 and
-248 to 253): what the old side changed arrives, and what people did in the new Workspace holds. Thousands of these histories
+248 to 254): what the old side changed arrives, and what people did in the new Workspace holds. Thousands of these histories
 found most of what test_catch_up_both_sides and test_shared_drives_follow name. HISTORIES=500 plays more than the suite does,
 HISTORY=17 that one alone; a failure prints who did what."""
 import os
@@ -10,6 +10,7 @@ import pytest
 
 import account_in_use
 import drive_engine
+import repair
 import shared_drives
 from db import bulk_seed_identities
 from resilience import DailyQuotaGuard
@@ -64,14 +65,14 @@ class Side:
 
     def __init__(self, svc, rnd, now, word="", by=None, root=None):
         self.s, self.r, self.now, self.word, self.by, self.n, self.log = svc, rnd, now, word, by, 0, []
-        self.root = root or svc.root_id
+        self.root, self.bobs = root or svc.root_id, []      # a colleague's folders, which this person puts things in
 
     def name(self, what):
         self.n += 1
         return f"{self.word}{what}{self.n}"
 
     def pick(self, *kinds, only=lambda m: True):
-        found = [f["id"] for f in self.s.store.values() if f["id"] != self.s.root_id and not f.get("trashed")
+        found = [f["id"] for f in self.s.store.values() if f["id"] not in (self.s.root_id, *self.bobs) and not f.get("trashed")
                  and (not kinds or kind(f) in kinds) and only(f)]
         return self.r.choice(found) if found else None
 
@@ -84,6 +85,8 @@ class Side:
         return out
 
     def place(self, beside=()):
+        if self.bobs and self.r.random() < .25:
+            return self.r.choice(self.bobs)
         return self.pick("folder", only=lambda m: m["id"] not in beside) if self.r.random() < .8 else None
 
     def put(self, fid, touch=True, **fields):
@@ -325,7 +328,7 @@ def left_out(old, new, db, used):
     """What the old side has and the copy does not, unless it is people's own doing there or named for a person."""
     row = lambda t: {"folder": "folder", "shortcut": "shortcut"}.get(kind(t), "file")      # noqa: E731
     copies = {f["id"]: db.get_target_id(SRC_USER, f["id"], row(f)) for f in old.s.store.values()} | {
-        old.s.root_id: new.s.root_id, old.root: new.root}
+        old.s.root_id: new.s.root_id, old.root: new.root, **dict(zip(old.bobs, new.bobs))}
     theirs = lambda copy: (copy, "in the bin") in new.mine or copy in new.gone      # noqa: E731
     here_binned = lambda copy: bool(new.s.store[copy].get("trashed"))      # noqa: E731
     out = []
@@ -374,7 +377,7 @@ def left_out(old, new, db, used):
 @pytest.mark.parametrize("who", ["nobody", "a colleague", "the owner", "nobody in the drive", "a member"])
 def test_history(who, seed, auth, db, settings, identity, monkeypatch):
     """`who` works in the copies between the catch-ups; "a colleague": while the copies' owner has not signed in yet. The last
-    two in a shared drive."""
+    two in a shared drive; in the others a colleague's folders are there to put things in."""
     bulk_seed_identities(db, [(BOB, BOB_NEW)])
     settings.transfer_mode, settings.rewrite_drive_links = ("server_side", "download_upload")[seed % 2], False
     monkeypatch.setattr(drive_engine, "MTIME_RECHECK_ROUNDS", 1)
@@ -392,13 +395,22 @@ def test_history(who, seed, auth, db, settings, identity, monkeypatch):
     new = New(tgt, rnd, lambda: (datetime.now(timezone.utc) + timedelta(hours=1, seconds=next(ticks))).strftime(TIME), "new-",
               BOB_NEW if who in ("a colleague", "a member") else None, db=db)
 
+    for n in () if drive else (1, 2):
+        for side, them, there in ((old, BOB, f"bobs{n}"), (new, BOB_NEW, f"bobs{n}-copy")):
+            side.s.store[there] = {"id": there, "name": f"Bob's {n}", "mimeType": FOLDER_MIME, "parents": [], "trashed": False,
+                                   "modifiedTime": "2024-01-01T00:00:00Z", "owners": [{"emailAddress": them}]}
+            side.bobs.append(there)
+        db.record_mapping(BOB, f"bobs{n}", f"bobs{n}-copy", "folder")
+
     def run(delta):
         if drive:
             out = shared_drives.SharedDriveMigrator(auth, db, settings, SRC_USER, TGT_USER, delta).migrate_all(True)
             new.root = next(iter(tgt.shared_drives))
             return out
         quota = DailyQuotaGuard(db, TGT_USER, settings.effective_upload_cap())
-        return drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota).run(delta=delta)
+        out = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota).run(delta=delta)
+        assert repair.place_unreached(auth, db, settings, apply=True)["errors"] == []      # as main._after_drive
+        return out
 
     shared = {}      # what the old side shared itself, as the last catch-up saw it
 

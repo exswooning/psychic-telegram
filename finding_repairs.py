@@ -841,9 +841,9 @@ def repair_parent_folders(auth, db, settings, user, result, apply=False):
 
 def recopy_missing_drive(auth, db, settings, user, result, apply=False) -> dict:
     """Re-copy mapped Drive files whose target was deleted or trashed (the check's "missing").
-    Forget the stale mapping and run ONE delta: a delta walks only the user's owned My Drive and
-    re-copies what is now unmapped -- it skips _walk_shared_with_me and the owned-sweep (both are
-    `not self.delta`), so the owed shared-in photos are never touched."""
+    Forget the stale mapping and run ONE delta: a delta reads only what the user owns and re-copies
+    what is now unmapped -- it skips _walk_shared_with_me (`not self.delta`), so the owed shared-in
+    photos are never touched. What lay in a colleague's folder goes back into it, as after a run."""
     out = {"candidates": 0, "changed": 0, "errors": [], "recopied": 0}
     if not apply or settings.dry_run:
         return out
@@ -865,6 +865,8 @@ def recopy_missing_drive(auth, db, settings, user, result, apply=False) -> dict:
         stats = DriveMigrator(auth, db, settings, user, target, quota).run(delta=True) or {}
         out["changed"] = int(stats.get("copied", 0) or 0) + int(stats.get("files", 0) or 0)
         out["recopied"] = reopened
+        import repair
+        out["errors"] += repair.place_unreached(auth, db, settings, apply=True)["errors"]
     except Exception as exc:      # noqa: BLE001 - the forgotten rows stand; the next repair retries
         out["errors"].append(error_detail(exc))
     return out

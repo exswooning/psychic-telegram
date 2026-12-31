@@ -1646,29 +1646,39 @@ def place_unreached(auth, db, settings, apply: bool = False, final: bool = False
     folders holding bare shortcuts their owner could not open (hr@yipl.com.np, Dec 2026); here the
     item exists first and its sharing is restored by its owner's run.
 
-    Waits while the colleague's folder is not on the target yet; `final` (end of the run) settles
-    what never will be -- the folder's owner is outside the migration -- as left at the root."""
+    Waits while the colleague's folder is not on the target yet, or lies in the bin there; `final`
+    (end of the run) settles what never will be -- the folder's owner is outside the migration --
+    as left at the root, until a run does bring that folder. After every Drive pass, a catch-up's
+    too. The ledger's folder of the item is the one it is put in, so that the next catch-up sees
+    it moved on, on either side: a copy somebody moved in the new Workspace stays there."""
     from config import PLACE_PENDING, SHORTCUT_MIME
+    from resilience import retry_on_google_error
+    call = lambda fn: retry_on_google_error(max_retries=settings.max_retries)(fn)()      # noqa: E731
     out = {"pending": 0, "moved": 0, "shortcut": 0, "at_root": 0, "errors": []}
-    rows = db.conn.execute("SELECT source_user, item_id, error_message FROM audit_log "
-                           "WHERE item_type='placement' AND status=?", (PLACE_PENDING,)).fetchall()
+    rows = db.conn.execute("SELECT source_user, item_id, status, error_message FROM audit_log WHERE item_type='placement' "
+                           "AND status IN (?, 'SKIPPED_PARENT_NOT_MIGRATED')", (PLACE_PENDING,)).fetchall()
+    binned: dict[str, bool] = {}
     for r in rows:
         owner, sid = r["source_user"], r["item_id"]
         try:
             parent = json.loads(r["error_message"] or "{}").get("parent")
         except ValueError:
             parent = None
-        mine = db.conn.execute("SELECT target_id FROM id_mapping WHERE source_user=? AND source_id=? "
-                               "AND type IN ('file','folder') LIMIT 1", (owner, sid)).fetchone()
+        settle = lambda status, note: db.log_audit(      # noqa: E731
+            owner, sid, "placement", status, json.dumps({"parent": parent, "note": note}))
+        mine = db.conn.execute("SELECT target_id, type, parent_target_id FROM id_mapping WHERE source_user=? AND source_id=? "
+                               "AND type IN ('file','folder','shortcut') LIMIT 1", (owner, sid)).fetchone()
         theirs = parent and db.conn.execute(
             "SELECT source_user, target_id FROM id_mapping WHERE source_id=? AND type='folder' "
             "AND source_user<>? LIMIT 1", (parent, owner)).fetchone()
         if not mine or not theirs:
+            if r["status"] != PLACE_PENDING:
+                continue
             if final and mine:
                 out["at_root"] += 1
                 if apply:
-                    db.log_audit(owner, sid, "placement", "SKIPPED_PARENT_NOT_MIGRATED",
-                                 "its source folder belongs to someone outside the migration; left in the owner's root")
+                    settle("SKIPPED_PARENT_NOT_MIGRATED",
+                           "its source folder belongs to someone outside the migration; left in the owner's root")
             else:
                 out["pending"] += 1
             continue
@@ -1678,25 +1688,45 @@ def place_unreached(auth, db, settings, apply: bool = False, final: bool = False
         tid, folder = mine["target_id"], theirs["target_id"]
         try:
             drv = auth.target_drive(db.resolve_identity(owner) or owner)
-            cur = drv.files().get(fileId=tid, fields="parents,name", supportsAllDrives=True).execute()
-            try:
-                drv.files().update(fileId=tid, addParents=folder,
-                                   removeParents=",".join(cur.get("parents") or []),
-                                   supportsAllDrives=True, fields="id").execute()
-                db.log_audit(owner, sid, "placement", "SUCCESS", "moved into its colleague's folder, as on the source")
-                out["moved"] += 1
-            except Exception as exc:      # noqa: BLE001 - a refused move falls back to a shortcut
-                if "403" not in str(exc) and "insufficient" not in str(exc).lower():
-                    raise
-                other = auth.target_drive(db.resolve_identity(theirs["source_user"]) or theirs["source_user"])
-                other.files().create(body={"name": cur.get("name") or "shortcut", "mimeType": SHORTCUT_MIME,
-                                           "parents": [folder], "shortcutDetails": {"targetId": tid}},
-                                     supportsAllDrives=True, fields="id").execute()
-                db.log_audit(owner, sid, "placement", "SUCCESS",
-                             "owner may not write that folder any more: a shortcut there, the item in the owner's root")
-                out["shortcut"] += 1
+            cur = call(lambda: drv.files().get(fileId=tid, fields="parents,name,modifiedTime", supportsAllDrives=True).execute())
+            here = cur.get("parents") or []
+            if folder not in here:
+                if here and mine["parent_target_id"] and mine["parent_target_id"] not in here:
+                    settle("SUCCESS", "moved in the new Workspace since: it stays where they put it")
+                    continue
+                if folder not in binned:
+                    binned[folder] = bool(call(lambda: drv.files().get(
+                        fileId=folder, fields="trashed", supportsAllDrives=True).execute()).get("trashed"))
+                if binned[folder]:
+                    out["pending"] += 1
+                    continue
+                call(lambda: drv.files().update(fileId=tid, addParents=folder, removeParents=",".join(here),
+                                                supportsAllDrives=True, fields="id").execute())
+                if cur.get("modifiedTime"):      # Google dates a moved item at the move
+                    call(lambda: drv.files().update(fileId=tid, body={"modifiedTime": cur["modifiedTime"]},
+                                                    supportsAllDrives=True, fields="id").execute())
+            with db.write() as conn:
+                conn.execute("UPDATE id_mapping SET parent_target_id=? WHERE source_user=? AND source_id=? AND type=?",
+                             (folder, owner, sid, mine["type"]))
+            settle("SUCCESS", "moved into its colleague's folder, as on the source")
+            out["moved"] += 1
         except Exception as exc:      # noqa: BLE001 - one item never stops the rest
-            out["errors"].append(f"{owner} {sid}: {str(exc)[:160]}")
+            try:
+                if "HTTP 404" in str(exc):      # not shared with its owner yet
+                    out["pending"] += 1
+                    continue
+                if "HTTP 403" not in str(exc):
+                    raise
+                if mine["type"] != "shortcut":      # Google makes no shortcut to a shortcut
+                    other = auth.target_drive(db.resolve_identity(theirs["source_user"]) or theirs["source_user"])
+                    call(lambda: other.files().create(
+                        body={"name": cur.get("name") or "shortcut", "mimeType": SHORTCUT_MIME, "parents": [folder],
+                              "shortcutDetails": {"targetId": tid}}, supportsAllDrives=True, fields="id").execute())
+                    out["shortcut"] += 1
+                settle("SKIPPED_PARENT_READ_ONLY",
+                       "its owner may not write in that folder any more: it is in the owner's root, the folder has a shortcut to it")
+            except Exception as exc:      # noqa: BLE001
+                out["errors"].append(f"{owner} {sid}: {str(exc)[:160]}")
     return out
 
 
@@ -1881,7 +1911,17 @@ def run_all(db, auth, settings, apply: bool = False,
         out["needs_person"] = run_failure_review(db)
     except Exception as exc:      # noqa: BLE001
         out["errors"].append(f"manual failure review: {str(exc)[:160]}")
+
+    def place():
+        step("items back in colleagues' folders")
+        try:
+            pl = place_unreached(auth, db, settings, apply=apply, final=True)
+            out["placement"] = pl
+            out["errors"].extend(pl["errors"])
+        except Exception as exc:      # noqa: BLE001
+            out["errors"].append(f"placement: {str(exc)[:160]}")
     if not out["survey"].get("total"):
+        place()      # an item that waits for its folder is not a failure
         return out
 
     step("contact names")
@@ -1961,13 +2001,7 @@ def run_all(db, auth, settings, apply: bool = False,
     except Exception as exc:      # noqa: BLE001
         out["errors"].append(f"relink mail: {str(exc)[:160]}")
 
-    step("items back in colleagues' folders")
-    try:
-        pl = place_unreached(auth, db, settings, apply=apply, final=True)
-        out["placement"] = pl
-        out["errors"].extend(pl["errors"])
-    except Exception as exc:      # noqa: BLE001
-        out["errors"].append(f"placement: {str(exc)[:160]}")
+    place()
 
     step("unreadable shares and comments")
     try:

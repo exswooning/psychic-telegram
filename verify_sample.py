@@ -906,7 +906,7 @@ class Verifier:
         # A file shared into this mailbox belongs to another source user. Its source-side ancestor path
         # is not readable or meaningful to the copy, and the ACL is deliberately not migrated on behalf
         # of this user. Avoid repeated parent and permission calls for that out-of-scope metadata.
-        out["sp"] = sp = "" if carried_in else w._drive_path(src, sid, sc)
+        out["sp"] = sp = "" if carried_in else w._drive_path(src, sid, sc, top=self._top)
         out["tp"] = tp = w._drive_path(tgt, tid, tc)
         out["diffs"] = compare_drive_file(sm, tm, sp, tp)
         out["ev"] = ev = {"kind": kind, "name": sm.get("name"), "path": sp, "opened": False, "source": sid}
@@ -1077,7 +1077,15 @@ class Verifier:
             raise error
         return self._drive_meta(svc, fid)
 
-    def _drive_path(self, svc, fid, cache: dict, budget_sec: float | None = None) -> str:
+    _top: dict = {}
+
+    def at_top(self) -> dict[str, str]:
+        """{item: status} of what lies at the top of its owner's Drive for a reason the report names: its folder belongs to
+        somebody who is not migrated, or its owner may not write in it (repair.place_unreached)."""
+        return dict(self.db.conn.execute("SELECT item_id, status FROM audit_log WHERE source_user=? AND item_type='placement' "
+                                         "AND status<>'SUCCESS'", (self.src_user,)).fetchall())
+
+    def _drive_path(self, svc, fid, cache: dict, budget_sec: float | None = None, top=()) -> str:
         # The walk is bounded per file: one file whose parents keep failing held the stray
         # check for 40+ minutes (info@, 3 Nov 2026). Running out of budget is an error for that
         # file, never a guessed path.
@@ -1091,9 +1099,16 @@ class Verifier:
                 cache[cur] = self._drive_meta(svc, cur)
             m = cache[cur]
             parents = m.get("parents") or []
-            if not parents:            # My Drive itself: not part of the path
-                break
+            if not parents and cur != fid:
+                # My Drive itself is not part of the path, nor a colleague's folder, the last one this person sees; a folder
+                # of their own that lies in no other is.
+                if m.get("ownedByMe") and "root" not in cache:
+                    cache["root"] = self._drive_meta(svc, "root")
+                if not m.get("ownedByMe") or cur == cache["root"].get("id"):
+                    break
             parts.append(m.get("name") or "")
+            if not parents or cur in top:
+                break
             cur = parents[0]
         return "/" + "/".join(reversed(parts))
 
@@ -1211,6 +1226,7 @@ class Verifier:
         res = self._blank()
         src, tgt = self.auth.source_drive(self.src_user), self.auth.target_drive(self.tgt_user)
         sc, tc = {}, {}
+        self._top = self.at_top()
         self._known_unverified = {r["source_id"] for r in self._unverified.pending(self.src_user, "drive")}
         # Every target the ledger knows -- not only the ones opened below -- so a sampled
         # run does not mistake the rest of the migration for strays.

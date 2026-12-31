@@ -153,8 +153,11 @@ def collect(conn, target_domain: str = "") -> dict:
                                                tuple(gmail_by_hand))]
 
     no_service = [[T(u), typ, _first_line(err)] for u, sid, typ, st, err in audit("status='SKIPPED_NO_ACCESS'")]
-    at_root = [[T(u), name_of.get(sid, sid), "Its folder belonged to someone outside the migration; it is in the "
-                "owner's My Drive.", link(sid)] for u, sid, typ, st, err in audit("status='SKIPPED_PARENT_NOT_MIGRATED'")]
+    why_there = {"SKIPPED_PARENT_NOT_MIGRATED": "Its folder belonged to someone outside the migration; it is in the owner's My Drive.",
+                 "SKIPPED_PARENT_READ_ONLY": "Its owner may no longer edit the colleague's folder it was in; it is in the owner's "
+                                             "My Drive, and that folder has a shortcut to it."}
+    at_root = [[T(u), name_of.get(sid, sid), why_there[st], link(sid)] for u, sid, typ, st, err in audit(
+        "status IN (" + ",".join("?" * len(why_there)) + ")", tuple(why_there))]
 
     dups = [[name_of.get(sid) or sid, n, users] for sid, n, users in _rows(
         conn, "SELECT source_id, COUNT(*), GROUP_CONCAT(source_user, ', ') FROM id_mapping WHERE type='file' "
