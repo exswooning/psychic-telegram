@@ -53,9 +53,14 @@ def content_written(db, source_user: str, source_id: str, old_side: bool = False
     now holds the old side's content, so nobody has to choose between two versions any more."""
     db.stamp_event(source_user, f"drive-write:{source_id}", utc_now())
     if old_side:
-        with db.write() as conn:
-            conn.execute("DELETE FROM audit_log WHERE source_user=? AND item_id=? AND item_type='file_edited_twice'",
-                         (source_user, source_id))
+        settled(db, source_user, source_id)
+
+
+def settled(db, source_user: str, source_id: str) -> None:
+    """Nobody has to look at this file any more: its note about an edit goes."""
+    with db.write() as conn:
+        conn.execute("DELETE FROM audit_log WHERE source_user=? AND item_id=? AND item_type='file_edited_twice'",
+                     (source_user, source_id))
 
 
 def versions(svc, file_id: str, call, **kw) -> list[tuple[str, bool]]:

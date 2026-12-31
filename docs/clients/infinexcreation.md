@@ -88,7 +88,10 @@ unticked. The source's box was done in the agent browser; the target's through t
   half an hour later, and all 15 up to 11:28 am ended 3 of 3.
 - 31 Dec, 11:58 am NPT: Bitport gave Rohan's "Requirement Collection Form (Responses)" its look back by itself (lesson 219), with
   a backup in Rohan's Drive. One link in it, to an uploaded file (cell K2), became plain text; the address is right. The checks
-  read 2 of 3 until lesson 223 is live, then the next one repairs it by itself.
+  read 2 of 3 until lesson 223 was live.
+- 31 Dec, 7:03 pm NPT: lessons 220 to 232 went live. Bitport put that link back by itself, and the first catch-up after it read
+  3 of 3 at 7:28 pm, 0 differences. The two "Copy of Requirement Collection Form" in Rohan's new Drive are in the Trash. That
+  catch-up named two of Rohan's Forms as edited in the old account, which is wrong (lesson 233): nothing has to be done there.
 - Google Chat is not migrated, and nothing is lost: on 30 Dec each of the 3 had one conversation in the old Workspace, with an
   app, 7 messages in all (read-only count, lesson 218).
 

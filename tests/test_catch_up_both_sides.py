@@ -340,6 +340,30 @@ def test_a_form_edited_later_is_named(d):
     assert len(d.by_hand()) == 1 and "Make the same change there by hand" in d.by_hand()[0]
 
 
+@pytest.mark.parametrize("recorded", [True, False])
+def test_a_form_made_new_through_the_api_is_not_called_edited(d, recorded, monkeypatch):
+    """Two of rohan@infinexcreation.com's Forms, last changed on 7 and 8 December and migrated on the 26th, were named at
+    every catch-up as edited since: this route kept no time with what it migrated (lesson 233)."""
+    d.settings.source_read_only, d.settings.transfer_mode = True, "download_upload"
+    monkeypatch.setattr(d.auth, "api", lambda *a: None, raising=False)
+    monkeypatch.setitem(native_api.REBUILDERS, FORM, lambda s, t, sid, name, run: (d.tgt.add_native(name, kind="form"), "rebuilt"))
+    fid = d.src.add_native("Signup", kind="form", mtime="2025-12-08T03:53:02.404Z")
+    d.go(False)
+    row = d.db.get_audit(SRC_USER, fid, "file")
+    assert "native_api" in row["error_message"]
+    if recorded:
+        assert row["modified_time"] == "2025-12-08T03:53:02.404Z"
+    else:                                                                # migrated before the fix, and named once already
+        with d.db.write() as conn:
+            conn.execute("UPDATE audit_log SET modified_time=NULL WHERE item_id=?", (fid,))
+        d.db.log_audit(SRC_USER, fid, "file_edited_twice", "KEPT_NEW_EDIT", "Signup")
+    d.go()
+    assert not d.by_hand()
+    d.src.edit_native(fid, b"one question more", OLD.format(2))          # and a real edit is still named
+    d.go()
+    assert len(d.by_hand()) == 1
+
+
 # ------------------------------------------------------------------ and two more on the way
 
 @pytest.mark.parametrize("kind", ["comment", "acl"])

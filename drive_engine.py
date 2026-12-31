@@ -40,7 +40,7 @@ import metrics
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload, MediaUpload  # noqa: F401
 
 DOC_RTF_FOR = "application/vnd.google-apps.document"
-from account_in_use import content_written, copy_edited, keeps, versions
+from account_in_use import content_written, copy_edited, keeps, settled, versions
 from config import (EXPORT_MIME_MAP, FOLDER_MIME, MOVE_PENDING, OVER_DAILY_CAP, OWED_GRANT, PLACE_PENDING,
                     SHORTCUT_MIME, STAGING_MODES, Settings)
 from sample_budget import Budget
@@ -2160,7 +2160,7 @@ class DriveMigrator:
 
         self.db.record_mapping(self.source_user, item["id"], tgt_id, "file",
                                parent_target_id=tgt_parent, source_name=item["name"])
-        self.db.log_audit(self.source_user, item["id"], "file", "SUCCESS", note)
+        self.db.log_audit(self.source_user, item["id"], "file", "SUCCESS", note, modified_time=item.get("modifiedTime"))
         self._bump("files")
         self._bump("degraded_format")
         log.info("[%s] %s %s", self.source_user, item.get("name"), note)
@@ -3424,6 +3424,15 @@ class DriveMigrator:
         last_synced = self.db.last_synced_modified_time(self.source_user, item["id"], "file")
         src_mtime = item.get("modifiedTime") or ""
         if last_synced and src_mtime <= last_synced:
+            self._bump("skipped")
+            return
+        row = self.db.get_audit(self.source_user, item["id"], "file")
+        if not last_synced and row and row["status"] == "SUCCESS" and src_mtime[:19] < row["timestamp"][:19]:
+            # Made new through Google's API (a Form), and its time went unrecorded until lesson 233: every catch-up took it
+            # for edited and said so. It has not changed since it was migrated.
+            if not self.settings.dry_run:
+                self.db.source_time_seen(self.source_user, item["id"], "file", src_mtime)
+                settled(self.db, self.source_user, item["id"])
             self._bump("skipped")
             return
 
