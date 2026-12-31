@@ -744,6 +744,7 @@ def calendar(v, result):
                     for r in target_rules
                     if not googles_own(r, v.tgt_user)
                 }
+                have -= {e for e in have - want if v.old_account_gone(e[1])}
                 stats["grants"] += len(want)
                 stats["matchedGrants"] += len(want & have)
                 for missing in sorted(want - have):

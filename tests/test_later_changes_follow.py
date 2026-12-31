@@ -16,6 +16,7 @@ import verify_sample
 from calendar_engine import CalendarMigrator
 from contacts_engine import OTHER_GROUP, ContactsMigrator
 from db import bulk_seed_identities
+from drive_engine import DriveMigrator
 from finding_repairs import repair_tasks
 from gmail_engine import GmailMigrator
 from tasks_engine import TasksMigrator
@@ -172,6 +173,38 @@ def test_a_calendar_changed_by_who_works_with_it_here_stays(team, settings):
         r["role"] = {"reader": "writer", "writer": "freeBusyReader"}.get(r["role"], r["role"])
     catch_up()
     assert new.calendar_store[copy]["summary"] == "Our plans" and _shares(new, copy) == {NEW_EVE: "reader"}
+
+
+# -- who is gone from the old Workspace ----------------------------------------
+@in_use
+@pytest.mark.parametrize("gone", [True, False], ids=["their old account is deleted", "somebody ended it"])
+def test_a_deleted_old_account_costs_nobody_their_access(mail, team, auth, db, settings, quota, used, gone):
+    """After a domain switch a client deletes its old accounts, and Google then names them on nothing in the old Workspace
+    any more. That read as the end of every share, and took the access of whoever works in the new one (lesson 246)."""
+    (box, new_box, mailbox), (cals, new_cals, cal, copy, calendars) = mail, team
+    files, new_files = auth.source_drive(SRC_USER), auth.target_drive(TGT_USER)
+    plan = files.add_binary("plan.pdf")
+    share = files.add_permission(plan, "user", "writer", email=BOB)
+    box.mailbox_delegates = [{"delegateEmail": BOB}]
+
+    def catch_up(delta=True):
+        mailbox(), calendars()
+        DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota).run(delta=delta)
+        return [NEW_BOB in who for who in (
+            [p.get("emailAddress") for p in new_files.perms[db.get_target_id(SRC_USER, plan, "file")]],
+            _shares(new_cals, copy), _shares(new_cals, "primary"), [d["delegateEmail"] for d in new_box.mailbox_delegates])]
+    assert catch_up(delta=False) == [True] * 4
+    settings.keep_deletions = used
+    files.perms[plan].remove(share)
+    box.mailbox_delegates.clear()
+    for rules in cals.acls.values():
+        rules[:] = [r for r in rules if r["scope"].get("value") != BOB]
+    if gone:
+        auth.gone_accounts.add(BOB)
+    assert catch_up() == catch_up() == [gone] * 4
+    check = verify_sample.run(auth, db, settings, [SRC_USER], ("drive", "calendar"), progress=lambda *_: None)
+    said = [d for r in check["users"][SRC_USER].values() for f in r["differences"] for d in f["diffs"]]
+    assert not [d for d in said if "grant" in d], "access that is right was named a fault"
 
 
 # -- contacts -----------------------------------------------------------------

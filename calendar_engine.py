@@ -31,6 +31,7 @@ from account_in_use import follows, keeps
 from config import Settings
 from sample_budget import Budget
 from pagination import next_page_token
+from people_left import ended_there
 from resilience import (PermanentAPIError, RateLimiter, retry_on_google_error,
                         shutdown_requested)
 
@@ -653,7 +654,7 @@ class CalendarMigrator:
         if self.settings.dry_run:
             return
         for svalue, (role, key) in given.items():
-            if svalue in still:
+            if svalue in still or not ended_there(self.auth, self.db, self.settings, svalue):
                 continue
             principal = self._principal("user" if "@" in svalue else "domain", None if svalue == "none" else svalue)
             old = next((r for w, r in held.items() if principal is not None and w[1] == principal.lower()), None)

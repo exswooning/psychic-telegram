@@ -32,6 +32,7 @@ from __future__ import annotations
 import base64
 import copy
 import email
+import functools
 import hashlib
 import json
 import logging
@@ -47,6 +48,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from email.parser import BytesHeaderParser
 from googleapiclient.http import MediaIoBaseDownload
+from people_left import ended_there
 from verification_reads import error_detail
 
 # The CLI and repair callbacks must share the same module and cancellation type.
@@ -716,6 +718,8 @@ class Verifier:
     def __init__(self, auth, db, settings, source_user: str, target_user: str, retry=lambda f: f,
                  limit: int | None = None, on_api_attempt=None, on_progress=None):
         self.auth, self.db, self.settings = auth, db, settings
+        # An old account that is gone is named on nothing there any more: that only the copy names them is no difference.
+        self.old_account_gone = functools.cache(lambda who: ended_there(auth, db, settings, who) is False)
         self._native_mine: dict = {}      # this user's own per-minute Docs/Sheets/Slides buckets
         # Set only while one unverified file is being compared again (_retry_unverified): past it,
         # no further attempt starts for that file. Live, one Google Doc held the retry pass for 15+
@@ -1463,7 +1467,7 @@ class Verifier:
         sh["notReproduced"] += len(g["notReproduced"])
         sh["owed"] = sh.get("owed", 0) + g["owed"]
         out = [f"grant missing on the target: {m}" for m in g["missing"]]
-        out += [f"extra grant on the target (nobody granted it): {e}" for e in g["extra"]]
+        out += [f"extra grant on the target (nobody granted it): {e}" for e in g["extra"] if not self.old_account_gone(e[1])]
         return out
 
     def _ensure_acl_sets(self) -> None:

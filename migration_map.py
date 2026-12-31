@@ -33,7 +33,8 @@ def build(conn, source_domain: str, adminless: bool, token_dir: str = "") -> dic
         signed = {n[:-5].lower() for n in os.listdir(token_dir) if n.endswith(".json")}
     users = {s.lower(): (t, st, notes or "", kind) for s, t, st, notes, kind in conn.execute(
         "SELECT source_email, target_email, status, notes, entity_type FROM identity_map WHERE entity_type IN ('user','left')")}
-    colleagues = dict(conn.execute("SELECT lower(source_email), target_email FROM colleague_map"))
+    # With an administrator these are only people's other addresses (people_left).
+    colleagues = dict(conn.execute("SELECT lower(source_email), target_email FROM colleague_map")) if adminless else {}
 
     moved: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
     for u, ty, n in conn.execute(f"SELECT lower(source_user), type, COUNT(*) FROM id_mapping WHERE type IN "

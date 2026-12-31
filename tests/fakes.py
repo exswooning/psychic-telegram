@@ -2340,6 +2340,11 @@ class FakeAuth:
     def target_tasks(self, user: str) -> "FakeTasks":
         return self._get("target", "tasks", user)      # type: ignore[return-value]
 
+    @property
+    def gone_accounts(self) -> set:
+        """Accounts and groups deleted in the old Workspace; every other address is still somebody's there."""
+        return self.__dict__.setdefault("_gone_accounts", set())
+
     def source_directory(self):
         """Resolves the users/{id} -> email lookup chat_engine needs."""
         return _FakeDirectory(self)
@@ -2595,7 +2600,7 @@ class _ChatReactions:
 
 
 class _FakeDirectory:
-    """Directory API double: only the users().get() chat_engine relies on."""
+    """Directory API double: the users().get() chat_engine relies on, and whether an account or a group is still there."""
 
     def __init__(self, auth: "FakeAuth"):
         self.auth = auth
@@ -2603,7 +2608,10 @@ class _FakeDirectory:
     def users(self):
         return self
 
-    def get(self, userKey: str = "", **kw):
+    groups = users
+
+    def get(self, userKey: str = "", groupKey: str = "", **kw):
+        userKey = userKey or groupKey
         directory: dict[str, str] = {}
         for (tenant, api, _user), svc in self.auth._svcs.items():
             if api == "chat" and tenant == "source":
@@ -2611,8 +2619,8 @@ class _FakeDirectory:
 
         class _Req:
             def execute(self_inner, num_retries: int = 0):
-                email = directory.get(f"users/{userKey}")
-                if not email:
+                email = directory.get(f"users/{userKey}") or ("@" in userKey and userKey)
+                if not email or userKey in self.auth.gone_accounts:
                     raise http_error(404, "notFound", userKey)
                 return {"primaryEmail": email}
 

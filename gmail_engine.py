@@ -39,6 +39,7 @@ from config import (DEFERRED_TO_DMS, DELIVERED_BY_DMS, GMAIL_RECOVERY_AMBIGUOUS,
                     GMAIL_RECOVERY_DIFFERENT, OWED_GRANT, Settings)
 from sample_budget import Budget
 from pagination import next_page_token
+from people_left import ended_there
 from link_rewrite import rewrite_raw
 from resilience import (PermanentAPIError, RateLimiter, TransportExhausted,
                         retry_on_google_error, shutdown_requested)
@@ -1899,7 +1900,7 @@ class GmailMigrator:
         kept = {address(who) for who in still}      # also under another address of theirs: a switch, a marriage
         for was in self.db.settings_carried(self.source_user, "gmail:delegate:"):
             who = address(was)
-            if was in still:
+            if was in still or not ended_there(self.auth, self.db, self.settings, was):
                 continue
             if who and who not in kept:
                 try:
@@ -1914,7 +1915,7 @@ class GmailMigrator:
             self.db.setting_forgotten(self.source_user, f"gmail:delegate:{was}")
         for (who,) in self.db.conn.execute("SELECT item_id FROM audit_log WHERE source_user=? AND item_type='delegate' "
                                            "AND status=?", (self.source_user, OWED_GRANT)).fetchall():
-            if who.lower() not in kept:
+            if who.lower() not in kept and ended_there(self.auth, self.db, self.settings, who):
                 self.db.log_audit(self.source_user, who, "delegate", "REMOVED_ON_SOURCE", "the source no longer lets them in")
 
     # -- signatures --------------------------------------------------------

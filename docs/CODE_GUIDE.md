@@ -682,7 +682,9 @@ with a handler if one can be automatic. What the live kinds taught:
   copy showed when Bitport last wrote it. `account_in_use.follows` compares both: only what changed on the old side since
   is written, and only while the copy still shows what Bitport left there. The first look in an account somebody works in
   only notes how it is. Access is taken away only on Bitport's own record of having given it (audit rows `acl` and
-  `calendar_acl`, message `role=...`), so nothing may delete those or write another text over them (lesson 240). A label put
+  `calendar_acl`, message `role=...`), so nothing may delete those or write another text over them (lesson 240), and only
+  when `people_left.ended_there` says that somebody ended it: a deleted old account is named on nothing there any more, and
+  that is nobody's decision (lesson 246; anything new that takes access away must ask it). A label put
   on a contact, or a task moved, changes its time as an edit does: `kept_time` and `taken_along` keep Bitport's write from
   reading as the person's, and theirs from reading as Bitport's. After any change in these four engines: `HISTORIES=500
   .venv/bin/python -m pytest tests/test_other_histories.py -n 7` (`HISTORY=17` plays that one alone).
@@ -1245,7 +1247,9 @@ id and records it; `auto_step` applies it once everyone in the migration has the
 the page's list before, between and after. `switch_addresses.py` notes daily who has which address on the domain while the
 old Workspace still has it, and on the operator's click gives them in the new one, the admin last. Until a person or group
 has their new address, `domain_guard.former_address` keeps `user_profiles` and `groups_engine` from making a second one.
-Anything that holds an address across the switch must ask `domain_guard.address_today`.
+Anything that holds an address across the switch must ask `domain_guard.address_today`. Half way through, the temporary
+addresses of the old accounts stand in `colleague_map` (`people_left._follow`, noted at the start of each run), or a share
+there would name an outsider; `domain_rename._rewrite` drops those rows before it writes the switch (lesson 246).
 
 **A person's mail can go to its own account (User map, 22 Dec 2026).** `identity_map` stays one target per
 person and means "Drive and everything else" (sharing, calendar, contacts, tasks); `mail_target_map` moves

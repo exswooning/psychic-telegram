@@ -24,6 +24,7 @@ from googleapiclient.errors import HttpError
 
 import domain_guard
 import domain_rename
+import groups_engine
 import run_watch
 import switch_addresses
 
@@ -116,10 +117,14 @@ class _Side:
         if (admin or "").lower() not in self.by:
             raise ValueError(f"the list of people does not name {admin}, so it is not the whole list")
 
+    def called(self, address: str) -> str:
+        """What the account this migration knows by `address` is called now."""
+        return (self.ids.get(self.known.get((self.name, address))) or {}).get("main") or address
+
     def renamed(self, address: str) -> str:
-        """What the account this migration knows by `address` is called now, on the same domain; "" when that is its
-        address. Another domain is the switch under way: domain_rename follows it, for everyone at once."""
-        now = (self.ids.get(self.known.get((self.name, address))) or {}).get("main") or address
+        """That, on the same domain; "" when it is its address. Another domain is the switch under way: domain_rename
+        follows it, for everyone at once."""
+        now = self.called(address)
         return now if now != address and now.partition("@")[2] == address.partition("@")[2] else ""
 
     def what(self, address: str, arrived: bool = True, former: str | None = None) -> str | None:
@@ -148,14 +153,20 @@ def _follow(db, side: _Side) -> dict[str, str]:
     followed = {}
     column = f"{side.name}_email"
     theirs = {r[column].lower(): r["target_email"] for r in db.all_identities() if r[column]}
+    # On another domain already, half way through a switch: every share in the old Workspace names them so from that minute.
+    # Not known, that was an outsider let in and a colleague cut off, for as long as the switch took (lesson 246).
+    moved = [(now, to) for was, to in theirs.items() if side.name == "source" and not side.renamed(was)
+             and (now := side.called(was)) not in theirs]
+    if moved:
+        with db.write() as c:
+            c.executemany("INSERT OR REPLACE INTO colleague_map(source_email, target_email) VALUES (?,?)", moved)
+        db._identity_cache = None
     for was, to in sorted(theirs.items()):
         now = side.renamed(was)
         if not now or now in theirs:
             continue
         try:
             with db.write() as c:      # ponytail: reads the whole ledger once for each of them; fine for a few
-                # Somebody's former address, given to them since: it names nobody else any more.
-                c.execute("DELETE FROM colleague_map WHERE source_email=?", (now,))
                 domain_rename._rewrite(c, [{"side": side.name, "from_domain": was, "to_domain": now}], True)
                 if side.name == "source":      # shares and events there can still name the former address
                     c.execute("INSERT OR IGNORE INTO colleague_map(source_email, target_email) VALUES (?,?)", (was, to))
@@ -171,6 +182,55 @@ def _follow(db, side: _Side) -> dict[str, str]:
         log.info("%s is %s now in the %s Workspace; the migration goes on under that address", was, now,
                  "old" if side.name == "source" else "new")
     return followed
+
+
+def ended_there(auth, db, settings, who: str) -> bool | None:
+    """The old side no longer names `who` (their address on either side) on something it shared. True: somebody ended that.
+    False: their account there, or the group, is gone or has an address the ledger does not know, so nobody ended anything.
+    None: Google does not say. Only a True takes access in the new Workspace away.
+
+    After a domain switch a client deletes its old accounts, and Google then takes them off every file, calendar and mailbox
+    they were let into. A catch-up read that as the end of each share: whoever worked in the new Workspace would have lost
+    their colleagues' files there within half an hour (lesson 246)."""
+    who, known = who.lower(), db.__dict__.setdefault("_not_ended", {})      # asked once a run: they are on many files
+    if "@" not in who:      # everyone in a domain, everyone with the link
+        return True
+    if who in known:
+        return known[who]
+    ask = lambda sql, *args: [a for (a,) in db.conn.execute(sql, (*args, who, who))]
+    old = (ask("SELECT source_email FROM identity_map WHERE source_email=? OR lower(target_email)=?")
+           or ask("SELECT source_email FROM colleague_map WHERE source_email=? OR lower(target_email)=?")
+           or ask("SELECT source_id FROM id_mapping WHERE source_user=? AND type='group' AND (lower(source_id)=? OR "
+                  "lower(target_id)=?)", groups_engine.LEDGER_USER))
+    try:      # nobody of the old Workspace: always somebody's doing. Two accounts became this one: both must still be there
+        if all(_still_there(auth, db, settings, address) for address in old):
+            return True
+        known[who] = False
+        log.info("%s keeps what was shared with them: %s is gone from the old Workspace, or called something else there now",
+                 who, " or ".join(old))
+    except Exception as exc:      # noqa: BLE001 - not known is not ended
+        known[who] = None
+        log.warning("%s keeps what was shared with them: whether %s is still there could not be read: %s", who,
+                    " and ".join(old), str(exc)[:200])
+    return known[who]
+
+
+def _still_there(auth, db, settings, address: str) -> bool:
+    """The account or group is there, under an address by which this ledger knows it."""
+    if getattr(settings, "source_auth", "admin") == "user":      # no admin to ask: only their own sign-in tells
+        now = auth.source_drive(address).about().get(fields="user").execute(num_retries=3)["user"]["emailAddress"]
+    else:
+        row = db.conn.execute("SELECT google_id FROM account_ids WHERE side='source' AND email=?", (address,)).fetchone()
+        directory, key, now = auth.source_directory(), row[0] if row else address, None
+        for ask, name in ((lambda: directory.users().get(userKey=key), "primaryEmail"),
+                          (lambda: directory.groups().get(groupKey=key), "email")):
+            try:
+                now = now or ask().execute(num_retries=3)[name]
+            except HttpError as exc:
+                if exc.resp.status != 404:
+                    raise
+    to = now and db.resolve_identity(now)
+    return bool(now) and (now.lower() == address or bool(to) and to == db.resolve_identity(address))
 
 
 def lost_account(db) -> set[str]:

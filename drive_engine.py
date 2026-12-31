@@ -45,6 +45,7 @@ from config import (EXPORT_MIME_MAP, FOLDER_MIME, MOVE_PENDING, OVER_DAILY_CAP, 
                     SHORTCUT_MIME, STAGING_MODES, Settings)
 from sample_budget import Budget
 from pagination import every_permission, next_page_token
+from people_left import ended_there
 from resilience import (AdaptiveRateLimiter, DailyQuotaGuard, PermanentAPIError,
                         QuotaExhausted, RateLimiter, retry_on_google_error,
                         shutdown_requested)
@@ -3407,7 +3408,7 @@ class DriveMigrator:
                     writes += 1
         for who, p in held.items():
             role, row = gave(p)
-            if who not in reach and role == p.get("role"):
+            if who not in reach and role == p.get("role") and ended_there(self.auth, self.db, self.settings, who[1]):
                 self._their_edit(item, target_id)
                 self._retry(lambda pid=p["id"]: self.tgt.permissions().delete(
                     fileId=target_id, permissionId=pid, supportsAllDrives=True).execute(), label="drive.permissions.delete")

@@ -54,6 +54,7 @@ from typing import Callable, Optional
 from googleapiclient.errors import HttpError
 
 from pagination import every_permission
+from people_left import ended_there
 from resilience import shutdown_requested
 
 log = logging.getLogger(__name__)
@@ -1495,7 +1496,7 @@ class DriveSync:
             if cur is None or (cur.get("role"), _until(cur)) != (body.get("role"), _until(body)):
                 writes += bool(put_share(tgt, _call, tid, body, cur))
         for k, cur in have.items():
-            if k not in want:
+            if k not in want and ended_there(self.dm.auth, self.dm.db, self.dm.settings, k[1]):
                 _call(lambda c=cur: tgt.permissions().delete(
                     fileId=tid, permissionId=c["id"], supportsAllDrives=True).execute())
                 writes += 1

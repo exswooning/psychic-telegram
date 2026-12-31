@@ -41,6 +41,8 @@ a. -> b. with p137@a (not an admin). Not deployed. Operator: work it only where 
 - The users are the ones who signed in (`list_domain_users`). Passes that need the source admin are off
   (`config.USER_AUTH_OFF`): SSO, rooms, shared contacts, Keep, form links. Groups and Chat are read as the people who
   signed in. The source delegation audit is skipped (`scope_guard.audit`).
+- A share that ends in the old Workspace after the migration ends in the new one only when that colleague signed in too:
+  only their own sign-in shows their account is still there. Otherwise the access stays and the check names it (lesson 246).
 - Mail: the engine moves all of it (the DMS needs the source admin's approval of Google's app): an exception to the
   split rule that the operator must allow per migration. Throughput is the box's upload.
 

@@ -103,7 +103,7 @@ class Calls:
             i, h = self.ws.find(userKey or groupKey)
             if not h or h["what"] != self.what:
                 raise _refusal(404, "Resource Not Found: userKey")
-            return {"id": i}
+            return {"id": i, "primaryEmail" if self.what == "users" else "email": h["main"]}
         return self._call(go)
 
 

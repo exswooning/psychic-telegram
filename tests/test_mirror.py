@@ -17,6 +17,7 @@ import pytest
 
 import mirror
 from contacts_engine import ContactsMigrator
+from db import bulk_seed_identities
 from tasks_engine import TasksMigrator
 from tests.conftest import SRC_USER, TGT_USER
 
@@ -142,6 +143,16 @@ class TestDrive:
         src.remove_permission(world["pdf"], "carol@partner.com")
         cycle(auth, db, settings)
         assert tgt.perms[pdf_t] == []
+
+    def test_a_grant_that_went_with_the_old_account_stays(self, world, auth, db, settings):
+        src, tgt = world["src"], world["tgt"]
+        bulk_seed_identities(db, [("bob@tenanta.com", "bob@tenantb.com")])
+        src.add_permission(world["pdf"], "user", "reader", email="bob@tenanta.com")
+        cycle(auth, db, settings)
+        src.remove_permission(world["pdf"], "bob@tenanta.com")
+        auth.gone_accounts.add("bob@tenanta.com")
+        cycle(auth, db, settings)
+        assert [p["emailAddress"] for p in tgt.perms[tid(db, world["pdf"])]] == ["bob@tenantb.com"]
 
     def test_a_comment_alone_sends_no_content(self, world, auth, db, settings):
         src, tgt = world["src"], world["tgt"]

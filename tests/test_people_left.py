@@ -15,6 +15,7 @@ import main
 import migration_map
 import next_actions
 import parity_gate
+import people_left
 import source_guard
 import status_view
 import tenant_verify
@@ -295,3 +296,73 @@ def test_every_page_and_check_goes_on_without_them(run):
     with run.db.write() as c:
         c.execute("UPDATE identity_map SET status='PENDING' WHERE entity_type='left'")
     assert not [a for a in next_actions.assess(run.db, run.st) if "never run" in str(a)]                           # what is next
+
+
+# -- shares that went with an old account (lesson 246) ---------------------------------------------------------------
+TEAM, NEW_TEAM = "team@x.example", "team@new.x.example"
+
+
+def _ended(run, *who):
+    """What a run that starts now makes of access the old Workspace no longer names."""
+    run.db.__dict__.pop("_not_ended", None)
+    return [people_left.ended_there(run.day.auth, run.db, run.st, w) for w in who]
+
+
+@pytest.mark.parametrize("old, new", [(ROHAN, NEW_ROHAN), (TEAM, NEW_TEAM)], ids=["a person", "a group"])
+def test_a_share_somebody_ended_and_one_that_went_with_the_old_account(run, old, new):
+    run.go()
+    ws = run.day.old
+    assert _ended(run, old, new) == [True, True]
+    ws.off.add(old)                                                               # switched off: still named on every share
+    was = ws.find(old)
+    del ws.all[was[0]]
+    assert _ended(run, old, new) == [False, False]
+    assert _ended(run, "partner@agency.example", "new.x.example", "") == [True] * 3      # nobody of the old Workspace
+    ws.all["C_OLD-9"] = was[1]                                                    # its address is another account's now
+    assert _ended(run, old) == [old == TEAM], "a person is known by the permanent id"
+
+
+def test_half_way_through_a_switch_they_are_the_same_people(run):
+    """On that day people get their address on the other domain one by one, the admin perhaps last, and every share in the old
+    Workspace names them by it at once. Each of them was an outsider then: let in under the old Workspace's address, and
+    their own access in the new one taken away until the switch was done."""
+    now = "rohan@old.x.example"
+    run.go()
+    run.day.old.rename(ROHAN, now)
+    assert _ended(run, NEW_ROHAN) == [False]                                      # renamed while a run is on
+    assert run.go().people == [BOSS, ROHAN] and _said() == []
+    assert run.db.resolve_identity(now) == run.db.resolve_identity(ROHAN) == NEW_ROHAN
+    assert _ended(run, NEW_ROHAN, now) == [True, True]
+    assert [p["source"] for p in migration_map.build(run.db.conn, "x.example", False)["people"]] == [BOSS, ROHAN]
+    with run.db.write() as c:                                                     # and it is no obstacle to the switch
+        domain_rename._rewrite(c, [{"side": "source", "from_domain": "x.example", "to_domain": "old.x.example"}], True)
+    run.db._identity_cache = None
+    assert run.db.resolve_identity(now) == NEW_ROHAN and not run.db.conn.execute("SELECT 1 FROM colleague_map").fetchone()
+
+
+def test_two_old_accounts_that_became_one(run):
+    with run.db.write() as c:
+        c.execute("INSERT INTO identity_map(source_email, target_email) VALUES (?,?)", (NINA, NEW_ROHAN))
+    assert _ended(run, NEW_ROHAN, ROHAN, NINA) == [False, True, False]             # Nina never had one there
+
+
+def test_whether_it_was_ended_is_not_guessed(run, monkeypatch):
+    run.day.old.no_groups = True                                                  # that permission was not given
+    del run.day.old.all[run.day.old.find(TEAM)[0]]
+    assert _ended(run, ROHAN, TEAM) == [True, None]
+    monkeypatch.setattr("tests.test_switch_addresses.Calls.get",
+                        lambda self, **k: SimpleNamespace(execute=lambda num_retries=0: _broken(self)))
+    assert _ended(run, ROHAN) == [None]
+
+
+def test_without_an_administrator_only_their_own_sign_in_tells(run):
+    run.st.source_auth = "user"
+
+    def signed_in(who):
+        if who != ROHAN:
+            raise RuntimeError(f"{who} has not signed in")
+        about = SimpleNamespace(get=lambda fields: SimpleNamespace(execute=lambda num_retries=0: {
+            "user": {"emailAddress": who.title()}}))
+        return SimpleNamespace(about=lambda: about)
+    run.day.auth.source_drive = signed_in
+    assert _ended(run, ROHAN, BOSS) == [True, None]

@@ -39,6 +39,7 @@ account.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import logging
 import os
@@ -50,6 +51,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from auth import AuthManager        # noqa: E402
 from config import FOLDER_MIME, Settings   # noqa: E402
 from db import MigrationDB          # noqa: E402
+from people_left import ended_there  # noqa: E402
 
 log = logging.getLogger("acl_audit")
 
@@ -127,6 +129,8 @@ def audit_user(auth: AuthManager, db: MigrationDB, settings: Settings,
         return db.resolve_identity(email)
 
     src_dom, tgt_dom = settings.source_domain, settings.target_domain
+    # Named on nothing in the old Workspace any more: that only the copy names them says nothing (lesson 246).
+    gone = functools.cache(lambda who: ended_there(auth, db, settings, who) is False)
 
     def key(perm: dict) -> tuple | None:
         return _grant_key(perm, translate, src_dom, tgt_dom)
@@ -196,7 +200,7 @@ def audit_user(auth: AuthManager, db: MigrationDB, settings: Settings,
         result["grants_matched"] += len(want & got)
         result["unmapped_grantees"] += len(unmapped)
 
-        missing, extra = want - got, got - want
+        missing, extra = want - got, {k for k in got - want if not gone(k[1])}
         result["missing_grants"] += len(missing)
         result["extra_grants"] += len(extra)
         if not missing and not extra:

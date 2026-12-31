@@ -377,6 +377,10 @@ def _rewrite(conn, steps: list[dict], write: bool) -> list[dict]:
         conn.create_function("bp_has_from", 1, lambda v: int(isinstance(v, str) and rw(v) != v),
                              deterministic=True)
         if write:
+            if p["side"] == "source" and ("colleague_map", "source_email") in cols:
+                # Noted half way through, or a colleague's former address (people_left): from here on the ledger itself says
+                # whose it is.
+                conn.execute("DELETE FROM colleague_map WHERE source_email=? OR source_email LIKE ?", (to, "%@" + to))
             clash = [f"{t}.{c}" for t, c in cols if _WHOSE.search(c) and conn.execute(
                 f'SELECT 1 FROM "{t}" WHERE typeof("{c}")=\'text\' AND instr(lower("{c}"), ?) > 0 '
                 f'AND bp_has_to("{c}") LIMIT 1', (to,)).fetchone()]
