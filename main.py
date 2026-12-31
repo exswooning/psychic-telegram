@@ -1070,8 +1070,10 @@ def run_batch(auth: AuthManager, db: MigrationDB, settings: Settings,
     # Google would not take (admin@mdharan) would have blocked that user for good.
     # A failure is a profile finding (User profiles panel, the One-to-one directory
     # row); a user whose account could not be made fails when its data cannot land.
+    # Not in a catch-up: its one look, before the passes, is enough (_ensure_run_accounts). Every pass of every
+    # process read both Workspaces' whole directories again, for nothing: these accounts are long there.
     try:
-        profile_failed = _ensure_target_accounts(auth, settings, pairs, db=db) or set()
+        profile_failed = set() if delta else _ensure_target_accounts(auth, settings, pairs, db=db) or set()
     except Exception as exc:
         log.error("could not read/sync source-backed profiles (users still migrate): %s", exc)
         profile_failed = set()
@@ -1581,7 +1583,7 @@ def _run_with_memory_pause(auth, db, settings, services, delta, delta_days,
             # Before groups (their members) and before any pass: a share or a link
             # can only land on an account that exists, and a pass that created only
             # its own users left everyone after it for the next pass.
-            _ensure_run_accounts(auth, db, settings, only)
+            _ensure_run_accounts(auth, db, settings, only, everything, delta)
             # Adminless: every run is "everyone who signed in", and Groups is its only pre-pass step (the rest are
             # off without an admin), so a run naming its people still moves their groups.
             if (whole_tenant or getattr(settings, "source_auth", "admin") == "user") and not delta:
@@ -1928,36 +1930,44 @@ def _registered(job_name: str, account_id):
                 log.debug("could not release the job slot: %s", exc)
 
 
-def _ensure_run_accounts(auth, db, settings, only=None) -> None:
+def _ensure_run_accounts(auth, db, settings, only=None, services=frozenset(), delta=False) -> None:
     """Every target account this run will write into -- its chosen users, or all of
-    them -- created, and waited on until usable, before anything moves."""
+    them -- created, and waited on until usable, before anything moves. In a catch-up, and for who is
+    finished already in a full run, what was changed in the new Workspace since stays (lesson 225)."""
     wanted = {u.lower() for u in only} if only else None
     try:
         pairs = [(r["source_email"], r["target_email"]) for r in db.all_identities()
                  if r["entity_type"] == "user"
                  and (wanted is None or r["source_email"].lower() in wanted)]
-        _ensure_target_accounts(auth, settings, pairs, db=db)
+        todo = set() if delta else {s for s, _ in _pass_user_pairs(db, settings, services, False, only)}
+        for catch_up in (False, True):
+            some = [p for p in pairs if (p[0] not in todo) == catch_up]
+            if some:
+                _ensure_target_accounts(auth, settings, some, db=db, catch_up=catch_up)
     except Exception as exc:      # noqa: BLE001 - each pass tries again for its own users
         log.warning("could not create the run's target accounts up front: %s", exc)
 
 
 def _ensure_target_accounts(auth: AuthManager, settings: Settings,
-                            pairs: list[tuple[str, str]], db=None) -> set[str]:
+                            pairs: list[tuple[str, str]], db=None, catch_up=False) -> set[str]:
     """Source-backed profile creation/sync before any per-user data pass.
 
     Existing mapped users are reconciled too. Returns the sources whose profile could
     not be reconciled; run_batch reports them and still migrates their data.
     External-IdP installations retain their AUTO_PROVISION_USERS opt-out.
+
+    A `catch_up` leaves what they changed in the new Workspace: a name, a title, a photo, a licence taken away
+    (lesson 225).
     """
     if not pairs or settings.dry_run or not settings.auto_provision_users:
         return set()
     import user_profiles
     db = db or MigrationDB(settings.db_path)
     result = user_profiles.sync_profiles(auth, db, settings, pairs, apply=True,
-                                        create_missing=True, progress=log.info)
+                                        create_missing=True, catch_up=catch_up, progress=log.info)
     try:
         # Advisory, like the profile itself: a photo is never worth holding a user's data.
-        user_profiles.sync_photos(auth, db, settings, pairs, apply=True, progress=log.info)
+        user_profiles.sync_photos(auth, db, settings, pairs, apply=True, catch_up=catch_up, progress=log.info)
     except Exception as exc:      # noqa: BLE001
         log.warning("profile photos not copied: %s", exc)
     created = [e for e, _ in result["created"]]
@@ -1965,7 +1975,9 @@ def _ensure_target_accounts(auth: AuthManager, settings: Settings,
         log.info("auto-provisioned %d source-backed target profiles", len(created))
         _wait_until_usable(auth, created)
     failures = {email for email, _ in result["failed"]}
-    targets = [t for _, t in pairs if t.strip().lower() not in failures]
+    # Whose mail came over had a licence: if there is none now, somebody took it away.
+    targets = [t for s, t in pairs if t.strip().lower() not in failures
+               and not (catch_up and "gmail" in db.services_done(s))]
     licensed = _license_run_accounts(settings, targets)
     if licensed:
         _wait_until_mail(auth, licensed)
@@ -1980,6 +1992,8 @@ def _license_run_accounts(settings: Settings, emails: list[str]) -> list[str]:
     import collections
 
     import tenant_inventory
+    if not emails:
+        return []
     try:
         held, err = tenant_inventory.licenses(settings, "target")
     except Exception as exc:      # noqa: BLE001 - never block a run on this

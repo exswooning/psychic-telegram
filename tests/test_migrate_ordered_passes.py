@@ -75,7 +75,7 @@ def runner(monkeypatch, settings, db, capsys):
     monkeypatch.setattr(main, "_migrate_shared_drives", lambda *a: shared.append(len(passes)))
     accounts = []
     monkeypatch.setattr(main, "_ensure_run_accounts",
-                        lambda auth, d, s, only=None: accounts.append((len(passes), only)))
+                        lambda auth, d, s, only=None, *a: accounts.append((len(passes), only)))
 
     def run(services, plan=None, delta=False, after=None, only=None):
         return main._run_with_memory_pause(None, db, settings, services, delta=delta, delta_days=0,
@@ -391,7 +391,7 @@ class TestEveryAccountIsCreatedBeforeAnythingMoves:
 
     def test_it_covers_every_chosen_user_even_one_already_done(self, db, settings, monkeypatch):
         seen = []
-        monkeypatch.setattr(main, "_ensure_target_accounts", lambda auth, s, pairs, db=None: seen.extend(pairs))
+        monkeypatch.setattr(main, "_ensure_target_accounts", lambda auth, s, pairs, db=None, catch_up=False: seen.extend(pairs))
         monkeypatch.setattr(db, "all_identities", lambda: [
             {"entity_type": "user", "source_email": "a@src", "target_email": "a@tgt", "status": "DONE"},
             {"entity_type": "user", "source_email": "b@src", "target_email": "b@tgt", "status": "PENDING"},
@@ -400,10 +400,10 @@ class TestEveryAccountIsCreatedBeforeAnythingMoves:
         assert seen == [("a@src", "a@tgt")]
         seen.clear()
         main._ensure_run_accounts(None, db, settings)
-        assert seen == [("a@src", "a@tgt"), ("b@src", "b@tgt")]
+        assert sorted(seen) == [("a@src", "a@tgt"), ("b@src", "b@tgt")]
 
     def test_a_provisioning_failure_never_stops_the_run(self, db, settings, monkeypatch):
-        def boom(*a):
+        def boom(*a, **k):
             raise RuntimeError("directory down")
         monkeypatch.setattr(main, "_ensure_target_accounts", boom)
         main._ensure_run_accounts(None, db, settings)      # logs, does not raise

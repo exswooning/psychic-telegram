@@ -1729,6 +1729,7 @@ def repair_directory(auth, db, settings, user, result, *, apply=False):
             [(user, target)],
             apply=True,
             create_missing=False,
+            catch_up=True,      # the check does not count what they changed there, so the repair of the rest leaves it
             progress=lambda message: None,
         )
         for row in report["profiles"]:

@@ -93,7 +93,8 @@ class TenantCheck:
                 d.append(f"not migrated yet ({r['status']})")
             import user_profiles
             wanted = user_profiles.profile_body(u, t["primaryEmail"], mapping)
-            d += [f"Directory profile differs: {field}" for field in user_profiles.differences(wanted, t)]
+            theirs = user_profiles.changed_there(self.db, email, t)      # changed in the new Workspace: it stays
+            d += [f"Directory profile differs: {field}" for field in user_profiles.differences(wanted, t) if field not in theirs]
             if bool(u.get("suspended")) != bool(t.get("suspended")):
                 d.append(f"suspended {bool(u.get('suspended'))} -> {bool(t.get('suspended'))}")
             if d:

@@ -953,6 +953,10 @@ def directory(v):
     fields = user_profiles.differences(
         user_profiles.profile_body(source, v.tgt_user, identities), target
     )
+    theirs = [f for f in user_profiles.changed_there(v.db, v.src_user, target) if f in fields]
+    fields = [f for f in fields if f not in theirs]
+    if theirs:
+        result["notes"].append("Changed in the new Workspace since it was migrated, so left as it is: " + ", ".join(theirs))
     result.update(checked=1, identical=int(not fields))
     if fields:
         result["differences"].append(

@@ -9,10 +9,12 @@ from __future__ import annotations
 import argparse
 import copy
 import csv
+import hashlib
 import io
 import json
 import logging
 import os
+import sqlite3
 import time
 from datetime import datetime, timezone
 
@@ -176,6 +178,28 @@ def differences(expected, actual):
     ]
 
 
+def _marks(user):
+    """What a profile says, field by field, as short marks: enough to see later that somebody changed it."""
+    held = profile_body(user, user["primaryEmail"], {})
+    return {k: hashlib.sha256(json.dumps(_canonical(held[k]), sort_keys=True).encode()).hexdigest()[:16] for k in PROFILE_FIELDS}
+
+
+def _carried(db, source):
+    try:
+        row = db.conn.execute("SELECT payload FROM directory_profile_checks WHERE source_user=?", (source,)).fetchone()
+    except sqlite3.OperationalError:      # no profile was compared in this ledger yet
+        return {}
+    return (json.loads(row[0]).get("carried") if row else None) or {}
+
+
+def changed_there(db, source, user):
+    """The fields of the new account (`user`) that no longer say what they said when Bitport last carried or compared
+    them: somebody changed them in the new Workspace, and there they stay (lesson 225)."""
+    was = _carried(db, source)
+    now = _marks(user) if was else {}
+    return [k for k in PROFILE_FIELDS if k in was and was[k] != now[k]]
+
+
 def read_users(directory, domain):
     users, token = {}, None
     while True:
@@ -203,6 +227,7 @@ def read_users(directory, domain):
 
 def _save(db, source, target, result):
     result["checkedAt"] = _now()
+    result.setdefault("carried", _carried(db, source))
     with db.write() as c:
         c.execute("""CREATE TABLE IF NOT EXISTS directory_profile_checks (
             source_user TEXT PRIMARY KEY,target_user TEXT NOT NULL,checked_at TEXT NOT NULL,
@@ -233,8 +258,10 @@ def latest(db):
 
 
 def sync_profiles(
-    auth, db, settings, pairs, *, apply=False, create_missing=False, progress=print
+    auth, db, settings, pairs, *, apply=False, create_missing=False, catch_up=False, progress=print
 ):
+    """`catch_up`: a field somebody changed in the new Workspace stays (changed_there). Without it the old Workspace's
+    profile is put back whole: a full run, and the operator's own click."""
     pairs = validate_pairs(pairs, settings)
     all_pairs = [
         (r["source_email"], r["target_email"])
@@ -350,8 +377,13 @@ def sync_profiles(
                     )
                 row["targetName"] = copy.deepcopy(current.get("name") or {})
                 changed = differences(wanted, current)
-                row["changedFields"] = changed
-                row["status"] = "WOULD_UPDATE" if changed and not apply else "MATCHED"
+                theirs = [f for f in changed_there(db, source, current) if f in changed] if catch_up else []
+                changed = [f for f in changed if f not in theirs]
+                row["changedFields"] = changed or theirs
+                row["status"] = ("WOULD_UPDATE" if changed and not apply else
+                                 "KEPT_THEIR_CHANGE" if theirs else "MATCHED")
+                mine = {f for f in PROFILE_FIELDS if f not in theirs and (apply or f not in changed)}
+                fresh = current
                 if changed and apply:
                     from domain_guard import require_not_source
 
@@ -393,7 +425,7 @@ def sync_profiles(
                             )
                             .execute(num_retries=3)
                         )
-                        if not differences(wanted, fresh):
+                        if not set(differences(wanted, fresh)) - set(theirs):
                             break
                     if (
                         _address(fresh.get("primaryEmail")) != target
@@ -403,15 +435,16 @@ def sync_profiles(
                             "Destination identity changed during profile update"
                         )
                     row["targetName"] = copy.deepcopy(fresh.get("name") or {})
-                    row["remainingFields"] = differences(wanted, fresh)
+                    row["remainingFields"] = [f for f in differences(wanted, fresh) if f not in theirs]
                     row["status"] = (
                         "UPDATED" if not row["remainingFields"] else "NEEDS_ATTENTION"
                     )
-                    if row["remainingFields"]:
-                        raise ValueError(
-                            f"Profile read-back still differs after {sum(READBACK_PAUSES)}s: "
-                            + ", ".join(row["remainingFields"])
-                        )
+                row["carried"] = {**_carried(db, source), **{f: m for f, m in _marks(fresh).items() if f in mine}}
+                if row["remainingFields"]:
+                    raise ValueError(
+                        f"Profile read-back still differs after {sum(READBACK_PAUSES)}s: "
+                        + ", ".join(row["remainingFields"])
+                    )
             progress(
                 f"user profile: {source} -> {target}: {row['status']}; fields={','.join(row['changedFields']) or 'none'}"
             )
@@ -523,13 +556,17 @@ def _settled(db, source, why, write):
         db.log_audit(source, f"photo:{source}", "profile_photo", "SUCCESS", why)
 
 
-def sync_photos(auth, db, settings, pairs, *, apply=False, progress=print) -> dict:
+def sync_photos(auth, db, settings, pairs, *, apply=False, catch_up=False, progress=print) -> dict:
     """Copy each user's profile photo (Directory API users.photos) source -> target.
 
     Profile photos were listed as "separate review" and never carried (9 Nov 2026): a migrated user
-    arrived with a blank avatar. Read on the source, written on the target only when it differs, so a
-    re-run changes nothing. A user without a photo is left as is; one that cannot be read or written
-    is recorded, never fatal -- the user's data still migrates."""
+    arrived with a blank avatar. Read on the source, written on the target only when it differs. A user
+    without a photo is left as is; one that cannot be read or written is recorded, never fatal -- the
+    user's data still migrates.
+
+    Google never gives a photo back as it was written (0 "already the same" in some 2,000 runs), so "differs" is always
+    true: each catch-up wrote the old photo over whatever they had chosen in the new Workspace. A `catch_up` therefore
+    writes one only when it is new in the old account since the last time (lesson 225)."""
     import domain_guard
     domain_guard.require_not_source(settings.target_domain, settings.source_domain)
     out = {"copied": 0, "same": 0, "none": 0, "failed": []}
@@ -545,6 +582,11 @@ def sync_photos(auth, db, settings, pairs, *, apply=False, progress=print) -> di
                     _settled(db, source, "no photo on the source", apply and not settings.dry_run)
                     continue
                 raise
+            mark = hashlib.sha256(photo["photoData"].encode()).hexdigest()[:16]
+            row = db.get_audit(source, f"photo:{source}", "profile_photo") if catch_up else None
+            if row and mark in (row["error_message"] or ""):
+                out["same"] += 1
+                continue
             try:
                 have = tgt.users().photos().get(userKey=target).execute()
             except Exception as exc:      # noqa: BLE001
@@ -558,7 +600,7 @@ def sync_photos(auth, db, settings, pairs, *, apply=False, progress=print) -> di
             if apply and not settings.dry_run:
                 tgt.users().photos().update(userKey=target, body={
                     "photoData": photo["photoData"], "mimeType": photo.get("mimeType") or "JPEG"}).execute()
-                db.log_audit(source, f"photo:{source}", "profile_photo", "SUCCESS", f"-> {target}")
+                db.log_audit(source, f"photo:{source}", "profile_photo", "SUCCESS", f"-> {target} ({mark})")
             out["copied"] += 1
         except Exception as exc:      # noqa: BLE001 - a photo is never worth a user
             out["failed"].append((source, str(exc)[:200]))

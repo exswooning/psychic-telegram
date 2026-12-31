@@ -661,6 +661,12 @@ with a handler if one can be automatic. What the live kinds taught:
   engine keeps it empty; `finding_repairs.repair_tasks` puts back old "(untitled)" ones.
 - **Directory profiles are reported, never a block**: `run_batch` still migrates a user
   whose profile could not be synced (the operator's rule, 2026-10-23).
+- **A run leaves what somebody changed in the new Workspace's profiles** (lesson 225): `user_profiles` keeps a mark per
+  field of what it carried (`changed_there`), and a field that no longer matches its mark is theirs. That holds for a
+  catch-up, for who is finished already in a full run, for the check (a note, not a difference) and its repair; the
+  operator's *Sync target profiles* puts everything back. Google never gives a photo back as it was written, so a photo
+  goes over again only when the old account has a new one. A licence missing where the mail already came over was taken
+  away, and is not given again.
 - **A Message-ID can sit far down a long header block** (dharan: bytes 8,818 and 11,426):
   `gmail_engine._message_id_header` reads to the blank line that ends the headers, never a
   fixed window -- an 8 KB one read them as missing, and a body line as a header.

@@ -43,7 +43,7 @@ class TestAutoProvisioningTargetUsers:
         import user_profiles
         asked, waited = [], []
 
-        def fake_sync(auth, db, settings, pairs, apply=False, create_missing=False, progress=print):
+        def fake_sync(auth, db, settings, pairs, apply=False, create_missing=False, catch_up=False, progress=print):
             asked.append((list(pairs), apply, create_missing))
             return {"created": [(t, "pw") for _, t in pairs], "existing": [], "failed": []}
 
