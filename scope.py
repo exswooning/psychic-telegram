@@ -197,7 +197,8 @@ GMAIL_SCOPE = [
     ScopeItem("gmail", "Starred, Important, and Category assignments", FULL,
               "System labels share immutable IDs across all mailboxes"),
     ScopeItem("gmail", "User labels, nesting and colours", FULL,
-              "Created parent-first so 'Clients/Acme/2024' resolves correctly"),
+              "Created parent-first so 'Clients/Acme/2024' resolves correctly. A "
+              "name or colour changed later in the old mailbox follows"),
     ScopeItem("gmail", "Conversation threading", FULL,
               "Each message after a conversation's first is inserted into the "
               "target thread that first copy started (threadId), one "
@@ -218,7 +219,8 @@ GMAIL_SCOPE = [
               "Criteria (from/to/subject/query) copied verbatim, not identity- "
               "mapped — a criteria string can combine conditions in ways that "
               "aren't safe to pattern-match and rewrite. Label add/remove "
-              "actions are remapped the same way message labels are"),
+              "actions are remapped the same way message labels are. One "
+              "deleted or edited later in the old mailbox ends in the new one"),
     ScopeItem("gmail", "Signatures", PARTIAL,
               "On by default (MIGRATE_GMAIL_SETTINGS=false turns it off). Addresses inside the "
               "signature that have an identity_map entry are rewritten to their "
@@ -235,11 +237,13 @@ GMAIL_SCOPE = [
     ScopeItem("gmail", "Vacation responder", FULL,
               "On by default (MIGRATE_GMAIL_SETTINGS=false turns it off), including its "
               "schedule. Off is the default on a new mailbox, so a "
-              "responder that was never enabled copies nothing"),
+              "responder that was never enabled copies nothing. One changed or "
+              "switched off later follows"),
     ScopeItem("gmail", "Delegates and forwarding addresses", PARTIAL,
               "On by default (MIGRATE_GMAIL_SETTINGS=false turns it off). Delegate addresses "
               "go through the same identity map as signatures; one with no "
-              "target mapping is dropped and counted rather than invented. "
+              "target mapping is dropped and counted rather than invented, and "
+              "one taken off the old mailbox later is taken off the new one. "
               "Forwarding addresses are recreated but arrive UNVERIFIED by "
               "Google's own design — auto-forwarding to one only turns on "
               "target-side once the target confirms it, which a migration "
@@ -265,9 +269,12 @@ CALENDAR_SCOPE = [
               "Listed with singleEvents=false so the rule survives intact "
               "instead of expanding into thousands of standalone events"),
     ScopeItem("calendar", "Modified instances of a series", PARTIAL,
-              "Reconciled by matching originalStartTime against the new target "
-              "series, then patched with sendUpdates='none'. Instances whose "
-              "master failed are logged SKIPPED_ORPHAN_EXCEPTION"),
+              "A day changed or cancelled on its own is found on the target "
+              "series by its original start and patched with "
+              "sendUpdates='none'. A day the user is invited to without the "
+              "series arrives as an event of its own; one whose series failed "
+              "is tried again with it. A changed day keeps the guests of its "
+              "series"),
     ScopeItem("calendar", "Attendees and their RSVP status", FULL,
               "responseStatus preserved — nobody is re-asked to accept a "
               "meeting they already accepted"),
@@ -286,21 +293,24 @@ CALENDAR_SCOPE = [
               "Remapped through id_mapping. Dropped if the underlying file has "
               "not migrated — a dead link is worse than none. Migrate Drive first"),
     ScopeItem("calendar", "Secondary calendars owned by the user", FULL,
-              "On by default (MIGRATE_SECONDARY_CALENDARS=false turns it off): each owned "
-              "calendar is recreated on the target and its events imported "
-              "into it. Only calendars the user OWNS -- a subscribed calendar "
-              "belongs to someone else and is left to be re-subscribed"),
+              "On by default (MIGRATE_SECONDARY_CALENDARS=false turns it off): each is "
+              "recreated once, with its owner, and its events imported into it. "
+              "A new name or description follows, and an event put on another "
+              "calendar is moved there. Whoever else manages or follows a "
+              "calendar follows its copy (see the next row)"),
     ScopeItem("calendar", "Subscribed / shared calendars", PARTIAL,
               "Re-followed at the end of every run with the same colour and "
-              "name: a colleague's calendar through identity_map, a migrated "
+              "name, also one the user manages for somebody else: a "
+              "colleague's calendar through identity_map, a migrated "
               "secondary through its mapping, a public one as it is. Only "
               "where the owner's calendar is shared with the user on the "
               "target -- which MIGRATE_CALENDAR_ACLS carries"),
     ScopeItem("calendar", "Calendar sharing ACLs", PARTIAL,
               "On by default (MIGRATE_CALENDAR_ACLS=false turns it off), identity-mapped the "
               "same way Drive ACLs are and inserted with "
-              "sendNotifications=false; unmapped internal users are dropped "
-              "and logged rather than leaked. The source reads them under "
+              "sendNotifications=false; whoever manages a calendar manages its "
+              "copy, and a share changed or ended later follows. Unmapped "
+              "internal users are dropped and logged rather than leaked. The source reads them under "
               "calendar.acls.readonly, so the source grant stays read-only"),
     ScopeItem("calendar", "Room and equipment resources", PARTIAL,
               "With MIGRATE_RESOURCES, rooms are recreated on the target -- "
@@ -357,16 +367,17 @@ IDENTITY_SCOPE = [
 OTHER_SCOPE = [
     ScopeItem("other", "Google Contacts (personal)", PARTIAL,
               "On by default (MIGRATE_CONTACTS=false turns it off): names, emails, phones, "
-              "organisations, addresses, birthdays, URLs and contact-group "
-              "membership, and each contact's own photo (not the drawn letter "
+              "organisations, addresses, birthdays, URLs, labels and the star "
+              "(both follow later), and each contact's own photo (not the drawn letter "
               "avatar). The auto-collected 'Other contacts' list cannot be "
               "written to at all — it refills on its own as mail is sent"),
     ScopeItem("other", "Directory contacts", NONE,
               "Not personal data; they come from the target tenant's own "
               "directory once accounts exist"),
     ScopeItem("other", "Google Tasks", PARTIAL,
-              "On by default (MIGRATE_TASKS=false turns it off): lists, tasks, notes, due "
-              "dates, completion state and parent/child nesting. `updated` is "
+              "On by default (MIGRATE_TASKS=false turns it off): lists, tasks in their order, "
+              "notes, due dates, completion state and parent/child nesting. A task "
+              "assigned from a Doc or Chat arrives as the user's own. `updated` is "
               "server-assigned, so every task shows today as last-modified — "
               "cosmetic, since the dates people read (due, completed) survive"),
     ScopeItem("other", "Google Keep", NONE, "Keep API is admin-export only"),

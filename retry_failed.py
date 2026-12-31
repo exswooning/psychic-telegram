@@ -26,11 +26,12 @@ RETRYABLE_TYPES = ("message", "event", "draft")
 
 
 def failed_items(db, item_types=RETRYABLE_TYPES) -> dict:
-    """{source_user: {item_type: [item_id, ...]}} for retryable failures."""
+    """{source_user: {item_type: [item_id, ...]}} for retryable failures: with the changed days of a series that failed,
+    after it (lesson 245)."""
     marks = ",".join("?" for _ in item_types)
     rows = db.conn.execute(
         f"""SELECT source_user, item_type, item_id, error_message FROM audit_log
-             WHERE status = 'FAILED' AND item_type IN ({marks})""",
+             WHERE status IN ('FAILED', 'SKIPPED_ORPHAN_EXCEPTION') AND item_type IN ({marks}) ORDER BY status, id""",
         tuple(item_types)).fetchall()
     out: dict = {}
     import known_issues

@@ -66,8 +66,10 @@ class TestFoldersCount:
         d = _db(tmp_path)
         d.record_mapping("a@src", "SRC1", "TGT1", "file")
         d.log_audit("a@src", "SRC1:x@t.com", "acl", "FAILED", "Quota exceeded")
-        auth = FakeAuth({"a@tgt": {"TGT1": [{"emailAddress": "x@t.com"}]}})
+        auth = FakeAuth({"a@tgt": {"TGT1": [{"emailAddress": "x@t.com", "role": "reader"}]}})
         assert acl_reconcile.reconcile(auth, d, None)["resolved"] == 1
+        # As the engine records what it gave: a share that ends in the old account then ends here too (lesson 240).
+        assert d.get_audit("a@src", "SRC1:x@t.com", "acl")["error_message"] == "role=reader"
         d.close()
 
     def test_a_grant_the_target_lacks_stays_failed(self, tmp_path):

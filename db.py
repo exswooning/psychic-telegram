@@ -1658,7 +1658,8 @@ class MigrationDB:
     def log_audit(self, source_user: str, item_id: str, item_type: str,
                   status: str, error_message: str = "",
                   modified_time: Optional[str] = None,
-                  bytes_moved: int = 0) -> None:
+                  bytes_moved: int = 0, at: Optional[str] = None) -> None:
+        """`at`: the time to put on the record in place of now (account_in_use.kept_time)."""
         with self.write() as conn:
             conn.execute(
                 "INSERT INTO item_retries (source_user, item_id, item_type, prev_error, new_status, at) "
@@ -1678,7 +1679,7 @@ class MigrationDB:
                                               audit_log.modified_time),
                        bytes_moved=excluded.bytes_moved""",
                 (source_user, item_id, item_type, status,
-                 (error_message or "")[:4000], utc_now(),
+                 (error_message or "")[:4000], at or utc_now(),
                  modified_time, bytes_moved),
             )
 
@@ -1798,6 +1799,17 @@ class MigrationDB:
 
     def setting_carried(self, source_user: str, key: str, value, shown=None) -> None:
         self.put_mirror_fingerprint(source_user, f"setting:{key}", revision=_digest(value), tgt_version=_digest(shown))
+
+    def settings_carried(self, source_user: str, prefix: str) -> list[str]:
+        """What was carried under these keys, without the prefix: who was given a mailbox, for one."""
+        start = f"setting:{prefix}"
+        return [r[0][len(start):] for r in self.conn.execute(
+            "SELECT item_id FROM mirror_fingerprint WHERE source_user=? AND item_id BETWEEN ? AND ?",
+            (source_user, start, start + "\U0010ffff")).fetchall()]
+
+    def setting_forgotten(self, source_user: str, key: str) -> None:
+        with self.write() as conn:
+            conn.execute("DELETE FROM mirror_fingerprint WHERE source_user=? AND item_id=?", (source_user, f"setting:{key}"))
 
     def mirror_cycle_start(self, pid: int) -> Optional[int]:
         """A new cycle's row, or None while another cycle is still running.

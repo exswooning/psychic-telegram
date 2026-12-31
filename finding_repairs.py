@@ -87,7 +87,8 @@ def repair_tasks(auth, db, settings, user, result, apply=False):
                         raise
             if pair is None:
                 raise RuntimeError("Source task no longer belongs to a mapped list")
-            before = tgt.tasks().get(tasklist=pair["target_id"], task=tid).execute()
+            at = item.get("list") or pair["target_id"]      # the check can have found it in another list
+            before = tgt.tasks().get(tasklist=at, task=tid).execute()
             desired_parent = (
                 db.get_target_id(user, source["parent"], "task")
                 if source.get("parent")
@@ -112,7 +113,7 @@ def repair_tasks(auth, db, settings, user, result, apply=False):
                 {"target": tid, "before": before, "fields": list(body)},
             )
             if differences:
-                req = tgt.tasks().patch(tasklist=pair["target_id"], task=tid, body=body)
+                req = tgt.tasks().patch(tasklist=at, task=tid, body=body)
                 if not before.get("etag"):
                     raise RuntimeError(
                         "Target task has no ETag; concurrent edit protection unavailable"
@@ -120,11 +121,16 @@ def repair_tasks(auth, db, settings, user, result, apply=False):
                 req.headers["If-Match"] = before["etag"]
                 req.execute()
                 out["changed"] += 1
-            if (before.get("parent") or None) != desired_parent:
-                kw = {"tasklist": pair["target_id"], "task": tid}
+            if (before.get("parent") or None) != desired_parent or at != pair["target_id"]:
+                kw = {"tasklist": at, "task": tid}
                 if desired_parent:
                     kw["parent"] = desired_parent
-                tgt.tasks().move(**kw).execute()
+                if at != pair["target_id"]:
+                    kw["destinationTasklist"] = pair["target_id"]
+                moved = tgt.tasks().move(**kw).execute()
+                if moved.get("id", tid) != tid:
+                    tid = moved["id"]
+                    db.record_mapping(user, sid, tid, "task")
                 out["changed"] += 1
             after = tgt.tasks().get(tasklist=pair["target_id"], task=tid).execute()
             remaining = compare_task(source, after)
@@ -1505,7 +1511,7 @@ def readd_cancelled_guests(auth, db, settings, user, result, apply=False) -> dic
 
 def repair_calendar(auth, db, settings, user, result, apply=False):
     """Repair exact calendar mappings, subscriptions, settings and missing ACLs."""
-    from calendar_engine import CalendarMigrator, list_settings
+    from calendar_engine import CalendarMigrator, googles_own, list_settings
     from verification_coverage import pages
     from types import SimpleNamespace
     from verify_sample import _stop_check
@@ -1520,10 +1526,12 @@ def repair_calendar(auth, db, settings, user, result, apply=False):
     missing = [
         i for i in result.get("notCopied", []) if i.get("type") in ("calendar", "event")
     ]
-    # An event's copy without its files (imported before lesson 167): the engine's own update attaches them.
-    attach = [i for i in result.get("differences", []) if not i.get("scope")
-              and any(str(d).startswith("attachments missing") for d in i.get("diffs", []))]
-    out["candidates"] = len(work) + len(missing) + len(attach)
+    # A copy that says something else than its event (its files left out before lesson 167, its colour or repeat before
+    # lesson 244): the engine's own update brings it in step, a catch-up does not once the event reads as carried. What
+    # became of a cancelled event stays a person's, a guest's cancelled copy is added again below.
+    behind = [i for i in result.get("differences", []) if not i.get("scope")
+              and not any(str(d).startswith("status:") and "cancelled" in str(d) for d in i.get("diffs", []))]
+    out["candidates"] = len(work) + len(missing) + len(behind)
     guests = readd_cancelled_guests(auth, db, settings, user, result, apply)
     if guests["candidates"]:
         out["guests"] = guests
@@ -1533,13 +1541,13 @@ def repair_calendar(auth, db, settings, user, result, apply=False):
         return out
     gm = CalendarMigrator(auth, db, settings, user, target)
     reader = SimpleNamespace(_x=lambda fn: gm._retry(fn))
-    for item in attach:
+    for item in behind:
         _stop_check()
         try:
             row = db.conn.execute("SELECT source_id FROM id_mapping WHERE source_user=? AND type='event' AND target_id=? "
                                   "AND source_id LIKE '%::%'", (user, item["target"])).fetchone()
             if not row:
-                raise RuntimeError("Event mapping changed before its attachments were repaired")
+                raise RuntimeError("Event mapping changed before its copy was repaired")
             cal, _, eid = row[0].partition("::")
             before = gm.stats["updated"]
             gm._patch_existing(eid, item["target"], gm._retry(
@@ -1619,7 +1627,7 @@ def repair_calendar(auth, db, settings, user, result, apply=False):
                     for r in target_rules
                 }
                 for rule in source_rules:
-                    if rule.get("role") == "owner":
+                    if googles_own(rule, user):
                         continue
                     body = {"scope": dict(rule.get("scope", {})), "role": rule["role"]}
                     kind, value = (
@@ -1635,9 +1643,9 @@ def repair_calendar(auth, db, settings, user, result, apply=False):
                             == settings.source_domain.lower()
                             and not mapped
                         ):
-                            raise RuntimeError(
-                                "Calendar grantee needs a target identity: " + value
-                            )
+                            continue      # no account there to give it to
+                        if (mapped or value).lower() == target.lower():
+                            continue
                         body["scope"]["value"] = mapped or value
                     elif (
                         kind == "domain"
@@ -1666,6 +1674,8 @@ def repair_calendar(auth, db, settings, user, result, apply=False):
                                 .execute()
                             )
                         )
+                    # As the engine records what it gave: a share that ends in the old account ends here too.
+                    db.log_audit(user, f"{sid}:{rule['scope'].get('value')}", "calendar_acl", "SUCCESS", f"role={body['role']}")
                     out["changed"] += 1
                 # Extra target rules require explicit access reconciliation;
                 # this handler does not revoke unrelated access silently.

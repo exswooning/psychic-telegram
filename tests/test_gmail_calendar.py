@@ -16,6 +16,7 @@ import base64
 
 import pytest
 
+import verify_sample
 from tests.conftest import SRC_USER, TGT_USER
 
 RAW_1 = (b"Message-ID: <a@tenanta.com>\r\n"
@@ -107,6 +108,18 @@ def test_a_delta_replays_label_changes_on_mail_already_migrated(gmail_migrator, 
     other = tgt.messages[gmail_migrator.db.get_target_id(SRC_USER, gone, "message")]
     assert "TRASH" not in other["labelIds"] and "STARRED" not in other["labelIds"]   # a Delta never deletes
     assert gmail_migrator.stats["labels_replayed"] == 2     # star+label on one, unstar on the other; Trash skipped
+
+
+def test_an_email_taken_out_of_the_bin_comes_out_of_it_here_too(gmail_migrator, auth):
+    """Its copy stayed in the Trash, where Google deletes everything after 30 days (lesson 243)."""
+    src, tgt = auth.source_gmail(SRC_USER), auth.target_gmail(TGT_USER)
+    mid = src.add_message(RAW_1, ["TRASH"])
+    gmail_migrator.run()
+    [copy] = tgt.messages.values()
+    assert copy["labelIds"] == ["TRASH"]
+    src.relabel(mid, add=("INBOX",), remove=("TRASH",))
+    gmail_migrator.run(delta=True)
+    assert copy["labelIds"] == ["INBOX"]
 
 
 def test_nested_labels_created_parent_first(gmail_migrator, auth):
@@ -510,14 +523,76 @@ def test_recurring_exception_is_patched_silently(cal_migrator, auth):
     assert cal_migrator.stats["exceptions"] == 1
 
 
-def test_orphan_exception_is_logged_not_lost(cal_migrator, auth, db):
-    src = auth.source_calendar(SRC_USER)
-    eid = src.add_event("Orphan instance", ical="o@tenanta.com",
-                        recurring_event_id="never-migrated",
-                        original_start="2024-06-10T09:00:00Z")
+def test_days_somebody_was_invited_to_on_their_own_arrive(cal_migrator, auth, db):
+    """A guest of two days of a colleague's weekly meeting has those days and not the series (lesson 245)."""
+    src, tgt = auth.source_calendar(SRC_USER), auth.target_calendar(TGT_USER)
+    for day in ("10", "17"):
+        src.add_event(f"Review, {day} June", ical="o@tenanta.com", recurring_event_id="theirs", updated="2024-05-01T00:00:00Z",
+                      original_start=f"2024-06-{day}T09:00:00Z", event_id=f"theirs_202406{day}T090000Z")
     cal_migrator.run()
-    assert db.get_audit(SRC_USER, eid, "event")["status"] == \
-        "SKIPPED_ORPHAN_EXCEPTION"
+    seen = lambda: sorted(e["summary"] for e in tgt.store.values() if e["status"] != "cancelled")
+    assert seen() == ["Review, 10 June", "Review, 17 June"]
+    src.edit_event("theirs_20240617T090000Z", summary="Review, final")
+    cal_migrator.run()
+    assert seen() == ["Review, 10 June", "Review, final"] and tgt.call_count("events.import") == 2
+
+
+def test_a_series_that_failed_takes_its_changed_day_along_when_it_is_tried_again(cal_migrator, auth, db, settings):
+    import retry_failed
+    src, tgt = auth.source_calendar(SRC_USER), auth.target_calendar(TGT_USER)
+    master = src.add_event("Weekly", ical="w@tenanta.com", recurrence=["RRULE:FREQ=WEEKLY"])
+    day = src.add_event("Weekly, later", ical="w@tenanta.com", recurring_event_id=master, original_start="2024-06-10T09:00:00Z",
+                        event_id=f"{master}_20240610T090000Z")
+    tgt.fail_after("events.import", 0, status=400, reason="invalid", times=1)
+    cal_migrator.run()
+    assert [db.get_audit(SRC_USER, i, "event")["status"] for i in (master, day)] == ["FAILED", "SKIPPED_ORPHAN_EXCEPTION"]
+    retry_failed.retry(auth, db, settings, apply=True)
+    assert sorted(e["summary"] for e in tgt.store.values()) == ["Weekly", "Weekly, later"]
+    assert not retry_failed.failed_items(db)
+
+
+@pytest.mark.parametrize("delta", [False, True])
+def test_a_changed_day_cancelled_later_and_what_was_taken_off(cal_migrator, auth, db, settings, delta):
+    """Google names no time of change for a cancelled day, and leaves out what an event no longer has (lesson 244)."""
+    src, tgt = auth.source_calendar(SRC_USER), auth.target_calendar(TGT_USER)
+    master = src.add_event("Weekly", ical="w@tenanta.com", recurrence=["RRULE:FREQ=WEEKLY"])
+    src.store[master].update(description="Bring the numbers", colorId="5")
+    late, off = f"{master}_20240610T090000Z", f"{master}_20240617T090000Z"
+    src.add_event("Weekly, later", ical="w@tenanta.com", recurring_event_id=master, original_start="2024-06-10T09:00:00Z", event_id=late)
+    src.add_event("Weekly", ical="w@tenanta.com", recurring_event_id=master, original_start="2024-06-17T09:00:00Z", event_id=off,
+                  status="cancelled")
+    once = src.add_event("Standup", ical="s@tenanta.com", recurrence=["RRULE:FREQ=DAILY"])
+    src.store[once].update(transparency="transparent", visibility="private", colorId="3")
+    cal_migrator.run()
+    copy = lambda eid: tgt.store[db.get_target_id(SRC_USER, f"primary::{eid}", "event")]
+    assert (copy(late)["summary"], copy(late)["description"], copy(late)["colorId"]) == ("Weekly, later", "", None)
+    assert copy(off)["status"] == "cancelled" and copy(master)["description"] == "Bring the numbers"
+    src.cancel_event(late), src.edit_event(late, status="cancelled")
+    for k in ("recurrence", "transparency", "visibility", "colorId"):
+        src.store[once].pop(k)
+    src.edit_event(once)
+    cal_migrator.run(delta, "2025-01-01T00:00:00Z" if delta else None)
+    assert copy(late)["status"] == "cancelled"
+    assert [copy(once).get(k) for k in ("recurrence", "transparency", "visibility", "colorId")] == [None, "opaque", "default", None]
+    writes = tgt.call_count("events.patch")
+    cal_migrator.run()
+    assert tgt.call_count("events.patch") == writes
+    res = verify_sample.Verifier(auth, db, settings, SRC_USER, TGT_USER).calendar()
+    assert res["checked"] == res["identical"] == 4
+
+
+def test_a_deleted_event_leaves_its_copy_and_its_record(cal_migrator, auth, db):
+    """A catch-up is told of every event deleted since the last one, by its id alone."""
+    src, tgt = auth.source_calendar(SRC_USER), auth.target_calendar(TGT_USER)
+    series = src.add_event("Weekly", ical="w@tenanta.com", recurrence=["RRULE:FREQ=WEEKLY"])
+    day = f"{series}_20240610T090000Z"
+    src.add_event("Weekly, later", ical="w@tenanta.com", recurring_event_id=series, original_start="2024-06-10T09:00:00Z", event_id=day)
+    cal_migrator.run()
+    for eid in (series, day):
+        src.edit_event(eid, status="cancelled")
+    cal_migrator.run(True, "2025-01-01T00:00:00Z")
+    assert [e["status"] for e in tgt.store.values()] == ["confirmed", "confirmed"]
+    assert {db.get_audit(SRC_USER, eid, "event")["status"] for eid in (series, day)} == {"SUCCESS"}
 
 
 def test_an_exception_the_target_cancelled_on_reimport_is_brought_back(cal_migrator, auth, db, monkeypatch):
@@ -533,7 +608,7 @@ def test_an_exception_the_target_cancelled_on_reimport_is_brought_back(cal_migra
     def import_then_cancel(self, *a, **kw):   # the target's instance of that week reads cancelled after the import
         out = real_import(self, *a, **kw)
         self._instances(calendarId="primary", eventId=out["id"], originalStart="2024-06-10T09:00:00Z")
-        self.s.store[out["id"] + "_inst"]["status"] = "cancelled"
+        self.s.store[out["id"] + "_20240610T090000Z"]["status"] = "cancelled"
         return out
     monkeypatch.setattr(events_cls, "_import", import_then_cancel)
     cal_migrator.run()

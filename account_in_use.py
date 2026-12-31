@@ -12,7 +12,7 @@ import logging
 import sqlite3
 from datetime import datetime, timedelta
 
-from db import utc_now
+from db import _digest, utc_now
 
 log = logging.getLogger(__name__)
 UNUSED = "unused-until"      # event stamp: the last time the account was seen without a sign-in
@@ -46,6 +46,13 @@ def edited_there(db, source_user: str, source_id: str, kind: str, updated: str |
         return False
     wrote = datetime.fromisoformat(row["timestamp"][:19]) + timedelta(hours=1)
     return updated[:19] > wrote.isoformat()
+
+
+def kept_time(db, source_user: str, source_id: str, kind: str, updated: str | None) -> str | None:
+    """Bitport is about to put a copy in another list, or a label on it, which moves the copy's own time as an edit does.
+    `updated` is that time from before. What the person had edited by then stays known as theirs: the record then keeps
+    its time, given here. None: nobody had, and the record says now."""
+    return db.get_audit(source_user, source_id, kind)["timestamp"] if edited_there(db, source_user, source_id, kind, updated) else None
 
 
 def content_written(db, source_user: str, source_id: str, old_side: bool = False) -> None:
@@ -143,3 +150,24 @@ def only_never_arrived(per: dict) -> dict:
 
 def keeps(settings) -> bool:
     return bool(getattr(settings, "keep_deletions", False))
+
+
+def follows(db, settings, source_user: str, key: str, value, shown) -> bool:
+    """Whether the name, look or place something has in the old account (a label, a calendar, a task) is to be put on its
+    copy: it changed there since it was last put there, and nobody changed the copy (`shown`) meanwhile. The first time it
+    is only noted, for whoever works in the new account may have made the difference; with nobody there it is put right."""
+    if settings.dry_run:
+        return False
+    known = db.mirror_fingerprint(source_user, f"setting:{key}")
+    if value == shown or (not known and keeps(settings)):
+        if not known or {known["revision"], known["tgt_version"]} != {_digest(value)}:
+            db.setting_carried(source_user, key, value, value)
+        return False
+    return db.setting_due(source_user, key, value, shown)
+
+
+def taken_along(db, source_user: str, key: str, was, now) -> None:
+    """Bitport's own move of a task took this one, under it, along: that it is somewhere else now is not the person's doing."""
+    known = db.mirror_fingerprint(source_user, f"setting:{key}")
+    if known and known["tgt_version"] == _digest(was):
+        db.setting_carried(source_user, key, now, now)

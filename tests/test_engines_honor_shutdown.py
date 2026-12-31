@@ -14,6 +14,8 @@ yes" stub could not pass by accident.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import calendar_engine
 import chat_engine
 import contacts_engine
@@ -97,7 +99,10 @@ class TestContactsStopsMidList:
         m.stats = {"contacts": 0, "groups": 0, "skipped": 0, "failed": 0}
         m._migrate_groups = lambda: {}
         m._forget_gone_contacts = lambda: None
-        m._drop_marked_duplicates = lambda: None
+        m._drop_marked_duplicates = lambda live: None
+        m._follow_members = lambda *a: None
+        m._list_target = lambda: {}
+        m.db = SimpleNamespace(mapped_ids=lambda *a: {})
         return m
 
     def test_stops_before_the_next_contact_once_flagged(self, settings, monkeypatch):
@@ -122,6 +127,10 @@ class TestTasksStopsMidListAndMidTree:
         m.stats = {"lists": 0, "tasks": 0, "skipped": 0, "failed": 0}
         m._unmapped_targets = lambda tgt_list: {}     # no target to read here
         m._unmapped_target_lists = lambda: {}
+        m._read_target = lambda: None
+        m._main_list = lambda *a: None
+        m.src = None
+        m.db = SimpleNamespace(get_target_id=lambda *a: None)
         return m
 
     def test_stops_before_the_next_list_once_flagged(self, settings, monkeypatch):
@@ -145,7 +154,7 @@ class TestTasksStopsMidListAndMidTree:
             [{"id": f"t{i}"} for i in range(3)])
         created: list[str] = []
 
-        def fake_create(t, tgt_list, parent_tgt):
+        def fake_create(t, tgt_list, parent_tgt, previous):
             created.append(t["id"])
             return f"tgt-{t['id']}"
         m._create_task = fake_create
@@ -153,7 +162,7 @@ class TestTasksStopsMidListAndMidTree:
 
         m._migrate_tasks("src-list", "tgt-list")
 
-        assert created == ["t0"]
+        assert created == ["t2"]      # the last first: each one made goes above it
 
 
 class TestGmailStopsMidMailbox:

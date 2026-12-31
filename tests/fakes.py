@@ -1509,6 +1509,18 @@ class _GmailLabels:
         self.s.labels = [l for l in self.s.labels if l["id"] != id]
         return {}
 
+    def patch(self, **kw):
+        return _Call(self.s, "labels.patch", self._patch, kw)
+
+    def _patch(self, id: str, body: dict, **_):
+        found = next((l for l in self.s.labels if l["id"] == id), None)
+        if found is None:
+            raise http_error(404, "notFound", f"label {id}")
+        if any(l["name"] == body.get("name") for l in self.s.labels if l is not found):
+            raise http_error(409, "aborted", "Label name exists or conflicts")
+        found.update(copy.deepcopy(body))
+        return copy.deepcopy(found)
+
     def _create(self, body: dict, **_):
         name = body["name"]
         if name in self.s.label_names():
@@ -1667,6 +1679,16 @@ class _GmailDelegates:
         self.s.mailbox_delegates.append(item)
         return copy.deepcopy(item)
 
+    def delete(self, **kw):
+        return _Call(self.s, "delegates.delete", self._delete, kw)
+
+    def _delete(self, delegateEmail: str, **_):
+        left = [x for x in self.s.mailbox_delegates if x["delegateEmail"].lower() != delegateEmail.lower()]
+        if len(left) == len(self.s.mailbox_delegates):
+            raise http_error(404, "notFound", "Requested entity was not found.")
+        self.s.mailbox_delegates = left
+        return {}
+
 
 class _GmailSendAs:
     def __init__(self, svc: FakeGmail):
@@ -1709,6 +1731,16 @@ class _GmailFilters:
         self.s.filters.append(f)
         return f
 
+    def delete(self, **kw):
+        return _Call(self.s, "filters.delete", self._delete, kw)
+
+    def _delete(self, id: str, **_):
+        left = [f for f in self.s.filters if f["id"] != id]
+        if len(left) == len(self.s.filters):
+            raise http_error(404, "notFound", "Requested entity was not found.")
+        self.s.filters = left
+        return {}
+
 
 # ======================================================================
 # CALENDAR
@@ -1736,6 +1768,7 @@ class FakeCalendar(FakeService):
         self._eseq = 0
         self._event_seq: dict[tuple[str, str], int] = {}
         self.sync_expired = False
+        self.new_id_on_move = self.refuse_moves = False
 
     def _emark(self, cal: str, eid: str) -> None:
         self._eseq += 1
@@ -1915,6 +1948,15 @@ class _Calendars:
         self.s.cal_events.pop(calendarId, None)
         return {}
 
+    def patch(self, **kw):
+        return _Call(self.s, "calendars.patch", self._patch, kw)
+
+    def _patch(self, calendarId: str, body: dict, **_):
+        if calendarId not in self.s.calendar_store:
+            raise http_error(404, "notFound", calendarId)
+        self.s.calendar_store[calendarId].update(body)
+        return copy.deepcopy(self.s.calendar_store[calendarId])
+
     def _insert(self, body: dict, **_):
         cid = self.s._new_id("cal")
         self.s.calendar_store[cid] = {
@@ -1934,12 +1976,38 @@ class _CalAcl:
         return _Call(self.s, "acl.list", self._list, kw)
 
     def _list(self, calendarId: str, **_):
-        return {"items": copy.deepcopy(self.s.acls.get(calendarId, []))}
+        return {"items": [{"etag": f"{r.get('id')}-{r.get('role')}", **copy.deepcopy(r)} for r in self.s.acls.get(calendarId, [])]}
+
+    def _rule(self, calendarId: str, ruleId: str) -> dict:
+        for r in self.s.acls.get(calendarId, []):
+            if r.get("id") == ruleId:
+                return r
+        raise http_error(404, "notFound", ruleId)
+
+    def patch(self, **kw):
+        return _Call(self.s, "acl.patch", self._patch, kw)
+
+    def _patch(self, calendarId: str, ruleId: str, body: dict, sendNotifications=None, **_):
+        if sendNotifications is not False:      # Google emails whoever is given more, unless told not to
+            raise AssertionError("calendar acl.patch during migration must pass sendNotifications=False")
+        rule = self._rule(calendarId, ruleId)
+        rule.update(body)
+        return copy.deepcopy(rule)
+
+    def delete(self, **kw):
+        return _Call(self.s, "acl.delete", self._delete, kw)
+
+    def _delete(self, calendarId: str, ruleId: str, **_):
+        self.s.acls[calendarId].remove(self._rule(calendarId, ruleId))
+        return {}
 
     def insert(self, **kw):
         return _Call(self.s, "acl.insert", self._insert, kw)
 
     def _insert(self, calendarId: str, body: dict, sendNotifications=None, **_):
+        value = (body.get("scope") or {}).get("value") or ""
+        if value.endswith("@group.calendar.google.com"):
+            raise http_error(400, "invalid", "Invalid scope value.")
         # Mirrors the engine's own guarantee: never notify on a migration.
         if sendNotifications not in (False, None):
             raise AssertionError(
@@ -1960,6 +2028,14 @@ class _CalEvents:
     def list(self, **kw):
         return _Call(self.s, "events.list", self._list, kw)
 
+    @staticmethod
+    def _as_told(e: dict, details: bool = True) -> dict:
+        """Of a cancelled day Google promises its name, its series and its original start; of any other cancelled event
+        the name alone, unless `details` were asked for."""
+        if e.get("status") == "cancelled" and (e.get("recurringEventId") or not details):
+            e = {k: e[k] for k in ("id", "status", "recurringEventId", "originalStartTime") if k in e}
+        return copy.deepcopy(e)
+
     def _list(self, calendarId: str = "primary", maxResults: int = 250,
               pageToken: Optional[str] = None, showDeleted: bool = False,
               updatedMin: Optional[str] = None, syncToken: Optional[str] = None, **_):
@@ -1973,14 +2049,14 @@ class _CalEvents:
                 raise http_error(410, "fullSyncRequired", "Sync token is no longer valid")
             rows = [e for e in rows
                     if self.s._event_seq.get((calendarId, e["id"]), 0) > int(syncToken)]
-        elif not showDeleted:
-            rows = [e for e in rows if e.get("status") != "cancelled"]
-        if updatedMin:
+        elif not showDeleted and not updatedMin:      # as documented: a cancelled day of a series is listed all the same
+            rows = [e for e in rows if e.get("status") != "cancelled" or e.get("recurringEventId")]
+        if updatedMin:      # as documented: with the ones deleted since, whatever showDeleted says
             rows = [e for e in rows if (e.get("updated") or "") >= updatedMin]
-        rows.sort(key=lambda e: e["id"])
+        rows.sort(key=lambda e: e["id"], reverse=True)      # an order Google does not specify: a changed day before its series
         start = int(pageToken or 0)
         page = rows[start: start + maxResults]
-        out: dict[str, Any] = {"items": [copy.deepcopy(e) for e in page]}
+        out: dict[str, Any] = {"items": [self._as_told(e, showDeleted) for e in page]}
         if start + maxResults < len(rows):
             out["nextPageToken"] = str(start + maxResults)
         else:
@@ -2007,7 +2083,7 @@ class _CalEvents:
         source = (self.s.store if calendarId == "primary" else self.s.cal_events[calendarId])
         if eventId not in source:
             raise http_error(404, "notFound", eventId)
-        return copy.deepcopy(source[eventId])
+        return self._as_told(source[eventId])
 
     # The whole point of Module 4b. If anyone swaps this for insert, every
     # attendee of every historical meeting gets an invitation. The one allowed
@@ -2028,6 +2104,33 @@ class _CalEvents:
         eid = self.s._new_id("typed")
         self.s.store[eid] = {**copy.deepcopy(body), "id": eid}
         return {"id": eid}
+
+    def move(self, **kw):
+        return _Call(self.s, "events.move", self._move, kw)
+
+    def _move(self, calendarId: str, eventId: str, destination: str, sendUpdates: str = "", **_):
+        """As documented: the event goes to the other calendar, which organises it from then on. Google does not say
+        whether it keeps its id; `new_id_on_move` gives it another."""
+        if sendUpdates != "none":
+            raise AssertionError("events.move must pass sendUpdates='none': the guests are told otherwise")
+        if destination == "primary":
+            raise http_error(400, "invalid", "Invalid resource id value.")
+        to = "primary" if destination == self.s.owner else destination
+        event = self.s._events_of(calendarId).get(eventId)
+        if not event or event.get("status") == "cancelled":
+            raise http_error(404, "notFound", eventId)
+        if (event.get("eventType") or "default") != "default" or self.s.refuse_moves:
+            raise http_error(403, "forbidden", "Cannot change the organizer of this event.")
+        now = self.s._new_id("moved") if self.s.new_id_on_move else eventId
+        for i, e in list(self.s._events_of(calendarId).items()):
+            if i == eventId or e.get("recurringEventId") == eventId:
+                new = i.replace(eventId, now, 1)
+                self.s._events_of(to)[new] = {**copy.deepcopy(e), "id": new, "organizer": {"email": destination},
+                                              **({"recurringEventId": now} if e.get("recurringEventId") else {})}
+                e["status"] = "cancelled"
+                self.s._emark(calendarId, i)
+                self.s._emark(to, new)
+        return copy.deepcopy(self.s._events_of(to)[now])
 
     def import_(self, **kw):
         return _Call(self.s, "events.import", self._import, kw)
@@ -2050,6 +2153,9 @@ class _CalEvents:
             if e.get("recurringEventId") == eid:
                 e["status"] = "cancelled"
         events[eid] = {**copy.deepcopy(body), "id": eid}
+        for a in events[eid].get("attendees") or []:
+            if a.get("email") == calendarId:      # as Google marks the calendar itself among the guests
+                a["self"] = True
         return {"id": eid, "iCalUID": body["iCalUID"]}
 
     def instances(self, **kw):
@@ -2057,17 +2163,19 @@ class _CalEvents:
 
     def _instances(self, calendarId: str, eventId: str, originalStart: Optional[str] = None,
                    showDeleted: bool = False, **_):  # required, as in Google's client
-        master = self.s.store.get(eventId)
+        events = self.s._events_of(calendarId)
+        master = events.get(eventId)
         if not master:
             raise http_error(404, "notFound", eventId)
-        inst_id = f"{eventId}_inst"
-        if inst_id not in self.s.store:
+        inst_id = f"{eventId}_" + re.sub(r"[-:]|\.\d+", "", originalStart or "inst")      # as Google: series_20261208T041500Z
+        if inst_id not in events:
             inst = copy.deepcopy(master)
+            inst.pop("recurrence", None)      # as documented: left out of a single day
             inst["id"] = inst_id
             inst["recurringEventId"] = eventId
             inst["originalStartTime"] = {"dateTime": originalStart}
-            self.s.store[inst_id] = inst
-        inst = self.s.store[inst_id]
+            events[inst_id] = inst
+        inst = events[inst_id]
         if inst.get("status") == "cancelled" and not showDeleted:      # Google leaves cancelled instances out
             return {"items": []}
         return {"items": [copy.deepcopy(inst)]}
@@ -2707,14 +2815,28 @@ class _PeoplePeople:
 
     def _photo(self, resourceName: str, body: dict, **_):
         self.s.contacts[resourceName]["_photoBytes"] = body["photoBytes"]
+        self.s.contacts[resourceName]["photos"] = [{"url": f"https://lh3.googleusercontent.com/{resourceName}",
+                                                    "metadata": {"source": {"type": "CONTACT"}}}]
+        return {"person": {"resourceName": resourceName}}
+
+    def deleteContactPhoto(self, **kw):
+        return _Call(self.s, "people.deleteContactPhoto", self._no_photo, kw)
+
+    def _no_photo(self, resourceName: str, **_):
+        if resourceName not in self.s.contacts:
+            raise http_error(404, "notFound", resourceName)
+        self.s.contacts[resourceName].pop("_photoBytes", None)
+        self.s.contacts[resourceName].pop("photos", None)
         return {"person": {"resourceName": resourceName}}
 
     def updateContact(self, **kw):
         return _Call(self.s, "people.updateContact", self._update, kw)
 
-    def _update(self, resourceName: str, body: dict, **_):
+    def _update(self, resourceName: str, body: dict, updatePersonFields: str = "", **_):
         if resourceName not in self.s.contacts:
             raise http_error(404, "notFound", resourceName)
+        for field in updatePersonFields.split(","):      # every named field is replaced: one not in the body is emptied
+            self.s.contacts[resourceName].pop(field, None)
         self.s.contacts[resourceName].update({k: v for k, v in body.items() if k != "etag"})
         return copy.deepcopy(self.s.contacts[resourceName])
 
@@ -2727,6 +2849,9 @@ class _PeoplePeople:
 
     def _delete(self, resourceName: str, **_):
         self.s.contacts.pop(resourceName, None)
+        for members in self.s.group_members.values():
+            if resourceName in members:
+                members.remove(resourceName)
         return {}
 
 
@@ -2737,8 +2862,23 @@ class _PeopleGroups:
     def list(self, **kw):
         return _Call(self.s, "contactGroups.list", self._list, kw)
 
+    SYSTEM = ("contactGroups/myContacts", "contactGroups/starred")      # both accounts have them; members can be added
+
     def _list(self, **_):
-        return {"contactGroups": [copy.deepcopy(v) for v in list(self.s.groups.values())]}
+        return {"contactGroups": [{"resourceName": g, "name": g.split("/")[1], "groupType": "SYSTEM_CONTACT_GROUP"}
+                                  for g in self.SYSTEM] + [copy.deepcopy(v) for v in list(self.s.groups.values())]}
+
+    def update(self, **kw):
+        return _Call(self.s, "contactGroups.update", self._update, kw)
+
+    def _update(self, resourceName: str, body: dict, **_):
+        if resourceName not in self.s.groups:
+            raise http_error(404, "notFound", resourceName)
+        name = body["contactGroup"]["name"]
+        if any(g["name"] == name for rn, g in self.s.groups.items() if rn != resourceName):
+            raise http_error(409, reason="ALREADY_EXISTS", message="Contact group name already exists.")
+        self.s.groups[resourceName]["name"] = name
+        return copy.deepcopy(self.s.groups[resourceName])
 
     def create(self, **kw):
         return _Call(self.s, "contactGroups.create", self._create, kw)
@@ -2766,11 +2906,24 @@ class _PeopleGroups:
         return _Call(self.s, "contactGroups.members.modify", self._modify, kw)
 
     def _modify(self, resourceName: str, body: dict, **_):
-        if resourceName not in self.s.groups:
+        if resourceName not in self.s.groups and resourceName not in self.SYSTEM:
             raise http_error(404, "notFound", resourceName)
-        for rn in body.get("resourceNamesToAdd", []):
-            self.s.group_members[resourceName].append(rn)
-        return {}
+        add, remove = body.get("resourceNamesToAdd", []), body.get("resourceNamesToRemove", [])
+        if len(add) + len(remove) > 1000:
+            raise http_error(400, "invalidArgument", "more than 1000 resource names")
+        members = self.s.group_members[resourceName]
+        for rn in add:
+            if rn in self.s.contacts and rn not in members:
+                members.append(rn)
+                self.s.contacts[rn].setdefault("memberships", []).append(
+                    {"contactGroupMembership": {"contactGroupResourceName": resourceName}})
+        for rn in remove:
+            if rn in members:
+                members.remove(rn)
+                self.s.contacts[rn]["memberships"] = [
+                    m for m in self.s.contacts[rn].get("memberships", [])
+                    if m["contactGroupMembership"]["contactGroupResourceName"] != resourceName]
+        return {"notFoundResourceNames": [rn for rn in add if rn not in self.s.contacts]}
 
     def delete(self, **kw):
         return _Call(self.s, "contactGroups.delete", self._delete, kw)
@@ -2787,6 +2940,8 @@ class FakeTasks(FakeService):
     def __init__(self, owner: str, tenant: str):
         super().__init__(owner, tenant)
         self.lists: dict[str, dict] = {}
+        self.main_list = False      # give_main_list(): as every real account has one
+        self.children_follow = True      # whether tasks.move to another list takes the tasks under it along
         # Not `self.tasks`: that name belongs to the resource accessor
         # `tasks()`, exactly as it does on the real client.
         self.task_store: dict[str, list[dict]] = defaultdict(list)
@@ -2795,6 +2950,13 @@ class FakeTasks(FakeService):
         lid = self._new_id("tl")
         self.lists[lid] = {"id": lid, "title": title}
         return lid
+
+    def give_main_list(self, title: str = "My Tasks") -> str:
+        """The list Google gives every account: always there, listed first, never deleted (read on six accounts of
+        infinexcreation.com, 31 Dec 2026)."""
+        assert not self.lists
+        self.main_list = True
+        return self.add_list(title)
 
     def add_task(self, list_id: str, title: str, parent: Optional[str] = None,
                  status: str = "needsAction", due: Optional[str] = None) -> str:
@@ -2805,7 +2967,23 @@ class FakeTasks(FakeService):
         if due:
             rec["due"] = due
         self.task_store[list_id].append(rec)
+        self._put(list_id, rec, last=True)
         return tid
+
+    def _put(self, list_id: str, rec: dict, previous: Optional[str] = None, last: bool = False) -> None:
+        """Its place among its siblings: after `previous`, or first ("No parameter indicates an insertion or a move to the
+        first position in the sublist", Use Google Tasks Parameters). `position` says it, and only it does."""
+        row = [t for t in self.in_order(list_id, rec.get("parent")) if t is not rec]
+        ids = [t["id"] for t in row]
+        if previous and previous not in ids:
+            raise http_error(400, "invalidArgument", f"unknown previous {previous}")
+        row.insert(len(row) if last else ids.index(previous) + 1 if previous else 0, rec)
+        for i, t in enumerate(row):
+            t["position"] = f"{i:020d}"
+
+    def in_order(self, list_id: str, parent: Optional[str] = None) -> list[dict]:
+        """What the person sees in this list, or under this task, from the top."""
+        return sorted((t for t in self.task_store.get(list_id, []) if t.get("parent") == parent), key=lambda t: t.get("position") or "")
 
     def edit_task(self, list_id: str, task_id: str, updated: str = "2030-01-01T00:00:00Z",
                   **fields) -> None:
@@ -2862,10 +3040,21 @@ class _TaskLists:
         self.s.lists[lid] = {"id": lid, "title": body.get("title", "")}
         return self.s.lists[lid]
 
+    def patch(self, **kw):
+        return _Call(self.s, "tasklists.patch", self._patch, kw)
+
+    def _patch(self, tasklist: str, body: dict, **_):
+        if tasklist not in self.s.lists:
+            raise http_error(404, "notFound", tasklist)
+        self.s.lists[tasklist].update(body)
+        return copy.deepcopy(self.s.lists[tasklist])
+
     def delete(self, **kw):
         return _Call(self.s, "tasklists.delete", self._delete, kw)
 
     def _delete(self, tasklist: str, **_):
+        if self.s.main_list and tasklist == next(iter(self.s.lists), None):
+            raise http_error(400, "invalid", "the default task list cannot be deleted")
         self.s.lists.pop(tasklist, None)
         self.s.task_store.pop(tasklist, None)
         return {}
@@ -2879,12 +3068,14 @@ class _Tasks:
         return _Call(self.s, "tasks.list", self._list, kw)
 
     def _list(self, tasklist: str, updatedMin: Optional[str] = None,
-              showDeleted: bool = False, **_):
+              showDeleted: bool = False, showAssigned: bool = False, **_):
         if tasklist not in self.s.lists:
             raise http_error(404, "notFound", tasklist)          # as the API does for a deleted list
         rows = self.s.task_store.get(tasklist, [])
         if not showDeleted:
             rows = [t for t in rows if not t.get("deleted")]
+        if not showAssigned:
+            rows = [t for t in rows if not t.get("assignmentInfo")]
         if updatedMin:
             rows = [t for t in rows if (t.get("updated") or "") >= updatedMin]
         return {"items": copy.deepcopy(rows)}
@@ -2905,14 +3096,37 @@ class _Tasks:
     def _patch(self, tasklist: str, task: str, body: dict, **_):
         for t in self.s.task_store.get(tasklist, []):
             if t["id"] == task:
-                t.update(body)
+                t.update({k: v for k, v in body.items() if v is not None})
+                for k in [k for k, v in body.items() if v is None]:      # null clears a field
+                    t.pop(k, None)
                 return copy.deepcopy(t)
         raise http_error(404, "notFound", task)
+
+    def move(self, **kw):
+        return _Call(self.s, "tasks.move", self._move, kw)
+
+    def _move(self, tasklist: str, task: str, parent: Optional[str] = None, previous: Optional[str] = None,
+              destinationTasklist: Optional[str] = None, **_):
+        store, to = self.s.task_store, destinationTasklist or tasklist
+        rec = next((t for t in store.get(tasklist, []) if t["id"] == task), None)
+        if rec is None or to not in self.s.lists:
+            raise http_error(404, "notFound", task)
+        if parent and not any(t["id"] == parent for t in store.get(to, [])):
+            raise http_error(400, "invalidArgument", f"unknown parent {parent}")
+        if to != tasklist:      # the tasks under it come along, or stay on their own: Google does not say
+            for t in [rec, *([c for c in store[tasklist] if c.get("parent") == task] if self.s.children_follow else [])]:
+                store[tasklist].remove(t)
+                store[to].append(t)
+        rec.pop("parent", None)
+        if parent:
+            rec["parent"] = parent
+        self.s._put(to, rec, previous)
+        return copy.deepcopy(rec)
 
     def insert(self, **kw):
         return _Call(self.s, "tasks.insert", self._insert, kw)
 
-    def _insert(self, tasklist: str, body: dict, parent: Optional[str] = None, **_):
+    def _insert(self, tasklist: str, body: dict, parent: Optional[str] = None, previous: Optional[str] = None, **_):
         if tasklist not in self.s.lists:
             raise http_error(404, "notFound", tasklist)
         # Measured on the sandbox target (2026-10-23): Google accepts a task with an
@@ -2927,5 +3141,6 @@ class _Tasks:
         rec["id"] = tid
         if parent:
             rec["parent"] = parent
+        self.s._put(tasklist, rec, previous)
         self.s.task_store[tasklist].append(rec)
         return rec

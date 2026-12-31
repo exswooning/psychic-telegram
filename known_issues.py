@@ -153,6 +153,12 @@ ISSUES = [
      "-- only the Mirror proposes a deletion, held for a person -- and it lists source events without deleted ones "
      "(a. -> b., P5.7 rounds a1/a2: 69 events read 'unclassified').",
      "Named, not repaired, by the product's rule: delete it on the target by hand, or let a Mirror propose it.", False),
+    ("calendar.event_differs", "calendar", lambda t: '"diffs"' in t and '"scope"' not in t,
+     "An event's copy says something else than the event",
+     "Until lesson 244 a colour, a repeat or \"free\" taken off an event stayed on its copy, and no catch-up looks at "
+     "an event again that reads as carried. In an account somebody works in it can be their own change.",
+     "Repair brings the copy in step, telling nobody (finding_repairs.repair_calendar); not by itself in an account "
+     "somebody already works in.", True),
     ("drive.script_project", "drive", lambda t: "script project differs:" in t.lower(),
      "An Apps Script project's source files differ",
      "The project's file names, types or code differ between the source and target.",
@@ -378,7 +384,8 @@ def classify(service: str, item) -> str:
 
 # Bump when classification rules change. Unknown is a result, not an instruction
 # to rescan every historical finding for every newly checked message.
-CLASSIFIER_VERSION = 5       # 5: a Sheet's "cell content/style differs" is drive.native_structure (lesson 149)
+CLASSIFIER_VERSION = 6       # 6: calendar.event_differs (lesson 244)
+                             # 5: a Sheet's "cell content/style differs" is drive.native_structure (lesson 149)
 CLASSIFY_BATCH = 5000
 
 

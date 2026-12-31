@@ -482,9 +482,12 @@ def compare_event(src: dict, tgt: dict, translate, lookup=None, notes: list | No
     """`lookup` maps a source Drive id to its target id. The engine repoints Drive links in an
     event's description and location, so those two fields are equal when the source text put
     through the engine's OWN rewriter is exactly the target's -- said in `notes`, not hidden."""
+    if src.get("status") == "cancelled":      # of one Google promises little more than its name
+        return [] if tgt.get("status") == "cancelled" else [f"status: 'cancelled' -> {tgt.get('status')!r}"]
     out = []
+    usual = {"transparency": "opaque", "visibility": "default"}      # Google leaves these out, or says them once they were set
     for f in ("summary", "description", "location", "status", "transparency", "visibility", "colorId"):
-        a, b = src.get(f) or None, tgt.get(f) or None
+        a, b = (None if x.get(f) in ("", usual.get(f)) else x.get(f) for x in (src, tgt))
         if a != b and lookup and f in ("description", "location") and a and b:
             from link_rewrite import rewrite_text
             if rewrite_text(a, lookup)[0] == b:
@@ -2823,7 +2826,7 @@ class Verifier:
             operation = "Tasks pagination"
             self._report_progress(operation, len(out), item=f"list {list_id}, page {page}")
             r = self._x(lambda t=token: svc.tasks().list(
-                tasklist=list_id, maxResults=100, pageToken=t, showCompleted=True, showHidden=True).execute(),
+                tasklist=list_id, maxResults=100, pageToken=t, showCompleted=True, showHidden=True, showAssigned=True).execute(),
                 operation=operation)
             for t in r.get("items", []):
                 out[t["id"]] = t
@@ -2835,12 +2838,24 @@ class Verifier:
             seen_tokens.add(next_token)
             token = next_token
 
+    def _all_tasks(self, svc) -> dict:
+        """{task: (its list, the task)} over every list of an account."""
+        out, token = {}, None
+        while True:
+            page = self._x(lambda t=token: svc.tasklists().list(maxResults=100, pageToken=t).execute(), operation="Tasks lists")
+            for tl in page.get("items", []):
+                out.update({i: (tl["id"], t) for i, t in self._tasks_of(svc, tl["id"]).items()})
+            token = page.get("nextPageToken")
+            if not token:
+                return out
+
     def tasks(self) -> dict:
         res = self._blank()
         src, tgt = self.auth.source_tasks(self.src_user), self.auth.target_tasks(self.tgt_user)
         task_map = {s: t for s, t, _ in self._pairs("task")}
         keep = {s for s, _, _ in self._pairs("task", sample=True)}
         lists = seen = 0
+        elsewhere = None
         task_lists = self._pairs("task_list")
         decided = {r[0] for r in self.db.conn.execute(
             "SELECT item_id FROM audit_log WHERE source_user=? AND item_type IN ('task','task_list') "
@@ -2886,17 +2901,20 @@ class Verifier:
                 if sid not in keep:
                     continue            # not in the sample
                 res["checked"] += 1
-                tt = tts.get(tid)
+                at, tt = tlist, tts.get(tid)
+                if tt is None:
+                    elsewhere = self._all_tasks(tgt) if elsewhere is None else elsewhere
+                    at, tt = elsewhere.get(tid, (None, None))
                 if tt is None:
                     res["missing"].append({"source": sid, "target": tid, "name": st.get("title"), "why": "not on the target"})
                     continue
-                diffs = compare_task(st, tt)
+                diffs = compare_task(st, tt) + ([f"in another list than {title!r}"] if at != tlist else [])
                 sp, tp = st.get("parent"), tt.get("parent")
                 if bool(sp) != bool(tp) or (sp and task_map.get(sp) != tp):
                     diffs.append("parent task differs")
                 self.evidence.append({"service": "tasks", "name": st.get("title"), "opened": True, "how": "fields compared"})
                 if diffs:
-                    res["differences"].append({"item": st.get("title"), "source": sid, "target": tid, "diffs": diffs})
+                    res["differences"].append({"item": st.get("title"), "source": sid, "target": tid, "diffs": diffs, "list": at})
                 else:
                     res["identical"] += 1
         self._report_progress("Tasks read lists", len(task_lists), len(task_lists))

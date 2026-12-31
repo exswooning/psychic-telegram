@@ -47,6 +47,23 @@ def test_an_events_files_are_carried_checked_and_put_back(auth, db, settings, id
     assert [a["fileId"] for a in tgt.store[tid]["attachments"]] == ["doc-t"]
 
 
+def test_a_copy_that_kept_what_its_event_lost_is_brought_in_step(auth, db, settings, identity):
+    """Until lesson 244 a colour, a repeat or "free" taken off an event stayed on its copy, and no catch-up looks again."""
+    settings.source_read_only = True
+    src, tgt = auth.source_calendar(SRC_USER), auth.target_calendar(TGT_USER)
+    eid, off = src.add_event("Plan", ical="p@x"), src.add_event("Off", ical="o@x")
+    CalendarMigrator(auth, db, settings, SRC_USER, TGT_USER).run()
+    copy, stays = (tgt.store[db.get_target_id(SRC_USER, "primary::" + e, "event")] for e in (eid, off))
+    copy.update(colorId="5", transparency="transparent", recurrence=["RRULE:FREQ=DAILY"])
+    src.store[off]["status"] = "cancelled"
+    check = lambda: V.Verifier(auth, db, settings, SRC_USER, TGT_USER).calendar()      # noqa: E731
+    found = check()
+    assert {d["source"]: len(d["diffs"]) for d in found["differences"]} == {eid: 3, off: 1}
+    out = F.repair_calendar(auth, db, settings, SRC_USER, found, apply=True)
+    assert out["changed"] == 1 and not out["errors"], out
+    assert [d["source"] for d in check()["differences"]] == [off] and stays["status"] == "confirmed"      # a person's
+
+
 def test_a_contacts_birthday_and_job_title_are_compared():
     a = {"names": [{"givenName": "A"}], "birthdays": [{"date": {"month": 5, "day": 2}}],
          "organizations": [{"name": "X", "title": "Head"}]}

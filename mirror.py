@@ -79,6 +79,8 @@ CANNOT_MIRROR = [
     "Conflicts (an edit made on the mirror) are detected and recorded for Drive files. For "
     "calendar events and contacts the source simply wins, without a conflict record.",
     "Shared drive membership changes after the first migration are not mirrored.",
+    "Changes to calendar names and shares, mail filters and settings, and the labels of a "
+    "contact that is already there are not mirrored: a catch-up brings them.",
     "Suspended or deleted source users are reported; their target accounts are never "
     "deleted or suspended automatically.",
 ]
@@ -278,6 +280,8 @@ def apply_deletion(auth, db, d: dict) -> tuple[bool, str]:
             _call(lambda: auth.target_gmail(tu).users().messages().trash(
                 userId="me", id=tid).execute())
         elif svc == "calendar":
+            if db.get_target_id(d["source_user"], d["item_id"], "event") != tid:
+                return False, "its copy is on another calendar now: not deleted"
             _call(lambda: auth.target_calendar(tu).events().delete(
                 calendarId=d.get("container") or "primary", eventId=tid,
                 sendUpdates="none").execute())
@@ -729,14 +733,14 @@ class Cycle:
     def _calendar_user(self, src: str, tgt: str) -> None:
         if "calendar" not in self.done.get(src, set()):
             return
-        from calendar_engine import CalendarMigrator
+        from calendar_engine import CalendarMigrator, own_calendar
         cm = CalendarMigrator(self.auth, self.db, self.settings, src, tgt)
         calendars = [("primary", "primary")]
         if self.settings.migrate_secondary_calendars:
             owned = _call(lambda: cm.src.calendarList().list(
                 minAccessRole="owner", showHidden=True).execute()).get("items", [])
             known = self.db.mapped_ids(src, ("calendar",))
-            if any(not e.get("primary") and e.get("id") not in known for e in owned):
+            if any(not e.get("primary") and e.get("id") not in known and own_calendar(self.db, src, e) for e in owned):
                 # A calendar created on the source: the migrator makes it and fills it.
                 cm._migrate_secondary_calendars(None)
                 self.count("calendar", "new_calendar")
@@ -781,7 +785,7 @@ class Cycle:
     def _calendar_event(self, cm, src, tgt, src_cal, tgt_cal, item: dict, fresh: bool) -> None:
         key = cm._event_key(src_cal, item["id"])
         tid = self.db.get_target_id(src, key, "event")
-        if item.get("status") == "cancelled":
+        if item.get("status") == "cancelled" and not item.get("recurringEventId"):      # one day of a series is an edit of it
             if tid:
                 self.propose(service="calendar", source_user=src, target_user=tgt,
                              item_type="event", item_id=key, target_id=tid,
@@ -893,12 +897,14 @@ class Cycle:
                     return
                 resp = _call(lambda l=tl["id"], p=page: tm.src.tasks().list(
                     tasklist=l, updatedMin=marker, showDeleted=True, showHidden=True,
-                    showCompleted=True, maxResults=100, pageToken=p).execute())
+                    showCompleted=True, showAssigned=True, maxResults=100, pageToken=p).execute())
                 changed += resp.get("items", [])
                 page = resp.get("nextPageToken")
                 if not page:
                     break
             create = False
+            if changed and tm._where is None:
+                tm._read_target()      # which list each copy is in
             for t in changed:
                 if shutdown_requested():
                     return
@@ -908,6 +914,7 @@ class Cycle:
                         self.count("tasks", "deletion_unsupported")
                 elif tid:
                     tm._patch_existing(t["id"], tid, t, tgt_list)
+                    tm._follow_place(t["id"], tid, tgt_list, self.db.get_target_id(src, t.get("parent") or "", "task"))
                     self.count("tasks", "edited")
                 else:
                     create = True

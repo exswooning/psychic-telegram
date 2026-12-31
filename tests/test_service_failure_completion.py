@@ -83,6 +83,7 @@ def test_unreadable_target_task_inventory_does_not_create_duplicate_tasks(
     source = auth.source_tasks(SRC_USER)
     task_list = source.add_list("Move")
     source.add_task(task_list, "Recover me")
+    auth.target_tasks(TGT_USER).add_list("Move")      # what an interrupted run can have left
     original = fakes._Tasks._list
 
     def target_inventory_failure(self, **kwargs):

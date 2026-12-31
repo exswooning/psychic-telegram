@@ -466,7 +466,7 @@ def _count_tasks(auth: AuthManager, user: str) -> int | None:
         total = 0
         for tl in lists:
             items = svc.tasks().list(tasklist=tl["id"], maxResults=100,
-                                     showCompleted=True).execute().get("items", [])
+                                     showCompleted=True, showHidden=True, showAssigned=True).execute().get("items", [])
             total += len(items)
         return total
     except Exception:      # noqa: BLE001

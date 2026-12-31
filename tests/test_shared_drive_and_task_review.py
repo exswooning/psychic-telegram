@@ -74,7 +74,7 @@ def test_a_subtask_is_never_left_out_without_a_word(auth, db, settings, identity
     m = _tasks(auth, db, settings, listed)
     made = []
 
-    def create(task, tgt_list, parent):
+    def create(task, tgt_list, parent, previous=None):
         if task["id"] == "p":
             return None                                     # refused
         made.append((task["id"], parent))
@@ -90,4 +90,4 @@ def test_a_cleared_due_date_and_note_reach_the_copy(auth, db, settings, identity
     sent = []
     m.tgt = type("T", (), {"tasks": lambda self: self, "patch": lambda self, **kw: _Do(lambda: sent.append(kw["body"]) or {})})()
     m._patch_existing("s", "t", {"title": "Call", "status": "needsAction", "updated": "2026-12-02T00:00:00Z"}, "tl")
-    assert sent == [{"title": "Call", "status": "needsAction", "notes": "", "due": None}]
+    assert sent == [{"title": "Call", "status": "needsAction", "notes": "", "due": None, "completed": None}]

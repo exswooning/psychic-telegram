@@ -425,6 +425,19 @@ class TestOtherServices:
         assert out["deletions"]["applied"] == 1
         assert auth.target_calendar(TGT_USER).store[te]["status"] == "cancelled"
 
+    def test_one_day_of_a_series_cancelled_is_an_edit_not_a_deletion(self, world, auth, db, settings, cal_migrator):
+        c = auth.source_calendar(SRC_USER)
+        e = c.add_event("Weekly", ical="w@tenanta.com", recurrence=["RRULE:FREQ=WEEKLY"])
+        cal_migrator.run()
+        cycle(auth, db, settings)
+        day = f"{e}_20240610T090000Z"
+        c.add_event("Weekly", ical="w@tenanta.com", recurring_event_id=e, original_start="2024-06-10T09:00:00Z",
+                    event_id=day, status="cancelled")
+        out = cycle(auth, db, settings)
+        copy = db.get_target_id(SRC_USER, cal_migrator._event_key("primary", day), "event")
+        assert copy and auth.target_calendar(TGT_USER).store[copy]["status"] == "cancelled"
+        assert not any(v for v in out["deletions"].values() if isinstance(v, int)), out["deletions"]
+
     def test_an_expired_calendar_token_is_a_full_sync(self, world, auth, db, settings, cal_migrator):
         c = auth.source_calendar(SRC_USER)
         c.add_event("Standup", ical="standup@tenanta.com")

@@ -255,7 +255,7 @@ class TestAnExistingContactGroupIsAdopted:
         mapping = m._migrate_groups()
         names = {g["name"] for g in auth.target_people(TGT_USER).groups.values()}
         assert "Brand New" in names
-        assert len(mapping) == 1
+        assert len(mapping.keys() - {contacts_engine.STARRED}) == 1
 
     def test_an_unrelated_failure_is_still_a_failure(self, auth, db, settings,
                                                      identity, monkeypatch):
@@ -335,24 +335,25 @@ def test_task_list_after_a_kill_is_adopted_but_default_list_is_never_adopted(
 
     settings.migrate_tasks = True
     tgt = auth.target_tasks(TGT_USER)
-    default_id = tgt.add_list("Move")
+    default_id = tgt.give_main_list("Move")
+    tgt.add_task(default_id, "their own")
     # Put the interrupted copy on the next page after the permanent default.
     for i in range(99):
         tgt.add_list(f"unrelated-{i}")
     src = auth.source_tasks(SRC_USER)
-    src.add_list("Move")
+    src.give_main_list()
+    moved = src.add_list("Move")
 
     tasks_engine.TasksMigrator(auth, db, settings, SRC_USER, TGT_USER).run()
-    first_target_id = db.get_target_id(
-        SRC_USER, next(iter(src.lists)), "task_list")
+    first_target_id = db.get_target_id(SRC_USER, moved, "task_list")
     assert first_target_id != default_id
     assert len([x for x in tgt.lists.values() if x["title"] == "Move"]) == 2
 
     _lose_mappings(db, "task_list")  # process died after insert, before recording the list
     again = tasks_engine.TasksMigrator(auth, db, settings, SRC_USER, TGT_USER).run()
 
-    assert again.get("adopted_lists") == 1
-    assert db.get_target_id(SRC_USER, next(iter(src.lists)), "task_list") == first_target_id
+    assert again.get("adopted_lists") == 2
+    assert db.get_target_id(SRC_USER, moved, "task_list") == first_target_id
     assert len([x for x in tgt.lists.values() if x["title"] == "Move"]) == 2
 
 

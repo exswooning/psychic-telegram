@@ -170,7 +170,7 @@ def count_tasks(tasks) -> dict:
             while True:
                 tr = tasks.tasks().list(
                     tasklist=tl["id"], maxResults=100, pageToken=t2,
-                    showCompleted=True, showHidden=True).execute()
+                    showCompleted=True, showHidden=True, showAssigned=True).execute()
                 items += len(tr.get("items", []))
                 t2 = tr.get("nextPageToken")
                 if not t2:

@@ -527,10 +527,12 @@ def drive(v, result):
     )
 
 
-def _calendar_key(v, rule):
+def _calendar_key(v, rule, cid="primary"):
+    from calendar_engine import googles_own
+
     scope = rule.get("scope") or {}
     kind, value = scope.get("type"), scope.get("value", "")
-    if rule.get("role") == "owner":
+    if googles_own(rule, v.src_user):
         return None
     if kind in ("user", "group"):
         original = value
@@ -539,16 +541,21 @@ def _calendar_key(v, rule):
             original.rsplit("@", 1)[-1].lower() == v.settings.source_domain.lower()
             and value == original.lower()
         ):
+            row = v.db.get_audit(v.src_user, f"{cid}:{original}", "calendar_acl")
+            if row and row["status"] == "SKIPPED_UNMAPPED_IDENTITY":      # no account to give it to: said by the run
+                return None
             raise RuntimeError(
                 "Calendar grantee has no destination identity mapping: " + original
             )
     elif kind == "domain" and value.lower() == v.settings.source_domain.lower():
         value = v.settings.target_domain.lower()
+    if value.lower() == v.tgt_user.lower():      # its own person, under another address
+        return None
     return kind, value.lower(), rule.get("role")
 
 
 def calendar(v, result):
-    from calendar_engine import list_settings
+    from calendar_engine import googles_own, list_settings, own_calendar
 
     src, tgt = v.auth.source_calendar(v.src_user), v.auth.target_calendar(v.tgt_user)
     calendars = pages(
@@ -597,8 +604,21 @@ def calendar(v, result):
     result["checks"] = result.get("checks", [])
     for entry in calendars:
         cid = "primary" if entry.get("primary") else entry["id"]
-        owned = entry.get("primary") or entry.get("accessRole") == "owner"
-        if not owned:
+        if entry.get("accessRole") == "owner" and cid != "primary" and not (
+            getattr(v.settings, "migrate_secondary_calendars", False) or cid in mapping
+        ):
+            result["checks"].append(
+                check(
+                    "calendar.secondary." + cid,
+                    entry.get("summary", cid),
+                    "NOT_SELECTED",
+                    note="Secondary calendar migration was not selected.",
+                    required=False,
+                )
+            )
+            continue
+        # One that several people manage came over once, with its owner: the others follow it.
+        if not entry.get("primary") and not own_calendar(v.db, v.src_user, entry):
             stats["followed"] += 1
             destination = mapping.get(cid) or v._translate(cid)
             found = target_entries.get(destination)
@@ -619,19 +639,6 @@ def calendar(v, result):
                         "diffs": diffs,
                     }
                 )
-            continue
-        if cid != "primary" and not (
-            getattr(v.settings, "migrate_secondary_calendars", False) or cid in mapping
-        ):
-            result["checks"].append(
-                check(
-                    "calendar.secondary." + cid,
-                    entry.get("summary", cid),
-                    "NOT_SELECTED",
-                    note="Secondary calendar migration was not selected.",
-                    required=False,
-                )
-            )
             continue
         stats["calendars"] += 1
         destination = "primary" if cid == "primary" else mapping.get(cid)
@@ -726,7 +733,7 @@ def calendar(v, result):
                     ),
                     "items",
                 )
-                want = {key for r in source_rules if (key := _calendar_key(v, r))}
+                want = {key for r in source_rules if (key := _calendar_key(v, r, cid))}
                 # Target principals must not be translated a second time.
                 have = {
                     (
@@ -735,7 +742,7 @@ def calendar(v, result):
                         r.get("role"),
                     )
                     for r in target_rules
-                    if r.get("role") != "owner"
+                    if not googles_own(r, v.tgt_user)
                 }
                 stats["grants"] += len(want)
                 stats["matchedGrants"] += len(want & have)

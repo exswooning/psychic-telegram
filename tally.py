@@ -216,7 +216,7 @@ def count_tasks(tasks, retry=lambda f: f, keep: set | None = None) -> int:
             while True:
                 resp = retry(lambda t=tok, i=tl["id"]: tasks.tasks().list(
                     tasklist=i, maxResults=100, pageToken=t, showCompleted=True, showHidden=True,
-                    showDeleted=False).execute())()
+                    showDeleted=False, showAssigned=True).execute())()
                 total += len(resp.get("items", []))
                 if keep is not None:
                     keep.update(x["id"] for x in resp.get("items", []))

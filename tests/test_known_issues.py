@@ -27,6 +27,7 @@ class TestEveryFindingSeenOnTheSandboxHasAKind:
          "calendar.guest_cancelled_on_target"),
         ("calendar", {"item": "Old", "source": "s", "target": "t", "diffs": ["status: 'cancelled' -> 'confirmed'"]},
          "calendar.cancelled_on_source"),
+        ("calendar", {"item": "Plan", "source": "s", "target": "t", "diffs": ["colorId: None -> '5'"]}, "calendar.event_differs"),
         ("drive", {"notCopied": {"type": "file", "id": "s1",
                                     "copyResolution": {"contentScope": "Size and MD5 matched; the file was not downloaded"}}},
          "drive.copy_unrecorded"),
@@ -100,7 +101,8 @@ def test_an_event_cancelled_on_the_source_is_named_not_unclassified():
     import known_issues
     finding = {"diffs": ["status: 'cancelled' -> 'confirmed'"], "item": "Weekly sync #14"}
     assert known_issues.classify("calendar", finding) == "calendar.cancelled_on_source"
-    assert known_issues.classify("calendar", {"diffs": ["summary: 'a' -> 'b'"]}) == "unclassified"
+    assert known_issues.classify("calendar", {"diffs": ["summary: 'a' -> 'b'"]}) == "calendar.event_differs"
+    assert known_issues.classify("calendar", {"scope": "calendar-acl", "diffs": ["role: 'a' -> 'b'"]}) == "unclassified"
 
 
 def test_a_grant_to_a_throwaway_ab_test_account_is_its_accepted_kind():

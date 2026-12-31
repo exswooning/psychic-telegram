@@ -34,7 +34,7 @@ import uuid
 from google.auth.exceptions import RefreshError
 from googleapiclient.http import MediaFileUpload, MediaIoBaseUpload  # noqa: F401
 
-from account_in_use import keeps
+from account_in_use import follows, keeps
 from config import (DEFERRED_TO_DMS, DELIVERED_BY_DMS, GMAIL_RECOVERY_AMBIGUOUS,
                     GMAIL_RECOVERY_DIFFERENT, OWED_GRANT, Settings)
 from sample_budget import Budget
@@ -283,8 +283,11 @@ class GmailMigrator:
                 self.db.forget_label(self.source_user, sid)
             existing_map = self.db.get_label_map(self.source_user)
 
+        # Before any is made: a new label can have the name another one has just given up.
+        there = {l["id"]: l for l in tgt_labels}
+        self._follow_labels(user_labels, existing_map, there, by_name)
         for l in user_labels:
-            if l["id"] in existing_map:
+            if l["id"] in existing_map or self.settings.dry_run:
                 continue
             name = l["name"]
             if name in by_name:
@@ -303,7 +306,35 @@ class GmailMigrator:
                     continue
                 target_id = result["id"]
                 by_name[name] = target_id
+                there[target_id] = result
             self.db.record_label(self.source_user, l["id"], target_id, name)
+        self._follow_labels([l for l in user_labels if l["id"] not in existing_map],
+                            self.db.get_label_map(self.source_user), there, by_name)
+
+    def _follow_labels(self, labels: list[dict], copies: dict, there: dict, by_name: dict) -> None:
+        """A label given another name or colour in the old mailbox since it was migrated. Until lesson 235 its copy kept
+        the first one: the check compares labels by name, so every email that carries it read as different, for good."""
+        look = lambda l: [l["name"], l.get("color")]
+        for l in labels:
+            copy, key = there.get(copies.get(l["id"])), f"gmail:label:{l['id']}"
+            if not copy or not follows(self.db, self.settings, self.source_user, key, look(l), look(copy)):
+                continue
+            if by_name.get(l["name"], copy["id"]) != copy["id"]:
+                log.info("[%s] label %s is called %s now, a name another label has in the new mailbox: left",
+                         self.source_user, copy["name"], l["name"])
+                continue
+            body = {"name": l["name"], **({"color": l["color"]} if l.get("color") else {})}
+            try:
+                done = self._retry(lambda i=copy["id"], b=body: self.tgt.users().labels().patch(
+                    userId="me", id=i, body=b).execute())
+            except (PermanentAPIError, RuntimeError) as exc:
+                log.warning("[%s] label %s could not be given its new name or colour: %s", self.source_user, l["name"], exc)
+                continue
+            by_name.pop(copy["name"], None)
+            by_name[l["name"]] = copy["id"]
+            self.db.record_label(self.source_user, l["id"], copy["id"], l["name"])
+            self.db.setting_carried(self.source_user, key, look(l), look({**body, **(done or {})}))
+            self.stats["labels_followed"] = self.stats.get("labels_followed", 0) + 1
 
     def _map_label_ids(self, label_ids: list[str]) -> list[str]:
         label_map = self.db.get_label_map(self.source_user)
@@ -1481,8 +1512,9 @@ class GmailMigrator:
     # A Delta skips every email the ledger maps, so a label added on the source to an OLD email never reached the
     # target (a. -> b. P5.7, 12 Dec 2026: 27 of 30 label_add changes missing, the same in round a2). Gmail's history
     # feed names exactly those changes; each Gmail pass records where the source mailbox stood, and the next Delta
-    # replays labels added or removed since then onto the mapped copies. Trash is never carried: a Delta does not
-    # delete on the target (only the Mirror proposes deletions, held for a person).
+    # replays labels added or removed since then onto the mapped copies. An email put in the Trash is not carried: a
+    # Delta does not delete on the target (only the Mirror proposes deletions, held for a person). One taken out of it
+    # is: its copy would stay in the Trash, and Google deletes what is there after 30 days (lesson 243).
 
     def _source_history_id(self) -> str | None:
         try:
@@ -1546,7 +1578,7 @@ class GmailMigrator:
             for kind, add in (("labelsAdded", True), ("labelsRemoved", False)):
                 for e in r.get(kind, []):
                     tid = self.db.get_target_id(self.source_user, e["message"]["id"], "message")
-                    mapped = self._map_label_ids([l for l in e.get("labelIds") or [] if l != "TRASH"])
+                    mapped = self._map_label_ids([l for l in e.get("labelIds") or [] if l != "TRASH" or not add])
                     if not tid or not mapped:
                         continue
                     body = {"addLabelIds": mapped} if add else {"removeLabelIds": mapped}
@@ -1643,28 +1675,33 @@ class GmailMigrator:
                         "migrated (needs gmail.settings.basic on the SOURCE): "
                         "%s", self.source_user, exc)
             return
-        on = bool(v and v.get("enableAutoReply"))
-        if not self.db.setting_due(self.source_user, "gmail:vacation", v if on else False):
+        on, key = bool(v and v.get("enableAutoReply")), "gmail:vacation"
+        text = lambda r: [r.get(k) or "" for k in ("responseSubject", "responseBodyHtml", "responseBodyPlainText")]
+        if not self.db.setting_due(self.source_user, key, v if on else False):
             return
         if not on:
             # Off is the default on a new mailbox. But one an earlier pass switched on, off on the source since, would
-            # go on answering after the cutover: the same text still on there is ours, and goes off (lesson 166).
+            # go on answering after the cutover: the same text still on there is ours, and goes off (lesson 166). So is the
+            # text Bitport put there, when the old one was given another before it was switched off (lesson 235).
             try:
                 have = self._retry(lambda: self.tgt.users().settings().getVacation(userId="me").execute()) or {}
                 same = [k for k in ("responseSubject", "responseBodyHtml", "responseBodyPlainText") if (v or {}).get(k)]
-                if have.get("enableAutoReply") and same and all(have.get(k) == v[k] for k in same):
+                ours = (same and all(have.get(k) == v[k] for k in same)) or (
+                    self.db.mirror_fingerprint(self.source_user, f"setting:{key}")
+                    and self.db.setting_due(self.source_user, key, False, text(have)))
+                if have.get("enableAutoReply") and ours:
                     self._retry(lambda: self.tgt.users().settings().updateVacation(
                         userId="me", body={**have, "enableAutoReply": False}).execute())
                     self.stats["vacation_switched_off"] = 1
-                self.db.setting_carried(self.source_user, "gmail:vacation", False)
+                self.db.setting_carried(self.source_user, key, False)
             except (*OPTIONAL_PASS_ERRORS, AttributeError) as exc:
                 log.warning("[%s] could not see whether the vacation responder is still on: %s", self.source_user, exc)
             return
         try:
-            self._retry(lambda: self.tgt.users().settings().updateVacation(
+            put = self._retry(lambda: self.tgt.users().settings().updateVacation(
                 userId="me", body=v).execute())
             self.stats["vacation_migrated"] = 1
-            self.db.setting_carried(self.source_user, "gmail:vacation", v)
+            self.db.setting_carried(self.source_user, key, v, text(put or v))
         except OPTIONAL_PASS_ERRORS as exc:
             log.warning("[%s] vacation responder not migrated: %s",
                         self.source_user, exc)
@@ -1853,6 +1890,32 @@ class GmailMigrator:
                                           OWED_GRANT, str(exc))
                     continue
             self.db.setting_carried(self.source_user, key, tgt_addr)
+        self._end_delegations({(d.get("delegateEmail") or "").lower() for d in delegates})
+
+    def _end_delegations(self, still: set) -> None:
+        """Who may no longer read the old mailbox may not read the new one either: only whom Bitport let in, or still owes
+        it. Until lesson 235 they kept it for good, and nothing said so."""
+        address = lambda who: (self.db.resolve_identity(who) or "").lower()
+        kept = {address(who) for who in still}      # also under another address of theirs: a switch, a marriage
+        for was in self.db.settings_carried(self.source_user, "gmail:delegate:"):
+            who = address(was)
+            if was in still:
+                continue
+            if who and who not in kept:
+                try:
+                    self._retry(lambda a=who: self.tgt.users().settings().delegates().delete(
+                        userId="me", delegateEmail=a).execute())
+                    self.stats["delegates_removed"] = self.stats.get("delegates_removed", 0) + 1
+                except OPTIONAL_PASS_ERRORS as exc:
+                    if "404" not in str(exc) and "notFound" not in str(exc):      # else taken off there too
+                        log.warning("[%s] %s may no longer read the old mailbox, and could not be taken off the new one: %s",
+                                    self.source_user, who, exc)
+                        continue
+            self.db.setting_forgotten(self.source_user, f"gmail:delegate:{was}")
+        for (who,) in self.db.conn.execute("SELECT item_id FROM audit_log WHERE source_user=? AND item_type='delegate' "
+                                           "AND status=?", (self.source_user, OWED_GRANT)).fetchall():
+            if who.lower() not in kept:
+                self.db.log_audit(self.source_user, who, "delegate", "REMOVED_ON_SOURCE", "the source no longer lets them in")
 
     # -- signatures --------------------------------------------------------
     def _rewrite_identities(self, html: str) -> str:
@@ -2225,3 +2288,33 @@ class GmailMigrator:
             self.db.record_mapping(self.source_user, fid, result["id"], "filter")
             self.db.log_audit(self.source_user, fid, "filter", "SUCCESS")
             self.stats["filters_inserted"] += 1
+        self._drop_ended_filters({f["id"] for f in filters})
+
+    def _drop_ended_filters(self, still: set) -> None:
+        """A filter deleted in the old mailbox; Gmail's own edit of one is this and a new one. Until lesson 235 the copy
+        went on archiving or deleting new mail by the old rule, beside the new one."""
+        ended = {s: t for s, t in self.db.mapped_ids(self.source_user, ("filter",)).items() if s not in still}
+        if not ended or self.settings.dry_run:
+            return
+        try:
+            there = {f["id"]: f for f in self._retry(
+                lambda: self.tgt.users().settings().filters().list(userId="me").execute()).get("filter", [])}
+        except OPTIONAL_PASS_ERRORS as exc:
+            log.warning("[%s] could not read the new mailbox's filters: %s", self.source_user, exc)
+            return
+        kept = {t for s, t in self.db.mapped_ids(self.source_user, ("filter",)).items() if s in still}
+        for sid, tid in ended.items():
+            row = self.db.get_audit(self.source_user, sid, "filter")
+            # One that was there before Bitport's may be the person's own.
+            theirs = keeps(self.settings) and row is not None and "adopted" in (row["error_message"] or "")
+            if tid in there and tid not in kept and not theirs:
+                try:
+                    self._retry(lambda i=tid: self.tgt.users().settings().filters().delete(userId="me", id=i).execute())
+                except OPTIONAL_PASS_ERRORS as exc:
+                    log.warning("[%s] filter %s is gone from the old mailbox and could not be deleted here: %s",
+                                self.source_user, tid, exc)
+                    continue
+                self.stats["filters_removed"] = self.stats.get("filters_removed", 0) + 1
+            self.db.forget_mapping(self.source_user, sid, "filter")
+            self.db.log_audit(self.source_user, sid, "filter", "REMOVED_ON_SOURCE", json.dumps(
+                {k: (there.get(tid) or {}).get(k) for k in ("criteria", "action")}, sort_keys=True))      # to make it again by hand

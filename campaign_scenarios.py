@@ -90,6 +90,7 @@ _ERRORS = {
                     "run.not_calendar_user": "needs an account without Calendar (suspended or unlicensed); F-suspend suspends one live and "
                                              "reads it (VM #62, 29 Nov 2026)",
                     "gmail.reset_leftover": "needs a reset, then a rerun (P3.5 runs 2 and 3 read it on the gate)",
+                    "calendar.event_differs": "a copy an earlier version left behind; the unit test makes one",
                     "run.backend_500": "Google's own 500 on an upload; nothing on our side causes it",
                     "run.signin_withdrawn": "needs a migration without admin rights (per-person sign-in) and a person who then "
                                             "removes Bitport's access; a. -> b. runs on admin delegation",
@@ -213,6 +214,7 @@ UNIT_TESTS = {
     # Caused live only on a sandbox pair, and a./b. lapsed 16 Dec 2026: the deterministic test that causes each and
     # shows it handled. Their live status is unchanged (run_scenario reads a unit test only for an unseedable kind).
     "calendar.cancelled_on_source": "tests/test_calendar_fidelity.py",    # cancelled after the copy: named, never deleted
+    "calendar.event_differs": "tests/test_verifier_review.py",            # brought in step by the repair after a check
     "drive.ab_test_residue": "tests/test_known_issues.py",                # an A/B account's grant: named and accepted
     "drive.parent_folder": "tests/test_parent_folder_repair.py",          # moved to the mapped folder and read back
     "drive.source_changed": "tests/test_drive_engine.py",                 # the Delta updates the changed file in place

@@ -148,6 +148,8 @@ def inventory(auth, db, settings, source, target, services):
                     ):
                         add(service, "message", message["id"], message)
             elif service == "calendar":
+                from calendar_engine import own_calendar
+
                 svc = auth.source_calendar(source)
                 calendars = list(
                     pages(
@@ -164,7 +166,7 @@ def inventory(auth, db, settings, source, target, services):
                 for cal in calendars:
                     primary = cal.get("primary")
                     cid = "primary" if primary else cal["id"]
-                    if not primary and cal.get("accessRole") != "owner":
+                    if not primary and not own_calendar(db, source, cal, claim=not settings.dry_run):
                         add(service, "calendar_subscription", cid, cal)
                         continue
                     if not primary and not getattr(
@@ -215,6 +217,7 @@ def inventory(auth, db, settings, source, target, services):
                             pageToken=t,
                             showCompleted=True,
                             showHidden=True,
+                            showAssigned=True,
                             showDeleted=False,
                         ),
                         "items",

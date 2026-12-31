@@ -677,6 +677,27 @@ with a handler if one can be automatic. What the live kinds taught:
   check keeps to the same rule, one a person orders does not (`settings.unasked`). The mirror is another contract: there the
   source wins. After any change here, play more histories than the suite does: `HISTORIES=500 .venv/bin/python -m pytest
   tests/test_drive_histories.py -n 7`.
+- **A name, a place and a share follow in mail, calendars, contacts and to-do lists too** (lesson 235): a mark per thing
+  (`db.setting_carried`, kept in `mirror_fingerprint` as `setting:<service>:...`) says what the old side said and what the
+  copy showed when Bitport last wrote it. `account_in_use.follows` compares both: only what changed on the old side since
+  is written, and only while the copy still shows what Bitport left there. The first look in an account somebody works in
+  only notes how it is. Access is taken away only on Bitport's own record of having given it (audit rows `acl` and
+  `calendar_acl`, message `role=...`), so nothing may delete those or write another text over them (lesson 240). A label put
+  on a contact, or a task moved, changes its time as an edit does: `kept_time` and `taken_along` keep Bitport's write from
+  reading as the person's, and theirs from reading as Bitport's. After any change in these four engines: `HISTORIES=500
+  .venv/bin/python -m pytest tests/test_other_histories.py -n 7` (`HISTORY=17` plays that one alone).
+- **A calendar comes over once, with its owner** (lesson 239): everybody who manages one sees it as their own (`accessRole`
+  "owner"). `calendar_engine.own_calendar` says whose it is (Google's `dataOwner`, else the first to claim it); the others
+  follow it (`sync_subscriptions`) and get their role with its sharing. An event put on another calendar is moved, never
+  imported a second time (`_moved_here`, lesson 238). Repeating events (lessons 244 and 245): days go after their series, for
+  Google promises no order; a cancelled day has no time of change, so `_version` says "cancelled"; Google leaves out what is
+  empty or as usual, so `_patch_body` tells a copy what to drop (`_WHEN_LEFT_OUT`); a day whose series is not in the calendar
+  is an event of its own. Left as it is: one changed day keeps the guests of its series, a file taken off an event stays on
+  its copy, and a calendar handed to a colleague while both Workspaces are in use gets no further changes.
+- **To-do lists are written from the last task to the first** (lesson 236): Google puts a task made without `previous` at the
+  top (126 of 126 pairs on dharan), and only `position` says where one stands. A listing leaves out a task assigned from a
+  Doc or a Chat space unless `tasks_engine.SHOWN` asks. The old account's own first list (`@default`) goes into the new
+  account's own (`_into_main_list`, lesson 237).
 - **Every run looks who has left before it writes anything** (`people_left.look`, lessons 226 and 227): somebody whose
   account is switched off, archived or deleted, on either side, gets `identity_map.entity_type` 'left' instead of 'user',
   so every loop over a migration's people skips them; `notes` say why, one problem is opened, and the next whole run after

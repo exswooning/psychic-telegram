@@ -188,7 +188,7 @@ def reset_service_ledger(db: MigrationDB, source_email: str,
         # kept past a reset, a setting would read as carried and the emptied account would never get it.
         for svc, which in (("drive", "item_id NOT LIKE 'draft:%' AND item_id NOT LIKE 'setting:%'"),
                            ("gmail", "(item_id LIKE 'draft:%' OR item_id LIKE 'setting:gmail:%')"),
-                           ("calendar", "item_id LIKE 'setting:calendar:%'")):
+                           *((svc, f"item_id LIKE 'setting:{svc}:%'") for svc in ("calendar", "contacts", "tasks"))):
             if svc in services:
                 side_deleted += conn.execute(
                     f"DELETE FROM mirror_fingerprint WHERE source_user=? AND {which}", (source_email,)).rowcount

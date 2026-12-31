@@ -67,6 +67,9 @@ class _Target:
     def instances(self, originalStart=None, **kw):
         return _Do(lambda: {"items": list(self.days.values())})
 
+    def get(self, eventId, **kw):
+        return _Do(lambda: self.days[eventId])
+
     def patch(self, eventId, body, **kw):
         return _Do(lambda: self.patched.append((eventId, body)) or {"id": eventId})
 
