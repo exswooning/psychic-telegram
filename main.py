@@ -1586,6 +1586,8 @@ def _run_with_memory_pause(auth, db, settings, services, delta, delta_days,
             # off without an admin), so a run naming its people still moves their groups.
             if (whole_tenant or getattr(settings, "source_auth", "admin") == "user") and not delta:
                 _before_passes(db, auth, settings, everything)
+            elif whole_tenant and _groups_due(db):
+                _before_passes(db, auth, settings, everything, catch_up=True)
             os.environ["DRIVE_FAILED_USERS"] = ""
             # Split mode: the link-email inventory runs BESIDE the Drive pass, not after it. Its reads
             # are mail only, so they do not share the Drive pass's quota or the box's line; by the time
@@ -2365,20 +2367,35 @@ def _ensure_target_chat_app(settings) -> str:
     return f"configured the Chat app in {project}"
 
 
-def _before_passes(db, auth, settings, services: set) -> None:
+def _groups_due(db) -> bool:
+    """A catch-up looks for new groups and rooms once a day (every group's members are read), and always when it is the
+    last one after a domain switch. A Workspace without groups costs three lists, so it is asked every time."""
+    try:
+        last = db.conn.execute("SELECT MAX(timestamp) FROM audit_log WHERE source_user='groups'").fetchone()[0]
+    except Exception as exc:      # noqa: BLE001 - never stops a catch-up: the next one asks again
+        log.warning("could not see when groups were last looked at: %s", exc)
+        return False
+    return not last or os.getenv("MAIL_GAP_FINAL") == "1" or last < (
+        datetime.now(timezone.utc) - timedelta(hours=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _before_passes(db, auth, settings, services: set, catch_up: bool = False) -> None:
     """Groups before Drive, rooms before Calendar -- each is what the per-user
     work after it points at. MIGRATE_GROUPS used to do nothing in a run at all:
     groups only moved when someone pressed a separate button, so every grant
-    naming a group reached a target where the group did not exist."""
-    if "chat" in services and getattr(settings, "migrate_chat", False):
+    naming a group reached a target where the group did not exist. A catch-up
+    brings only the groups, members and rooms added since (lesson 224)."""
+    if "chat" in services and getattr(settings, "migrate_chat", False) and not catch_up:
         _tenant_step("chat app", lambda: _ensure_target_chat_app(settings))
     if getattr(settings, "migrate_groups", False):
         import groups_engine
-        _tenant_step("groups", lambda: groups_engine.GroupMigrator(auth, db, settings).migrate())
+        _tenant_step("groups", lambda: groups_engine.GroupMigrator(auth, db, settings).migrate(catch_up=catch_up))
     if "calendar" in services and getattr(settings, "migrate_resources", False):
         import calendar_resources
         _tenant_step("rooms", lambda: calendar_resources.ResourceMigrator(
-            auth, db, settings).migrate())
+            auth, db, settings).migrate(catch_up=catch_up))
+    if catch_up:
+        return
     if getattr(settings, "migrate_sso", False):
         # Inbound SAML profiles, recreated UNASSIGNED: assigning one is left to a
         # person, because a wrong assignment locks users out (sso.py).

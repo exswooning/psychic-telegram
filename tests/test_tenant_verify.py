@@ -85,10 +85,10 @@ def test_a_group_compares_its_members_as_translated(settings, db, monkeypatch):
                         lambda e: {"a@tenanta.com": "a@tenantb.com", "b@tenanta.com": "b@tenantb.com"}.get(e))
     s = c.groups()
     assert s["status"] == "DIFFERENCES"
-    assert s["differences"][0]["diffs"] == ["source group member has no target identity mapping: x@else.org",
-                                            "member missing: b@tenantb.com (MEMBER)",
-                                            "member a@tenantb.com: role OWNER -> MEMBER",
-                                            "member on the target only: z@tenantb.com"]
+    assert s["differences"][0]["diffs"] == ["missing in the new one: b@tenantb.com",
+                                            "not migrated, to add by hand: x@else.org",
+                                            "only in the new one: z@tenantb.com",
+                                            "another role in the new one: a@tenantb.com (owner, now member)"]
     assert any("1 member(s) with no target identity" in n for n in s["notes"])
     assert any("own@tenantb.com" in n for n in s["notes"])
 

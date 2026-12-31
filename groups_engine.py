@@ -32,6 +32,12 @@ which are usually more restrictive rather than less, so this fails toward
 Members who are not in the identity map are skipped, not invented: a group
 that silently gains an unmapped external address is a data leak with a
 plausible explanation.
+
+A catch-up brings what was added since (lesson 224): a new group, a new member.
+What Bitport brought before is left as the new Workspace has it now, a member or
+a whole group removed there included. Nobody is ever taken out of a group: who
+left one in the old Workspace is named on the list before a domain switch
+(cutover.groups), for a person to decide.
 """
 from __future__ import annotations
 
@@ -57,6 +63,10 @@ LEDGER_USER = "groups"
 
 _COPY_KEYS = ("name", "description")
 _RANK = {"OWNER": 3, "MANAGER": 2, "MEMBER": 1}
+
+
+def _member_key(group: str, member: dict) -> str:
+    return f"{group}:{(member.get('email') or member.get('type') or '').lower()}"
 
 
 class GroupMigrator:
@@ -190,7 +200,7 @@ class GroupMigrator:
         return None
 
     # -- writing -------------------------------------------------------------
-    def migrate(self) -> dict:
+    def migrate(self, catch_up: bool = False) -> dict:
         existing = {g.get("email", "").lower() for g in self.read_groups("target")}
         source_groups = self.read_groups("source")
         self._clashing = self._clashes([(g.get("email") or "").lower() for g in source_groups])
@@ -211,7 +221,7 @@ class GroupMigrator:
                     self.db.record_mapping(LEDGER_USER, src_email, tgt_email, "group")
                     self.db.log_audit(LEDGER_USER, src_email, "group", "SUCCESS", f"already there as {tgt_email}")
                 self.stats["skipped"] += 1
-                self._sync_members(src_email, tgt_email)
+                self._sync_members(src_email, tgt_email, catch_up)
                 continue
             # After a domain switch, a group nobody has given its new address yet is still there under the former one.
             former = (domain_guard.former_address(tgt_email, getattr(self.settings, "account_id", None)) or "").lower()
@@ -220,6 +230,9 @@ class GroupMigrator:
                                   f"their group there is still {former}: give it the address {tgt_email} (Give everyone their "
                                   "address, on the checklist). No second group was made")
                 self.stats["failed"] += 1
+                continue
+            if catch_up and self.db.get_target_id(LEDGER_USER, src_email, "group"):
+                self.stats["skipped"] += 1      # made before, and removed in the new Workspace since
                 continue
             if self.settings.dry_run:
                 log.info("[DRY RUN] would create group %s", tgt_email)
@@ -243,7 +256,7 @@ class GroupMigrator:
             self._sync_members(src_email, tgt_email)
         return self.stats
 
-    def _sync_members(self, src_email: str, tgt_email: str) -> None:
+    def _sync_members(self, src_email: str, tgt_email: str, catch_up: bool = False) -> None:
         try:
             members = self.read_members("source", src_email)
         except Exception as exc:  # noqa: BLE001
@@ -251,6 +264,10 @@ class GroupMigrator:
                               f"members unreadable: {exc}")
             self.stats["failed"] += 1
             return
+        if catch_up:
+            members = [m for m in members if not self.db.get_target_id(LEDGER_USER, _member_key(src_email, m), "group_member")]
+            if not members:
+                return
         try:
             already = {(m.get("email") or "").lower(): m.get("role", "MEMBER")
                        for m in self.read_members("target", tgt_email)}
@@ -259,7 +276,7 @@ class GroupMigrator:
 
         for m in members:
             mapped = self._member_target(m)
-            key = f"{src_email}:{(m.get('email') or m.get('type') or '').lower()}"
+            key = _member_key(src_email, m)
             if m.get("type") == "CUSTOMER":
                 self.db.log_audit(LEDGER_USER, key, "group_member", "SKIPPED_WHOLE_ORGANISATION",
                                   f"everyone in the organisation is a member: add that to {tgt_email} by hand")

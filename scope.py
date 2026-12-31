@@ -336,7 +336,9 @@ IDENTITY_SCOPE = [
               "SETTINGS -- who can post, who reads the archive, moderation -- "
               "are not copied: they need the Groups Settings API, so the "
               "target's defaults apply, which are more restrictive rather "
-              "than less. Needs admin.directory.group granted on the target"),
+              "than less. A catch-up brings a group or a member added since, "
+              "and takes nobody out: who left a group is named on the list "
+              "before a domain switch. Needs admin.directory.group granted on the target"),
     ScopeItem("identity", "Extra addresses (email aliases)", PARTIAL,
               "Only one Workspace can have a domain, so an address on it can only be given in the new one after the domain "
               "switch: then one click gives each to whoever had it (switch_addresses.py). Those on another domain are named, not given"),

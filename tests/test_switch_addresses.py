@@ -230,19 +230,16 @@ def test_who_joins_the_old_workspace_later_is_said_the_same_day(day):
     def problems():
         with cpdb.ro() as c:
             return [tuple(r) for r in c.execute("SELECT status, occurrences, summary FROM incidents WHERE fingerprint LIKE '%:joined'")]
-    day.old.no_groups = True
     S.note(AID, auth=day.auth)
-    day.old.no_groups = False
-    day.old.all["C_OLD-8"] = {"what": "groups", "main": "board@x.example", "aliases": []}
-    S.note(AID, auth=day.auth)
-    assert problems() == []                                            # temp@ was left out from the start, board@ not readable
-    day.old.all["C_OLD-9"] = {"what": "users", "main": "nina@x.example", "aliases": []}
     day.old.all["C_OLD-10"] = {"what": "groups", "main": "news@x.example", "aliases": []}
+    S.note(AID, auth=day.auth)
+    assert problems() == []                                            # temp@ was left out from the start, a group comes by itself
+    assert {r["label"]: r["detail"][:7] for r in _item("addresses")["rows"]} == {"news@x.example": "a group", "temp@x.example": "not par"}
+    day.old.all["C_OLD-9"] = {"what": "users", "main": "nina@x.example", "aliases": []}
     S.note(AID, auth=day.auth)
     S.note(AID, auth=day.auth)
     (status, times, said), = problems()
-    assert (status, times) == ("open", 1) and "news@x.example (a group), nina@x.example." in said and "temp@" not in said
-    day.old.all.pop("C_OLD-10")
+    assert (status, times) == ("open", 1) and "New there: nina@x.example." in said
     d = MigrationDB(day.ledger)
     with d.write() as c:
         c.execute("INSERT INTO identity_map(source_email, target_email, entity_type) VALUES ('nina@x.example','nina@new.x.example','user')")

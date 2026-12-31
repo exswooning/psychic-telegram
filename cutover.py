@@ -1,8 +1,8 @@
 """
 cutover.py -- the checklists before and after a domain switch (the cutover assistant on the Migration page). Read-only.
 
-Before a switch, once something has migrated: does everything match, whose signature has to be saved by hand, which
-apps people sign into with Google, the mail DNS of the domain that moves, and what to do on the day. Both lists carry
+Before a switch, once something has migrated: does everything match, the groups, whose signature has to be saved by hand,
+which apps people sign into with Google, the mail DNS of the domain that moves, and what to do on the day. Both lists carry
 a message for the people whose signature Google cannot show Bitport; the operator sends it, Bitport never does.
 
 A switch (domain_rename.py: the client moved its domain to the new Workspace) ends a migration. What is left:
@@ -166,6 +166,26 @@ def signatures(auth, pairs) -> dict:
     said = [f"{n[OK]} set", f"{n[ERROR]} not there yet", f"{n[ACTION]} to ask about", f"{n[UNKNOWN]} not read"]
     return {"status": _worst(r["status"] for r in rows) if rows else OK,
             "detail": ", ".join(s for s in said if not s.startswith("0 ")) or "Nobody is mapped yet.", "rows": rows}
+
+
+def groups(auth, db, settings) -> dict | None:
+    """Each group of the old Workspace beside its copy: a catch-up brings who is new, never takes anyone out (lesson 224).
+    None when there are no groups."""
+    from tenant_verify import TenantCheck
+    try:
+        found = TenantCheck(auth, db, settings).groups()
+    except Exception as exc:      # noqa: BLE001 - not read is never "the same"
+        return {"status": UNKNOWN, "detail": f"They could not be read: {str(exc)[:160]}", "rows": []}
+    n, differ = found["compared"], found["differenceCount"]
+    if not n:
+        return None
+    return {"status": ACTION, "rows": [{"label": d["item"], "status": ACTION, "detail": "; ".join(d["diffs"]) + "."}
+                                       for d in found["differences"]],
+            "detail": (f"{differ} of {n} {'differs' if differ == 1 else 'differ'} from the old Workspace. Bitport takes nobody "
+                       "out of a group: whoever is only in the new one has left the old one, or was added since." if differ else
+                       f"{'The one group is' if n == 1 else f'All {n} are'} in the new Workspace with the same people.")
+                      + " Who may write to a group is not migrated: for each one that gets emails from outside, such as sales@, "
+                        "check in the new Workspace (admin.google.com, Directory, Groups) that people outside may write to it."}
 
 
 def _only_in_old(auth, src: str, tgt: str, after: int) -> list[int]:
@@ -350,6 +370,7 @@ def before(account_id: int, domain: str | None) -> list[dict]:
     return [
         {"key": "parity", "title": "Everything matches", "rows": [], **_parity(account_id)},
         switch_addresses.before(account_id, domain),
+        *([{"key": "groups", "title": "Groups", **saved["groups"]}] if saved.get("groups") else []),
         {"key": "signatures", "title": "Email signatures", **sig, **reminder(sig, SAVE_IT)},
         {"key": "apps", "title": "Apps people sign into with Google", **saved.get("apps", NOT_CHECKED)},
         {"key": "dns", "title": f"Email settings of {domain} today", **saved.get("dns", NOT_CHECKED)},
@@ -436,6 +457,7 @@ def check(account_id: int, *, settings=None, auth=None, events=None, lookup=mail
     try:      # people only (a group has no mailbox), each with the account their mail goes to (User map)
         pairs = [(r["source_email"], mail_account(db, r["source_email"], r["target_email"]))
                  for r in db.all_identities() if r["entity_type"] == "user" and r["target_email"]]
+        in_groups = None if sw or not settings.migrate_groups else groups(auth, db, settings)
     finally:
         db.close()
     cfg = _config(account_id)
@@ -448,7 +470,7 @@ def check(account_id: int, *, settings=None, auth=None, events=None, lookup=mail
     found = signatures(auth, pairs)
     if not sw:      # people still work in the old Workspace: name them, and write to them, by the address they use
         found["rows"] = [{**r, "label": src} for (src, _), r in zip(pairs, found["rows"])]
-    saved = {"checkedAt": now, "dns": dns(domain, lookup), "signatures": found,
+    saved = {"checkedAt": now, "dns": dns(domain, lookup), "signatures": found, "groups": in_groups,
              "apps": apps(events) if sw else apps_before(events)}
     import switch_addresses
     (switch_addresses.look if sw else switch_addresses.note)(account_id, settings=settings, auth=auth)

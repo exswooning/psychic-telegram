@@ -11,7 +11,8 @@ the way a user's address is. The buildings and features a room names are
 created first: a room cannot point at a building the target does not have.
 
 Idempotent: a room whose resourceId already exists on the target is mapped,
-not created again. Needs MIGRATE_RESOURCES and the directory resource scopes
+not created again. A catch-up brings only a room added since; one removed in
+the new Workspace stays removed (lesson 224). Needs MIGRATE_RESOURCES and the directory resource scopes
 (read on the source, write on the target).
 """
 from __future__ import annotations
@@ -53,9 +54,14 @@ class ResourceMigrator:
     def _res(self, tenant: str):
         return self.auth.directory(tenant).resources()
 
-    def migrate(self) -> dict:
+    def migrate(self, catch_up: bool = False) -> dict:
         src, tgt = self._res("source"), self._res("target")
         cust = "my_customer"
+        rooms = _all(lambda t: src.calendars().list(customer=cust, pageToken=t), "items")
+        if catch_up:
+            rooms = [r for r in rooms if not resource_target(self.db, r.get("resourceEmail"))]
+            if not rooms:
+                return self.stats
         have_b = {b["buildingId"] for b in _all(
             lambda t: tgt.buildings().list(customer=cust, pageToken=t), "buildings")}
         for b in _all(lambda t: src.buildings().list(customer=cust, pageToken=t), "buildings"):
@@ -83,7 +89,7 @@ class ResourceMigrator:
 
         have = {r["resourceId"]: r for r in _all(
             lambda t: tgt.calendars().list(customer=cust, pageToken=t), "items")}
-        for r in _all(lambda t: src.calendars().list(customer=cust, pageToken=t), "items"):
+        for r in rooms:
             src_email = (r.get("resourceEmail") or "").lower()
             made = have.get(r["resourceId"])
             if made is None:

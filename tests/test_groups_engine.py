@@ -156,6 +156,36 @@ class TestMembership:
             ("eng@source.test:a@source.test", "eng@target.test:a@target.test", "group_member")]
 
 
+class TestACatchUp:
+    def test_it_brings_who_and_what_is_new_and_puts_nothing_back(self, settings, db):
+        """Lesson 224. What the new Workspace did with a group since stays, as with everything else a catch-up meets."""
+        from db import bulk_seed_identities
+        settings.source_domain, settings.target_domain, settings.dry_run = "source.test", "target.test", False
+        bulk_seed_identities(db, [(f"{p}@source.test", f"{p}@target.test") for p in "abc"])
+
+        def who(p, role="MEMBER"):
+            return {"email": f"{p}@source.test", "role": role, "type": "USER"}
+        src = _Svc(groups={"list": [{"email": "eng@source.test"}, {"email": "old@source.test"}]},
+                   members={"eng@source.test": [who("a"), who("b", "OWNER")]})
+        tgt = _Svc()
+        _mig(settings, db, src, tgt).migrate()
+        assert len(tgt.created) == len(tgt.added) == 2
+
+        # Since then: in the new Workspace old@ and a@ were removed and b@ made a plain member; c@ and new@ joined the old one.
+        tgt._groups["list"] = [{"email": "eng@target.test"}]
+        tgt._members["eng@target.test"] = [{"email": "b@target.test", "role": "MEMBER"}]
+        src._members["eng@source.test"].append(who("c"))
+        src._groups["list"].append({"email": "new@source.test"})
+        src._members["new@source.test"] = [who("a")]
+        tgt.created.clear(), tgt.added.clear()
+        for _ in range(2):                       # and the next one does nothing more
+            stats = _mig(settings, db, src, tgt).migrate(catch_up=True)
+            assert stats["failed"] == 0
+        assert [b["email"] for _, b in tgt.created] == ["new@target.test"]
+        assert [(g, b["email"]) for g, b in tgt.added] == [("eng@target.test", "c@target.test"),
+                                                           ("new@target.test", "a@target.test")]
+
+
 class TestDryRun:
     def test_nothing_is_written(self, settings):
         settings.target_domain = "target.test"

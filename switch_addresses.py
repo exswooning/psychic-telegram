@@ -124,13 +124,14 @@ def note(account_id: int, *, settings=None, auth=None, now: datetime | None = No
 def _joined(account_id: int, was: dict, found: dict, before: dict) -> list[str]:
     """Who came into the old Workspace since an earlier look and is not in this migration: said once, on the day it is
     seen. Until 31 Dec 2026 only the list before a switch named them, which nobody opens for weeks (lesson 222). Who was
-    left out from the start is nobody new. Closed once they are migrated too, or gone."""
-    out = {a for a, n in found.items() if a == n["of"] and not n["to"]}
-    new = sorted(a for a in out - set(was) if not (found[a]["group"] and before.get("groupsUnread"))) if was else []
+    left out from the start is nobody new, and a new group comes by itself (main._groups_due). Closed once they are
+    migrated too, or gone."""
+    out = {a for a, n in found.items() if a == n["of"] and not n["to"] and not n["group"]}
+    new = sorted(out - set(was)) if was else []
     waiting = sorted(out & {*before.get("joined", []), *new})
     if new:
         domain_rename._incident(account_id, "joined", "Someone new in the old Workspace is not in this migration", (
-            f"New there: {', '.join(a + (' (a group)' if found[a]['group'] else '') for a in waiting)}. What they have stays in "
+            f"New there: {', '.join(waiting)}. What they have stays in "
             "the old Workspace until they are migrated too: on the User map page, connect each person to their account in the "
             "new Workspace, then start the migration again (it takes only who is not finished yet). If they should stay out, "
             "close this problem."))
@@ -306,7 +307,8 @@ def before(account_id: int, domain: str) -> dict:
     noted = saved["addresses"]
     mains = Counter(n["group"] for a, n in noted.items() if a == n["of"])
     extra = len(noted) - sum(mains.values())
-    rows = [{"label": a, "status": cutover.ACTION, "detail": "not part of this migration, so nobody in the new Workspace would "
+    rows = [{"label": a, "status": cutover.ACTION, "detail": "a group that is not in the new Workspace yet. A catch-up brings "
+             "new groups once a day." if n["group"] else "not part of this migration, so nobody in the new Workspace would "
              "have it. Add them to the migration, or decide who gets the address."} for a, n in sorted(noted.items()) if not n["to"]]
     rows += [{"label": d, "status": cutover.ACTION, "detail": f"{_n(n, 'address', 'addresses')} in the old Workspace "
               f"{'is' if n == 1 else 'are'} on this domain. Bitport follows the switch of one domain only: switch this one by hand "

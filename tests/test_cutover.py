@@ -264,8 +264,8 @@ def test_before_a_switch_the_list_prepares_it_and_writes_to_the_addresses_people
     v = cutover.view(9410)
     assert v["switch"] is None and v["checkedAt"] is None and "message" not in _item(v, "signatures")
     v = cutover.check(9410, **read)
-    assert {i["key"]: i["status"] for i in v["items"]} == {
-        "parity": "unknown", "addresses": "unknown", "signatures": "action", "apps": "action", "dns": "ok", "day": "waiting"}
+    assert {i["key"]: i["status"] for i in v["items"]} == {"parity": "unknown", "addresses": "unknown", "groups": "unknown",
+                                                           "signatures": "action", "apps": "action", "dns": "ok", "day": "waiting"}
     assert _item(v, "dns")["title"] == "Email settings of x.example today"   # the domain that changes over
     assert _item(v, "apps")["rows"] == [{"label": "creative", "status": "action", "detail": "Canva, Slack"}]
     m = _item(v, "signatures")["message"]
@@ -284,6 +284,29 @@ def test_before_a_switch_the_list_prepares_it_and_writes_to_the_addresses_people
         assert "items" not in cutover.view(9410)
     finally:
         lifecycle.undo(9410)
+
+
+def test_the_list_names_who_differs_in_a_group_and_asks_who_may_write_to_it(settings, db, monkeypatch):
+    """Lesson 224: who left a group in the old Workspace went on getting its emails in the new one, and nothing said so."""
+    from db import bulk_seed_identities
+    from groups_engine import GroupMigrator
+    settings.source_domain, settings.target_domain = "x.example", "new.x.example"
+    bulk_seed_identities(db, [("a@x.example", "a@new.x.example")])
+    there = {"source": {"sales@x.example": ["a@x.example", "far@else.org"], "team@x.example": ["a@x.example"]},
+             "target": {"sales@new.x.example": ["a@new.x.example", "left@new.x.example"], "team@new.x.example": ["a@new.x.example"]}}
+    monkeypatch.setattr(GroupMigrator, "read_groups", lambda self, side: [{"email": g} for g in there[side]])
+    monkeypatch.setattr(GroupMigrator, "read_members", lambda self, side, g: [{"email": m} for m in there[side][g]])
+    it = cutover.groups(None, db, settings)
+    assert it["status"] == "action" and it["detail"].startswith("1 of 2 differs from the old Workspace.")
+    assert "people outside may write to it" in it["detail"]
+    assert it["rows"] == [{"label": "sales@x.example", "status": "action", "detail": (
+        "not migrated, to add by hand: far@else.org; only in the new one: left@new.x.example.")}]
+    there["source"].pop("sales@x.example")
+    assert cutover.groups(None, db, settings)["detail"].startswith("The one group is in the new Workspace with the same people.")
+    there["source"].clear()
+    assert cutover.groups(None, db, settings) is None                  # no groups: nothing to say
+    monkeypatch.setattr(GroupMigrator, "read_groups", lambda self, side: 1 / 0)
+    assert cutover.groups(None, db, settings)["status"] == "unknown"
 
 
 def test_half_way_through_a_switch_the_list_says_what_is_left_and_who_has_no_new_address():

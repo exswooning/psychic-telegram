@@ -106,11 +106,16 @@ class TenantCheck:
 
     # -- groups ---------------------------------------------------------------
     def groups(self) -> dict:
+        """In the words of the list before a domain switch, which shows them (cutover.groups)."""
         import groups_engine
         gm = groups_engine.GroupMigrator(self.auth, self.db, self.settings)
         src = self._x(lambda: gm.read_groups("source"))
         tgt = {(g.get("email") or "").lower(): g for g in self._x(lambda: gm.read_groups("target"))}
         diffs, unmapped, mapped = [], 0, set()
+
+        def some(what: str, names) -> list[str]:
+            names = sorted(names)
+            return [f"{what}: {', '.join(names[:20])}{f' and {len(names) - 20} more' if len(names) > 20 else ''}"] if names else []
         for g in src:
             email = (g.get("email") or "").lower()
             te = (self.db.get_target_id(groups_engine.LEDGER_USER, email, "group")
@@ -118,24 +123,25 @@ class TenantCheck:
             mapped.add(te)
             t = tgt.get(te)
             if t is None:
-                diffs.append({"item": email, "diffs": [f"not on the target ({te})"]})
+                diffs.append({"item": email, "diffs": [f"not in the new Workspace ({te})"]})
                 continue
-            d = [f"{k} {g.get(k)!r} -> {t.get(k)!r}" for k in ("name", "description")
-                 if (g.get(k) or "") != (t.get(k) or "")]
-            want = {}
+            want, left_out = {}, []
             for m in self._x(lambda e=email: gm.read_members("source", e)):
                 to = gm._member_target(m)
                 if to:
                     want[to.lower()] = m.get("role", "MEMBER")
                 else:
-                    unmapped += 1
-                    d.append("source group member has no target identity mapping: " + (m.get("email") or m.get("id") or "unknown"))
+                    left_out.append(m.get("email") or ("everyone in the organisation" if m.get("type") == "CUSTOMER" else
+                                                       m.get("id") or "someone without an address"))
+            unmapped += len(left_out)
             have = {(m.get("email") or "").lower(): m.get("role", "MEMBER")
                     for m in self._x(lambda e=te: gm.read_members("target", e))}
-            d += [f"member missing: {m} ({r})" for m, r in sorted(want.items()) if m not in have]
-            d += [f"member {m}: role {r} -> {have[m]}" for m, r in sorted(want.items())
-                  if m in have and have[m] != r]
-            d += [f"member on the target only: {m}" for m in sorted(set(have) - set(want))]
+            d = (some("missing in the new one", set(want) - set(have))
+                 + some("not migrated, to add by hand", left_out)
+                 + some("only in the new one", set(have) - set(want))
+                 + some("another role in the new one", (f"{m} ({r.lower()}, now {have[m].lower()})" for m, r in want.items()
+                                                        if have.get(m, r) != r))
+                 + [f"another {k} in the new one" for k in ("name", "description") if (g.get(k) or "") != (t.get(k) or "")])
             if d:
                 diffs.append({"item": email, "diffs": d})
         notes = []

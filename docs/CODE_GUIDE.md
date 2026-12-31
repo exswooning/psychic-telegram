@@ -940,7 +940,9 @@ switches off only the ungranted passes (`drop_ungranted`, exported to child proc
 `AuthManager` does the same check once before its first credential, in its own settings
 only (never os.environ in the shared API process). There is no switch in the UI to
 migrate less. Groups (before Drive) and rooms (before Calendar) are created
-by the run itself (`main._before_passes`); calendar subscriptions are re-followed after
+by the run itself (`main._before_passes`). A catch-up brings those added since, members too, once a day and always when it
+is the last one after a domain switch (`main._groups_due`); it puts back nothing the new Workspace removed and takes nobody
+out of a group, which the list before a switch names instead (`cutover.groups`, lesson 224). Calendar subscriptions are re-followed after
 the last pass. `verify_scopes.every_toggle_scopes` must list every flag, or no wizard
 grant ever includes its scope.
 
