@@ -204,6 +204,9 @@ def dispatch_one(starter: Callable[[int | None, str, dict], tuple[bool, str]],
         ok, why = job_admission.try_admit(row["account_id"], row["job_name"])
         if ok:
             break
+        if why.startswith(job_admission.FINISHED):      # approved while it waited: it never runs (lesson 247)
+            _finish(row["id"], "failed", why)
+            continue
         if why.startswith(job_admission.CAPACITY_FULL):
             return None
         held.add(row["account_id"])

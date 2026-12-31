@@ -39,7 +39,12 @@ def _say(msg: str) -> None:
 def _job(aid: int, name: str, argv: list[str], env: dict) -> int:
     """One child job under the account's admission slot, its own log, as the API launches it."""
     import job_admission
-    while not job_admission.try_admit(aid, name)[0]:
+    while True:
+        ok, why = job_admission.try_admit(aid, name)
+        if ok:
+            break
+        if why.startswith(job_admission.FINISHED):
+            raise StepFailed(why)
         _say(f"{name} waits for this account's job slot")
         time.sleep(60)
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())

@@ -103,6 +103,8 @@ def launch_or_queue(account_id: int | None, label: str, argv: list[str],
             job_admission.release(account_id, label)
             return "error", msg
         return "started", msg
+    if why.startswith(job_admission.FINISHED):
+        return "error", "Not started: " + why
     try:
         row = job_queue.enqueue(
             account_id, label,

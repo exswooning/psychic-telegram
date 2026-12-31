@@ -177,7 +177,8 @@ def lag_since(s: dict, last: dict) -> Optional[float]:
 def enabled_pairs() -> list[dict]:
     try:
         with cpdb.ro() as c:
-            rows = c.execute("SELECT * FROM mirror_settings WHERE enabled=1").fetchall()
+            rows = c.execute("SELECT * FROM mirror_settings WHERE enabled=1 AND account_id NOT IN "      # approved: ended
+                             "(SELECT account_id FROM migration_lifecycle WHERE approved_at IS NOT NULL AND torn_down_at IS NULL)").fetchall()
     except Exception:      # noqa: BLE001
         return []
     return [{**_row(r), "account_id": r["account_id"]} for r in rows]

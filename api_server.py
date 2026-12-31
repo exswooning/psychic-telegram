@@ -1605,6 +1605,8 @@ def _run_admitted(argv: list[str], account_id: int | None, job_name: str,
     admitted, msg = job_admission.try_admit(account_id, job_name)
     if not admitted and msg.startswith(job_admission.ALREADY_RUNNING):
         return False, "Not started: " + msg[len(job_admission.ALREADY_RUNNING):]
+    if msg.startswith(job_admission.FINISHED):
+        return False, "Not started: " + msg
     if not admitted:
         # Queued, not refused. A client whose migration came back "capacity
         # is full -- try again shortly" was being asked to poll a page that
@@ -2299,6 +2301,10 @@ def _start_repair(account_id: int | None, why: str, *,
     from auth import AuthManager
     from db import MigrationDB
     import repair
+
+    finished = job_admission.finished(account_id)
+    if finished:
+        return False, "Not started: " + finished
 
     def _go() -> None:
         try:

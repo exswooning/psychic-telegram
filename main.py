@@ -1918,6 +1918,8 @@ def _registered(job_name: str, account_id):
         if not admitted and detail.startswith(job_admission.ALREADY_RUNNING):
             # Not the box's cap: another run is writing this account's ledger and target now (lesson 157).
             raise SystemExit(f"refused: {detail[len(job_admission.ALREADY_RUNNING):]}; stop it or wait for it")
+        if detail.startswith(job_admission.FINISHED):
+            raise SystemExit(f"refused: {detail}")
         if not admitted:
             log.warning("running anyway, but the machine is at its job "
                         "capacity (%s) -- worker pools are sized on the "

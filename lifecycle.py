@@ -8,7 +8,8 @@ everything that gave this
 server access to the pair goes: each side's Cloud project is deleted (soft, recoverable
 for 30 days) and its delegation entry revoked (NOT undoable), signed in with the admin
 login kept for exactly this at setup (admin_secrets.save_teardown_login); then the
-account's key files, the kept logins, and every gcloud sign-in on the box.
+account's key files, the kept logins, and every gcloud sign-in on the box. Until then the
+access that is left only reads: approval ends every change in both Workspaces (domain_guard.finished).
 
 What it never does:
   * approve a migration -- only the operator's click does;
@@ -31,6 +32,7 @@ from typing import Callable
 
 import admin_secrets
 import control_plane_db as cpdb
+import domain_guard
 import gcloud_browser_auth
 import gcloud_signout
 import oauth_store
@@ -75,6 +77,7 @@ def approve(account_id: int, by: str, now: datetime | None = None) -> dict:
         c.execute("UPDATE migration_lifecycle SET approved_at=?, approved_by=?, "
                   "teardown_due_at=? WHERE account_id=? AND torn_down_at IS NULL",
                   (_iso(now), by, _iso(now + timedelta(days=TEARDOWN_DAYS)), account_id))
+    domain_guard.forget_finished()
     return state(account_id)
 
 
@@ -84,6 +87,7 @@ def undo(account_id: int) -> bool:
         n = c.execute("UPDATE migration_lifecycle SET approved_at=NULL, approved_by=NULL, "
                       "teardown_due_at=NULL WHERE account_id=? AND torn_down_at IS NULL",
                       (account_id,)).rowcount
+    domain_guard.forget_finished()
     return bool(n)
 
 

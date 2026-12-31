@@ -65,9 +65,9 @@ async def approve_migration_complete(body: core.ApproveComplete, op: core.Operat
         import lifecycle
         import run_watch
         gone = gcloud_signout.sign_out_all()
+        drives = _copying_admin(aid, "release_copying_admin")      # the last change there: approval ends them all
         st = lifecycle.approve(aid, op.name)
         run_watch.close_account(aid, f"the migration was approved as finished by {op.name}")
-        drives = _copying_admin(aid, "release_copying_admin")
         # Project creation setup turned on is turned off again now -- by itself where an
         # admin login was kept; a government tenant's never is, so its card asks.
         restoring = [f'{p["name"]} on {p["domain"]}' for p in core._project_creation_owed(aid)
@@ -151,12 +151,8 @@ async def lifecycle_view(account_id: int | None = None, op: core.Operator = core
 
 def _copying_admin(aid: int, step: str) -> list[str]:
     """Approval takes the target admin off the shared drives it joined only by creating them; undo puts it back
-    (shared_drives, lesson 116). A mirror still copies into them as the admin, so its pair keeps it. Never fails the
-    approval or its undo: what it could not do is named in their record."""
-    import mirror_scheduler
+    (shared_drives, lesson 116). Never fails the approval or its undo: what it could not do is named in their record."""
     import shared_drives
-    if any(p.get("account_id") == aid for p in mirror_scheduler.enabled_pairs()):
-        return ["kept the target admin: this pair's mirror copies into them as the admin"]
     try:
         return shared_drives.for_account(aid, getattr(shared_drives, step))
     except Exception as exc:      # noqa: BLE001

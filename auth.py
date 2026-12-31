@@ -171,9 +171,9 @@ def _json_body(body):
         return None
 
 
-def check_source_request(method: str, uri: str, body=None) -> None:
+def check_source_request(method: str, uri: str, body=None, finished: str = "") -> None:
     """Raise SourceWriteRefused unless this request only reads the source (or is the run's copy/move into its own
-    staging drive on the target)."""
+    staging drive on the target). `finished` (domain_guard.finished): reads only, whatever a run was allowed."""
     m = (method or "GET").upper()
     parts = urllib.parse.urlsplit(str(uri))
     path = parts.path
@@ -188,6 +188,8 @@ def check_source_request(method: str, uri: str, body=None) -> None:
             return
         raise SourceWriteRefused(f"source batch refused: it carries {sorted({im for im, _ in inner}) or 'no readable'} "
                                  "request(s); a batch on the source may only read")
+    if finished:
+        raise SourceWriteRefused(f"{m} {path} refused: {finished}")
     if m == "POST" and _COPY_PATH.search(path):
         parents = (_json_body(body) or {}).get("parents")
         if isinstance(parents, list) and len(parents) == 1 and parents[0] in _COPY_TARGETS:
@@ -255,12 +257,21 @@ _unguarded_authorized_request = google_auth_httplib2.AuthorizedHttp.request
 def _guarded_authorized_request(self, uri, method="GET", body=None, headers=None, *args, **kwargs):
     """Every delegated call any module makes, whoever built the client: a write acting as a user of a protected
     source domain is checked like a source client's (12 modules load the source key themselves, outside
-    AuthManager). Only an explicitly writable client of a declared sandbox (_bitport_source_writes_ok) skips it."""
-    subject = getattr(getattr(self, "credentials", None), "_subject", None)
-    if (subject and (method or "GET").upper() not in _READ_METHODS
-            and not getattr(self, "_bitport_source_writes_ok", False)
-            and getattr(self, "_bitport_tenant", None) != "target" and _protected_source_subject(subject)):
-        check_source_request(method, uri, body)
+    AuthManager). Only an explicitly writable client of a declared sandbox (_bitport_source_writes_ok) skips it.
+    A finished migration's Workspaces, the new one too, are only read, and no client skips that (lesson 247)."""
+    if (method or "GET").upper() not in _READ_METHODS:
+        subject = getattr(getattr(self, "credentials", None), "_subject", None)
+        account = getattr(self, "_bitport_account", None)
+        import domain_guard
+        try:
+            finished = (subject or account is not None) and domain_guard.finished((subject or "").rsplit("@", 1)[-1], account)
+        except domain_guard.DomainGuardUnavailable as exc:
+            finished = str(exc)
+        if finished:
+            check_source_request(method, uri, body, finished)
+        elif (subject and not getattr(self, "_bitport_source_writes_ok", False)
+              and getattr(self, "_bitport_tenant", None) != "target" and _protected_source_subject(subject)):
+            check_source_request(method, uri, body)
     return _unguarded_authorized_request(self, uri, method, body, headers, *args, **kwargs)
 
 
@@ -661,6 +672,9 @@ class AuthManager:
             http._bitport_source_writes_ok = True      # source_drive(writable=True): domain_guard passed first
         else:
             http._bitport_tenant = "target"            # after a rename the target may carry a protected name
+        # Whose migration this is: finished, it only reads, on whatever domain the person's address is.
+        from domain_guard import acting_account
+        http._bitport_account = acting_account(self.settings)
         # static_discovery is left at its default: with no discoveryServiceUrl
         # set, the client already resolves that to True and uses the bundled
         # document, so there is no network fetch to avoid here.
@@ -744,6 +758,7 @@ class AuthManager:
         create users by accident.
         """
         from config import DIRECTORY_WRITE_SCOPE, GROUP_WRITE_SCOPE
+        from domain_guard import acting_account
 
         if writable or groups:
             import domain_guard
@@ -767,6 +782,7 @@ class AuthManager:
             self._key_path(tenant), scopes=scopes
         ).with_subject(admin)
         http = google_auth_httplib2.AuthorizedHttp(creds, http=_http())
+        http._bitport_account = acting_account(self.settings)
         if tenant == "source" and not (writable or groups):
             http = SourceReadOnlyHttp(http)
         elif tenant == "source":

@@ -3536,6 +3536,11 @@ def run_and_save(auth, db, settings, users=None, services=ALL_SERVICES, retry=la
     # is stopped or a later service cannot be checked, completed services remain current in
     # the One-to-one page instead of disappearing with that user's unfinished worker.
     callback = None
+    import job_admission
+    finished = repair_after_user and job_admission.finished(getattr(settings, "account_id", None))
+    if finished:
+        progress(f"verification: repairs stay off: {finished}")
+        repair_after_user = False
     if repair_after_user:
         import verification_repairs
         verification_repairs.enable(db)

@@ -294,6 +294,56 @@ def address_today(email: str, account_id, side: str) -> str:
     return f"{local}@{dom}" if dom else ""
 
 
+# -- finished migrations (lesson 247) --------------------------------------------------
+# An approval says a migration is finished. From then on Bitport changes nothing in either of its Workspaces, the new
+# one no more than the old: no run, no repair, nothing started by hand, until the approval is taken back (operator,
+# 31 Dec 2026, dharan.gov.np: "make a read only access no modifications"). auth's transport guard refuses every request
+# that would change something, job_admission every job that would send one.
+FINISHED = "this migration is approved as finished"
+_FINISHED: dict = {"at": -1e9, "rows": None}
+
+
+def forget_finished() -> None:
+    _FINISHED.update(at=-1e9, rows=None)
+
+
+def _finished_rows() -> list[dict]:
+    """Every migration's domains, former names included, and whether it is finished. Cached a minute like the subjects
+    below: a failed refresh keeps the last good list, never read at all raises DomainGuardUnavailable. A migration whose
+    access was removed is not in the way of a new one set up in its place."""
+    if _FINISHED["rows"] is not None and time.monotonic() - _FINISHED["at"] < 60:
+        return _FINISHED["rows"]
+    try:
+        import control_plane_db as cpdb
+        with cpdb.ro() as conn:
+            rows = [dict(r) for r in conn.execute(
+                "SELECT t.account_id, t.domain, l.approved_at IS NOT NULL AND l.torn_down_at IS NULL AS finished FROM "
+                "(SELECT account_id, domain FROM tenant_configs UNION SELECT account_id, from_domain FROM domain_renames "
+                "UNION SELECT account_id, to_domain FROM domain_renames) t "
+                "LEFT JOIN migration_lifecycle l ON l.account_id=t.account_id")]
+    except Exception as exc:      # noqa: BLE001 - as subjects() reads its own records
+        if any(s in str(exc) for s in ("no such table", "unable to open database file")):
+            rows = []
+        elif _FINISHED["rows"] is not None:
+            return _FINISHED["rows"]
+        else:
+            raise DomainGuardUnavailable("the approvals could not be read, so nothing is changed until they can") from exc
+    _FINISHED.update(at=time.monotonic(), rows=rows)
+    return rows
+
+
+def finished(domain: str = "", account_id=None) -> str:
+    """Why Bitport may not change anything in this Workspace, or "": `account_id`'s own migration is finished, or every
+    migration that has `domain` is. One still open keeps its domain writable for itself."""
+    rows, d = _finished_rows(), _norm(domain)
+    named = [r for r in rows if d and _norm(r["domain"]) == d]
+    if (any(r["finished"] for r in rows if account_id is not None and r["account_id"] == account_id)
+            or (named and all(r["finished"] for r in named))):
+        return (f"{FINISHED}, so Bitport changes nothing in its Workspaces any more; "
+                "take the approval back first if something still has to run")
+    return ""
+
+
 # -- protected subjects (migration 019) ------------------------------------------------
 # One account's real users living on a tenant another account seeds and migrates freely
 # (account 8's d-*@a. beside account 5's synthetic campaign on a.). Every other account

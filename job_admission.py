@@ -31,6 +31,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 import control_plane_db as cpdb
+from domain_guard import FINISHED  # noqa: F401 - how a refusal by finished() starts
 
 log = logging.getLogger("job_admission")
 
@@ -63,6 +64,20 @@ MAX_CONCURRENT_TENANT_JOBS = _job_cap()
 # work waiting for a slot (api_server._run_admitted tells the two apart by this prefix).
 ALREADY_RUNNING = "already running: "
 LEDGER_WRITERS = frozenset({"migrate", "delta"})
+
+
+# On a migration approved as finished: what only reads its Workspaces, or takes Bitport's own access away.
+AFTER_APPROVAL = frozenset({"verify", "verify-tenant", "tally", "user-tally", "discover", "domain-rename", "teardown"})
+
+
+def finished(account_id: int | None, job_name: str = "") -> str:
+    """Why this job may not start on a migration approved as finished (starts with FINISHED), or "". Refused for good,
+    so no caller queues it. Read afresh: the job may be the first after an approval was given or taken back."""
+    if account_id is None or job_name in AFTER_APPROVAL:
+        return ""
+    import domain_guard
+    domain_guard.forget_finished()
+    return domain_guard.finished(account_id=account_id)
 
 
 CAPACITY_FULL = "capacity is full"
@@ -98,6 +113,9 @@ def try_admit(account_id: int | None, job_name: str, pid: int | None = None) -> 
     close.
     """
     reap_dead()
+    why = finished(account_id, job_name)
+    if why:
+        return False, why
     with cpdb.rw() as conn:
         conn.execute("BEGIN IMMEDIATE")
         # A verifier may now repair a finished user. Serialize it against
@@ -299,6 +317,9 @@ def adopt_or_admit(account_id: int | None, job_name: str,
     A run started from a terminal has no launcher, finds nothing to adopt,
     and reserves a slot exactly as before.
     """
+    why = finished(account_id, job_name)
+    if why:
+        return False, why
     with cpdb.rw() as conn:
         conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute(

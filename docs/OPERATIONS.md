@@ -45,6 +45,10 @@ again.** The sign-ins are in `keys/<account>/user-tokens/`; the file, `user-oaut
 
 ## dharan.gov.np -> new.mdharan.com (account 7)
 
+- **READ-ONLY since 31 Dec 2026 (operator: "dont run anything delta on it make a read only access no modifications",
+  "no modifications on the new side either")**: finished and approved 25 Dec, `dharan.gov.np` is the new Workspace now and
+  people work in it. Bitport refuses every change on both sides (lesson 247). Read it only when the operator asks; it is
+  not test data. Bitport's access goes on 24 Jan 2027. What follows is history.
 - **PAUSED 30 Nov 2026 (operator: "kill delta on dharan")**: the Mirror cron is commented out on l3novo (backup in
   `rollback/l3-mirror-paused-30nov/crontab.before`); nothing reads dharan. Its source was renamed to old.mdharan.com
   (#389), so before turning it back on, account 7's source domain and admin must be updated.

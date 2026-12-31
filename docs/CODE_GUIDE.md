@@ -1024,9 +1024,11 @@ login the setup kept (`StartFullSetup.keep_login`, default on → `admin_secrets
 root-only JSON under `/etc/bitport/teardown/`), then the account's key files, the kept logins,
 and gcloud. Approval also takes the target admin off each migrated shared drive it holds only because it
 created it (Google makes a drive's creator its organizer; `shared_drives.release_copying_admin`, lesson 116): its
-source role is put back where its own source account was a member, and it stays where it would leave no organizer
-or a mirror copies into the drive. From approval on, no repair starts on the account (lesson 130). *Undo approval*
-stops the clock and makes the admin each drive's organizer again (`rejoin_copying_admin`), since a re-run grants and
+source role is put back where its own source account was a member, and it stays where it would leave no organizer.
+**From approval on both Workspaces are read-only, the new one too** (operator, 31 Dec 2026, dharan.gov.np; lesson 247):
+`domain_guard.finished` answers for a migration or a domain, `auth`'s transport guard refuses every request that is not a
+read (no client skips it), `job_admission` every job but those in `AFTER_APPROVAL`, and the mirror ends. *Undo approval*
+is the only way back: it stops the clock and makes the admin each drive's organizer again (`rejoin_copying_admin`), since a re-run grants and
 copies into the drives as the admin. It never acts while one of the account's jobs
 runs, and never tears down a project or client another account's key uses
 (`lifecycle.key_in_use`, which `_key_in_use` also answers) -- accounts share projects. A side
