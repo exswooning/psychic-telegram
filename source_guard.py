@@ -379,7 +379,8 @@ def check(auth, settings, db, client_id: str, read=read_user, audit_fn=audit, ex
     floor = audit_floor(taken)
     since = max(last, floor, key=lambda t: audit_floor(t)) if last else floor
     changes, unread = [], []
-    looked = [u for u in snap if not _hidden_here(settings, u)]      # another account's protected users: never read
+    left = {r["source_email"] for r in db.all_identities() if r["entity_type"] == "left"}      # nobody can (people_left)
+    looked = [u for u in snap if u not in left and not _hidden_here(settings, u)]      # another account's protected users: never read
     afters = _read_all(auth, settings, looked, read)
     for u in looked:
         before, after = snap[u], afters[u]

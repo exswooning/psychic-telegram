@@ -467,7 +467,10 @@ def due_users(db):
         return []
     grouped = {}
     allowed = allowed_services(db)
+    left = {r["source_email"] for r in db.all_identities() if r["entity_type"] == "left"}      # nobody can open their account
     for row in db.user_verifications():
+        if row["user"] in left:
+            continue
         if allowed is None or row.get("service") in allowed or row.get("service") == "directory":
             grouped.setdefault(row["user"], []).append(row)
     due = []
@@ -493,7 +496,7 @@ def due_users(db):
                                              "WHERE state='RECHECK_REQUIRED'")]
     except Exception:
         pass
-    return sorted(set(due))
+    return sorted(set(due) - left)
 
 
 def reconcile_stopped_verification(db):

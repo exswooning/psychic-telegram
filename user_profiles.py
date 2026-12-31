@@ -266,7 +266,7 @@ def sync_profiles(
     all_pairs = [
         (r["source_email"], r["target_email"])
         for r in db.all_identities()
-        if r["entity_type"] == "user"
+        if r["entity_type"] in ("user", "left")      # somebody's manager can have left
     ]
     mapping = dict(validate_pairs(all_pairs, settings))
     mapping.update(pairs)

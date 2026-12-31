@@ -667,6 +667,13 @@ with a handler if one can be automatic. What the live kinds taught:
   operator's *Sync target profiles* puts everything back. Google never gives a photo back as it was written, so a photo
   goes over again only when the old account has a new one. A licence missing where the mail already came over was taken
   away, and is not given again.
+- **Every run looks who has left before it writes anything** (`people_left.look`, lessons 226 and 227): somebody whose
+  account is switched off, archived or deleted, on either side, gets `identity_map.entity_type` 'left' instead of 'user',
+  so every loop over a migration's people skips them; `notes` say why, one problem is opened, and the next whole run after
+  the account is back takes them up again, looking back to when it stopped reading them. A loop that must still know them
+  (managers, the User map, reports) asks for both kinds. Accounts are known by their permanent Google id (`account_ids`):
+  that tells another address, which the ledger follows, from a deletion, and a restored account from a new one that got
+  its address. Only the Directory is believed, never the error a service gives for such an account.
 - **A Message-ID can sit far down a long header block** (dharan: bytes 8,818 and 11,426):
   `gmail_engine._message_id_header` reads to the blank line that ends the headers, never a
   fixed window -- an 8 KB one read them as missing, and a body line as a header.
@@ -1218,7 +1225,8 @@ dms_user_verify, mail_dead_links, dms_link_rewrite, dms_label_alignment and tras
 list still knows one target, so `GmailMigrator` refuses a split person's mail into any other mailbox by name, and
 reset_target, wipe_target, wipe_dms_mail and undo_migration refuse split people (`db.split_refusal`).
 The User map refuses to re-point anyone already migrated: the ledger maps their items into the old account,
-so the next run would skip them. It also lists, without a wire, who is in the old Workspace but not in the migration
+so the next run would skip them -- unless that account was deleted (`people_left.lost_account`): then the records go and
+they start afresh. It also lists, without a wire, who is in the old Workspace but not in the migration
 (`switch_addresses.left_out`, from the daily look); someone new there opens a problem the same day (lesson 222).
 
 Open work and the handoff to Codex: `docs/CODEX_HANDOFF.md`.

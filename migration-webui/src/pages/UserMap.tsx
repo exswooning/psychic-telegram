@@ -270,7 +270,7 @@ const UserMap: React.FC = () => {
               {changes.length ? `Save ${changes.length} change${changes.length > 1 ? 's' : ''}` : 'No changes'}
             </Button>
             <Button disabled={!changes.length || busy} onClick={() => { setWires(original); setExtra([]) }}>Discard</Button>
-            <Typography variant="body2" color="text.secondary">Someone already migrated cannot be re-pointed until they are undone or reset.</Typography>
+            <Typography variant="body2" color="text.secondary">Someone already migrated cannot be re-pointed until they are undone or reset, unless their new account was deleted.</Typography>
           </Stack>
         </>
       )}

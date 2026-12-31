@@ -279,7 +279,8 @@ async def identities_map(account_id: int | None = None, op: core.Operator = core
         db = MigrationDB(path)
         mail = db.mail_overrides()
         rows = [dict(r) | {"mail_email": mail.get(r["source_email"])} for r in db.conn.execute(
-            "SELECT source_email, target_email, entity_type, status FROM identity_map ORDER BY source_email")]
+            "SELECT source_email, target_email, entity_type, CASE entity_type WHEN 'left' THEN 'LEFT OUT' ELSE status END "
+            "status FROM identity_map ORDER BY source_email")]
         return {"rows": rows + [{"source_email": a, "target_email": "", "entity_type": "user", "status": "NOT MIGRATED"} for a
                                 in switch_addresses.left_out(aid, {r["source_email"]: r["target_email"] for r in rows})]}
     return await core._off_loop(read)
@@ -289,7 +290,8 @@ async def identities_map(account_id: int | None = None, op: core.Operator = core
 async def identities_map_edit(body: EditIdentityMap, op: core.Operator = core.Depends(core.operator)):
     """Save hand-drawn pairs. Refused while a job runs on this migration (a pass reads the map as it
     goes), and for anyone whose items are already migrated: the ledger maps them into the account they
-    went to, so the next run would skip them and nothing would reach the new one. Undo or reset first."""
+    went to, so the next run would skip them and nothing would reach the new one. Undo or reset first -- except
+    for who left because that account was deleted (people_left): those records go, and they start afresh."""
     core.require_login(op)
     aid = core._resolve_account(body, op)
 
@@ -302,7 +304,10 @@ async def identities_map_edit(body: EditIdentityMap, op: core.Operator = core.De
             return False, "this migration has no ledger yet"
         from db import MigrationDB
         db = MigrationDB(path)
+        import people_left
+        import reset_drive_ledger
         current = {r["source_email"]: r["target_email"] for r in db.all_identities()}
+        lost = people_left.lost_account(db)
         mail_now = db.mail_overrides()
         edits, moved = [], []
         for p in body.pairs:
@@ -319,12 +324,16 @@ async def identities_map_edit(body: EditIdentityMap, op: core.Operator = core.De
             mail_moves = (mail or tgt) != (mail_now.get(src) or current.get(src, ""))
             n = db.conn.execute("SELECT COUNT(*) FROM id_mapping WHERE source_user=?"
                                 + ("" if target_moves else " AND type IN ('message','draft')"), (src,)).fetchone()[0]
-            if (target_moves or mail_moves) and n:
+            # Whose mail goes to an account of its own still has it there: not this way out.
+            if (target_moves or mail_moves) and n and not (target_moves and src in lost and src not in mail_now):
                 moved.append(src)
             edits.append((src, tgt, mail))
         if moved:
             return False, (f"already migrated, so a new account would get nothing (the ledger maps their items "
                            f"into the old one); undo or reset them first: {', '.join(moved[:5])}")
+        for src, tgt, _ in edits:
+            if src in lost and tgt != current[src]:
+                reset_drive_ledger.reset_service_ledger(db, src, tuple(reset_drive_ledger.SERVICE_TYPES))
         with db.write() as conn:
             for src, tgt, mail in edits:
                 conn.execute("DELETE FROM mail_target_map WHERE source_email=?", (src,))
@@ -333,7 +342,10 @@ async def identities_map_edit(body: EditIdentityMap, op: core.Operator = core.De
                     continue
                 conn.execute(
                     "INSERT INTO identity_map (source_email, target_email, notes) VALUES (?,?,'mapped by hand') "
-                    "ON CONFLICT(source_email) DO UPDATE SET target_email=excluded.target_email, notes='mapped by hand'",
+                    "ON CONFLICT(source_email) DO UPDATE SET target_email=excluded.target_email, "
+                    # Who is left out stays so, with the reason, until they are given another account.
+                    "notes=CASE WHEN entity_type='left' AND target_email=excluded.target_email THEN notes ELSE 'mapped by hand' END, "
+                    "entity_type=CASE WHEN target_email=excluded.target_email THEN entity_type ELSE 'user' END",
                     (src, tgt))
                 if mail:
                     conn.execute("INSERT INTO mail_target_map (source_email, target_email) VALUES (?,?)", (src, mail))

@@ -343,13 +343,15 @@ def watch(account_id: int, lookup=_lookup) -> dict:
 # -- apply -------------------------------------------------------------------------------
 def _rewriter(frm: str, to: str):
     """'@frm' -> '@to' anywhere in a text (an address, a JSON payload), and a value that is
-    just the domain; '@frm.other' and 'x.frm' are other domains and stay."""
-    at = re.compile("@" + re.escape(frm) + r"(?![a-z0-9-]|\.[a-z0-9])", re.I)
+    just the domain; '@frm.other' and 'x.frm' are other domains and stay. Two whole addresses: one person's
+    (people_left)."""
+    before, new = (r"(?<![\w.%+'-])", to) if "@" in frm else ("@", "@" + to)
+    at = re.compile(before + re.escape(frm) + r"(?![a-z0-9-]|\.[a-z0-9])", re.I)
 
     def fn(v):
         if not isinstance(v, str):
             return v
-        return to if _norm(v) == frm else at.sub("@" + to, v)
+        return to if _norm(v) == frm else at.sub(new, v)
     return fn
 
 

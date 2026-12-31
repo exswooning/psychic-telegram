@@ -70,7 +70,7 @@ def _first_line(text: str | None) -> str:
 def collect(conn, target_domain: str = "") -> dict:
     """Every section as plain rows: (title, explanation, header, rows)."""
     import known_issues
-    tgt = {r[0]: r[1] for r in _rows(conn, "SELECT source_email, target_email FROM identity_map WHERE entity_type='user'")}
+    tgt = {r[0]: r[1] for r in _rows(conn, "SELECT source_email, target_email FROM identity_map WHERE entity_type IN ('user','left')")}
     name_of = {r[0]: r[1] for r in _rows(conn, "SELECT source_id, source_name FROM id_mapping WHERE source_name IS NOT NULL")}
     copy_of = {r[0]: r[1] for r in _rows(conn, "SELECT source_id, target_id FROM id_mapping WHERE type IN ('file','folder')")}
     T = lambda u: tgt.get(u, u)      # noqa: E731
@@ -83,7 +83,8 @@ def collect(conn, target_domain: str = "") -> dict:
     fails = collections.defaultdict(collections.Counter)
     for u, typ, n in _rows(conn, "SELECT source_user, item_type, COUNT(*) FROM audit_log WHERE status LIKE 'FAILED%' GROUP BY 1,2"):
         fails[u][typ] = n
-    status = {r[0]: r[1] for r in _rows(conn, "SELECT source_email, status FROM identity_map WHERE entity_type='user'")}
+    status = {u: f"Left out: {why}" if kind == "left" else st for u, st, kind, why in _rows(
+        conn, "SELECT source_email, status, entity_type, notes FROM identity_map WHERE entity_type IN ('user','left')")}
     for u in sorted(status):
         c, f = counts[u], fails[u]
         per_user.append([u, T(u), status[u], c["file"], c["folder"], c["message"], c["event"], c["contact"],

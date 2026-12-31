@@ -71,7 +71,8 @@ def _homes(db_path: str) -> dict[str, str]:
     """{address in the old Workspace: its account or group in the new one}, as the migration maps them."""
     with cpdb.ro(db_path) as c:
         return {s.lower(): t.lower() for s, t in c.execute(
-            "SELECT source_email, target_email FROM identity_map WHERE entity_type='user' AND COALESCE(target_email,'')<>'' "
+            "SELECT source_email, target_email FROM identity_map WHERE entity_type IN ('user','left') "
+            "AND COALESCE(target_email,'')<>'' "
             "UNION ALL SELECT source_id, target_id FROM id_mapping WHERE type='group' AND source_id LIKE '%@%'")}
 
 
@@ -82,7 +83,8 @@ def _holders(directory, what: str) -> list[dict]:
         r = getattr(directory, what)().list(customer="my_customer", maxResults=200, pageToken=token).execute(num_retries=3)
         for x in r.get(what, []):
             main = (x.get("primaryEmail") or x.get("email") or "").lower()
-            out.append({"id": x.get("id") or main, "main": main, "group": what == "groups", "off": bool(x.get("suspended")),
+            out.append({"id": x.get("id") or main, "main": main, "group": what == "groups",
+                        "off": bool(x.get("suspended") or x.get("archived")),
                         "addresses": [main, *(a.lower() for a in x.get("aliases", []) + x.get("nonEditableAliases", []))]})
         token = next_page_token(r, token, seen, f"Directory {what}")
         if not token:

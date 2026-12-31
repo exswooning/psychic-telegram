@@ -58,6 +58,7 @@ _STATUS_TO_MIGRATION_STATUS = {
     "BLOCKED": "needs_attention",      # read "Waiting / Not started yet" while Home said it needs you (lesson 191)
     "INTERRUPTED": "paused",
     "AWAITING_DMS": "in_progress",
+    "LEFT": "paused",
 }
 
 
@@ -134,7 +135,7 @@ def users_payload(conn: sqlite3.Connection, cap_bytes: int, active: bool = True)
 
     snap = tui.collect_snapshot(conn, cap_bytes)
     extra = _extra_per_user(conn)
-    notes = {r[0]: r[1] for r in conn.execute("SELECT source_email, notes FROM identity_map WHERE entity_type='user'")}
+    notes = {r[0]: r[1] for r in conn.execute("SELECT source_email, notes FROM identity_map")}
     out = []
     for u in snap.users:
         local = u.source.split("@")[0]
@@ -186,6 +187,7 @@ def users_payload(conn: sqlite3.Connection, cap_bytes: int, active: bool = True)
             "status": status,
             "progress": progress,
             "currentOperation": (
+                f"Left out: {notes.get(u.source)}" if u.status == "LEFT" else
                 "Everything is migrated" if status == "completed" else
                 "Files are migrated; email is still arriving" if u.status == "AWAITING_DMS" and active else
                 f"{overall_done:,} item(s) migrated so far" if status == "in_progress" else

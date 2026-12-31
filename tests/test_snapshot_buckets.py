@@ -30,14 +30,14 @@ def conn():
     c.row_factory = sqlite3.Row
     c.executescript("""
         CREATE TABLE identity_map (source_email TEXT PRIMARY KEY,
-            target_email TEXT, status TEXT DEFAULT 'PENDING');
+            target_email TEXT, status TEXT DEFAULT 'PENDING', entity_type TEXT DEFAULT 'user');
         CREATE TABLE audit_log (source_user TEXT, item_id TEXT, item_type TEXT,
             status TEXT, bytes_moved INTEGER DEFAULT 0, error_message TEXT,
             timestamp TEXT DEFAULT '2026-01-01T00:00:00Z');
         CREATE TABLE discovery (source_user TEXT, scanned_at TEXT,
             file_count INT, folder_count INT, messages_total INT);
         CREATE TABLE upload_ledger (target_user TEXT, day_utc TEXT, bytes_sent INT);
-        INSERT INTO identity_map VALUES ('a@src','a@tgt','DONE');
+        INSERT INTO identity_map(source_email, target_email, status) VALUES ('a@src','a@tgt','DONE');
     """)
     return c
 

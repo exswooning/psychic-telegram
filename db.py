@@ -76,12 +76,20 @@ PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS identity_map (
     source_email   TEXT PRIMARY KEY,
     target_email   TEXT NOT NULL,
-    entity_type    TEXT NOT NULL DEFAULT 'user',   -- user | group | resource
+    entity_type    TEXT NOT NULL DEFAULT 'user',   -- user | left (people_left.py) | group | resource
     status         TEXT NOT NULL DEFAULT 'PENDING',-- PENDING|RUNNING|DONE|FAILED
     notes          TEXT,
     created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 CREATE INDEX IF NOT EXISTS ix_identity_target ON identity_map(target_email);
+-- The permanent Google id behind each of those addresses, as last seen (people_left.py): what tells an account with another
+-- address from one deleted, and a deleted one from another made under its address.
+CREATE TABLE IF NOT EXISTS account_ids (
+    side           TEXT NOT NULL,                  -- source | target
+    email          TEXT NOT NULL,
+    google_id      TEXT NOT NULL,
+    PRIMARY KEY (side, email)
+);
 
 -- A person whose MAIL goes to another account than the rest (User map, 22 Dec 2026). identity_map's target
 -- stays the target for everything else (Drive, sharing, calendar, contacts, tasks); a row here moves mail

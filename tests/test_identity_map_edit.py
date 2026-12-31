@@ -90,6 +90,34 @@ def test_who_is_not_in_the_migration_is_on_the_map_and_can_be_added(cp, monkeypa
     assert out() == []
 
 
+def test_who_lost_their_new_account_can_be_given_another(cp, monkeypatch, tmp_path):  # noqa: F811
+    """Lesson 226: their account in the new Workspace was deleted. Nothing they had there is left to stand in the way."""
+    aid, path, db = _setup(cp, monkeypatch, tmp_path)
+    for who in ("a@s.com", "b@s.com"):
+        db.record_mapping(who, f"m-{who}", "tm", "message")
+        db.mark_services_done(who, {"gmail"})
+    with db.write() as c:
+        c.execute("UPDATE identity_map SET entity_type='left', notes='a@t.com was deleted in the new Workspace' "
+                  "WHERE source_email='a@s.com'")
+        c.execute("UPDATE identity_map SET entity_type='left', notes='b@s.com is switched off in the old Workspace' "
+                  "WHERE source_email='b@s.com'")
+    rows = {x["source_email"]: x for x in cp.get(f"/api/v2/identities/map?account_id={aid}", headers=ADMIN).json()["rows"]}
+    assert rows["a@s.com"]["status"] == rows["b@s.com"]["status"] == "LEFT OUT"
+
+    refused = _post(cp, aid, {"source": "b@s.com", "target": "z@t.com"})      # their account is there, with all they had
+    assert refused.json()["ok"] is False and "already migrated" in refused.text
+    assert _post(cp, aid, {"source": "a@s.com", "target": "a@t.com"}).json()["ok"] is True          # nothing changed
+    assert db.mapped_ids("a@s.com", ("message",))
+    assert _post(cp, aid, {"source": "a@s.com", "mail": "inbox@t.com"}).json()["ok"] is False       # only another account
+    moved = _post(cp, aid, {"source": "a@s.com", "target": "anna@t.com"})
+    assert moved.json()["ok"] is True, moved.text
+    with sqlite3.connect(path) as c:
+        assert c.execute("SELECT target_email, entity_type FROM identity_map WHERE source_email='a@s.com'").fetchone() == (
+            "anna@t.com", "user")
+        assert c.execute("SELECT source_user FROM id_mapping").fetchall() == [("b@s.com",)]
+    assert MigrationDB(path).services_done("a@s.com") == set()                # the next run migrates them from the start
+
+
 def _split(tmp_path):
     path = str(tmp_path / "l.db")
     db = MigrationDB(path)

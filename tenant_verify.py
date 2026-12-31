@@ -76,13 +76,15 @@ class TenantCheck:
     def users(self) -> dict:
         src, tgt = self._users("source"), self._users("target")
         pairs = {r["source_email"].lower(): r for r in self.db.all_identities()
-                 if r["entity_type"] == "user"}
+                 if r["entity_type"] in ("user", "left")}
         mapping = {email: (r["target_email"] or "").lower() for email, r in pairs.items()}
         diffs = []
         for email, u in sorted(src.items()):
             r = pairs.get(email)
             if r is None:
                 diffs.append({"item": email, "diffs": ["not paired with a target account"]})
+                continue
+            if r["entity_type"] == "left":      # said once, when they left (people_left)
                 continue
             t = tgt.get((r["target_email"] or "").lower())
             if t is None:

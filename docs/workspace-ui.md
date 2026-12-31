@@ -22,6 +22,7 @@ Live at `/app/` since 28 December 2026. It was built beside the earlier one from
   (`CatchUpSchedule.tsx`): every half hour to once a day, or Catch up once, now or at a set time; what is set to start is listed
   above it. In a list of runs, catch-ups that ended clean one after another are one row ("The last of 14 since ...").
 - **People** (`Users.tsx`, `UserDetail.tsx`): whoever is stuck first, with what is in their way; `ReopenUser.tsx` looks at one person again.
+  Somebody whose account is gone or switched off reads "Left out", with the reason, and counts in nothing (`people_left.py`).
 - **Help** (`HelpSystem.tsx`): what a person wants to do, in the words on the buttons, each with a link. Technical answers come with Full,
   or with a search. Change an answer together with what it describes.
 - **All tools** (`workspaceFeatures.ts`): every page with one plain sentence, by role; also the search (Ctrl K / Command K). `also` holds

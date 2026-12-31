@@ -31,7 +31,7 @@ class Workspace:
         self.customer, self.domains, self.taken, self.no_groups, self.given = customer, {domain}, set(), False, []
         self.all = {f"{customer}-{i}": {"what": what, "main": main, "aliases": list(extra)} for i, (what, (main, *extra)) in
                     enumerate([("users", p) for p in people] + [("groups", g) for g in groups])}
-        self.off = set()
+        self.off, self.archived = set(), set()
 
     def find(self, key):
         return next(((i, h) for i, h in self.all.items() if key in (i, h["main"], *h["aliases"])), (None, None))
@@ -72,6 +72,7 @@ class Calls:
 
     def list(self, customer, maxResults, pageToken=None):      # one a page: a second page must be read too
         rows = [{"id": i, "aliases": h["aliases"], "suspended": h["main"] in self.ws.off,
+                 "archived": h["main"] in self.ws.archived,
                  "primaryEmail" if self.what == "users" else "email": h["main"]}
                 for i, h in self.ws.all.items() if h["what"] == self.what]
         n = int(pageToken or 0)

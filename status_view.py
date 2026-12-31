@@ -81,7 +81,7 @@ def counts(db) -> dict:
     from config import DELIVERED_BY_DMS
     items = {r[0]: r[1] for r in _q(db, "SELECT type, COUNT(*) FROM id_mapping WHERE type IN ('file','folder') GROUP BY type")}
     latest, emails, uncounted = _mail_checks(db), 0, []
-    for (user,) in _q(db, "SELECT source_email FROM identity_map WHERE entity_type='user'"):
+    for (user,) in _q(db, "SELECT source_email FROM identity_map WHERE entity_type IN ('user','left')"):
         u = latest.get(user) or {}
         if u.get("targetMessages") is None:
             uncounted.append(user)
@@ -204,7 +204,8 @@ def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, st
     latest = _mail_checks(db)
     mail_ok = sum(1 for e, *_ in users if (latest.get(e) or {}).get("verdict") in MAIL_THERE or (e, "gmail") in clean_svc)
     ver: dict[str, list[str]] = {}
-    for u, v in _q(db, "SELECT source_user, verdict FROM user_verification"):
+    for u, v in _q(db, "SELECT source_user, verdict FROM user_verification WHERE source_user NOT IN "
+                       "(SELECT source_email FROM identity_map WHERE entity_type='left')"):
         ver.setdefault(u, []).append(v)
     clean = sum(1 for u, vs in ver.items() if all(v in CLEAN_VERDICTS for v in vs))
 
@@ -220,6 +221,9 @@ def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, st
         r["check"] = ("Matches" if v == "PARITY" else "Needs a look" if v == "NOT_PARITY"
                       else "Not checked yet" if per_user else "")
         r["checkNote"] = "; ".join(notes_of.get(r["user"], []))
+    # Who left the company, or whose account is off for now, counts in nothing below; the runs go on without them.
+    rows += [{"user": e.split("@")[0], "status": "Left out", "note": why or "", "check": "", "checkNote": ""}
+             for e, why in _q(db, "SELECT source_email, notes FROM identity_map WHERE entity_type='left' ORDER BY source_email")]
     stages = [
         _stage("prepare", "Preparation", sum(1 for u in users if u[1]), total, "Accounts created and linked"),
         _stage("files", "Files and folders", svc["drive"], total),

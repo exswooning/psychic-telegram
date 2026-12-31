@@ -26,6 +26,9 @@ const HOW: Topic[] = [
     a: 'Find them under People. Their page says what is migrated and what is not. Press Look at everything again, then start the next run from the migration\'s page.' },
   { q: 'People still work in the old Workspace. How do I bring over what is new?', go: ['Open Migrations', '/migrations'],
     a: 'Open the migration, then Migrate. Under Keep the new Workspace up to date, choose how often Bitport brings over what is new, from every half hour to once a day, or press Catch up once and pick a time, or start it now. Changes to what was already migrated come along too, and once a day new groups and who was added to one. What someone deletes in the old Workspace stays in the new one, and once someone has started using their new account, what they change or remove there stays as they made it.' },
+  { q: 'Somebody leaves the client while the migration goes on. What now?', go: ['Open People', '/users'],
+    a: 'Nothing stops. When an account is switched off or deleted, Bitport leaves that person out, goes on for everyone else, and tells you once. What was already migrated for them stays. '
+      + 'If it was a mistake, have the account switched on again: Bitport goes on with them by itself. Somebody who only gets another address is followed.' },
   { q: 'Are Google Chat conversations migrated?', go: ['Open Jobs', '/jobs'],
     a: 'Only when the client asks for them; everything else is migrated by itself. Ask the client before the old Workspace is closed, because the conversations are lost with it. '
       + 'To migrate them, open the client\'s old domain on the Jobs page, tick Chat under Migrate and press Start migration. That also works after everything else is finished. Messages that are only an attachment are left out.' },

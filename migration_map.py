@@ -31,8 +31,8 @@ def build(conn, source_domain: str, adminless: bool, token_dir: str = "") -> dic
     signed = set()
     if adminless and token_dir and os.path.isdir(token_dir):
         signed = {n[:-5].lower() for n in os.listdir(token_dir) if n.endswith(".json")}
-    users = {s.lower(): (t, st, notes or "") for s, t, st, notes in conn.execute(
-        "SELECT source_email, target_email, status, notes FROM identity_map WHERE entity_type='user'")}
+    users = {s.lower(): (t, st, notes or "", kind) for s, t, st, notes, kind in conn.execute(
+        "SELECT source_email, target_email, status, notes, entity_type FROM identity_map WHERE entity_type IN ('user','left')")}
     colleagues = dict(conn.execute("SELECT lower(source_email), target_email FROM colleague_map"))
 
     moved: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
@@ -61,6 +61,8 @@ def build(conn, source_domain: str, adminless: bool, token_dir: str = "") -> dic
         if adminless:
             return "signed in" if email in signed else ("colleague, not signed in" if email in colleagues
                                                         or email.endswith("@" + src) else "outside")
+        if u and u[3] == "left":
+            return "left out: their account is gone or switched off"
         return "in the migration" if u else ("outside" if src and not email.endswith("@" + src) else "not in the migration")
 
     people = []

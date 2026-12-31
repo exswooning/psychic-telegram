@@ -46,8 +46,8 @@ def assess(db, settings) -> list[dict]:
                      "init_db_auto")]
 
     # 2. Users that have never been attempted.
-    pending = q("SELECT COUNT(*) FROM identity_map WHERE status='PENDING'")
-    running = q("SELECT COUNT(*) FROM identity_map WHERE status='RUNNING'")
+    pending = q("SELECT COUNT(*) FROM identity_map WHERE status='PENDING' AND entity_type='user'")
+    running = q("SELECT COUNT(*) FROM identity_map WHERE status='RUNNING' AND entity_type='user'")
     if running:
         out.append(_one(OK, f"{running} user(s) running now",
                         "A migration is in progress. Running Now has the live log.",

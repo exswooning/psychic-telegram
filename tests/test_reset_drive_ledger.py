@@ -285,6 +285,8 @@ class TestSideTables:
                                 # like identity_map, never consulted for skipping
             "colleague_map",  # adminless: colleagues paired by the target directory for shares only; a
                               # roster like identity_map, never consulted for skipping
+            "account_ids",    # which account an address was, by Google's permanent id: people_left forgets the id of
+                              # a new account nothing has arrived in, so a reset or a wipe has nothing to clear
             "id_mapping",     # cleared by type, not wholesale
             "audit_log",      # cleared by type, not wholesale
             "discovery",      # a read-only prescan, never consulted for skipping

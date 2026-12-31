@@ -1583,6 +1583,10 @@ def _run_with_memory_pause(auth, db, settings, services, delta, delta_days,
             # Before groups (their members) and before any pass: a share or a link
             # can only land on an account that exists, and a pass that created only
             # its own users left everyone after it for the next pass.
+            # And before those: whose account is gone is left out, whose is back is gone on with (lesson 226).
+            import people_left
+            away, only = people_left.look(auth, db, settings, only, everything, delta)
+            delta_days = max(delta_days, away)
             _ensure_run_accounts(auth, db, settings, only, everything, delta)
             # Adminless: every run is "everyone who signed in", and Groups is its only pre-pass step (the rest are
             # off without an admin), so a run naming its people still moves their groups.
@@ -1726,7 +1730,7 @@ def cmd_init_db(args, settings: Settings, db: MigrationDB, auth: AuthManager):
         missing = []
         kept = []
         existing = ({r["source_email"].lower(): r["target_email"] for r in db.all_identities()
-                     if r["entity_type"] == "user"} if db is not None else {})
+                     if r["entity_type"] in ("user", "left")} if db is not None else {})
         for s in src_users:
             candidate = (getattr(args, "target_prefix", None) or "") + s.split("@")[0] + "@" + settings.target_domain
             # An operator's own mapping stays (info@s -> nest@t, 2026-11-02): auto-map only
@@ -2430,8 +2434,10 @@ def _sync_calendar_subscriptions(db, auth, settings, only=None) -> None:
 
     wanted = {u.lower() for u in only} if only else None
     total = 0
-    for row in db.identity_pairs():
+    for row in db.all_identities():
         src, tgt = row["source_email"], row["target_email"]
+        if row["entity_type"] == "left" or not tgt:
+            continue
         if wanted is not None and src.lower() not in wanted:
             continue
         try:

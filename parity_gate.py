@@ -194,7 +194,8 @@ def assess(conn, accepted: list[dict] | None = None, dms_failed: int | None = No
         remainder.append({"status": "DMS_FAILED", "count": dms_failed,
                           "why": "Google's Data Migration Service refused these emails; the console names no ids"})
     failed = [dict(r) for r in _rows(conn, "SELECT source_user, item_type, status, substr(error_message,1,160) AS error "
-                                           "FROM audit_log WHERE status LIKE 'FAIL%' LIMIT 200") or []]
+                                           "FROM audit_log WHERE status LIKE 'FAIL%' AND source_user NOT IN (SELECT "
+                                           "source_email FROM identity_map WHERE entity_type='left') LIMIT 200") or []]
     for f in failed:
         differs.append({"user": f["source_user"], "service": f["item_type"], "kind": "run.failed", "how": "auto",
                         "detail": f["error"] or f["status"]})

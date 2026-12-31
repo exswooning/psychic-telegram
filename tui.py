@@ -208,8 +208,8 @@ def collect_snapshot(conn: sqlite3.Connection, cap_bytes: int,
     snap = Snapshot(collected_at=time.time())
 
     rows = conn.execute(
-        "SELECT source_email, target_email, status FROM identity_map "
-        "ORDER BY source_email"
+        "SELECT source_email, target_email, CASE entity_type WHEN 'left' THEN 'LEFT' ELSE status END status "
+        "FROM identity_map ORDER BY source_email"
     ).fetchall()
     # Keyed lowercase: identity_map normalises on write, but a hand-edited DB
     # or a CSV with mixed case should not silently produce a blank dashboard.
@@ -302,7 +302,7 @@ def collect_snapshot(conn: sqlite3.Connection, cap_bytes: int,
     # colour the header by that rather than by the (reassuring) average.
     worst = max((u.gb_today / cap_gb_per_user for u in snap.users), default=0.0)
     snap.totals = {
-        "users": len(snap.users),
+        "users": sum(1 for u in snap.users if u.status != "LEFT"),      # left out by the runs (people_left.py)
         "users_done": sum(1 for u in snap.users if u.status == "DONE"),
         "users_running": sum(1 for u in snap.users if u.status == "RUNNING"),
         "users_failed": sum(1 for u in snap.users if u.status == "FAILED"),

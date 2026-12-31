@@ -1,0 +1,297 @@
+"""people_left.py: somebody whose account is switched off, deleted or given another address, on either side, while the migration
+goes on (lessons 226, 227). Through the start of a run as main makes it; both Workspaces are test_switch_addresses' directories,
+which keep Google's rules."""
+import contextlib
+import sqlite3
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+import pytest
+
+import client_report
+import control_plane_db as cpdb
+import domain_rename
+import main
+import migration_map
+import next_actions
+import parity_gate
+import source_guard
+import status_view
+import tenant_verify
+import verification_repairs
+import webui_spa
+from config import Settings
+from db import MigrationDB
+from tests.test_switch_addresses import AID, _old_side_lets_go, _refusal, day  # noqa: F401 - the fixture
+
+BOSS, ROHAN, NINA = "boss@x.example", "rohan@x.example", "nina@x.example"
+NEW_ROHAN = "rohan.b@new.x.example"
+ALL = {"drive", "gmail", "calendar", "contacts", "tasks"}
+SINCE = datetime(2026, 12, 26, 10, tzinfo=timezone.utc)      # when `day`'s only full run started
+
+
+@pytest.fixture
+def run(day, monkeypatch):  # noqa: F811
+    """One run, up to its passes: whom each would take, whose new account is made sure of, how many days it looks back."""
+    d = MigrationDB(day.ledger)
+    for who in (BOSS, ROHAN):
+        d.record_mapping(who, f"f-{who}", f"t-{who}", "file")
+        d.mark_services_done(who, ALL)
+        d.set_identity_status(who, "DONE")
+    st = Settings(account_id=AID)
+    with cpdb.rw() as c:
+        c.executemany("INSERT INTO run_events(at, account_id, job_name, event, pid, rc) VALUES (?,?,'migrate',?,6,?)",
+                      [("2026-12-26T10:00:00.000Z", AID, "started", None), ("2026-12-26T11:00:00.000Z", AID, "finished", 0)])
+    for name, stub in {"_registered": lambda *a: contextlib.nullcontext(), "_gate_on_delegation": lambda s: None,
+                       "_gate_on_source": lambda *a: None, "_say_source_access": lambda s: None,
+                       "_memory_watchdog": lambda *a, **k: None, "_metrics_flusher": lambda *a, **k: None,
+                       "_heartbeat": lambda *a: None, "_before_passes": lambda *a, **k: None,
+                       "_after_drive": lambda *a: None, "_groups_due": lambda db: False}.items():
+        monkeypatch.setattr(main, name, stub)
+    monkeypatch.setattr("readiness.gate", lambda s: None)
+    monkeypatch.setattr(main.memtrace, "start", lambda: None)
+    seen = SimpleNamespace(people=[], accounts=[], days=None, subscribed=[])
+    monkeypatch.setattr("calendar_engine.CalendarMigrator", lambda a, d, s, who, to: SimpleNamespace(
+        sync_subscriptions=lambda: seen.subscribed.append(who) or 0))
+    monkeypatch.setattr(main, "_ensure_target_accounts", lambda a, s, pairs, **k: seen.accounts.extend(p[0] for p in pairs))
+
+    def one_pass(auth, db, settings, one, delta, days, only):
+        seen.people, seen.days = [p[0] for p in main._pass_user_pairs(db, settings, one, delta, only)], days
+        return []
+    monkeypatch.setattr(main, "_run_pass", one_pass)
+
+    def go(delta=True, services=ALL, days=2, only=None):
+        seen.people, seen.accounts, seen.subscribed, seen.days = [], [], [], None
+        main._run_with_memory_pause(day.auth, d, st, set(services), delta=delta, delta_days=days, only=only)
+        return seen
+    yield SimpleNamespace(go=go, db=d, st=st, day=day)
+    d.close()
+
+
+def _said():
+    with cpdb.ro() as c:
+        return [tuple(r) for r in c.execute(
+            "SELECT status, occurrences, summary FROM incidents WHERE fingerprint LIKE '%:left' ORDER BY id")]
+
+
+def _row(run, who):
+    return dict(run.db.conn.execute("SELECT * FROM identity_map WHERE source_email=?", (who,)).fetchone())
+
+
+def _days_since_the_full_run():
+    return min(90, (datetime.now(timezone.utc) - SINCE).days + 2)
+
+
+@pytest.mark.parametrize("how", ["off", "archived"])
+def test_who_is_switched_off_is_left_out_said_once_and_gone_on_with_when_back(run, how):
+    assert run.go().people == [BOSS, ROHAN] and _said() == []
+    getattr(run.day.old, how).add(ROHAN)
+    got = run.go()
+    assert got.people == got.accounts == got.subscribed == [BOSS] and got.days == 2         # everyone else as ever
+    (status, times, said), = _said()
+    assert (status, times) == ("open", 1)
+    assert said.startswith("rohan@x.example is switched off in the old Workspace. Every run leaves this person out now and "
+                           "goes on for everyone else. What was migrated until 26 Dec 2026 stays in the new Workspace.")
+    assert "If they left, nothing needs doing: close this problem. If not, switch the account on again (" in said
+    assert "20 days" not in said and "User map" not in said                       # only what fits what happened
+    run.go()
+    run.go(delta=False)
+    assert _said()[0][1] == 1 and run.go().people == [BOSS]                       # nor said again
+
+    getattr(run.day.old, how).clear()
+    got = run.go()
+    assert got.people == [BOSS, ROHAN] and got.days == _days_since_the_full_run()
+    assert _said()[0][0] == "resolved" and _row(run, ROHAN)["notes"] == ""
+    assert run.go().days == 2
+
+
+def test_a_catch_up_of_files_alone_does_not_end_the_days_they_were_away(run):
+    run.go()
+    run.day.old.off.add(ROHAN)
+    run.go()
+    run.day.old.off.clear()
+    got = run.go(services={"drive"})
+    assert got.people == [BOSS] and got.days == 2 and _said()[0][0] == "open"     # it reads no mail: the next whole one does
+    got = run.go()
+    assert got.people == [BOSS, ROHAN] and got.days == _days_since_the_full_run()
+
+
+def test_a_full_run_reads_the_mail_and_calendar_of_who_is_back_whole(run):
+    run.go()
+    run.day.old.off.add(ROHAN)
+    run.go()
+    run.day.old.off.clear()
+    assert run.go(delta=False).people == [ROHAN]                                  # it opens nobody else who is finished
+    assert run.db.services_done(ROHAN) == {"drive", "contacts", "tasks"} and run.db.services_done(BOSS) == ALL
+
+
+def test_an_account_deleted_in_the_new_workspace_is_not_made_again(run):
+    run.go()
+    key, theirs = run.day.new.find(NEW_ROHAN)
+    del run.day.new.all[key]
+    got = run.go()
+    assert got.people == got.accounts == [BOSS]
+    said = _said()[0][2]
+    assert said.startswith("rohan.b@new.x.example was deleted in the new Workspace.") and "within 20 days" in said
+    assert "connect them to it on the User map page" in said and "stays in the new Workspace" not in said
+    run.day.new.all["C_NEW-9"] = {"what": "users", "main": NEW_ROHAN, "aliases": []}      # a colleague gets the address
+    assert run.go(delta=False).people == [] and _row(run, ROHAN)["entity_type"] == "left"
+    assert "another account has the address now" in _row(run, ROHAN)["notes"]
+    assert "take them off that page, save, and connect them again" in _said()[0][2]
+    del run.day.new.all["C_NEW-9"]
+    run.day.new.all[key] = theirs                                                 # brought back: the same account
+    assert run.go().people == [BOSS, ROHAN] and _said()[0][0] == "resolved"
+
+
+def test_an_account_emptied_and_made_again_is_theirs(run):
+    """A wiped new Workspace, or taken off the User map and connected again: nothing of theirs is there under the old id."""
+    run.go()
+    del run.day.new.all[run.day.new.find(NEW_ROHAN)[0]]
+    with run.db.write() as c:
+        c.execute("DELETE FROM id_mapping WHERE source_user=?", (ROHAN,))
+    run.db.reopen_identity(ROHAN)
+    assert run.go(delta=False).people == [ROHAN]
+    run.day.new.all["C_NEW-9"] = {"what": "users", "main": NEW_ROHAN, "aliases": []}      # what that run makes
+    run.db.record_mapping(ROHAN, "f1", "t1", "file")
+    assert run.go().people == [BOSS, ROHAN] and _said() == []
+
+
+def test_an_account_already_gone_at_the_first_look(run):
+    """A migration from before account_ids: nothing says which account the address was, only that nobody has it."""
+    del run.day.old.all[run.day.old.find(ROHAN)[0]]
+    assert run.go().people == [BOSS] and "rohan@x.example was deleted in the old Workspace" in _said()[0][2]
+
+
+def test_a_new_account_deleted_later_is_said_although_they_had_left_already(run):
+    run.go()
+    run.day.old.off.add(ROHAN)
+    run.go()
+    del run.day.new.all[run.day.new.find(NEW_ROHAN)[0]]
+    run.go()
+    (status, times, said), = _said()
+    assert (status, times) == ("open", 2) and "rohan@x.example is switched off in the old Workspace and rohan.b@" in said
+
+
+def test_who_has_not_been_migrated_yet_is_tried_by_a_full_run(run):
+    """Their first run makes the new account, and says itself what it could not read."""
+    with run.db.write() as c:
+        c.execute("INSERT INTO identity_map(source_email, target_email) VALUES (?,'nina@new.x.example')", (NINA,))
+    run.day.old.all["C_OLD-9"] = {"what": "users", "main": NINA, "aliases": []}
+    run.day.old.off.add(NINA)
+    assert run.go(delta=False).people == [NINA] and _said() == []
+    run.day.old.off.clear()
+    assert run.go().people == [BOSS, NINA, ROHAN] and _said() == []               # no account there yet is not a deleted one
+
+
+def _broken(calls):
+    raise _refusal(503, "The service is currently unavailable.")
+
+
+@pytest.mark.parametrize("what", ["everyone at once", "a list without the admin", "Google does not say", "not to be said"])
+def test_nobody_is_left_out_on_a_guess(run, monkeypatch, what):
+    run.go()
+    if what == "everyone at once":
+        run.day.old.off |= {BOSS, ROHAN}
+    elif what == "a list without the admin":
+        run.day.old.all.clear()
+    elif what == "Google does not say":
+        del run.day.old.all[run.day.old.find(ROHAN)[0]]
+        monkeypatch.setattr("tests.test_switch_addresses.Calls.get",
+                            lambda self, **k: SimpleNamespace(execute=lambda num_retries=0: _broken(self)))
+    else:
+        run.day.old.off.add(ROHAN)
+        monkeypatch.setattr(domain_rename, "_incident", lambda *a, **k: _broken(None))
+    assert run.go().people == [BOSS, ROHAN] and _said() == []
+
+
+def test_another_address_in_the_old_workspace_is_followed(run):
+    with run.db.write() as c:
+        c.execute("INSERT INTO identity_map(source_email, target_email) VALUES ('sri.rohan@x.example','sri.rohan@new.x.example')")
+    run.day.old.all["C_OLD-9"] = {"what": "users", "main": "sri.rohan@x.example", "aliases": []}
+    run.day.new.all["C_NEW-9"] = {"what": "users", "main": "sri.rohan@new.x.example", "aliases": []}
+    run.db.log_audit(ROHAN, f"f1:{ROHAN}", "acl", "SUCCESS", "")
+    run.go()
+    run.day.old.rename(ROHAN, "rohan.k@x.example")
+    assert run.go(only=[ROHAN]).people == ["rohan.k@x.example"]                    # a run started for them, by the address so far
+    assert run.go().people == [BOSS, "rohan.k@x.example", "sri.rohan@x.example"] and _said() == []      # another person's stays
+    assert run.db.mapped_ids("rohan.k@x.example", ("file",)) == {f"f-{ROHAN}": f"t-{ROHAN}"}
+    assert run.db.resolve_identity(ROHAN) == run.db.resolve_identity("rohan.k@x.example") == NEW_ROHAN  # an old event's guest
+    assert run.go().people == [BOSS, "rohan.k@x.example", "sri.rohan@x.example"]
+    run.day.old.off.add("rohan.k@x.example")
+    assert run.go().people == [BOSS, "sri.rohan@x.example"]
+
+
+def test_another_address_in_the_new_workspace_is_followed(run):
+    run.go()
+    run.day.new.rename(NEW_ROHAN, "r@new.x.example")
+    got = run.go()
+    assert got.people == got.accounts == [BOSS, ROHAN] and _row(run, ROHAN)["target_email"] == "r@new.x.example"
+    assert _said() == []
+
+
+def test_two_people_whose_addresses_moved_on_by_one(run):
+    run.go()
+    run.day.old.rename(BOSS, "old.boss@x.example")
+    run.day.old.find("old.boss@x.example")[1]["aliases"].clear()
+    run.day.old.rename(ROHAN, BOSS)                                               # Rohan is the boss now
+    run.st.source_admin = "old.boss@x.example"
+    assert run.go().people == [BOSS, "old.boss@x.example"] and _said() == []
+    assert (_row(run, BOSS)["target_email"], _row(run, "old.boss@x.example")["target_email"]) == (NEW_ROHAN, "boss@new.x.example")
+
+
+def test_a_domain_switch_leaves_nobody_out(run):
+    """Half way through it every address is on another domain, and domain_rename follows them all at once."""
+    run.go()
+    _old_side_lets_go(run.day)
+    run.st.source_admin = "boss@old.x.example"
+    assert run.go().people == [BOSS, ROHAN] and _said() == []
+    run.day.new.domains.add("x.example")
+    for h in list(run.day.new.all.values()):
+        run.day.new.rename(h["main"], h["main"].replace("@new.x.", "@x."))
+    run.st.target_admin = BOSS
+    assert run.go().people == [BOSS, ROHAN] and _said() == []
+    with run.db.write() as c:
+        domain_rename._rewrite(c, [{"side": "source", "from_domain": "x.example", "to_domain": "old.x.example"},
+                                   {"side": "target", "from_domain": "new.x.example", "to_domain": "x.example"}], True)
+    run.st.source_domain, run.st.target_domain = "old.x.example", "x.example"
+    assert run.go().people == ["boss@old.x.example", "rohan@old.x.example"] and _said() == []
+    run.day.old.off.add("rohan@old.x.example")
+    assert run.go().people == ["boss@old.x.example"]
+
+
+def test_every_page_and_check_goes_on_without_them(run):
+    run.go()
+    for who in (BOSS, ROHAN):
+        run.db.save_user_verification(who, "gmail", "INCOMPLETE", 0, 0, None, {"errors": ["invalid_grant"]})
+    verification_repairs.enable(run.db, operator=True)
+    assert verification_repairs.due_users(run.db) == [BOSS, ROHAN]
+    run.db.log_audit(ROHAN, "m1", "message", "FAILED", "invalid_grant: Invalid email or User ID")
+    source_guard.ensure_tables(run.db)
+    with run.db.write() as c:
+        c.executemany("INSERT INTO source_guard_snapshot VALUES (?,'2026-12-26T10:00:00Z','{}')", [(BOSS,), (ROHAN,)])
+    run.day.old.off.add(ROHAN)
+    run.go()
+    why, conn = "rohan@x.example is switched off in the old Workspace", run.db.conn
+
+    seen = status_view.build(run.db)                                               # Status: counted in nothing, listed
+    assert seen["accounts"]["total"] == seen["accounts"]["moved"] == 1
+    assert [(r["user"], r["status"], r["note"]) for r in seen["accountList"]][-1] == ("rohan", "Left out", why)
+    row = next(u for u in webui_spa.users_payload(conn, 1) if u["currentOperation"].startswith("Left out"))      # People
+    assert (row["status"], row["currentOperation"]) == ("paused", f"Left out: {why}")
+    assert any(r[0] == ROHAN and r[2] == f"Left out: {why}" for r in client_report.collect(conn)["per_user"])      # the report
+    people = {p["source"]: p["status"] for p in migration_map.build(conn, "x.example", False)["people"]}
+    assert people == {BOSS: "in the migration", ROHAN: "left out: their account is gone or switched off"}
+
+    assert not [d for d in parity_gate.assess(conn)["differences"] if d["user"] == ROHAN]                              # the verdict
+    assert verification_repairs.due_users(run.db) == [BOSS]                                                        # repairs
+    read = []
+    source_guard.check(None, run.st, run.db, "id", read=lambda a, s, u: read.append(u) or {"files": {}, "counts": {}, "errors": {}},
+                       audit_fn=lambda *a: {})
+    assert read == [BOSS]                                                                                          # the guard
+    tenant = tenant_verify.TenantCheck(run.day.auth, run.db, run.st)
+    tenant._users = lambda side: {a: {"primaryEmail": a, "name": {"givenName": "A", "familyName": "B"}} for a in
+                                  ((BOSS, ROHAN) if side == "source" else ("boss@new.x.example",))}
+    assert [d["item"] for d in tenant.users()["differences"]] == []                                                # the people
+    with run.db.write() as c:
+        c.execute("UPDATE identity_map SET status='PENDING' WHERE entity_type='left'")
+    assert not [a for a in next_actions.assess(run.db, run.st) if "never run" in str(a)]                           # what is next
