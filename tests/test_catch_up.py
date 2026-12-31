@@ -119,6 +119,18 @@ def test_the_look_back_covers_the_gap_since_the_mail_was_last_read():
     assert catch_up.window_days(9307, now=T0 + timedelta(days=10)) == 12
 
 
+def test_a_later_full_run_does_not_shorten_the_look_back():
+    """Lesson 228: a full run skips whoever is finished, so it reads nothing of theirs. Counted as one that read everyone, the
+    catch-up after a newcomer's looked back 2 days, and what the others changed in their calendars before was never read."""
+    _run(9309, "migrate", T0 - timedelta(days=20), 0, '{"users": ["a@x"]}', 7)       # a pilot: a@x is finished since
+    _run(9309, "migrate", T0 - timedelta(days=10), 1, pid=8)                         # everyone; some failed
+    _run(9309, "migrate", T0 - timedelta(days=1), 0, pid=9)                          # who failed, and a newcomer
+    assert catch_up.window_days(9309, now=T0) == 22
+    _run(9309, "delta", T0 - timedelta(days=4), 0, pid=10)
+    _run(9309, "migrate", T0 - timedelta(hours=1), 0, pid=11)
+    assert catch_up.window_days(9309, now=T0) == 6
+
+
 class _Response:
     def __init__(self, payload):
         self.body = json.dumps(payload).encode()

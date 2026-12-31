@@ -149,15 +149,18 @@ def partial_services(argv) -> list[str]:
 
 
 def last_full_run(account_id) -> datetime | None:
-    """When the newest migrate or Delta of everyone's mail and calendar that exited 0 STARTED: everything older has
-    been read. None when none is recorded."""
+    """Everybody's mail and calendar have been read up to here: the START of the newest Delta of everyone that exited 0. Before
+    there is one, of the first migrate run of any kind: a later one skips whoever is finished, so it says nothing about
+    them (lesson 228). None when none is recorded."""
     with cpdb.ro() as c:
         rows = c.execute(
             "SELECT s.detail, COALESCE(s.started_at, s.at) began FROM run_events s WHERE s.event='started' "
-            "AND s.account_id=? AND s.job_name IN ('migrate','delta') AND 0=(SELECT f.rc FROM run_events f "
+            "AND s.account_id=? AND s.job_name='delta' AND 0=(SELECT f.rc FROM run_events f "
             "WHERE f.event='finished' AND f.job_name=s.job_name AND f.account_id=s.account_id "
             "AND COALESCE(f.pid,-1)=COALESCE(s.pid,-1) AND f.id>s.id ORDER BY f.id LIMIT 1) ORDER BY s.id DESC",
             (account_id,)).fetchall()
+        first = c.execute("SELECT COALESCE(started_at, at) FROM run_events WHERE event='started' AND account_id=? "
+                          "AND job_name='migrate' ORDER BY id LIMIT 1", (account_id,)).fetchone()
     for r in rows:
         try:
             scope = json.loads(r["detail"]) if r["detail"] else {}
@@ -165,7 +168,7 @@ def last_full_run(account_id) -> datetime | None:
             scope = {}
         if not (isinstance(scope, dict) and (scope.get("users") or scope.get("services"))):
             return datetime.fromtimestamp(_epoch(r["began"]), timezone.utc)
-    return None
+    return datetime.fromtimestamp(_epoch(first[0]), timezone.utc) if first else None
 
 
 def record_started(account_id, job_name: str, pid=None, started_at=None, users=None, services=None) -> None:
