@@ -9,12 +9,16 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T
 }
 
-export interface SigninPerson { user: string; signedIn: boolean; since: string | null; link: string; token?: string | null }
-export interface Signins { adminless: boolean; link?: string; domain?: string; people?: SigninPerson[]; signedIn?: number; localOnly?: boolean; addRedirect?: string }
+/** `status`: how far this person's migration is; null for who signed in and is not in it yet. */
+export interface SigninPerson { user: string; signedIn: boolean; since: string | null; link: string; status?: string | null; token?: string | null }
+/** `returnAddress`: what the sign-in app must hold. `off` (only when asked to check): Google services nobody switched on for it. */
+export interface Signins { adminless: boolean; domain?: string; returnAddress?: string; link?: string; people?: SigninPerson[];
+  signedIn?: number; localOnly?: boolean; running?: boolean; off?: string[] }
 export const fetchSignins = (accountId: number, check = false) =>
   call<Signins>(`/api/v2/signins?account_id=${accountId}${check ? '&check=true' : ''}`)
-export const uploadSigninClient = (accountId: number, client: unknown) =>
-  call<{ ok: boolean; link: string }>(`/api/v2/signins/client?account_id=${accountId}`, { method: 'PUT', body: JSON.stringify(client) })
+export const uploadSigninClient = (accountId: number, client: unknown, domain = '') =>
+  call<{ ok: boolean; link: string }>(`/api/v2/signins/client?account_id=${accountId}&domain=${encodeURIComponent(domain)}`,
+    { method: 'PUT', body: JSON.stringify(client) })
 
 export interface MapPerson { source: string; target: string | null; status: string; moved: Record<string, number>;
   found: { files: number; messages: number } | null; result: string | null; waitingOnThem: Record<string, number>;

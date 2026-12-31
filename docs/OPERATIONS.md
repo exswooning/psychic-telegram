@@ -35,6 +35,14 @@ Times on the boxes and in logs are UTC; report to the operator in Nepal time (UT
 - A process check that greps for script names must not match its own command line: use
   `ps -eo args | grep -E "^[^ ]*python[^ ]* .*main[.]py ..."`, not `pgrep -f` over a heredoc that names the files.
 
+## A client without an administrator
+
+Each person signs in once through a public link; how it works and what stays behind: [tasks/adminless-route.md](tasks/adminless-route.md).
+The operator's steps are on Get started. What the box needs: a public address (Tailscale Funnel, for `/api/v2/signin` and
+`/api/v2/client-status` only) and `BITPORT_CLIENT_ORIGIN` set to it. The sign-in file must hold that address with
+`/api/v2/signin/callback`, and Google gives a file only once: **if the box's public address changes, every client's file has to be made
+again.** The sign-ins are in `keys/<account>/user-tokens/`; the file, `user-oauth-client.json`, is what makes an account adminless.
+
 ## dharan.gov.np -> new.mdharan.com (account 7)
 
 - **PAUSED 30 Nov 2026 (operator: "kill delta on dharan")**: the Mirror cron is commented out on l3novo (backup in

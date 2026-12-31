@@ -1,4 +1,5 @@
 """SOURCE_AUTH=user: each source user signs in for themselves; no source admin anywhere."""
+import base64
 import json
 import os
 
@@ -61,20 +62,18 @@ def test_scope_audit_skips_the_source_in_user_mode(tmp_path, monkeypatch):
     assert all(g.tenant != "source" for g in scope_guard.audit(st, ("source",)))
 
 
-def _finish(st, tok, who="ann@src.example", monkeypatch=None):
-    class Gmail:
-        def users(self): return self
-        def getProfile(self, userId): return self
-        def execute(self): return {"emailAddress": who}
-    monkeypatch.setattr("googleapiclient.discovery.build", lambda *a, **k: Gmail())
+def _finish(st, tok, who="ann@src.example", **claims):
+    """Google's answer to the code, with the ID token that names the account; `hd` is there for a Workspace account only."""
+    said = base64.urlsafe_b64encode(json.dumps({"email": who, "hd": who.split("@")[1], **claims}).encode()).decode().rstrip("=")
     cfg = {"web": {"client_id": "c", "client_secret": "s"}}
-    return user_signin.finish(st, cfg, "http://x/oauth/user-callback", "code", "v", post=lambda url, data: tok)
+    return user_signin.finish(st, cfg, "http://x/oauth/user-callback", "code", "v",
+                              post=lambda url, data: {**tok, "id_token": f"head.{said}.sign"})
 
 
 def test_finish_keeps_the_token_of_a_user_of_the_source(tmp_path, monkeypatch):
     st = _settings(tmp_path, monkeypatch)
     tok = {"access_token": "a", "refresh_token": "r", "scope": " ".join(USER_SIGNIN_SCOPES)}
-    assert _finish(st, tok, monkeypatch=monkeypatch) == "ann@src.example"
+    assert _finish(st, tok, who="Ann@src.example") == "ann@src.example"
     assert oauth_store.load_user(st.user_token_dir, "ann@src.example")["refresh_token"] == "r"
 
 
@@ -82,13 +81,14 @@ def test_finish_refuses_unticked_permissions_another_domain_and_no_refresh_token
     st = _settings(tmp_path, monkeypatch)
     full = " ".join(USER_SIGNIN_SCOPES)
     with pytest.raises(PermissionError, match="unticked"):
-        _finish(st, {"access_token": "a", "refresh_token": "r", "scope": full.replace(USER_SIGNIN_SCOPES[2], "")},
-                monkeypatch=monkeypatch)
+        _finish(st, {"access_token": "a", "refresh_token": "r", "scope": full.replace(USER_SIGNIN_SCOPES[2], "")})
     with pytest.raises(PermissionError, match="not an account of"):
-        _finish(st, {"access_token": "a", "refresh_token": "r", "scope": full}, who="eve@else.example",
-                monkeypatch=monkeypatch)
+        _finish(st, {"access_token": "a", "refresh_token": "r", "scope": full}, who="eve@else.example")
     with pytest.raises(PermissionError, match="no lasting"):
-        _finish(st, {"access_token": "a", "scope": full}, monkeypatch=monkeypatch)
+        _finish(st, {"access_token": "a", "scope": full})
+    # A Google account of their own that carries the work address: aussieintl.com's europeapplication@ would be one.
+    with pytest.raises(PermissionError, match="personal Google account"):
+        _finish(st, {"access_token": "a", "refresh_token": "r", "scope": full}, hd=None)
     assert oauth_store.signed_in(st.user_token_dir) == []
 
 

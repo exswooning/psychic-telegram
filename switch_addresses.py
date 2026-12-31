@@ -144,7 +144,13 @@ def _joined(account_id: int, was: dict, found: dict, before: dict) -> list[str]:
 
 def left_out(account_id: int, pairs: dict[str, str]) -> list[str]:
     """The people of the old Workspace, as last noted, whom `pairs` ({old address: new one}) does not migrate, for the User
-    map. None once the domain has moved: the note names the addresses from before it."""
+    map. None once the domain has moved: the note names the addresses from before it. Without an administrator there is no
+    list to note, and who signed in is who can be migrated."""
+    from config import Settings
+    st = Settings(account_id=account_id)
+    if st.source_auth == "user":
+        import oauth_store
+        return [u for u in oauth_store.signed_in(st.user_token_dir) if u not in pairs]
     saved = _load(account_id)
     if not saved.get("at") or saved["domain"] != (cutover._config(account_id)["source"] or "").lower():
         return []

@@ -1,22 +1,24 @@
 /**
  * Get started: the guided setup for someone who knows nothing about Google admin consoles. One question first -- can you
  * manage the OLD Google Workspace? -- then only the steps for that route, each ticked off from real state:
- *   admin:     set up both sides in the Setup Wizard (one admin sign-in each).
- *   adminless: set up the NEW side only, upload the old organisation's sign-in app, everyone clicks their link.
- * Then what was found, a Start button and the plain progress page (/simple). No jargon on screen; the wizard and the
- * sign-in panel it links to do the actual work.
+ *   admin:     set up both sides (one admin sign-in each).
+ *   adminless: set up the NEW side only, make the sign-in file, everyone clicks their link.
+ * Then the list of people, which this page makes by itself, what was found, a Start button and the plain progress page
+ * (/simple). No jargon on screen.
  */
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Alert, Box, Button, Checkbox, FormControlLabel, LinearProgress, Paper, Stack, TextField, Typography } from '@mui/material'
 import { CheckCircle, RadioButtonUnchecked } from '@mui/icons-material'
-import { ConsentRequest, fetchConsent, fetchEstimate, fetchFullSetupStatus, fetchMe, fetchMetrics, fetchStatus, fetchTenantConfigStatus, FullSetupStatus,
-  MigrationEstimate, migrationOf, sendConsent, startFullSetup, startMigration } from '@/api/controlPlane'
+import { ConsentRequest, fetchConsent, fetchEstimate, fetchFullSetupStatus, fetchIdentityMapStatus, fetchMe, fetchMetrics, fetchStatus,
+  fetchTenantConfigStatus, FullSetupStatus, IdentityMapStatus, MigrationEstimate, migrationOf, sendConsent, startFullSetup, startMigration } from '@/api/controlPlane'
 import MfaBanner from '@/components/MfaBanner'
 import DeviceHandoff from '@/components/DeviceHandoff'
 import { formatBytes, formatDuration, spokenTime } from '@/utils/formatters'
 import { fetchMigrationMap, fetchSignins, Signins } from '@/api/signins'
+import { makePeopleList } from '@/utils/peopleList'
 import { useViewedAccount } from '@/hooks/useViewedAccount'
+import SigninFile from '@/components/SigninFile'
 import SigninsPanel from '@/components/SigninsPanel'
 
 type Route = 'admin' | 'adminless'
@@ -111,6 +113,7 @@ const NEEDS: Record<Route, string[]> = {
   ],
   adminless: [
     'Each person on the old Workspace signs in once and clicks Allow. Anyone who doesn\'t is not migrated.',
+    'A small file from Google, made once in about 10 minutes with any work account of the client. No administrator is needed.',
     'The old Workspace lets its people use outside apps. It does unless someone turned that off.',
     'Someone who can sign in to admin.google.com for the new Workspace as a super administrator, once, with 2-Step ' +
       'Verification turned on.',
@@ -275,7 +278,9 @@ export const GetStarted: React.FC = () => {
   const [oldSide, setOldSide] = useState('')
   const [newSide, setNewSide] = useState('')
   const [signins, setSignins] = useState<Signins | null>(null)
-  const [found, setFound] = useState<{ people: number; files: number; emails: number } | null>(null)
+  const [found, setFound] = useState<{ people: number; counted: number; files: number; emails: number } | null>(null)
+  const [map, setMap] = useState<IdentityMapStatus | null>(null)      // the list of who is migrated; null: not read
+  const [list, setList] = useState({ busy: false, error: '' })
   const [eta, setEta] = useState<{ seconds: number | null; bytes: number } | null>(null)
   const [est, setEst] = useState<MigrationEstimate | null>(null)
   const [started, setStarted] = useState(false)
@@ -299,15 +304,19 @@ export const GetStarted: React.FC = () => {
     domainIfKey('target').then(setNewSide)
     if (aid) {
       fetchSignins(aid).then(setSignins).catch(() => setSignins(null))
-      fetchMigrationMap(aid).then((m) => setFound({
-        people: m.summary.people,
-        files: m.people.reduce((t, p) => t + (p.found?.files ?? 0), 0),
-        emails: m.people.reduce((t, p) => t + (p.found?.messages ?? 0), 0),
-      })).catch(() => setFound(null))
+      fetchIdentityMapStatus(aid).then(setMap).catch(() => setMap(null))
+      fetchMigrationMap(aid).then((m) => {
+        const theirs = m.people.filter((p) => p.result)      // the rest are colleagues and outsiders something is shared with
+        setFound({ people: theirs.length, counted: theirs.filter((p) => p.found).length,
+                   files: theirs.reduce((t, p) => t + (p.found?.files ?? 0), 0),
+                   emails: theirs.reduce((t, p) => t + (p.found?.messages ?? 0), 0) })
+      }).catch(() => setFound(null))
       fetchMetrics(aid, 1).then((m) => setEta(m.throughput ? { seconds: m.throughput.etaSeconds, bytes: m.throughput.expectedBytes } : null))
         .catch(() => setEta(null))
       Promise.resolve().then(() => fetchEstimate(aid)).then(setEst).catch(() => setEst(null))
-      fetchStatus(aid).then((v) => setStarted(v.headline.state !== 'empty')).catch(() => setStarted(false))
+      // Somebody on the list who only waits is not a start: the button to start was gone as soon as the list was there.
+      fetchStatus(aid).then((v) => setStarted(v.headline.state === 'approved' || v.accounts.total > v.accounts.waiting
+        || v.counts.files + v.counts.folders + v.counts.emails > 0)).catch(() => setStarted(false))
     }
   }, [aid])
   useEffect(() => { load() }, [load])
@@ -323,6 +332,36 @@ export const GetStarted: React.FC = () => {
 
   const oldReady = r === 'admin' ? !!oldSide : (signins?.signedIn ?? 0) > 0
   const ready = oldReady && !!newSide
+
+  // Who is migrated: made here once both sides are connected, and again when somebody else has signed in. Nothing on this page
+  // made it until 31 Dec 2026, so nobody was counted and Start was refused, on both routes (lesson 234).
+  const makeList = useCallback(async () => {
+    if (!aid) return
+    setList({ busy: true, error: '' })
+    try {
+      await makePeopleList(aid, 'made by Get started: both Workspaces are connected')
+      setList({ busy: false, error: '' })
+    } catch (e) { setList({ busy: false, error: e instanceof Error ? e.message : String(e) }) }
+    load()
+  }, [aid, load])
+  // Only who signed in since the list was made (two minutes' grace): who was taken off it by hand on the User map stays off.
+  const since = map?.at ? Date.parse(map.at) - 120_000 : 0
+  const fresh = (signins?.adminless ? signins.people ?? [] : [])
+    .filter((p) => p.signedIn && !p.status && Date.parse(p.since ?? '') > since).map((p) => p.user).join()
+  const due = ready && !started && map && (map.mapped === 0 || fresh) ? `${aid}:${fresh}` : ''
+  const tried = useRef('')      // once by itself for the same people: a list that fails waits for "Try again"
+  useEffect(() => {
+    if (!due || tried.current === due) return
+    tried.current = due
+    makeList()
+  }, [due, makeList])
+  // Counting the old Workspace starts by itself after the list, and takes minutes; who signed in meanwhile comes after it.
+  const uncounted = found ? found.people - found.counted : 0
+  const counting = ready && !started && !!map?.mapped && (!est?.scan || uncounted > 0)
+  useEffect(() => {
+    if (!counting) return undefined
+    const t = setInterval(load, 15_000); return () => clearInterval(t)
+  }, [counting, load])
   const start = async () => {
     setBusy(true); setMsg('')
     try {
@@ -398,21 +437,23 @@ export const GetStarted: React.FC = () => {
               </Typography>
               {!newSide && <AdminConnect side="target" label="Connect" onDone={load} />}
             </Step>
-            <Step n={3} title="Get the sign-in file from the client" done={!!signins?.adminless}>
+            <Step n={3} title="Make the sign-in file" done={!!signins?.adminless}>
               <Typography sx={{ mb: 1.5 }}>
-                {signins?.adminless ? 'Done: the sign-in file is uploaded.' : `Someone at the client's company makes a small
-                sign-in file in their Google Cloud (it takes 5 minutes) and sends it to you. Upload it below. It lets each
-                person give Bitport access to their own email and files.`}
+                {signins?.adminless ? 'Done: the sign-in file is uploaded.' : `A small file from Google that lets each person give
+                Bitport access to their own email and files. Making it takes about 10 minutes, once.`}
               </Typography>
-              {aid && !signins?.adminless && newSide && <SigninsPanel accountId={aid} />}
+              {signins && !signins.adminless && newSide && (
+                <SigninFile accountId={aid} address={signins.returnAddress ?? ''} domain={signins.domain} onDone={load} />
+              )}
               {!newSide && <Typography variant="body2" color="text.secondary">Do step 2 first.</Typography>}
             </Step>
             <Step n={4} title="The client's people click their link" done={(signins?.signedIn ?? 0) > 0}>
               <Typography sx={{ mb: 1.5 }}>
-                Send each of the client's people their link. They sign in with their old work email and press
-                <b> Allow</b>. Only the people who did are migrated.
+                Send the client's people the message below. They open the link and allow it with their old work email. Only the
+                people who did are migrated.
               </Typography>
-              {aid && signins?.adminless && <SigninsPanel accountId={aid} />}
+              {signins?.adminless ? <SigninsPanel accountId={aid} onLoad={setSignins} />
+                : <Typography variant="body2" color="text.secondary">Do step 3 first.</Typography>}
             </Step>
           </>
         )}
@@ -422,23 +463,34 @@ export const GetStarted: React.FC = () => {
             {found && found.people > 0 ? (
               <>
               <Stack direction="row" spacing={4} useFlexGap flexWrap="wrap" data-testid="found">
-                {([['Users', n(found.people)], ['Files', n(found.files)], ['Emails', n(found.emails)],
+                {([['Users', n(found.people)], ['Files', found.counted ? n(found.files) : 'being counted'],
+                   ['Emails', found.counted ? n(found.emails) : 'being counted'],
                    ...(size ? [['Size', formatBytes(size)]] : []),
-                   ['Time to migrate', eta?.seconds ? `about ${formatDuration(eta.seconds * 1000)}`
-                     : planned ? `about ${formatDuration(planned * 1000)}` : 'shown once the migration starts'],
+                   ...(eta?.seconds ? [['Time to migrate', `about ${formatDuration(eta.seconds * 1000)}`]] : started ? []
+                     : [['Time to migrate', planned ? `about ${formatDuration(planned * 1000)}` : 'shown once the migration starts']]),
                 ] as [string, string][]).map(([l, v]) => (
                   <Box key={l}><Typography variant="h5" sx={{ fontWeight: 700 }}>{v}</Typography>
                     <Typography color="text.secondary">{l}</Typography></Box>
                 ))}
               </Stack>
-              {!eta?.seconds && planned > 0 && (
+              {found.counted > 0 && uncounted > 0 && (
+                <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+                  Without {uncounted === 1 ? 'one person' : `${uncounted} people`}, not counted yet.</Typography>
+              )}
+              {!eta?.seconds && !started && planned > 0 && (
                 <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }} data-testid="estimate-basis">
                   Estimated from the speed of this system&apos;s own past migrations ({est?.basis?.migrations}) and email
                   imports ({est?.basis?.imports}).
                 </Typography>
               )}
               </>
-            ) : <Typography color="text.secondary">Counted once both sides are connected.</Typography>}
+            ) : <Typography color="text.secondary">
+                {list.busy ? 'Making the list of people…' : r === 'admin' ? 'Counted once both sides are connected.'
+                  : 'Counted once the first person has signed in.'}</Typography>}
+            {list.error && (
+              <Alert severity="error" sx={{ mt: 1.5 }} data-testid="list-error"
+                     action={<Button size="small" onClick={makeList}>Try again</Button>}>{list.error}</Alert>
+            )}
           </Step>
         )}
 
@@ -451,11 +503,12 @@ export const GetStarted: React.FC = () => {
                 <Typography sx={{ mb: 1.5 }}>
                   Email, files, calendars, contacts and tasks. You can close this page; it keeps going.
                 </Typography>
-                <Button variant="contained" size="large" disabled={!ready || busy} onClick={start} data-testid="start">
+                <Button variant="contained" size="large" disabled={!ready || map?.mapped === 0 || list.busy || busy} onClick={start} data-testid="start">
                   {busy ? 'Starting…' : 'Start the migration'}
                 </Button>
-                {!ready && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                  {oldReady && !newSide ? "Connect the client's new Workspace first." : 'Finish the steps above first.'}</Typography>}
+                {(!ready || list.busy) && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+                  {ready ? 'Making the list of people first…' : oldReady && !newSide ? "Connect the client's new Workspace first."
+                    : 'Finish the steps above first.'}</Typography>}
                 {oldReady && !newSide && <Box sx={{ mt: 1 }}><AdminConnect side="target" label="Connect the new Workspace" onDone={load} /></Box>}
               </>
             )}

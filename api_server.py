@@ -2112,13 +2112,25 @@ def _start_discovery(account_id: int | None, source_domain: str, target_domain: 
                          account_id, "discover")
 
 
+_COUNT_NEXT: set = set()      # accounts whose next count waits for the one that runs
+
+
 def _discover_when_mapped(proc, account_id: int | None) -> None:
-    """After a detached identity-map build ends cleanly, index the source it just mapped."""
+    """After a detached identity-map build ends cleanly, index the source it just mapped. While an earlier count of this
+    account runs, once after it: who signed in meanwhile was never counted (lesson 234)."""
     from config import Settings  # noqa: F811
-    if proc.wait() != 0:
+    if proc.wait() != 0 or account_id in _COUNT_NEXT:
         return
     st = Settings(account_id=account_id)
-    ok, detail = _start_discovery(account_id, st.source_domain or "", st.target_domain or "")
+    _COUNT_NEXT.add(account_id)
+    try:
+        while True:
+            ok, detail = _start_discovery(account_id, st.source_domain or "", st.target_domain or "")
+            if ok or "discover is already running" not in detail:
+                break
+            time.sleep(15)
+    finally:
+        _COUNT_NEXT.discard(account_id)
     log.info("discovery after the identity map (account %s): %s %s", account_id, "started" if ok else "not started", detail)
 
 
@@ -5433,7 +5445,8 @@ def _apis_for_the_run(account_id: int | None) -> list[str]:
             notes.append(f"enabled on the target project: {', '.join(on)}")
         if bad:
             notes.append(f"could not enable on the target project: {', '.join(bad)}")
-        src = ensure_apis.ensure(st, "source", do_enable=False)
+        # Adminless: no key there to ask with, and readiness asks the sign-in app's project as the people who signed in.
+        src = {} if st.source_auth == "user" else ensure_apis.ensure(st, "source", do_enable=False)
         off = [a for a in ensure_apis.REQUIRED_APIS if a in (src.get("disabled") or [])]
         if off:
             notes.append(f"off on the source project (not changed -- press Enable missing "

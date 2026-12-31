@@ -13,4 +13,6 @@ it('says whether Bitport still gets in, and never calls an unknown a yes', () =>
     .toEqual({ word: 'Does not work any more', tone: 'error', detail: 'not delegated to this key' })
   expect(of(['key', true], ['delegation', null, 'could not ask Google'], ['service: Drive', null]).word).toBe('Could not be checked')
   expect(of(['configured', true], ['sign-ins', true, '3 signed in'])).toEqual({ word: 'Each person signs in', tone: 'default', detail: '3 signed in' })
+  expect(of(['sign-ins', true, '3 signed in'], ['service: Drive', false, 'Google Drive is switched off'], ['service: Tasks', null]))
+    .toEqual({ word: 'Each person signs in; switched off: Files', tone: 'warning', detail: 'Google Drive is switched off' })
 })

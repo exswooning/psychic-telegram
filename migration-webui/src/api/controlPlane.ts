@@ -601,12 +601,14 @@ export interface IdentityMapStatus {
   running: boolean
   mapped: number
   tail: string[]
+  /** When the list was last made; null when it never was. */
+  at?: string | null
 }
 
-export const buildIdentityMap = (reason: string, includeMissing = true) =>
+export const buildIdentityMap = (reason: string, includeMissing = true, accountId?: number) =>
   cpFetch<ActionResult>('/api/v2/identities/auto-map', {
     method: 'POST',
-    body: JSON.stringify({ reason, include_missing: includeMissing }),
+    body: JSON.stringify({ reason, include_missing: includeMissing, account_id: accountId }),
   })
 
 export interface IdentityPair { source_email: string; target_email: string; entity_type: string; status: string; mail_email?: string | null }
@@ -620,8 +622,8 @@ export const saveIdentityMap = (reason: string, pairs: { source: string; target?
     method: 'POST', body: JSON.stringify({ reason, pairs, account_id: accountId }),
   })
 
-export const fetchIdentityMapStatus = () =>
-  cpFetch<IdentityMapStatus>('/api/v2/identities/status')
+export const fetchIdentityMapStatus = (accountId?: number) =>
+  cpFetch<IdentityMapStatus>(`/api/v2/identities/status${accountId ? `?account_id=${accountId}` : ''}`)
 
 export const startProvision = (reason: string, tenant: 'source' | 'target' = 'target', dryRun = false) =>
   cpFetch<ActionResult>('/api/v2/provision/start', {

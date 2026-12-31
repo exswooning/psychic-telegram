@@ -11,8 +11,9 @@ what is missing.
 - **(a) Admin on both sides:** a super administrator of each Workspace signs in once for setup, with 2-Step
   Verification on so Google's Cloud terms can be accepted. After that nobody signs in; each person needs only an account
   on the new Workspace, with a licence and room for their data.
-- **(b) Adminless source:** nobody on the old side but each person, who signs in once and clicks Allow. The new side is
-  as in (a), and mail moves through Bitport itself, because Google's import needs an old-side super administrator.
+- **(b) Adminless source:** nobody on the old side but each person, who signs in once and clicks Allow, and one work
+  account (2-Step Verification on) that makes the sign-in file once, in about 10 minutes. The new side is as in (a), and
+  mail moves through Bitport itself, because Google's import needs an old-side super administrator.
 - **(c) Mail:** split mail (the default) and Google's import each add one approval by an old-side super administrator
   and the new side's admin login kept on the box for the import's console. Bitport's own engine needs neither, but
   every message then crosses the box.
@@ -42,7 +43,9 @@ what is missing.
 |---|---|---|---|
 | Each person on the old side signs in once and clicks Allow | reading their own data | that person is left out, by name | pre-flight `sign-ins`: who has none, and whose no longer works |
 | The old Workspace lets people allow outside apps (the default, "Allow users to access any third-party apps"), or trusts Bitport's app, or the app is Internal (its project in the old organisation) [3] | the sign-in | Google shows "Access blocked" and nobody can sign in; Bitport never hears of it | the `sign-ins` row reads 0 of N |
-| The sign-in app: a Cloud project and an OAuth client | the link each person opens | no link to send | readiness `configured` |
+| The sign-in file: an OAuth client (Web application) with Bitport's return address, in a Cloud project of a work account of the client or of the operator's own. Get started gives the steps | the link each person opens | no link to send; a file without the address brings nobody back | readiness `configured`; the upload refuses a file without the address |
+| The old domain, typed with the file | knowing whose sign-ins count | everyone is turned away as a stranger (lesson 234) | the upload asks for it |
+| Google's services on in that project: Gmail, Drive, Calendar, Contacts, Tasks, Docs, Sheets, Slides, Forms, Groups | reading each one | that service's data stays behind | asked as somebody who signed in, each one that is off named with the page to open (`readiness.app_services`) |
 | The app's publishing status: Internal (no limits), or External and in production (unverified: a warning screen and 100 new users in total [4]), never Testing | keeping sign-ins working through the run | in Testing every grant ends after 7 days [5] | the `sign-ins` row names each that no longer works |
 | No old-side admin at all | - | Google's import is not possible (it needs an old-side super administrator), and the passes only an admin can make are off: directory-wide reads, rooms, shared contacts, SSO, Keep, Form links (`config.USER_AUTH_OFF`) | each pass left off is named |
 | The new side: every new-side row of (a) | - | - | as in (a) |

@@ -1,79 +1,125 @@
 /**
  * Adminless source: the link each person opens to sign in once, and who has. Without a source admin Bitport reads each
- * person's data with their own sign-in; this card is how the operator sends the links and sees who is still missing.
- * An account with an admin shows only the way in: upload the source organisation's sign-in app (its OAuth client JSON).
+ * person's data with their own sign-in; this card is how the operator sends the link, sees who is still missing, and takes
+ * in who signed in after the start. It looks again by itself, and asks Google about each new sign-in.
+ * An account with an admin shows only the way in: the steps to the sign-in file.
  */
 import React, { useCallback, useEffect, useState } from 'react'
-import { Accordion, AccordionDetails, AccordionSummary, Alert, Button, Chip, Paper, Stack, Table, TableBody, TableCell,
+import { Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Chip, Link, Paper, Stack, Table, TableBody, TableCell,
   TableHead, TableRow, Typography } from '@mui/material'
 import { ExpandMore as ExpandIcon } from '@mui/icons-material'
-import { fetchSignins, Signins, uploadSigninClient } from '@/api/signins'
+import { startMigration } from '@/api/controlPlane'
+import { fetchSignins, Signins } from '@/api/signins'
+import { makePeopleList } from '@/utils/peopleList'
+import SigninFile from './SigninFile'
 import { useFullView } from './WorkspaceContext'
 import { workspaceUI } from '@/workspace'
 
 const copy = (text: string) => navigator.clipboard?.writeText(text)
+const said = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const n = (v: number, one: string, many: string) => `${v} ${v === 1 ? one : many}`
+const withLinks = (text: string) => text.split(/(https?:\/\/\S+)/).map((part, i) =>
+  (i % 2 ? <Link key={part} href={part} target="_blank" rel="noreferrer">this page</Link> : part))
 
-export const SigninsPanel: React.FC<{ accountId: number }> = ({ accountId }) => {
+/** What the operator sends to the client's people. */
+const inviteText = (domain: string, link: string) => `Hi,
+
+Your company is getting a new Google Workspace. We need your permission once to migrate your email, files, calendar, contacts and tasks. It takes about a minute.
+
+1. Open this link on the computer or phone where you already use your ${domain} email:
+${link}
+2. Choose your ${domain} account. If Google says it hasn't verified this app, press Advanced, then the line below it that starts with "Go to".
+3. Tick every box, then press Continue.
+4. When the page says "Done, thank you", you are finished.
+
+Nothing in your account is changed or deleted, and you can keep working as normal. We never ask for your password.
+
+Only the people who do this are migrated.`
+
+export const SigninsPanel: React.FC<{ accountId: number; onLoad?: (s: Signins) => void }> = ({ accountId, onLoad }) => {
   const full = useFullView()
   const [s, setS] = useState<Signins | null>(null)
+  const [asked, setAsked] = useState<Signins | null>(null)      // Google's own word on each sign-in and service
   const [msg, setMsg] = useState('')
-  const [checking, setChecking] = useState(false)
-  const load = useCallback((check = false) => {
-    setChecking(check)
-    fetchSignins(accountId, check).then(setS).catch((e) => setMsg(String(e instanceof Error ? e.message : e)))
-      .finally(() => setChecking(false))
-  }, [accountId])
+  const [busy, setBusy] = useState<'' | 'checking' | 'adding'>('')
+  const [newFile, setNewFile] = useState(false)
+  const load = useCallback(() => fetchSignins(accountId).then((v) => { setS(v); onLoad?.(v) }).catch((e) => setMsg(said(e))),
+    [accountId, onLoad])
   useEffect(() => { load() }, [load])
-
-  const upload = async (f: File | undefined) => {
-    if (!f) return
-    try {
-      await uploadSigninClient(accountId, JSON.parse(await f.text()))
-      setMsg(''); load()
-    } catch (e) { setMsg(e instanceof Error ? e.message : String(e)) }
-  }
+  useEffect(() => {
+    if (!s?.adminless) return undefined
+    const t = setInterval(load, 15_000); return () => clearInterval(t)
+  }, [s?.adminless, load])
+  const check = useCallback(() => {
+    setBusy('checking')
+    fetchSignins(accountId, true).then(setAsked).catch((e) => setMsg(said(e))).finally(() => setBusy(''))
+  }, [accountId])
+  const lately = (s?.people ?? []).map((p) => p.since ?? '').sort().pop()
+  useEffect(() => { if (lately) check() }, [lately, check])
 
   if (!s) return null
   // With an admin nobody signs in by themselves (operator, 17 Dec 2026): offering it first made a beginner ask everyone.
   if (!s.adminless && workspaceUI && !full) return null
+  const file = <SigninFile accountId={accountId} address={s.returnAddress ?? ''} domain={s.domain}
+                           onDone={() => { setNewFile(false); setMsg(''); load() }} />
   if (!s.adminless) {
     return (
       <Accordion variant="outlined" disableGutters sx={{ mb: 2 }} data-testid="signins-setup">
         <AccordionSummary expandIcon={<ExpandIcon />}><Typography>Source has no admin? Each person signs in instead</Typography></AccordionSummary>
         <AccordionDetails>
-          <Typography variant="body2" sx={{ mb: 1 }}>
-            In the source organisation's Google Cloud, make an OAuth client (Internal app, type Web) whose redirect URI
-            ends in <code>/api/v2/signin/callback</code>, download its JSON and upload it here. Bitport then sends no
-            admin requests to the source: each person opens a link and presses Allow. All email is migrated by Bitport (no
-            Google import without an admin).
+          <Typography variant="body2" sx={{ mb: 2 }}>
+            Bitport then sends no admin requests to the source: each person opens a link and presses Allow. All email is migrated by
+            Bitport (no Google import without an admin). It needs one file from Google first.
           </Typography>
-          <Button component="label" variant="outlined" size="small">Upload sign-in app JSON
-            <input hidden type="file" accept="application/json" onChange={(e) => upload(e.target.files?.[0])} /></Button>
-          {msg && <Alert severity="error" sx={{ mt: 1 }}>{msg}</Alert>}
+          {file}
         </AccordionDetails>
       </Accordion>
     )
   }
   const people = s.people ?? []
+  const signed = s.signedIn ?? 0
+  // Before the start Get started (which listens, onLoad) takes in who signed in by itself. After it that is a person's word:
+  // an account made in the new Workspace takes a licence.
+  const begun = people.some((p) => p.status && p.status !== 'PENDING')
+  const late = s.running || (onLoad && !begun) ? []
+    : people.filter((p) => p.signedIn && (!p.status || (begun && p.status === 'PENDING'))).map((p) => p.user)
+  const takeIn = async () => {
+    setBusy('adding'); setMsg('')
+    try {
+      await makePeopleList(accountId, 'signed in, and not in the migration yet')
+      if (begun) {
+        const r = await startMigration('signed in after the migration started', ['all'], late, false, accountId)
+        if (!r.ok) throw new Error(r.detail || 'Could not start.')
+      }
+    } catch (e) { setMsg(said(e)) }
+    await load(); setBusy('')
+  }
   return (
     <Paper variant="outlined" sx={{ p: 2, mb: 2 }} data-testid="signins">
       <Stack direction="row" alignItems="baseline" spacing={1} flexWrap="wrap" useFlexGap sx={{ mb: 1 }}>
         <Typography variant="subtitle1" sx={{ fontWeight: 600, flexGrow: 1 }}>
-          Sign-ins: {s.signedIn ?? 0} of {people.length} people have signed in
+          {people.length > signed ? `Sign-ins: ${signed} of ${people.length} people have signed in`
+            : signed ? `${n(signed, 'person has', 'people have')} signed in` : 'Nobody has signed in yet'}
         </Typography>
-        <Button size="small" onClick={() => copy(s.link ?? '')}>Copy link for everyone</Button>
-        <Button size="small" disabled={checking} onClick={() => load(true)}>{checking ? 'Checking…' : 'Check they still work'}</Button>
+        <Button size="small" variant="outlined" onClick={() => copy(inviteText(s.domain ?? '', s.link ?? ''))}>Copy message for everyone</Button>
+        <Button size="small" onClick={() => copy(s.link ?? '')}>Copy link only</Button>
       </Stack>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-        Send each person their link yourself (Bitport never emails anyone). They sign in with their {s.domain} account and
-        press Allow; nothing else is needed from them. Only people who signed in are migrated.
+        Send the message yourself (Bitport never emails anyone). Each person opens the link, chooses their {s.domain} account and
+        allows it; nothing else is needed from them. Only people who signed in are migrated.
       </Typography>
       {s.localOnly && (
         <Alert severity="warning" sx={{ mb: 1 }}>
-          These links work only on this computer: the sign-in app sends people back to localhost.
-          {s.addRedirect
-            ? <> Add this return address to the app in the source organisation's Google Cloud console: <code>{s.addRedirect}</code></>
-            : ' Add Bitport\'s public sign-in address to the app in the source organisation\'s Google Cloud console.'}
+          These links work only on this computer: the sign-in file was made without Bitport&apos;s own address. Make a new one below.
+        </Alert>
+      )}
+      {(asked?.off ?? []).map((t) => <Alert key={t} severity="error" sx={{ mb: 1 }}>{withLinks(t)}</Alert>)}
+      {late.length > 0 && (
+        <Alert severity="info" sx={{ mb: 1, overflowWrap: 'anywhere' }} data-testid="signins-late">
+          Signed in, but not in the migration yet: {late.join(', ')}. Anyone without an account in the new Workspace gets one when
+          they are migrated, which takes a licence.
+          <Box sx={{ mt: 1 }}><Button size="small" variant="outlined" disabled={!!busy} onClick={takeIn}>
+            {busy === 'adding' ? 'A moment…' : begun ? 'Migrate them too' : 'Add them'}</Button></Box>
         </Alert>
       )}
       {msg && <Alert severity="error" sx={{ mb: 1 }}>{msg}</Alert>}
@@ -82,7 +128,8 @@ export const SigninsPanel: React.FC<{ accountId: number }> = ({ accountId }) => 
           <TableHead><TableRow><TableCell>Person</TableCell><TableCell>Signed in</TableCell><TableCell /></TableRow></TableHead>
           <TableBody>
             {people.map((p) => {
-              const broken = p.token && p.token !== 'works'
+              const token = asked?.people?.find((q) => q.user === p.user)?.token
+              const broken = p.signedIn && token && token !== 'works'
               return (
                 <TableRow key={p.user}>
                   <TableCell>{p.user}</TableCell>
@@ -97,6 +144,11 @@ export const SigninsPanel: React.FC<{ accountId: number }> = ({ accountId }) => 
           </TableBody>
         </Table>
       )}
+      <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
+        {signed > 0 && <Button size="small" disabled={!!busy} onClick={check}>{busy === 'checking' ? 'Checking…' : 'Check they still work'}</Button>}
+        {!s.localOnly && <Button size="small" onClick={() => setNewFile((v) => !v)}>{newFile ? 'Keep this sign-in file' : 'Change the sign-in file'}</Button>}
+      </Stack>
+      {(s.localOnly || newFile) && <Box sx={{ mt: 2 }}>{file}</Box>}
     </Paper>
   )
 }

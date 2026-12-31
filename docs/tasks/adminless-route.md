@@ -3,15 +3,30 @@
 For a source tenant whose admin is kept by a vendor, or personal accounts. Built 9 Dec 2026 (265f62a), tested live on
 a. -> b. with p137@a (not an admin). Not deployed. Operator: work it only where it cannot touch account 5's run.
 
-## Through the UI (14 Dec 2026, ff49967; not deployed yet)
+## Through the UI (14 Dec 2026; to the end since 31 Dec, lesson 234)
 
-- Migration detail > "Source has no admin?": upload the source org's OAuth client JSON (Web, Internal; redirect URI
-  ending in `/api/v2/signin/callback`). Its presence in the account's keys folder makes the account adminless
-  (config: SOURCE_AUTH=user per account).
-- The Sign-ins card then lists everyone who should and did sign in, copies a link per person or one for everyone,
-  and "Check they still work" names a withdrawn sign-in. Bitport never emails the links.
-- The link is `<origin>/api/v2/signin?account=N`, served by the API (public, like login). The origin is the client's
-  redirect URI host, or BITPORT_SIGNIN_ORIGIN.
+- **Get started** > "No, they don't", then: the new Workspace is connected; the sign-in file is made and uploaded; the
+  people click their link; Bitport makes the list of people by itself; Start. In Full, a migration's page has the same
+  steps under "Source has no admin?".
+- **The sign-in file** is the OAuth client of an app in a Google Cloud project (Web application). Best: **Internal**, in
+  a project made with any work account of the old organisation (no warning, no limit; that account needs 2-Step
+  Verification). Else **External** in the operator's own Google account, published ("In production"): each person gets
+  Google's "hasn't verified this app" warning, and one project is good for 100 people in all. Not tried yet.
+  The page gives the steps in the words on Google's buttons, and a copy of them for the client.
+- It must hold Bitport's return address (`user_signin.return_address`: BITPORT_SIGNIN_ORIGIN or BITPORT_CLIENT_ORIGIN,
+  then `/api/v2/signin/callback`). Google gives the file only once, so a file without the address is refused at the upload.
+- **The old domain** is asked with the file, for no administrator's sign-in tells it. Only its people can sign in; a
+  personal Google account on a work address is refused in plain words, for it is not in the Workspace.
+- The file in the account's keys folder makes the account adminless (config: SOURCE_AUTH=user per account). An account
+  whose old Workspace an administrator connected refuses it.
+- **Google's services** (Gmail, Drive, Calendar, Contacts, Tasks, Docs, Sheets, Slides, Forms, Groups) must be on in the
+  app's project. Bitport asks each one as somebody who signed in (`readiness.app_services`) and names what is off, with
+  the page that switches it on: on the page when somebody new signs in, and before the start.
+- The Sign-ins card lists who signed in, and "Check they still work" names a withdrawn sign-in. Whoever signs in after
+  the list was made is offered there: added before the start, migrated with one click after it. Bitport never emails
+  the links; the page has the message to send.
+- The time a migration takes is shown once it runs: Google's import does not move this email, so its speed says nothing.
+- The link is `<origin>/api/v2/signin?account=N`, served by the API (public, like login).
 - Public address (15 Dec 2026, operator enabled Funnel): `https://l3novo.tail085751.ts.net/api/v2/signin`, Tailscale
   Funnel on l3novo for that path ONLY (`tailscale funnel --bg --set-path /api/v2/signin http://127.0.0.1:8090/api/v2/signin`).
   Checked from the internet: /api/v2/signin and its /callback reach the API; /, /app, /api/v2/status and every other
@@ -24,8 +39,8 @@ a. -> b. with p137@a (not an admin). Not deployed. Operator: work it only where 
   (mode 0600 beside the account's keys) and reads only that user's data with it. The target is written by its admin's
   delegation, as always.
 - The users are the ones who signed in (`list_domain_users`). Passes that need the source admin are off
-  (`config.USER_AUTH_OFF`): SSO, groups, Chat, rooms, shared contacts, Keep, form links. The source delegation audit
-  is skipped (`scope_guard.audit`).
+  (`config.USER_AUTH_OFF`): SSO, rooms, shared contacts, Keep, form links. Groups and Chat are read as the people who
+  signed in. The source delegation audit is skipped (`scope_guard.audit`).
 - Mail: the engine moves all of it (the DMS needs the source admin's approval of Google's app): an exception to the
   split rule that the operator must allow per migration. Throughput is the box's upload.
 

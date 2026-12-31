@@ -66,3 +66,6 @@ def test_the_page_gets_the_scan_and_the_estimate(cp, ledger, monkeypatch):  # no
     v = cp.get(f"/api/v2/estimate?account_id={me}").json()
     assert (v["scan"]["users"], v["scan"]["files"], v["scan"]["messages"]) == (1, 9000, 20000)
     assert v["hours"] == {"drive": 0.2, "mail": 4.0, "total": 4.2}
+    # Without the old Workspace's administrator no import runs, so its speed is no answer (lesson 234).
+    monkeypatch.setenv("SOURCE_AUTH", "user")
+    assert cp.get(f"/api/v2/estimate?account_id={me}").json()["hours"] == {"drive": 0.2, "mail": None, "total": None}

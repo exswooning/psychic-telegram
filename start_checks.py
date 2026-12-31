@@ -118,7 +118,7 @@ def check_user_map(settings) -> dict:
     except sqlite3.Error as exc:
         return _row("user map", None, f"could not read the user map: {exc}")
     if not n:
-        return _row("user map", False, "nobody is mapped yet: build the user map first (User map page, Auto-map)")
+        return _row("user map", False, "nobody is on it yet: open Get started, which makes it once both Workspaces are connected")
     return _row("user map", True, f"{n} people mapped")
 
 

@@ -12,6 +12,7 @@ import os
 import subprocess
 import threading
 import time
+from datetime import datetime, timezone
 
 import api_server as core
 
@@ -244,11 +245,14 @@ async def identities_status(account_id: int | None = None, op: core.Operator = c
                 running = True
                 break
         tail: list[str] = []
+        at = None
         if os.path.isfile(log):
+            at = datetime.fromtimestamp(os.path.getmtime(log), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             with open(log, encoding="utf-8", errors="replace") as fh:
                 tail = [ln.rstrip() for ln in fh.readlines()[-25:]]
         return {"running": running,
                 "mapped": cpdb.identity_count(aid),
+                "at": at,
                 "tail": tail}
 
     return await core._off_loop(_read)

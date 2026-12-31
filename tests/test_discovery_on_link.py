@@ -70,3 +70,20 @@ def test_after_an_identity_map_build_it_follows_only_a_clean_one(launched, monke
     assert not launched
     A._discover_when_mapped(_Proc(0), 3)
     assert [n for _, _, n in launched] == ["discover"]
+
+
+def test_who_signed_in_while_the_others_were_counted_is_counted_after_them(launched, monkeypatch):
+    """The second count was refused while the first ran and never asked for again (lesson 234)."""
+    import config
+    import job_admission
+
+    class S:
+        source_domain, target_domain = "src.com", "tgt.com"
+    monkeypatch.setattr(config, "Settings", lambda account_id=None: S())
+    _map(launched.path, ("a@src.com", "a@tgt.com"))
+    refused = "Not started: " + job_admission._account_refusal(["discover"], "discover").removeprefix(job_admission.ALREADY_RUNNING)
+    answers, asked = [(False, refused), (False, refused), (True, "started pid 8")], []
+    monkeypatch.setattr(A, "_run_admitted", lambda *a, **k: asked.append(a) or answers[len(asked) - 1])
+    monkeypatch.setattr(A.time, "sleep", lambda _: A._discover_when_mapped(_Proc(0), 3))      # a third person: one wait is enough
+    A._discover_when_mapped(_Proc(0), 3)
+    assert len(asked) == 3 and not A._COUNT_NEXT

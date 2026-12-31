@@ -6,7 +6,8 @@ in to Google as themselves and presses Allow. Bitport keeps that user's own toke
 
 The app is the source organisation's own OAuth client: an Internal app in a Cloud project of that org (any
 non-admin user who may create a project can make one; no Google verification, no 100-user cap), saved as
-`user_oauth_client` (keys/<id>/user-oauth-client.json). The sign-in asks for USER_SIGNIN_SCOPES only.
+`user_oauth_client` (keys/<id>/user-oauth-client.json). The sign-in asks for USER_SIGNIN_SCOPES only. Get started
+says how to make that file, step by step (migration-webui/src/components/SigninFile.tsx, lesson 234).
 
     python user_signin.py serve [--port 8765]     # the page users open; tokens land as they sign in
     python user_signin.py links                   # a link per user of the identity map, to send out
@@ -17,6 +18,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import os
 import secrets
 import sys
 import threading
@@ -34,40 +36,50 @@ def _client(settings) -> dict:
         return json.load(fh)
 
 
+def return_address() -> str:
+    """Where Google sends a person back to after their sign-in, on Bitport's public address; "" when it has none. The app
+    must hold exactly this."""
+    origin = (os.getenv("BITPORT_SIGNIN_ORIGIN") or os.getenv("BITPORT_CLIENT_ORIGIN") or "").strip().rstrip("/")
+    return origin and origin + API_CALLBACK
+
+
 def _redirect(cfg: dict) -> str:
-    uris = [u for u in (cfg.get("web") or cfg.get("installed") or {}).get("redirect_uris", [])
-            if u.endswith((API_CALLBACK, CALLBACK))]
+    uris = [u for u in _section(cfg).get("redirect_uris", []) if u.endswith((API_CALLBACK, CALLBACK))]
     if not uris:
         raise SystemExit(f"the OAuth client has no redirect URI ending in {API_CALLBACK} or {CALLBACK}")
-    return sorted(uris, key=lambda u: not u.endswith(API_CALLBACK))[0]
+    return sorted(uris, key=lambda u: (u != return_address(), not u.endswith(API_CALLBACK)))[0]
 
 
 def check_client(cfg: dict) -> str:
-    """Why an uploaded OAuth client cannot serve the sign-in, or '' when it can."""
-    sec = _section(cfg)
+    """Why an uploaded OAuth client cannot serve the sign-in, or '' when it can. Google gives the secret only once, when the
+    client is made, so a file without the return address is made again rather than corrected."""
+    sec, ours = _section(cfg), return_address()
     if not sec.get("client_id") or not sec.get("client_secret"):
-        return "This is not an OAuth client file: it has no client_id and client_secret (download it from Google Cloud's Credentials page)."
-    try:
-        _redirect(cfg)
-    except SystemExit as exc:
-        return str(exc)
+        return ("This is not the sign-in file: it has no client_id and client_secret. Google offers it only once, in the window "
+                "that opens when the client is made. Make a new client and download its file there.")
+    uris = [u for u in sec.get("redirect_uris", []) if u.endswith((API_CALLBACK, CALLBACK))]
+    fits = ours in uris if ours else bool(uris)
+    if not fits and not any("//localhost" in u for u in uris):      # localhost: a test on this computer
+        return ("This sign-in file does not hold Bitport's return address, so nobody could come back from Google. Make a new "
+                f"client with exactly this address under Authorized redirect URIs: {ours or '(address)' + API_CALLBACK}")
     return ""
 
 
 def people(settings) -> list[dict]:
-    """Everyone who should sign in (the identity map) and everyone who has, with when."""
+    """Everyone who should sign in (the identity map) and everyone who has, with when, and how far each one's migration is:
+    None for who signed in and is not in it yet."""
     import oauth_store
     from db import MigrationDB
     done = set(oauth_store.signed_in(settings.user_token_dir))
     try:
-        known = {r["source_email"].lower() for r in MigrationDB(settings.db_path).all_identities()
+        known = {r["source_email"].lower(): r["status"] for r in MigrationDB(settings.db_path).all_identities()
                  if r["entity_type"] == "user"}
     except Exception:          # noqa: BLE001 - no ledger yet: only who signed in
-        known = set()
+        known = {}
     out = []
-    for who in sorted(known | done):
+    for who in sorted(done.union(known)):
         data = oauth_store.load_user(settings.user_token_dir, who) if who in done else None
-        out.append({"user": who, "signedIn": bool(data), "since": (data or {}).get("obtained")})
+        out.append({"user": who, "signedIn": bool(data), "since": (data or {}).get("obtained"), "status": known.get(who)})
     return out
 
 
@@ -90,12 +102,20 @@ def start(settings, cfg: dict, redirect: str, login_hint: str = "") -> tuple[str
     return "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(q), state, verifier
 
 
+def _claims(tok: dict) -> dict:
+    """Who signed in, from the ID token beside the access token: Google's own answer to this request, so its signature needs
+    no check. Gmail was asked instead until 31 Dec 2026, and with Gmail switched off in the app's project nobody could sign in
+    (lesson 234). `hd` is there for a Workspace account only."""
+    import base64
+    part = tok["id_token"].split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+
+
 def finish(settings, cfg: dict, redirect: str, code: str, verifier: str, post=None) -> str:
     """Exchange the code, check who signed in and what they allowed, keep the token. Returns the address."""
     from config import USER_SIGNIN_SCOPES
     import oauth_store
     from google.oauth2.credentials import Credentials
-    from googleapiclient.discovery import build
     sec = _section(cfg)
     token_uri = sec.get("token_uri", "https://oauth2.googleapis.com/token")
     body = {"code": code, "client_id": sec["client_id"], "client_secret": sec["client_secret"],
@@ -109,14 +129,17 @@ def finish(settings, cfg: dict, redirect: str, code: str, verifier: str, post=No
     granted = set((tok.get("scope") or "").split())
     missing = [s for s in USER_SIGNIN_SCOPES if s not in granted and s != "openid"]
     if missing:
-        raise PermissionError("Some permissions were left unticked: " + ", ".join(s.rsplit("/", 1)[-1] for s in missing)
-                              + ". Open the link again and allow all of them.")
+        raise PermissionError("Some boxes were left unticked (" + ", ".join(s.rsplit("/", 1)[-1] for s in missing)
+                              + "). Open your link again and tick every box before you go on.")
     if not tok.get("refresh_token"):
         raise PermissionError("Google sent no lasting permission. Open the link again.")
     creds = Credentials(token=tok["access_token"], refresh_token=tok["refresh_token"], token_uri=token_uri,
                         client_id=sec["client_id"], client_secret=sec["client_secret"], scopes=sorted(granted))
-    who = build("gmail", "v1", credentials=creds, cache_discovery=False).users().getProfile(
-        userId="me").execute()["emailAddress"].lower()
+    claims = _claims(tok)
+    who = claims["email"].lower()
+    if not claims.get("hd"):
+        raise PermissionError(f"{who} is a personal Google account here, not the one in your company's Google Workspace, so "
+                              "there is nothing to migrate from it. Open your link again and choose your work account.")
     if who.rsplit("@", 1)[-1] != (settings.source_domain or "").lower():
         raise PermissionError(f"{who} is not an account of {settings.source_domain}. Sign in with your "
                               f"{settings.source_domain} account.")

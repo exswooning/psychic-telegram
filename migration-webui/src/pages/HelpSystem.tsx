@@ -12,6 +12,10 @@ const HOW: Topic[] = [
   { q: 'How do I start a migration for a new client?', go: ['Open Migrations', '/migrations'],
     a: 'Press New migration in the menu. You go through a checklist with the client first, and another supervisor approves it. Then the steps open: '
       + 'an admin signs in once for the old Workspace and once for the new one. If nobody at the client is an admin of the old one, each person signs in once through their own link instead.' },
+  { q: 'Nobody at the client is an administrator of the old Workspace. Can they still be migrated?', go: ['Open Get started', '/start'],
+    a: 'Yes. Answer "No, they don\'t" in the first step of Get started. It shows how to make the small sign-in file this needs, in about 10 minutes with any work account of the client, and gives you a message for the client\'s people. '
+      + 'Each person opens one link and clicks Allow; whoever doesn\'t is left out. Google Keep notes, profile photos, meeting rooms and shared contacts are not migrated this way, and email takes longer. '
+      + 'The domain stays with the old Workspace until its administrator, or Google, lets go of it.' },
   { q: 'How do I see how far it is?', go: ['Open Home', '/overview'],
     a: 'Home shows how many people are migrated, about how long is left, and anything that needs you. It keeps going when you close the page.' },
   { q: 'How do I stop it?', go: ['Open Migrations', '/migrations'],

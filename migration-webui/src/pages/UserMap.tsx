@@ -210,8 +210,8 @@ const UserMap: React.FC = () => {
       </Typography>
       {msg && <Alert severity={msg.ok ? 'success' : 'error'} sx={{ mb: 2 }} onClose={() => setMsg(null)}>{msg.text}</Alert>}
       {sources.length === 0 ? (
-        <Alert severity="info" action={<Button size="small" onClick={() => navigate(`/wizard?account=${aid}`)}>Open Setup Wizard</Button>}>
-          No one is mapped yet. Build the identity map in the Setup Wizard first, then adjust it here.
+        <Alert severity="info" action={<Button size="small" onClick={() => navigate(`/start?account=${aid}`)}>Get started</Button>}>
+          Nobody is on it yet. Get started makes the list once both Workspaces are connected; then adjust it here.
         </Alert>
       ) : (
         <>

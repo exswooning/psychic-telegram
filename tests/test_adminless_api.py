@@ -26,11 +26,76 @@ def _user_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(api_server, "Settings", lambda account_id=None: Settings())
 
 
-def test_client_check_names_what_is_wrong_and_prefers_the_api_callback():
-    assert "client_id" in user_signin.check_client({"web": {}})
-    assert "redirect URI" in user_signin.check_client({"web": {"client_id": "a", "client_secret": "b", "redirect_uris": []}})
+def test_client_check_names_what_is_wrong_and_prefers_the_api_callback(monkeypatch):
+    monkeypatch.delenv("BITPORT_SIGNIN_ORIGIN", raising=False)
+    monkeypatch.setenv("BITPORT_CLIENT_ORIGIN", "https://bitport.example/")      # its public address
+    without = {"web": {"client_id": "a", "client_secret": "b", "redirect_uris": ["https://bitport.example/"]}}
+    assert "Make a new client" in user_signin.check_client({"web": {}})
+    assert "https://bitport.example/api/v2/signin/callback" in user_signin.check_client(without)
     assert user_signin.check_client(CLIENT) == ""
     assert user_signin._redirect(CLIENT) == "https://bitport.example/api/v2/signin/callback"
+    monkeypatch.setenv("BITPORT_CLIENT_ORIGIN", "https://moved.example")          # made for another address
+    moved = {"web": {**CLIENT["web"], "redirect_uris": CLIENT["web"]["redirect_uris"][1:]}}
+    assert "https://moved.example/api/v2/signin/callback" in user_signin.check_client(moved)
+
+
+@pytest.fixture
+def api(tmp_path, monkeypatch):
+    """The API as an operator on account 7, whose new Workspace is connected: (client, what was saved, the keys folder)."""
+    keys, saved = tmp_path / "keys", []
+    keys.mkdir()
+    for k, v in {"SOURCE_DOMAIN": "", "SOURCE_ADMIN": "", "TARGET_DOMAIN": "new.example", "SOURCE_SA_KEY": str(keys / "source-sa.json"),
+                 "TARGET_SA_KEY": str(keys / "target-sa.json"), "BITPORT_CLIENT_ORIGIN": "https://bitport.example"}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(Settings, "_load_account_tenant_config", lambda self: None)
+    monkeypatch.setattr(api_server, "require_login", lambda op: None)
+    monkeypatch.setattr(api_server, "_require_account_access", lambda aid, op: None)
+    monkeypatch.setattr(api_server.accounts_auth, "update_tenant_config", lambda aid, side, **kw: saved.append((aid, side, kw)))
+    monkeypatch.setattr("job_admission.list_active", lambda: [])
+    api_server.app.dependency_overrides[api_server.operator] = lambda: api_server.Operator(name="op", role="admin", account_id=7)
+    yield TestClient(api_server.app), saved, keys
+    api_server.app.dependency_overrides.clear()
+
+
+def test_the_page_can_say_what_the_sign_in_file_needs_before_there_is_one(api):
+    """Nothing said which address to put into the app, so a file made without asking could not work (lesson 234)."""
+    client, *_ = api
+    assert client.get("/api/v2/signins?account_id=7").json() == {
+        "adminless": False, "domain": "", "returnAddress": "https://bitport.example/api/v2/signin/callback"}
+
+
+def test_the_old_domain_comes_with_the_sign_in_file(api):
+    """No administrator's sign-in tells it on this route, and nobody asked: everyone was turned away as a stranger (lesson 234)."""
+    client, saved, keys = api
+    put = lambda d: client.put(f"/api/v2/signins/client?account_id=7&domain={d}", json=CLIENT)      # noqa: E731
+    assert put("").status_code == 400 and put("not a domain").status_code == 400
+    assert put("new.example").status_code == 409                                                    # the new Workspace's
+    assert not saved and not (keys / "user-oauth-client.json").exists()
+    assert put("Info@Old.example").status_code == 200
+    assert saved == [(7, "source", {"domain": "old.example"})]
+    assert (keys / "user-oauth-client.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_a_source_its_administrator_connected_keeps_its_domain(api, monkeypatch):
+    client, saved, keys = api
+    monkeypatch.setenv("SOURCE_DOMAIN", "old.example")
+    (keys / "source-sa.json").write_text("{}")
+    r = client.put("/api/v2/signins/client?account_id=7&domain=other.example", json=CLIENT)
+    assert r.status_code == 409 and "already connected" in r.json()["detail"] and not saved
+
+
+def test_the_check_names_the_google_services_that_are_off(api, monkeypatch):
+    import readiness
+    client, _, keys = api
+    monkeypatch.setenv("SOURCE_DOMAIN", "old.example")
+    (keys / "user-oauth-client.json").write_text(json.dumps(CLIENT))
+    monkeypatch.setattr(user_signin, "people", lambda s: [{"user": "ann@old.example", "signedIn": True, "since": None, "status": None}])
+    monkeypatch.setattr(user_signin, "status", lambda s: [{"user": "ann@old.example", "since": None, "token": "works"}])
+    monkeypatch.setattr(readiness, "app_services", lambda s, who: [
+        {"name": "service: Drive", "ok": False, "detail": "Google Drive is switched off"}, {"name": "service: Gmail", "ok": True, "detail": ""}])
+    out = client.get("/api/v2/signins?account_id=7&check=true").json()
+    assert out["off"] == ["Google Drive is switched off"] and out["people"][0]["token"] == "works" and out["localOnly"] is False
+    assert out["people"][0]["link"] == "https://bitport.example/api/v2/signin?account=7&u=ann%40old.example"
 
 
 def test_an_uploaded_sign_in_app_makes_the_account_adminless(tmp_path, monkeypatch):
@@ -71,6 +136,12 @@ def test_a_refused_or_wrong_sign_in_is_said_plainly(tmp_path, monkeypatch):
     loc = c.get("/api/v2/signin?account=7", follow_redirects=False).headers["location"]
     state = [p.split("=", 1)[1] for p in loc.split("&") if p.startswith("state=")][0]
     assert "not an account" in c.get(f"/api/v2/signin/callback?state={state}&code=c").text
+    # What they can do nothing about is the operator's to read, not theirs.
+    monkeypatch.setattr(user_signin, "finish", lambda *a: (_ for _ in ()).throw(RuntimeError("invalid_client: secret deleted")))
+    loc = c.get("/api/v2/signin?account=7", follow_redirects=False).headers["location"]
+    state = [p.split("=", 1)[1] for p in loc.split("&") if p.startswith("state=")][0]
+    page = c.get(f"/api/v2/signin/callback?state={state}&code=c").text
+    assert "invalid_client" not in page and "Tell whoever sent you this link" in page
     assert "did not allow" in c.get("/api/v2/signin/callback?error=access_denied").text
 
 
@@ -95,6 +166,11 @@ def test_people_lists_who_should_and_who_did_sign_in(tmp_path, monkeypatch):
     oauth_store.save_user(s.user_token_dir, "ann@src.example", {"account": "ann@src.example", "obtained": "2026-12-14"})
     rows = {r["user"]: r for r in user_signin.people(s)}
     assert rows["ann@src.example"]["signedIn"] and not rows["bob@src.example"]["signedIn"]
+    assert (rows["ann@src.example"]["status"], rows["bob@src.example"]["status"]) == (None, "mapped")
+    import switch_addresses      # and the User map lists who signed in and is not in the migration (it showed nobody)
+    monkeypatch.setattr("config.Settings", lambda account_id=None: s)
+    assert switch_addresses.left_out(7, {"bob@src.example": "bob@t.example"}) == ["ann@src.example"]
+    assert switch_addresses.left_out(7, {"ann@src.example": "ann@t.example"}) == []
     assert os.path.isdir(s.user_token_dir)
 
 

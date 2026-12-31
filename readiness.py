@@ -27,6 +27,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import sys
 
 import domain_guard
@@ -52,8 +53,60 @@ _SERVICE_CALLS = [
 ]
 
 
+# A document's own API, asked for one that does not exist: "not found" is the answer of a service that is on.
+_DOCUMENT_CALLS = {
+    "Docs": ("docs", lambda s, who: s.documents().get(documentId="bitport").execute()),
+    "Sheets": ("sheets", lambda s, who: s.spreadsheets().get(spreadsheetId="bitport").execute()),
+    "Slides": ("slides", lambda s, who: s.presentations().get(presentationId="bitport").execute()),
+    "Forms": ("forms", lambda s, who: s.forms().get(formId="bitport").execute()),
+}
+
+
 def _row(name: str, ok: bool | None, detail: str = "") -> dict:
     return {"name": name, "ok": ok, "detail": detail}
+
+
+def _switched_off(said: str) -> str:
+    """The page that switches a service on, from Google's own refusal; "" when that is not what it said."""
+    if not any(w in said for w in ("has not been used in project", "SERVICE_DISABLED", "accessNotConfigured")):
+        return ""
+    page = re.search(r"https://console\.\S+", said)
+    return page.group() if page else "https://console.cloud.google.com/apis/library"
+
+
+def app_services(settings, people: list[str], auth=None) -> list[dict]:
+    """Adminless: is each Google service switched on in the sign-in app's own Cloud project? Setup sees to that in the
+    projects it makes; this one somebody at the client made by hand, and a forgotten service fails for everybody, hours into
+    the run (lesson 234). Asked as somebody who signed in. What is wrong with that person only (no Calendar, a sign-in taken
+    back) says nothing about the project, so the next one is asked, five at most."""
+    from concurrent.futures import ThreadPoolExecutor
+    if not people:
+        return []
+    if auth is None:
+        from auth import AuthManager
+        auth = AuthManager(settings)
+    asks = [(name, api, lambda s, who, call=call: call(s, "", who)) for name, _, api, _, call in _SERVICE_CALLS[1:]]
+    asks += [(name, api, call) for name, (api, call) in _DOCUMENT_CALLS.items()]
+    asks.append(("Groups", "cloudidentity", lambda s, who: s.groups().memberships().searchDirectGroups(      # as groups_engine
+        parent="groups/-", query=f"member_key_id == '{who}'").execute()))
+
+    def one(ask) -> dict:
+        name, api, call = ask
+        said = ""
+        for who in people[:5]:
+            try:
+                call(auth.api("source", api, who), who)
+                return _row(f"service: {name}", True, "answers")
+            except Exception as exc:      # noqa: BLE001 - Google's answer IS the result
+                said = str(exc)
+            if page := _switched_off(said):
+                return _row(f"service: {name}", False, f"Google {name} is switched off in the Google Cloud project the sign-in "
+                                                       f"file comes from. Open {page} and press Enable, then try again in a few minutes")
+            if name in _DOCUMENT_CALLS and re.search(r"HttpError 40[04]", said):
+                return _row(f"service: {name}", True, "answers")
+        return _row(f"service: {name}", None, "could not check: " + said[:160])
+    with ThreadPoolExecutor(max_workers=len(asks)) as pool:
+        return list(pool.map(one, asks))
 
 
 def _plain(exc: Exception) -> tuple[bool | None, str]:
@@ -113,6 +166,9 @@ def check(settings, side: str, purpose: str, *, gate: bool = False) -> dict:
         people = [u for u in oauth_store.signed_in(settings.user_token_dir) if u.rsplit("@", 1)[-1] == domain]
         rows.append(_row("sign-ins", bool(people), f"{len(people)} signed in" if people
                          else "nobody has signed in yet: send each person their link"))
+        for r in app_services(settings, people):
+            # Groups are asked for as an extra at the sign-in too: without them they stay behind, the rest goes on.
+            rows.append({**r, "ok": None} if r["name"] == "service: Groups" and r["ok"] is False else r)
         return _done(side, purpose, domain, admin, rows)
 
     # configured

@@ -143,7 +143,7 @@ def test_nobody_mapped_refuses_a_start(tmp_path):
         c.execute("CREATE TABLE identity_map (source_email TEXT PRIMARY KEY, target_email TEXT NOT NULL, "
                   "entity_type TEXT NOT NULL DEFAULT 'user')")
     r = P.check_user_map(SimpleNamespace(db_path=str(ledger)))
-    assert r["ok"] is False and "user map" in r["detail"]
+    assert r["ok"] is False and "Get started" in r["detail"]
     assert "user map" in P.refusal([r])
     with sqlite3.connect(ledger) as c:
         c.execute("INSERT INTO identity_map VALUES ('a@src.example', 'a@tgt.example', 'user')")

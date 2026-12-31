@@ -9,6 +9,7 @@ import control_plane_db as cpdb
 import job_admission
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import time
@@ -72,8 +73,12 @@ async def user_signin_callback(state: str = "", code: str = "", error: str = "")
         return user_signin.finish(s, cfg, user_signin._redirect(cfg), code, verifier)
     try:
         who = await core._off_loop(work)
-    except Exception as exc:          # noqa: BLE001 - said to the person, plainly
+    except PermissionError as exc:      # something the person can put right, said to them
         return core._signin_page("Not connected", _html.escape(str(exc)[:300]), 400)
+    except Exception as exc:          # noqa: BLE001 - nothing they can do about it: the reason is for the operator
+        core.log.warning("adminless sign-in failed: account %s: %s", account, exc)
+        return core._signin_page("Not connected", "Something is not right on our side. Tell whoever sent you this link; "
+                                 "there is nothing else you need to do.", 502)
     core.log.info("adminless sign-in: account %s, %s", account, who)
     return core._signin_page("Done, thank you", f"{_html.escape(who)} is connected. "
                         "You can close this page; nothing else is needed from you.")
@@ -81,8 +86,9 @@ async def user_signin_callback(state: str = "", code: str = "", error: str = "")
 
 @app.get("/api/v2/signins")
 async def adminless_signins(account_id: int | None = None, check: bool = False, op: core.Operator = core.Depends(core.operator)):
-    """For the operator: whether this migration's source is adminless, the link to send, and who has signed in.
-    `check` also asks Google whether each kept sign-in still works (a person can withdraw it)."""
+    """For the operator: whether this migration's source is adminless, the return address its sign-in app needs, the link to
+    send, and who has signed in. `check` also asks Google whether each kept sign-in still works (a person can withdraw it) and
+    which of its services are switched off in the app's Cloud project."""
     core.require_login(op)
     aid = account_id if account_id is not None else op.account_id
     core._require_account_access(aid, op)
@@ -90,30 +96,34 @@ async def adminless_signins(account_id: int | None = None, check: bool = False, 
     def work():
         import user_signin
         s = core.Settings(account_id=aid)
-        if s.source_auth != "user":
-            return {"adminless": False}
+        about = {"adminless": s.source_auth == "user", "domain": s.source_domain, "returnAddress": user_signin.return_address()}
+        if not about["adminless"]:
+            return about
         base = f"{core._signin_origin(s)}/api/v2/signin?account={aid}"
         rows = user_signin.people(s)
         if check:
+            import readiness
             works = {r["user"]: r["token"] for r in user_signin.status(s)}
             for r in rows:
                 r["token"] = works.get(r["user"])
+            about["off"] = [r["detail"] for r in readiness.app_services(s, [u for u, t in works.items() if t == "works"])
+                            if r["ok"] is False]
         for r in rows:
             r["link"] = f"{base}&u={urllib.parse.quote(r['user'])}"
-        public = os.getenv("BITPORT_SIGNIN_ORIGIN", "").rstrip("/")
-        local = core._local_host(user_signin._redirect(user_signin._client(s)))
-        return {"adminless": True, "link": base, "domain": s.source_domain, "people": rows,
-                "signedIn": sum(r["signedIn"] for r in rows),
-                # The sign-in app sends people back to localhost: only this computer can sign in. The fix is one return
-                # address added to the app in the source org's Google Cloud console.
-                "localOnly": local, "addRedirect": f"{public}/api/v2/signin/callback" if (local and public) else ""}
+        return {**about, "link": base, "people": rows, "signedIn": sum(r["signedIn"] for r in rows),
+                "running": any(r.get("account_id") == aid for r in job_admission.list_active()),
+                # The sign-in app sends people back to localhost: only this computer can sign in, until a file made with
+                # the return address is uploaded.
+                "localOnly": core._local_host(user_signin._redirect(user_signin._client(s)))}
     return await core._off_loop(work)
 
 
 @app.put("/api/v2/signins/client")
-async def adminless_client(body: dict, account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
+async def adminless_client(body: dict, account_id: int | None = None, domain: str = "",
+                           op: core.Operator = core.Depends(core.operator)):
     """Make this migration adminless: keep the source organisation's own sign-in app (the OAuth client JSON from its
-    Google Cloud project), mode 0600 beside the account's keys. Refused while a job runs for the account."""
+    Google Cloud project), mode 0600 beside the account's keys, and the old Workspace's `domain`: only its people may sign
+    in, and no administrator's sign-in tells it here (lesson 234). Refused while a job runs for the account."""
     core.require_login(op)
     aid = account_id if account_id is not None else op.account_id
     core._require_account_access(aid, op)
@@ -129,7 +139,16 @@ async def adminless_client(body: dict, account_id: int | None = None, op: core.O
         s = core.Settings(account_id=aid)
         keys = os.path.dirname(s.target_sa_key or "")
         if not keys or not os.path.isdir(keys):
-            raise core.HTTPException(409, "set up the target first: its keys folder does not exist yet")
+            raise core.HTTPException(409, "Connect the new Workspace first.")
+        old = domain.strip().lower().rpartition("@")[2] or s.source_domain
+        if not re.fullmatch(r"([a-z0-9-]+\.)+[a-z0-9-]{2,}", old):
+            raise core.HTTPException(400, "Type the domain of the old Workspace, like company.com.")
+        if old == s.target_domain.lower():
+            raise core.HTTPException(409, f"{old} is the new Workspace. Type the domain of the old one.")
+        if old != s.source_domain:
+            if os.path.isfile(s.source_sa_key or ""):      # the file: its path is on record for every migration from the start
+                raise core.HTTPException(409, f"{s.source_domain} is already connected as the old Workspace, by its administrator.")
+            accounts_auth.update_tenant_config(aid, "source", domain=old)
         path = os.path.join(keys, user_signin.CLIENT_FILE)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:

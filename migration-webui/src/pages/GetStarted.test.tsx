@@ -3,7 +3,10 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 
 const cfg = { source: { hasKey: false, domain: '' }, target: { hasKey: false, domain: '' } }
-const signins = { adminless: false, signedIn: 0 }
+const signins: { adminless: boolean; signedIn: number; people?: object[] } = { adminless: false, signedIn: 0 }
+const map = { running: false, mapped: 2, tail: ['Schema initialised at x'], at: null as string | null }
+const status = { answer: null as unknown }
+const buildIdentityMap = vi.fn()
 const startMigration = vi.fn().mockResolvedValue({ ok: true, actionId: 1, detail: '' })
 const startFullSetup = vi.fn().mockResolvedValue({ ok: true, actionId: 2, detail: '' })
 const approved = { id: 1, status: 'approved', decided_by: 'sup', decided_at: '2026-12-17T00:00:00Z', requested_by: 'op', requested_at: '2026-12-17T00:00:00Z' }
@@ -14,11 +17,14 @@ let viewed: number | undefined = 7
 vi.mock('@/hooks/useViewedAccount', () => ({ useViewedAccount: () => viewed }))
 const fetchConsentSpy = vi.fn(() => Promise.resolve(consent))
 vi.mock('@/components/SigninsPanel', () => ({ default: () => <div data-testid="signins-panel" /> }))
+vi.mock('@/components/SigninFile', () => ({ default: () => <div data-testid="signin-file" /> }))
 const metrics = { throughput: { etaSeconds: 7200 as number | null, expectedBytes: 3 * 1024 ** 3 } }
 let estimateResult: unknown = { accountId: 7, scan: null }
 vi.mock('@/api/controlPlane', () => ({
   fetchTenantConfigStatus: (side: 'source' | 'target') => Promise.resolve(cfg[side]),
-  fetchStatus: () => Promise.reject(new Error('no ledger')),
+  fetchStatus: () => (status.answer ? Promise.resolve(status.answer) : Promise.reject(new Error('no ledger'))),
+  fetchIdentityMapStatus: () => Promise.resolve({ ...map }),
+  buildIdentityMap: (...a: unknown[]) => buildIdentityMap(...a),
   fetchMetrics: () => Promise.resolve(metrics),
   fetchEstimate: () => Promise.resolve(estimateResult),
   startMigration: (...a: unknown[]) => startMigration(...a),
@@ -29,10 +35,12 @@ vi.mock('@/api/controlPlane', () => ({
   migrationOf: (m: { id: number; migration_id?: number }) => m.migration_id ?? m.id,
   sendConsent: (...a: unknown[]) => sendConsent(...a),
 }))
+let second: { files: number; messages: number } | null = { files: 5, messages: 50 }
 vi.mock('@/api/signins', () => ({
   fetchSignins: () => Promise.resolve(signins),
-  fetchMigrationMap: () => Promise.resolve({ summary: { people: 2 }, people: [
-    { found: { files: 10, messages: 100 } }, { found: { files: 5, messages: 50 } }] }),
+  fetchMigrationMap: () => Promise.resolve({ summary: { people: 3 }, people: [
+    { result: 'PENDING', found: { files: 10, messages: 100 } }, { result: 'PENDING', found: second },
+    { result: null, found: null }] }),      // an outsider something is shared with
 }))
 
 const store = new Map<string, string>()
@@ -47,7 +55,9 @@ describe('GetStarted', () => {
     store.clear(); consent.request = approved; sendConsent.mockClear(); startMigration.mockClear()
     viewed = 7; fetchConsentSpy.mockClear()
     cfg.source = { hasKey: false, domain: '' }; cfg.target = { hasKey: false, domain: '' }
-    signins.adminless = false; signins.signedIn = 0
+    signins.adminless = false; signins.signedIn = 0; signins.people = undefined
+    map.mapped = 2; map.at = null; map.tail = ['Schema initialised at x']; status.answer = null
+    buildIdentityMap.mockReset().mockImplementation(() => { map.mapped = 2; return Promise.resolve({ ok: true }) })
     startFullSetup.mockClear(); setupStatus.running = false; setupStatus.result = null
   })
 
@@ -120,6 +130,8 @@ describe('GetStarted', () => {
     show()
     expect(await screen.findByText("Yes: Bitport will use the client's admin sign-in.")).toBeInTheDocument()
     expect(await screen.findByText('15')).toBeInTheDocument()       // files found
+    expect(screen.getByTestId('found')).toHaveTextContent('2Users')  // not the outsider
+    expect(buildIdentityMap).not.toHaveBeenCalled()                  // the list is there
     expect(await screen.findByText('about 2h 0m')).toBeInTheDocument()
     expect(screen.getByText('3 GB')).toBeInTheDocument()
     await waitFor(() => expect(screen.getByTestId('start')).toBeEnabled())
@@ -154,6 +166,76 @@ describe('GetStarted', () => {
     expect(await screen.findByText("No: each of the client's people will sign in once instead.")).toBeInTheDocument()
     expect(screen.getByTestId('needs')).toHaveTextContent('Each person on the old Workspace signs in once and clicks Allow')
     await waitFor(() => expect(screen.getByTestId('start')).toBeEnabled())
+  })
+
+  // Nothing on this page made the list: nobody was counted, and Start was refused with a button that is on another page (lesson 234).
+  it('makes the list of people by itself once both sides are connected', async () => {
+    cfg.source = { hasKey: true, domain: 'old.com' }; cfg.target = { hasKey: true, domain: 'new.com' }; map.mapped = 0
+    show()
+    await waitFor(() => expect(buildIdentityMap).toHaveBeenCalledWith(expect.any(String), true, 7))
+    await waitFor(() => expect(screen.getByTestId('start')).toBeEnabled())
+    expect(buildIdentityMap).toHaveBeenCalledTimes(1)
+  })
+
+  it('says why the list could not be made, once, and tries again when asked', async () => {
+    cfg.source = { hasKey: true, domain: 'old.com' }; cfg.target = { hasKey: true, domain: 'new.com' }; map.mapped = 0
+    map.tail = ['Google did not answer']
+    buildIdentityMap.mockReset().mockResolvedValue({ ok: true })
+    show()
+    expect(await screen.findByTestId('list-error')).toHaveTextContent('Google did not answer')
+    expect(screen.getByTestId('start')).toBeDisabled()
+    expect(buildIdentityMap).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(buildIdentityMap).toHaveBeenCalledTimes(2))
+  })
+
+  it('takes in who signed in since the list was made, and nobody taken off it by hand', async () => {
+    cfg.target = { hasKey: true, domain: 'new.com' }; signins.adminless = true; signins.signedIn = 2; map.at = '2026-12-31T10:00:00Z'
+    signins.people = [{ user: 'ann@old.com', signedIn: true, status: null, since: '2026-12-31T09:00:00+00:00' }]      // taken off
+    const { unmount } = show()
+    await waitFor(() => expect(screen.getByTestId('start')).toBeEnabled())
+    expect(buildIdentityMap).not.toHaveBeenCalled()
+    unmount()
+    signins.people.push({ user: 'bob@old.com', signedIn: true, status: null, since: '2026-12-31T11:00:00+00:00' })
+    show()
+    await waitFor(() => expect(buildIdentityMap).toHaveBeenCalled())
+  })
+
+  it('says who is not counted yet, so what is there is not taken for all of it', async () => {
+    cfg.source = { hasKey: true, domain: 'old.com' }; cfg.target = { hasKey: true, domain: 'new.com' }; second = null
+    const { unmount } = show()
+    expect(await screen.findByText('Without one person, not counted yet.')).toBeInTheDocument()
+    unmount(); second = { files: 5, messages: 50 }
+    show()
+    expect(await screen.findByText('15')).toBeInTheDocument()
+    expect(screen.queryByText(/not counted yet/)).toBeNull()
+  })
+
+  it('people who only wait on the list are not a start', async () => {
+    cfg.source = { hasKey: true, domain: 'old.com' }; cfg.target = { hasKey: true, domain: 'new.com' }
+    const waiting = { headline: { state: 'attention', text: '' }, accounts: { total: 2, waiting: 2 }, counts: { files: 0, folders: 0, emails: 0 } }
+    status.answer = waiting
+    metrics.throughput = { etaSeconds: null, expectedBytes: 0 }
+    const { unmount } = show()
+    await waitFor(() => expect(screen.getByTestId('start')).toBeEnabled())
+    expect(screen.getByTestId('found')).toHaveTextContent('shown once the migration starts')
+    unmount()
+    status.answer = { ...waiting, accounts: { total: 2, waiting: 1 } }
+    show()
+    expect(await screen.findByText('See progress')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId('found')).not.toHaveTextContent('Time to migrate'))
+    metrics.throughput = { etaSeconds: 7200, expectedBytes: 3 * 1024 ** 3 }
+  })
+
+  it('without an admin the steps to the sign-in file come after the new side', async () => {
+    store.set('bitport.getStarted.route', 'adminless')
+    const { unmount } = show()
+    expect(await screen.findByText('Do step 2 first.')).toBeInTheDocument()
+    expect(screen.queryByTestId('signin-file')).toBeNull()
+    unmount()
+    cfg.target = { hasKey: true, domain: 'new.com' }
+    show()
+    expect(await screen.findByTestId('signin-file')).toBeInTheDocument()
   })
 
   it('asks the client about Google Chat, which is migrated only when they want it (lesson 218)', () => {

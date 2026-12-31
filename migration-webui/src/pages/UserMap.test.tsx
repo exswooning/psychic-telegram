@@ -45,9 +45,9 @@ describe('UserMap', () => {
     expect((screen.getByTestId('save-map') as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('sends an empty map to the Setup Wizard', async () => {
+  it('sends an empty map to Get started, which makes it', async () => {
     rows = []
     show()
-    await waitFor(() => expect(screen.getByText(/No one is mapped yet/)).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Get started' })).toBeTruthy())
   })
 })

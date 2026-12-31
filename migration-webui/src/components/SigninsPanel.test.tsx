@@ -1,25 +1,83 @@
-/** The sign-ins card: who has signed in, a link per person, a withdrawn sign-in named; an admin account sees only the way in. */
-import { act, render, screen, waitFor } from '@testing-library/react'
+/** The sign-ins card: who has signed in, a message to send, a withdrawn sign-in and a service left off named, who signed in late
+ *  taken in with one click; an admin account sees only the way in. */
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { it, expect, vi, beforeEach } from 'vitest'
 import SigninsPanel from './SigninsPanel'
 import { setFullView } from './WorkspaceContext'
 
-const cp = vi.hoisted(() => ({ get: vi.fn() }))
-vi.mock('@/api/signins', () => ({ fetchSignins: cp.get, uploadSigninClient: vi.fn() }))
-beforeEach(() => { cp.get.mockReset(); setFullView(false) })
+const cp = vi.hoisted(() => ({ get: vi.fn(), start: vi.fn(), list: vi.fn() }))
+vi.mock('@/api/signins', () => ({ fetchSignins: cp.get }))
+vi.mock('@/api/controlPlane', () => ({ startMigration: cp.start }))
+vi.mock('@/utils/peopleList', () => ({ makePeopleList: cp.list }))
+vi.mock('./SigninFile', () => ({ default: () => <div data-testid="signin-file" /> }))
+beforeEach(() => {
+  cp.get.mockReset(); cp.start.mockReset().mockResolvedValue({ ok: true }); cp.list.mockReset().mockResolvedValue(undefined)
+  setFullView(false)
+})
 
-it('lists who signed in and names a withdrawn sign-in', async () => {
-  cp.get.mockResolvedValue({ adminless: true, link: 'https://x/api/v2/signin?account=7', domain: 'src.example', signedIn: 1,
-    people: [{ user: 'ann@src.example', signedIn: true, since: null, link: 'l1', token: 'refused: invalid_grant' },
-             { user: 'bob@src.example', signedIn: false, since: null, link: 'l2' }] })
+const person = (user: string, more = {}) => ({ user: `${user}@src.example`, signedIn: true, since: '2026-12-31T10:00:00+00:00', link: user, status: null, ...more })
+const says = (people: object[], more = {}) => ({ adminless: true, link: 'https://x/api/v2/signin?account=7', domain: 'src.example',
+  signedIn: people.filter((p) => (p as { signedIn: boolean }).signedIn).length, people, ...more })
+
+it('lists who signed in, and asks Google by itself whether each still works and what is switched off', async () => {
+  const people = [person('ann'), person('bob', { signedIn: false, since: null })]
+  cp.get.mockImplementation((_id: number, check?: boolean) => Promise.resolve(check
+    ? says([{ ...people[0], token: 'refused: invalid_grant' }, people[1]], { off: ['Google Drive is switched off. Open https://g.example/drive and press Enable'] })
+    : says(people)))
   render(<SigninsPanel accountId={7} />)
   expect(await screen.findByText('Sign-ins: 1 of 2 people have signed in')).toBeInTheDocument()
-  expect(screen.getByText('Withdrawn: send the link again')).toBeInTheDocument()
+  expect(await screen.findByText('Withdrawn: send the link again')).toBeInTheDocument()
   expect(screen.getByText('Not yet')).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'this page' })).toHaveAttribute('href', 'https://g.example/drive')
+  expect(cp.get).toHaveBeenCalledWith(7, true)
+})
+
+it('gives a message for the client\'s people, in plain words', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+  cp.get.mockResolvedValue(says([]))
+  render(<SigninsPanel accountId={7} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Copy message for everyone' }))
+  const text = writeText.mock.calls[0][0]
+  expect(text).toContain('\nhttps://x/api/v2/signin?account=7\n')
+  expect(text).toContain('Choose your src.example account')
+  expect(text).toContain('Nothing in your account is changed or deleted')
+  expect(cp.get).not.toHaveBeenCalledWith(7, true)      // nobody to ask about
+})
+
+it('who signed in after the start is migrated with one click', async () => {
+  cp.get.mockResolvedValue(says([person('ann', { status: 'DONE' }), person('bob'), person('cy', { status: 'PENDING' })]))
+  render(<SigninsPanel accountId={7} />)
+  expect(await screen.findByTestId('signins-late')).toHaveTextContent('bob@src.example, cy@src.example')
+  fireEvent.click(screen.getByRole('button', { name: 'Migrate them too' }))
+  await waitFor(() => expect(cp.start).toHaveBeenCalledWith('signed in after the migration started', ['all'],
+    ['bob@src.example', 'cy@src.example'], false, 7))
+  expect(cp.list).toHaveBeenCalledWith(7, expect.any(String))
+})
+
+it('before the start they are added only, and Get started does that by itself', async () => {
+  cp.get.mockResolvedValue(says([person('ann', { status: 'PENDING' }), person('bob')]))
+  const { unmount } = render(<SigninsPanel accountId={7} />)
+  expect(await screen.findByTestId('signins-late')).toHaveTextContent('not in the migration yet: bob@src.example.')
+  fireEvent.click(screen.getByRole('button', { name: 'Add them' }))
+  await waitFor(() => expect(cp.list).toHaveBeenCalled())
+  expect(cp.start).not.toHaveBeenCalled()
+  unmount()
+  const heard = vi.fn()
+  render(<SigninsPanel accountId={7} onLoad={heard} />)
+  await waitFor(() => expect(heard).toHaveBeenCalled())
+  expect(screen.queryByTestId('signins-late')).toBeNull()
+})
+
+it('nobody is offered while a job runs', async () => {
+  cp.get.mockResolvedValue(says([person('ann', { status: 'DONE' }), person('bob')], { running: true }))
+  render(<SigninsPanel accountId={7} />)
+  expect(await screen.findByText('2 people have signed in')).toBeInTheDocument()
+  expect(screen.queryByTestId('signins-late')).toBeNull()
 })
 
 // The first thing on the People tab was a way to make everybody sign in, for clients whose admin was already connected.
-it('an account with a source admin only offers the upload, and only in the full view', async () => {
+it('an account with a source admin only offers the way in, and only in the full view', async () => {
   cp.get.mockResolvedValue({ adminless: false })
   const { container } = render(<SigninsPanel accountId={5} />)
   await waitFor(() => expect(cp.get).toHaveBeenCalled())
@@ -30,10 +88,9 @@ it('an account with a source admin only offers the upload, and only in the full 
   expect(screen.queryByTestId('signins')).toBeNull()
 })
 
-it('warns when the links only work on this computer and names the address to add', async () => {
-  cp.get.mockResolvedValue({ adminless: true, link: 'http://localhost:8765/api/v2/signin?account=12', domain: 'src.example', signedIn: 0,
-    people: [], localOnly: true, addRedirect: 'https://bp.example/api/v2/signin/callback' })
+it('asks for a new sign-in file when the links only work on this computer', async () => {
+  cp.get.mockResolvedValue(says([], { localOnly: true }))
   render(<SigninsPanel accountId={12} />)
   expect(await screen.findByText(/work only on this computer/)).toBeInTheDocument()
-  expect(screen.getByText('https://bp.example/api/v2/signin/callback')).toBeInTheDocument()
+  expect(screen.getByTestId('signin-file')).toBeInTheDocument()
 })

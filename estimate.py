@@ -11,6 +11,8 @@ box, that part says it has no rate yet (CODE_GUIDE: progress comes from real sta
 
 Split mail runs them one after the other (Drive first, then the import), so the estimate is their sum, before the
 checks and catch-ups that follow. Measured on l3novo, 27 Dec 2026: about 40,000 items and 5,000 emails an hour.
+Without the old Workspace's administrator there is no import: every email goes through this box, as fast as its line
+sends it, and the scan counts emails, not their size. So there the email's time, and the whole, is unknown before a run.
 
   python estimate.py --account-id 13 [--db path]
 """
@@ -120,6 +122,7 @@ def _rates() -> tuple[list[float], list[float]]:
 def for_account(account_id: int, db_path: str | None) -> dict:
     """The account's newest source scan and how long migrating it would take; {"scan": None} before any scan."""
     import scan_report
+    from config import Settings
     if not db_path or not os.path.isfile(db_path):
         return {"accountId": account_id, "scan": None}
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30)
@@ -133,7 +136,10 @@ def for_account(account_id: int, db_path: str | None) -> dict:
     scan = {k: s[k] for k in ("users", "files", "folders", "bytes", "messages", "scannedTo")}
     # The largest Drive one copier moves: a person's own, or a shared drive (copied by its members in turn).
     scan["largestBytes"] = max([u["bytes"] for u in s["topUsers"]] + [d["bytes"] for d in s["sharedDrives"]] + [0])
-    return {"accountId": account_id, "scan": scan, **estimate(scan, *_rates())}
+    drive, imports = _rates()
+    if Settings(account_id=account_id).source_auth == "user":
+        imports = []        # no import without the old Workspace's administrator: its speed says nothing about this email
+    return {"accountId": account_id, "scan": scan, **estimate(scan, drive, imports)}
 
 
 def main(argv=None) -> int:
