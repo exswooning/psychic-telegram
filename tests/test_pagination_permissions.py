@@ -17,6 +17,7 @@ def test_a_grant_on_the_second_page_is_not_removed_by_a_delta(auth, db, settings
         with db.write() as c:
             c.execute("INSERT INTO identity_map(source_email, target_email, entity_type, status) VALUES (?,?,'user','DONE')",
                       (f"u{i}@tenanta.com", f"u{i}@tenantb.com"))
+        db.log_audit(SRC_USER, f"{sid}:u{i}@tenantb.com", "acl", "SUCCESS", "role=reader")      # Bitport's own to take back
 
     def paged(self, fileId, fields="", pageToken=None, **_):
         every, start = self.s.perms.get(fileId, []), int(pageToken or 0)
@@ -28,5 +29,5 @@ def test_a_grant_on_the_second_page_is_not_removed_by_a_delta(auth, db, settings
     dm = DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, DailyQuotaGuard(db, TGT_USER, settings.effective_upload_cap()))
     # Google lists the two sides in their own order: the source's last 50 are the target's first.
     tgt.perms[tid].reverse()
-    dm._delta_drop_removed_shares({"id": sid, "name": "a.pdf"}, tid)
+    assert dm._follow_shares({"id": sid, "name": "a.pdf"}, tid) == 0
     assert len(tgt.perms[tid]) == 150

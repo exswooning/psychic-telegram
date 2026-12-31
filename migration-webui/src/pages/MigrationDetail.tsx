@@ -818,13 +818,14 @@ export const MigrationDetail: React.FC = () => {
             <Paper variant="outlined" sx={{ p: 2, mb: 3, borderColor: 'warning.main' }}
                    data-testid="uncopyable-panel">
               <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                Bitport can&apos;t migrate these: do them by hand
+                A person has to look at these
                 ({(d.uncopyableCount ?? d.uncopyable.length).toLocaleString()})
               </Typography>
               <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
                 Google offers no way to migrate a Site, a My Map or a Jamboard, so someone rebuilds it in the new
-                Workspace. A file that is too big for Google to hand over today is listed here too, and the next run
-                tries it again. Each link opens it in the old Workspace.
+                Workspace. Also listed: a file too big for Google to hand over today, which the next run tries again;
+                a file edited in both Workspaces since it was migrated; and a file with new comments that Google might
+                send to somebody outside by email. Each link opens it in the old Workspace.
               </Typography>
               {d.uncopyable.map((u) => (
                 <Typography key={`${u.user}-${u.sourceId}`} variant="body2" sx={{ ml: 1 }}>

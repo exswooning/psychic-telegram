@@ -142,25 +142,30 @@ def test_partial_outer_failure_keeps_successes_on_retry(monkeypatch):
     assert charges == [40,20]
 
 
-def _process_acquire(path, queue):
+def _process_acquire(path, queue, together):
     b = Q.MailboxBudget(path, 'shared', ceiling=100)
+    together.wait(timeout=15)
+    asked = time.time()
     b.acquire(10)
-    queue.put(time.time())
+    queue.put((time.time(), asked))
 
 
 def test_separate_processes_cannot_burst_the_same_mailbox(tmp_path):
     ctx = multiprocessing.get_context('spawn')
     queue = ctx.Queue()
     path = str(tmp_path/'quota.db')
-    processes = [ctx.Process(target=_process_acquire, args=(path,queue)) for _ in range(3)]
+    together = ctx.Barrier(3)
+    processes = [ctx.Process(target=_process_acquire, args=(path,queue,together)) for _ in range(3)]
     try:
         for p in processes: p.start()
-        times = sorted(queue.get(timeout=15) for _ in processes)
+        got = [queue.get(timeout=15) for _ in processes]
         for p in processes:
             p.join(timeout=10)
             assert p.exitcode == 0
-        assert times[1] - times[0] >= 0.09
-        assert times[2] - times[1] >= 0.09
+        # From the first question on, not from answer to answer: a busy computer is late with one, and the next is on time.
+        first = min(asked for _, asked in got)
+        answered = sorted(t for t, _ in got)
+        assert answered[1] - first >= 0.099 and answered[2] - first >= 0.199, got
     finally:
         for p in processes:
             if p.is_alive():

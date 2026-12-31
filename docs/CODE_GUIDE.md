@@ -667,6 +667,16 @@ with a handler if one can be automatic. What the live kinds taught:
   operator's *Sync target profiles* puts everything back. Google never gives a photo back as it was written, so a photo
   goes over again only when the old account has a new one. A licence missing where the mail already came over was taken
   away, and is not given again.
+- **A catch-up brings Drive in step item by item and leaves what people did there** (lessons 229 and 230):
+  `drive_engine._catch_up` compares name, folder, sharing, look (`_LOOKS`), lock, content and comments. Whose a difference
+  is, is never guessed from the copy's time: an edit shows in the file's versions (`account_in_use.copy_edited`; a rename, a
+  share and a comment move the time and add no version), a share is Bitport's only with its own record of having given it
+  (`_follow_shares`). So every write of Bitport's to a copy's content calls `account_in_use.content_written`, or it reads as
+  a person's edit. Edited on both sides, the new Workspace's version stays and the file is named for a person; so is a new
+  comment where somebody outside can open the copy (`COMMENTS_HELD`), for Google decides whom it emails. The repair after a
+  check keeps to the same rule, one a person orders does not (`settings.unasked`). The mirror is another contract: there the
+  source wins. After any change here, play more histories than the suite does: `HISTORIES=500 .venv/bin/python -m pytest
+  tests/test_drive_histories.py -n 7`.
 - **Every run looks who has left before it writes anything** (`people_left.look`, lessons 226 and 227): somebody whose
   account is switched off, archived or deleted, on either side, gets `identity_map.entity_type` 'left' instead of 'user',
   so every loop over a migration's people skips them; `notes` say why, one problem is opened, and the next whole run after

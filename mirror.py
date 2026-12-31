@@ -172,7 +172,7 @@ def direct_grants(perms: list[dict]) -> list[tuple]:
             role = max((d.get("role") or role for d in direct), key=_role_rank)
         out.append((p.get("type"), role,
                     (p.get("emailAddress") or p.get("domain") or "").lower(),
-                    bool(p.get("allowFileDiscovery"))))
+                    bool(p.get("allowFileDiscovery")), *([p["expirationTime"][:16]] if p.get("expirationTime") else [])))
     return sorted(out)
 
 
@@ -1281,7 +1281,7 @@ class DriveSync:
             # Only the new comments go, never the content. An edit is asked too: a
             # comment made beside an edit reads as the edit alone, and a re-import
             # carries no comments -- live, both test Docs lost their new comment.
-            commented = dm._sync_comments(item_id, tid)
+            commented = dm._sync_comments(item_id, tid, standing=True)
             wrote += commented
         if wrote or "comment" in kinds or "edited" in kinds:
             # Every write moves the target's modifiedTime; put the source's back.
@@ -1470,7 +1470,7 @@ class DriveSync:
         if perms is None:
             self.c.cannot_check(f"{self.key}: the sharing of {f.get('name')!r} could not be read")
             return 0
-        key = lambda p: (p.get("type"), (p.get("emailAddress") or p.get("domain") or "").lower())
+        from drive_engine import _grantee as key, _until, put_share
         want = {key(b): b for b, _k in self.dm._translate_grants(f["id"], perms)}
         have = {}
         tgt = self.dm.tgt
@@ -1485,16 +1485,8 @@ class DriveSync:
         writes = 0
         for k, body in want.items():
             cur = have.get(k)
-            if cur is None:
-                _call(lambda b=body: tgt.permissions().create(
-                    fileId=tid, body=b, sendNotificationEmail=False, supportsAllDrives=True,
-                    fields="id").execute())
-                writes += 1
-            elif cur.get("role") != body.get("role"):
-                _call(lambda c=cur, b=body: tgt.permissions().update(
-                    fileId=tid, permissionId=c["id"], body={"role": b["role"]},
-                    supportsAllDrives=True).execute())
-                writes += 1
+            if cur is None or (cur.get("role"), _until(cur)) != (body.get("role"), _until(body)):
+                writes += bool(put_share(tgt, _call, tid, body, cur))
         for k, cur in have.items():
             if k not in want:
                 _call(lambda c=cur: tgt.permissions().delete(

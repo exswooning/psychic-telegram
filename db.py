@@ -1716,6 +1716,15 @@ class MigrationDB:
             "SELECT 1 FROM audit_log WHERE source_user=? AND item_id=? AND item_type='links_pass' "
             "AND status='PENDING'", (source_user, item_id)).fetchone() is not None
 
+    def source_time_seen(self, source_user: str, item_id: str, item_type: str, modified_time: Optional[str]) -> None:
+        """The old side's time moved and its content did not: remembered without saying the copy was written now, or an
+        edit somebody made there since would no longer stand out (account_in_use.copy_edited, lesson 229)."""
+        with self.write() as conn:
+            known = conn.execute("UPDATE audit_log SET modified_time=? WHERE source_user=? AND item_id=? AND item_type=? "
+                                 "AND status='SUCCESS'", (modified_time, source_user, item_id, item_type)).rowcount
+        if not known:
+            self.log_audit(source_user, item_id, item_type, "SUCCESS", modified_time=modified_time)
+
     def get_audit(self, source_user: str, item_id: str,
                   item_type: str) -> Optional[sqlite3.Row]:
         return self.conn.execute(

@@ -404,7 +404,8 @@ def enabled(db):
         return False
 
 
-REPAIR_CAPABILITY_VERSION = 16   # 16: a cell's own link stays one when the cell repair rewrites its Sheet (lesson 223)
+REPAIR_CAPABILITY_VERSION = 17   # 17: a share given another role or end date, the Form copied along with a backup (lessons 230, 232)
+                                 # 16: a cell's own link stays one when the cell repair rewrites its Sheet (lesson 223)
                                  # 15: the answer Sheet of a relinked Form, and any Sheet with a link in a cell (lesson 219)
                                  # 14: a re-imported Doc's spacing and table layout (lesson 213)
                                  # 13: the cell repair keeps an imported Sheet's padding and its time; one rewrite a release (151)
@@ -588,6 +589,7 @@ def scoped_repair(auth, db, settings, user, per, progress=print):
     st = copy.copy(settings)
     st.verify_on_complete = False
     st.tally_on_complete = False
+    st.unasked = getattr(settings, "unasked", True)      # finding_repairs.repair_drive: an edit made in the new Workspace stays
     # A repair following a verification never switches into a source-mutating
     # move, including the legacy same-id mapping heuristic in Drive retry.
     moved = st.transfer_mode == "move" or db.conn.execute(
@@ -714,7 +716,10 @@ def finished_user(auth, db, settings, user, per, limit, retry, progress=print, r
     work = copy.deepcopy(per)
     import account_in_use
     theirs = False
-    if not requested:
+    if requested:
+        settings = copy.copy(settings)
+        settings.unasked = False
+    else:
         row = db.conn.execute("SELECT target_email FROM identity_map WHERE source_email=?", (user,)).fetchone()
         theirs = bool(row and row[0]) and account_in_use.in_use(auth, db, user, row[0])
     if theirs:

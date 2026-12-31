@@ -268,7 +268,7 @@ describe('MigrationDetail reports what was skipped', () => {
     }))
     render(<MigrationDetail />)
     const panel = await screen.findByTestId('uncopyable-panel')
-    expect(panel).toHaveTextContent("Bitport can't migrate these: do them by hand (3)")
+    expect(panel).toHaveTextContent('A person has to look at these (3)')
     expect(panel).toHaveTextContent('Team site — f@tenanta.com — no export mapping')
     // Only the first sentence: the account's address has full stops in it.
     expect(panel).toHaveTextContent('disk.vmdk — f@tenanta.com — 800 GB, more than one account may '

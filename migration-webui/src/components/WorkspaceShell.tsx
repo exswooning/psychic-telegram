@@ -38,7 +38,7 @@ export default function WorkspaceShell({ children, onSignOut, onInterrupt, progr
   if (account?.is_superadmin && disk >= 90) notices.push({ text: `Disk at ${disk}% — approaching the limit` })
   for (const o of owed) {
     const byHand = o.uncopyableExamples ?? []
-    if (o.uncopyable) notices.push({ to: `/migrations/${o.accountId}?tab=checks`, text: `${o.targetDomain}: ${o.uncopyable.toLocaleString()} ${o.uncopyable === 1 ? 'file' : 'files'} Bitport can't migrate. Someone has to do ${o.uncopyable === 1 ? 'it' : 'them'} by hand (${byHand.join(', ')}${o.uncopyable > byHand.length ? ', …' : ''}).` })
+    if (o.uncopyable) notices.push({ to: `/migrations/${o.accountId}?tab=checks`, text: `${o.targetDomain}: ${o.uncopyable.toLocaleString()} ${o.uncopyable === 1 ? 'file needs' : 'files need'} a person to look at ${o.uncopyable === 1 ? 'it' : 'them'} (${byHand.join(', ')}${o.uncopyable > byHand.length ? ', …' : ''}).` })
     if (o.shares) notices.push({ to: `/migrations/${o.accountId}?tab=checks`, text: `${o.targetDomain}: ${o.shares.toLocaleString()} shares waiting for ${o.colleagues.toLocaleString()} colleagues with no target account yet (${o.examples.join(', ')}${o.colleagues > o.examples.length ? ', …' : ''}). They are granted automatically once those colleagues are migrated.` })
   }
   // These are about every client, or none: a box naming one there only asks "which?".

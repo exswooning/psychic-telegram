@@ -833,6 +833,16 @@ NOT_FOUND = "File not found"
 FORBIDDEN_BARE = "'reason': 'forbidden'"     # Google's unnamed 403, as resilience leaves it in the text
 
 
+def _cannot_open(migrator, sid: str) -> bool:
+    """The old account answers 404 for the file itself: deleted, or no longer shared with them."""
+    try:
+        migrator._retry(lambda: migrator.src.files().get(fileId=sid, fields="id", supportsAllDrives=True).execute(),
+                        write=False, tenant="source")
+        return False
+    except Exception as exc:      # noqa: BLE001
+        return "404" in str(exc)
+
+
 def retry_unreadable_reads(auth, db, settings, apply: bool = False) -> dict:
     """Retry the share list and comments of copied files whose source read answered 404.
 
@@ -878,13 +888,19 @@ def retry_unreadable_reads(auth, db, settings, apply: bool = False) -> dict:
             if kind == "acl":
                 m.reapply_acls(sid, tid)
             else:
-                n = m._sync_comments(sid, tid)
-                if n:
-                    mtime = db.last_synced_modified_time(user, sid, "file")
-                    m._restore_modified_time(tid, {"id": sid, "modifiedTime": mtime}, n, late_bump=True)
-            latest = db.get_audit(user, item_id, kind)
-            if latest is None or latest["status"] == "FAILED":
-                db.log_audit(user, item_id, kind, "SUCCESS", "read again by repair")
+                item = {"id": sid, "modifiedTime": db.last_synced_modified_time(user, sid, "file")}
+                m._their_edit(item, tid)
+                n = m._sync_comments(sid, tid, standing=True)
+                m._restore_modified_time(tid, item, n, late_bump=True)
+            # A read that works closes its own row. One still failed has failed again: it was called "read again by
+            # repair" all the same, and its comments or shares were missing without a word (lesson 231).
+            again = db.get_audit(user, item_id, kind)
+            if again and again["status"] == "FAILED":
+                if NOT_FOUND in (again["error_message"] or "") and _cannot_open(m, sid):
+                    db.log_audit(user, item_id, kind, "SOURCE_GONE", "the old account can no longer open this file")
+                else:
+                    out["errors"].append(f"{user} {sid} {kind}: {(again['error_message'] or '')[:160]}")
+                    continue
             out["fixed"] += 1
         except Exception as exc:      # noqa: BLE001 - one item never stops the rest
             out["errors"].append(f"{user} {sid} {kind}: {str(exc)[:160]}")
@@ -1317,6 +1333,7 @@ def fix_modified_times(auth, db, settings, apply: bool = False,
         if apply and account_in_use.in_use(auth, db, *pair):
             return got      # a newer time there is the person's own edit (lesson 210)
         started = utc_now()       # before the listing: a write during it is due next time
+        call = lambda fn, **_: retry_on_google_error(max_retries=settings.max_retries)(fn)()      # noqa: E731
         try:
             src_items, tgt_items = {}, {}
             tally.count_drive(auth.source_drive(pair[0]), settings, keep=src_items)
@@ -1355,6 +1372,11 @@ def fix_modified_times(auth, db, settings, apply: bool = False,
                     # stale, and its time is the honest signal of that. Bringing the
                     # edit over is the delta's job (live, ward15: a Doc edited 10-22).
                     got["editedOnSource"] += 1
+                    continue
+                # Worked in by a colleague before its owner ever signed in: that time is their edit's (lesson 229). Most
+                # drifted copies are as old as Bitport's own write, so few are asked for their versions.
+                if apply and (t.get("modifiedTime") or "")[:19] > account_in_use.last_write(db, pair[0], sid) \
+                        and account_in_use.copy_edited(db, tgt, call, pair[0], sid, tid):
                     continue
                 got["drifted"] += 1
                 if not apply:

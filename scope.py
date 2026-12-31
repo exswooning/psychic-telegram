@@ -69,7 +69,10 @@ DRIVE_SCOPE = [
               "On by default (MIGRATE_COMMENTS=false turns it off). The API cannot author a "
               "comment as someone else, so every migrated comment is written "
               "by the target user with the original author and date prefixed "
-              "into the text. Suggestions (tracked changes) are not covered"),
+              "into the text. Suggestions (tracked changes) are not covered. "
+              "A catch-up brings new and edited comments too, except where "
+              "somebody outside can open the copy: Google decides whom it "
+              "emails about a comment, so those are named for a person"),
     ScopeItem("drive", "Shortcuts", FULL,
               "Two-pass: deferred until the shortcut's target has migrated"),
     ScopeItem("drive", "Direct ACLs (reader / commenter / writer / organizer)", FULL,
@@ -78,7 +81,9 @@ DRIVE_SCOPE = [
     ScopeItem("drive", "Timed shares (expirationTime)", FULL,
               "Carried onto the new grant. Drive only accepts an expiry on "
               "user/group grants between now and a year out; one outside that "
-              "window is dropped with a warning rather than failing the grant"),
+              "window is dropped with a warning rather than failing the grant. "
+              "Where Google takes no end date at all, the share goes without "
+              "one and the check names it"),
     ScopeItem("drive", "Drive links inside migrated mail", PARTIAL,
               "A Drive URL names a file by id, and files.copy mints a new one, "
               "so a copied link still points at the source file and dies with "

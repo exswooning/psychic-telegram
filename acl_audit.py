@@ -54,7 +54,7 @@ from db import MigrationDB          # noqa: E402
 log = logging.getLogger("acl_audit")
 
 FIELDS = ("nextPageToken,files(id,name,mimeType,shared,"
-          "permissions(id,type,role,emailAddress,domain,deleted))")
+          "permissions(id,type,role,emailAddress,domain,deleted,expirationTime))")
 
 
 def _grant_key(perm: dict, translate, source_domain: str = "",
@@ -64,7 +64,8 @@ def _grant_key(perm: dict, translate, source_domain: str = "",
 
     `id` is tenant-local and meaningless across a migration; `permissionDetails`
     describes how the grant arrived, not what it confers. What remains is who
-    and what role -- which is the thing a user would notice changing.
+    and what role -- which is the thing a user would notice changing -- and
+    until when: access that ends is not access for good (lesson 230).
     """
     role = perm.get("role")
     if role == "owner":
@@ -80,7 +81,8 @@ def _grant_key(perm: dict, translate, source_domain: str = "",
     if ptype == "user" or ptype == "group":
         if not email:
             return None
-        return (ptype, translate(email) or email, role)
+        end = (perm.get("expirationTime") or "")[:16]
+        return (ptype, translate(email) or email, f"{role} until {end}" if end else role)
     if ptype == "domain":
         domain = (perm.get("domain") or "").lower()
         # The engine rewrites a domain-wide grant to follow the tenant

@@ -9,9 +9,13 @@ from __future__ import annotations
 
 import copy
 import logging
+import sqlite3
 from datetime import datetime, timedelta
 
+from db import utc_now
+
 log = logging.getLogger(__name__)
+UNUSED = "unused-until"      # event stamp: the last time the account was seen without a sign-in
 
 
 def in_use(auth, db, source_user: str, target_user: str) -> bool:
@@ -29,7 +33,10 @@ def in_use(auth, db, source_user: str, target_user: str) -> bool:
     except Exception as exc:      # noqa: BLE001
         log.warning("[%s] could not read when %s last signed in; treated as in use: %s", source_user, target_user, exc)
         return True
-    return seen[:19] > first[:19]
+    if seen[:19] > first[:19]:
+        return True
+    db.stamp_event(source_user, UNUSED, utc_now())
+    return False
 
 
 def edited_there(db, source_user: str, source_id: str, kind: str, updated: str | None) -> bool:
@@ -39,6 +46,73 @@ def edited_there(db, source_user: str, source_id: str, kind: str, updated: str |
         return False
     wrote = datetime.fromisoformat(row["timestamp"][:19]) + timedelta(hours=1)
     return updated[:19] > wrote.isoformat()
+
+
+def content_written(db, source_user: str, source_id: str, old_side: bool = False) -> None:
+    """Bitport wrote this Drive copy's content just now: a version up to here is its own (copy_edited). `old_side`: it
+    now holds the old side's content, so nobody has to choose between two versions any more."""
+    db.stamp_event(source_user, f"drive-write:{source_id}", utc_now())
+    if old_side:
+        with db.write() as conn:
+            conn.execute("DELETE FROM audit_log WHERE source_user=? AND item_id=? AND item_type='file_edited_twice'",
+                         (source_user, source_id))
+
+
+def versions(svc, file_id: str, call, **kw) -> list[tuple[str, bool]]:
+    """(when, in the name of the account asked) for every version of a Drive file's content. Google lists every edit as a
+    version with the file's own time; a rename, a share and a comment move that time and add no version (read on
+    infinexcreation.com's files, 31 Dec 2026)."""
+    out, page = [], None
+    while True:
+        r = call(lambda p=page: svc.revisions().list(
+            fileId=file_id, pageSize=1000, pageToken=p,
+            fields="nextPageToken,revisions(modifiedTime,lastModifyingUser(me))").execute(), write=False, **kw) or {}
+        out += [(v.get("modifiedTime") or "", bool((v.get("lastModifyingUser") or {}).get("me"))) for v in r.get("revisions") or []]
+        page = r.get("nextPageToken")
+        if not page:
+            return out
+
+
+def last_write(db, source_user: str, source_id: str) -> str:
+    """When Bitport last wrote this copy's content, by its own records; "" for a file it has none of."""
+    first = db.get_audit(source_user, source_id, "file")
+    if not first:
+        return ""
+    links = db.get_audit(source_user, source_id, "link_rewrite")
+    try:      # a repair's write from before content_written: only its record tells
+        repaired = db.conn.execute("SELECT checked_at FROM finding_repair_actions WHERE source_user=? AND service='drive' AND "
+                                   "item_id=? AND detail LIKE '%supported content/grants%'", (source_user, source_id)).fetchone()
+    except sqlite3.OperationalError:      # no repair yet: no table
+        repaired = None
+    return max(x[:19] for x in (first["timestamp"], links["timestamp"] if links else "", repaired[0] if repaired else "",
+                                db.event_stamp(source_user, f"drive-write:{source_id}") or ""))
+
+
+def copy_edited(db, svc, call, source_user: str, source_id: str, target_id: str, by_time: bool = False) -> str | None:
+    """The time of a copy somebody edited in the new Workspace after Bitport last wrote its content; None when nobody
+    did. Judged by its versions, for whoever made the edit: a colleague can work in a copy whose owner has not signed in
+    yet. Until lesson 229 only the copy's time told, and any share or rename that followed put it back: the next change
+    on the old side then went over their work. Bitport writes in the owner's name, so a version in that name from before
+    they were first seen signed in is its own, recorded or not (a Doc repaired by hand on 30 Dec 2026 read as edited).
+    `by_time`: the account is in use, so a copy whose versions cannot be read is judged by its time."""
+    ours = last_write(db, source_user, source_id)
+    if not ours:
+        return None
+    later = lambda t: (datetime.fromisoformat(t[:19]) + timedelta(minutes=1)).isoformat()      # two clocks: Google's and ours
+    owner = later(max(ours, db.event_stamp(source_user, UNUSED) or ""))
+    ours = later(ours)
+    now = lambda: (call(lambda: svc.files().get(fileId=target_id, fields="modifiedTime", supportsAllDrives=True).execute(),
+                        write=False) or {}).get("modifiedTime") or ""
+    try:
+        edits = [t for t, mine in versions(svc, target_id, call) if t[:19] > (owner if mine else ours)]
+        return max(*edits, now()) if edits else None
+    except Exception as exc:      # noqa: BLE001 - gone, or a type without versions
+        log.info("[%s] could not read the versions of %s: %s", source_user, target_id, exc)
+    try:
+        seen = now() if by_time else ""
+    except Exception:      # noqa: BLE001
+        return None
+    return seen if seen[:19] > ours else None
 
 
 def careful(settings):

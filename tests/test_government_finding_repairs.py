@@ -332,7 +332,7 @@ def test_a_comment_repair_puts_the_modified_time_back_and_checks_it_late(auth, d
     import drive_engine
     settings.source_read_only = True
     calls = []
-    monkeypatch.setattr(drive_engine.DriveMigrator, "_sync_comments", lambda self, s, t: 2)
+    monkeypatch.setattr(drive_engine.DriveMigrator, "_sync_comments", lambda self, s, t, **kw: 2)
     monkeypatch.setattr(drive_engine.DriveMigrator, "_restore_modified_time",
                         lambda self, t, item, n, late_bump=False: calls.append(("restore", t, item["modifiedTime"], late_bump)))
     monkeypatch.setattr(drive_engine.DriveMigrator, "_verify_modified_times", lambda self: calls.append(("late",)))

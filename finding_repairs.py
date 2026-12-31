@@ -13,6 +13,7 @@ import logging
 import re
 import sqlite3
 
+from account_in_use import content_written
 from db import utc_now
 from verification_reads import error_detail
 
@@ -182,8 +183,9 @@ def _pages(collection, **kw):
         seen.add(token)
 
 
-def _backup(tgt, db, user, sid, tid, metadata):
+def _backup(auth, target, db, user, sid, tid, metadata):
     """Recoverable server-side TARGET copy, never export the original to a new format."""
+    tgt = auth.target_drive(target)
     name = ".Repair backup - " + metadata.get("name", tid)
     made = (
         tgt.files()
@@ -207,7 +209,31 @@ def _backup(tgt, db, user, sid, tid, metadata):
         "RETAINED",
         {"target": tid, "backup": made["id"], "version": metadata.get("version")},
     )
+    if metadata.get("mimeType") == "application/vnd.google-apps.spreadsheet":
+        try:
+            _drop_side_forms(auth, target, db, user)
+        except Exception as exc:      # noqa: BLE001 - the backup stands; a Form too many is only clutter
+            log.warning("[%s] could not look for a Form copied along with a backup: %s", user, str(exc)[:160])
     return made["id"]
+
+
+def _drop_side_forms(auth, target, db, user):
+    """Google copies a Form along with the Sheet that collects its answers, so each backup of one left a "Copy of <form>",
+    open for answers, in the person's Drive (infinexcreation.com, 31 Dec 2026, lesson 232). It is there when the copy
+    returns. To the Trash goes every Form Bitport has no record of that writes into one of its own backups."""
+    backups = {r[0].rpartition(":")[2]: r[1] for r in db.conn.execute(
+        "SELECT item_id, checked_at FROM finding_repair_actions WHERE source_user=? AND service='drive-backup'", (user,))}
+    tgt, forms = auth.target_drive(target), auth.api("target", "forms", target).forms()
+    # ponytail: the 100 newest Forms since the first backup; page through them if one person ever makes more than that
+    found = tgt.files().list(
+        q="mimeType='application/vnd.google-apps.form' and 'me' in owners and trashed=false "
+          f"and createdTime >= '{min(backups.values())[:10]}T00:00:00'",
+        orderBy="createdTime desc", pageSize=100, fields="files(id)").execute().get("files", [])
+    for fid in (f["id"] for f in found):
+        if db.conn.execute("SELECT 1 FROM id_mapping WHERE target_id=?", (fid,)).fetchone():
+            continue
+        if forms.get(formId=fid, fields="linkedSheetId").execute().get("linkedSheetId") in backups:
+            tgt.files().update(fileId=fid, supportsAllDrives=True, body={"trashed": True}, fields="id").execute()
 
 
 def _one_backup(tgt, db, user, sid, tid):
@@ -521,7 +547,7 @@ def _content_repair(auth, db, settings, user, target, sid, tid, sm, tm, etag):
             tid,
             sm,
             tm,
-            lambda: _backup(tgt, db, user, sid, tid, tm),
+            lambda: _backup(auth, target, db, user, sid, tid, tm),
         )
     if mime == "application/vnd.google-apps.document":
         from native_repair import repair_empty_doc
@@ -536,7 +562,7 @@ def _content_repair(auth, db, settings, user, target, sid, tid, sm, tm, etag):
             tid,
             sm,
             tm,
-            lambda: _backup(tgt, db, user, sid, tid, tm),
+            lambda: _backup(auth, target, db, user, sid, tid, tm),
         )
     if mime.startswith("application/vnd.google-apps."):
         raise RuntimeError(
@@ -551,7 +577,7 @@ def _content_repair(auth, db, settings, user, target, sid, tid, sm, tm, etag):
     data = src.files().get_media(fileId=sid, supportsAllDrives=True).execute()
     if not sm.get("md5Checksum") or hashlib.md5(data).hexdigest() != sm["md5Checksum"]:
         raise RuntimeError("Source bytes do not match its checksum")
-    _backup(tgt, db, user, sid, tid, tm)
+    _backup(auth, target, db, user, sid, tid, tm)
     fresh, _ = _meta(src, sid)
     if fresh.get("version") != sm.get("version"):
         raise RuntimeError("Source changed before content repair")
@@ -596,6 +622,7 @@ def _rewrite_once(auth, db, settings, user, target, sid, tid, sm, tm, etag, migr
         return out
     finally:
         if _meta(auth.target_drive(target), tid)[0].get("version") != tm.get("version"):      # it wrote
+            content_written(db, user, sid, old_side=done)
             if sm.get("mimeType", "").startswith("application/vnd.google-apps.") and sm.get("modifiedTime"):
                 migrator()._restore_modified_time(tid, {"id": sid, "modifiedTime": sm["modifiedTime"]}, 1, late_bump=True)
             if not done:
@@ -608,7 +635,8 @@ def _repair_grants(auth, db, settings, user, target, sid, tid):
     from domain_guard import require_not_source
 
     src, tgt = auth.source_drive(user), auth.target_drive(target)
-    fields = "nextPageToken,permissions(id,type,role,emailAddress,domain,allowFileDiscovery,deleted)"
+    from drive_engine import _expiry_is_settable, _grantee, _share_key, put_share
+    fields = "nextPageToken,permissions(id,type,role,emailAddress,domain,allowFileDiscovery,deleted,expirationTime)"
     source = _pages(
         src.permissions(), fileId=sid, supportsAllDrives=True, fields=fields
     )
@@ -621,6 +649,7 @@ def _repair_grants(auth, db, settings, user, target, sid, tid):
         or address
     )
     have = {_grant_key(p, lambda v: v) for p in current if not p.get("deleted")}
+    held = {_grantee(p): p for p in current if not p.get("deleted")}
     changed = 0
     for p in source:
         if p.get("deleted") or p.get("role") == "owner":
@@ -675,13 +704,12 @@ def _repair_grants(auth, db, settings, user, target, sid, tid):
                 else p.get("domain")
             )
         require_not_source(target.rsplit("@", 1)[-1], settings.source_domain)
-        tgt.permissions().create(
-            fileId=tid,
-            supportsAllDrives=True,
-            body=body,
-            sendNotificationEmail=False,
-            fields="id",
-        ).execute()
+        if body.get("emailAddress") and p.get("expirationTime") and _expiry_is_settable(p["expirationTime"]):
+            body["expirationTime"] = p["expirationTime"]
+        if not put_share(tgt, lambda fn: fn(), tid, body, held.get(_grantee(body))):
+            continue
+        # On record as Bitport's own, like every other grant: a catch-up changes and ends only those (lesson 229).
+        db.log_audit(user, _share_key(sid, body), "acl", "SUCCESS", f"role={body['role']}")
         changed += 1
     # Never assert that a create response alone proves sharing parity.
     now = _pages(tgt.permissions(), fileId=tid, supportsAllDrives=True, fields=fields)
@@ -691,7 +719,11 @@ def _repair_grants(auth, db, settings, user, target, sid, tid):
         if not p.get("deleted")
     }
     actual = {_grant_key(p, lambda v: v) for p in now if not p.get("deleted")}
-    if wanted - actual:
+    left = wanted - actual
+    if left and {(kind, who, role.partition(" until ")[0]) for kind, who, role in left} <= actual:
+        raise RuntimeError("Google takes no end date for a share of this file in the new Workspace, so it was given without one: "
+                           "somebody has to end it by hand on that day")
+    if left:
         raise RuntimeError("Sharing readback still has missing grants")
     return changed
 
@@ -839,6 +871,7 @@ def repair_drive(auth, db, settings, user, result, apply=False):
     src, tgt = auth.source_drive(user), auth.target_drive(target)
     out = {"candidates": 0, "changed": 0, "verified": 0, "errors": [], "needsPerson": []}
     repaired_structures = set()
+    unasked = getattr(settings, "unasked", False)      # the repair after a check, not one a person ordered
     dm = None      # one Drive migrator for every comment repair, so the late modifiedTime check runs once at the end
 
     def migrator():
@@ -893,13 +926,14 @@ def repair_drive(auth, db, settings, user, result, apply=False):
             if not apply or settings.dry_run:
                 continue
             if comments:
-                n = migrator()._sync_comments(sid, tid)
+                rest = {"id": sid, "modifiedTime": db.last_synced_modified_time(user, sid, "file")}
+                migrator()._their_edit(rest, tid)      # an edit made in the new Workspace keeps its time
+                n = migrator()._sync_comments(sid, tid, standing=unasked)
                 if n:
                     # A comment moves the file's modifiedTime (at once, and again minutes later): put the source's
                     # back and have the late check watch it. Left out, F-suspend's acceptance repair wrote 5 comments
                     # and its own re-check then failed the user on 5 moved times (VM, 28 Nov 2026).
-                    migrator()._restore_modified_time(tid, {"id": sid, "modifiedTime": db.last_synced_modified_time(user, sid, "file")},
-                                                      n, late_bump=True)
+                    migrator()._restore_modified_time(tid, rest, n, late_bump=True)
                 out["changed"]+=n
                 out["verified"]+=1
                 record(db,user,"drive",sid,"RECHECK_REQUIRED",{"scope":"comment threads"})
@@ -912,6 +946,21 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                 )
             if sm.get("mimeType") != tm.get("mimeType"):
                 raise RuntimeError("Source and target types differ")
+            content = form_title or doc_layout or sheet_structure or sheet_cells or any(
+                d.startswith("content differs") for d in diffs)
+            theirs = migrator()._their_edit({"id": sid, "mimeType": sm.get("mimeType")}, tid)
+            if unasked and theirs and content:
+                # A colleague can work in a copy whose owner has not signed in yet, and that owner is all account_in_use
+                # looks at: the repair wrote the old side's content over their edit (lesson 229).
+                reason = ("Somebody edited this file in the new Workspace after it was migrated, so what differs is their "
+                          "work. Nothing was changed. A check on the One-to-one page with its repair box ticked puts the "
+                          "old version back.")
+                out["needsPerson"].append({"source": sid, "reason": reason})
+                record(db, user, "drive", sid, "NEEDS_ATTENTION", {"target": tid, "reason": reason})
+                content = form_title = doc_layout = sheet_structure = sheet_cells = False
+                diffs = [d for d in diffs if d.startswith("grant missing on the target:")]
+                if not diffs:
+                    continue
             if form_title:
                 if sm.get("mimeType") != "application/vnd.google-apps.form":
                     raise RuntimeError("Form title finding does not map to a Form")
@@ -931,6 +980,7 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                     out["needsPerson"].append({"source": sid, "reason": reason})
                     record(db, user, "drive", sid, "NEEDS_ATTENTION", {"target": tid, "reason": reason})
                     continue
+                content_written(db, user, sid)
                 migrator()._restore_modified_time(tid, {"id": sid, "modifiedTime": sm.get("modifiedTime")}, styled,
                                                   late_bump=True)
                 out["changed"] += 1
@@ -949,6 +999,8 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                     migrator()._restore_modified_time(tid, {"id": sid, "modifiedTime": sm["modifiedTime"]}, realigned,
                                                       late_bump=True)
                 structure = _sheet_protection_editors(auth, db, settings, user, target, sid, tid)
+                if realigned or structure["changed"]:
+                    content_written(db, user, sid)
                 out["changed"] += realigned + structure["changed"]
                 out["verified"] += structure["verified"]
                 repaired_structures.add(sid)
@@ -967,8 +1019,8 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                     # A grant moves the file's modifiedTime at once: put the source's back, as every other granting
                     # path does. Left out, each grant this repair added read "modified time not preserved" on the very
                     # next check (a. -> b., 8 Dec 2026: 6 files of the share_add tests).
-                    tgt.files().update(fileId=tid, supportsAllDrives=True, fields="id",
-                                       body={"modifiedTime": sm["modifiedTime"]}).execute()
+                    tgt.files().update(fileId=tid, supportsAllDrives=True, fields="id", body={
+                        "modifiedTime": theirs if theirs and not content else sm["modifiedTime"]}).execute()
                 out["verified"] += 1
             record(
                 db,
@@ -976,7 +1028,7 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                 "drive",
                 sid,
                 "RECHECK_REQUIRED",
-                {"target": tid, "scope": "supported content/grants"},
+                {"target": tid, "scope": "content and sharing"},
             )
         except Exception as exc:
             message = error_detail(exc)

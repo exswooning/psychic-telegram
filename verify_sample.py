@@ -151,7 +151,7 @@ def _drive_file_workers() -> int:
     except ValueError:
         return 6
 DRIVE_META_FIELDS = ("id,name,mimeType,parents,size,md5Checksum,modifiedTime,trashed,ownedByMe,version,"
-                     "permissions(id,type,role,emailAddress,domain,deleted)")
+                     "permissions(id,type,role,emailAddress,domain,deleted,expirationTime)")
 # Files larger than this are compared by size and MD5 only. Both sides are read into
 # memory to hash, and a sample is small; a 2 GB video is not what it is for.
 MAX_COMPARE_BYTES = 25 * 1024 * 1024
@@ -1427,7 +1427,7 @@ class Verifier:
         while True:
             r = self._x(lambda t=token: svc.permissions().list(
                 fileId=fid, supportsAllDrives=True, pageToken=t, pageSize=100,
-                fields="nextPageToken,permissions(id,type,role,emailAddress,domain,deleted)").execute())
+                fields="nextPageToken,permissions(id,type,role,emailAddress,domain,deleted,expirationTime)").execute())
             out.extend(r.get("permissions", []))
             token = r.get("nextPageToken")
             if not token:

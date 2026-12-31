@@ -32,7 +32,7 @@ import os
 import re
 import sys
 
-from db import utc_now
+from account_in_use import content_written
 
 log = logging.getLogger("form_relink")
 
@@ -54,6 +54,9 @@ def _linked_now(auth, db, user: str, form: str, copied_sheet: str) -> bool:
     if got.get("linkedSheetId") != copied_sheet:
         return False
     db.log_audit(user, form, "form_link", STATUS, f"{STATUS}: target form {copied} -> sheet {copied_sheet}")
+    for owner, sheet in db.conn.execute("SELECT source_user, source_id FROM id_mapping WHERE target_id=? AND type='file'",
+                                        (copied_sheet,)).fetchall():
+        content_written(db, owner, sheet)      # the tab a link adds is nobody's edit of the Sheet
     return True
 
 
@@ -190,8 +193,7 @@ def relink(auth, db, settings, apply: bool, run_script=_link_in_browser) -> dict
             try:
                 drv.permissions().delete(fileId=fid, permissionId=perm, supportsAllDrives=True).execute()
                 drv.files().update(fileId=fid, body={"modifiedTime": was}, supportsAllDrives=True).execute()
-                # Google can move the time to the link's own write minutes later: not a person's edit (lesson 214).
-                db.stamp_event(user, f"drive-write:{sid}", utc_now())
+                content_written(db, user, sid)      # the link's own write is not a person's edit (lesson 214)
             except Exception as exc:      # noqa: BLE001 - every file gets its own attempt
                 report["errors"].append(f"{fid}: admin access or time not restored: {exc}")
     return report

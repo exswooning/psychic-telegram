@@ -39,6 +39,7 @@ import itertools
 import re
 import threading
 from collections import defaultdict, deque
+from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
 from googleapiclient.errors import HttpError
@@ -85,6 +86,54 @@ def http_error(status: int, reason: str = "", message: str = "") -> HttpError:
 # ======================================================================
 # Base service
 # ======================================================================
+def _asked_for(fields: str) -> dict:
+    """Google's partial-response syntax, "a,b(c,d/e)", as nested dicts; an empty one means all of it."""
+    out: dict = {}
+    stack, name = [out], ""
+
+    def close():
+        nonlocal name
+        node = stack[-1]
+        for part in (x for x in name.strip().split("/") if x):
+            node = node.setdefault(part, {})
+        name = ""
+        return node
+    for ch in fields:
+        if ch == "(":
+            stack.append(close())
+        elif ch in ",)":
+            if name.strip():
+                close()
+            if ch == ")":
+                stack.pop()
+        else:
+            name += ch
+    if name.strip():
+        close()
+    return out
+
+
+def _only_asked_for(value, kw: dict):
+    """Google answers with the fields a request names and no others. The stand-ins gave everything: code that read a
+    share's expirationTime without ever asking for it passed its tests, and lost the end date live (lesson 230)."""
+    def cut(v, want):
+        if not want or "*" in want:
+            return v
+        if isinstance(v, list):
+            return [cut(x, want) for x in v]
+        return {k: cut(v[k], sub) for k, sub in want.items() if k in v} if isinstance(v, dict) else v
+    if not isinstance(value, dict) or "error" in value:
+        return value
+    if isinstance(kw.get("fields"), str):
+        value = cut(value, _asked_for(kw["fields"]))
+    person = kw.get("personFields") or kw.get("readMask")
+    if isinstance(person, str):      # People: the fields of each person, not of the reply
+        keep = dict.fromkeys(["resourceName", "etag", *(x.strip() for x in person.split(","))], {})
+        value = cut(value, keep) if "resourceName" in value else {
+            k: cut(v, keep) if k in ("connections", "otherContacts") else v for k, v in value.items()}
+    return value
+
+
 class _Call:
     """A pending request. `.execute()` is where recording and faults happen."""
 
@@ -96,7 +145,7 @@ class _Call:
         rng = self.headers.get("Range")
         self.svc.calls.append((self.name, dict(self.kwargs, **({"Range": rng} if rng else {}))))
         self.svc._maybe_fail(self.name)
-        out = self.fn(**self.kwargs)
+        out = _only_asked_for(self.fn(**self.kwargs), self.kwargs)
         if rng and isinstance(out, (bytes, bytearray)):
             first, last = (int(x) for x in rng.split("=", 1)[1].split("-"))
             out = out[first:last + 1]
@@ -225,18 +274,22 @@ class FakeDrive(FakeService):
         if meta is not None:
             meta["version"] = str(int(meta.get("version") or 0) + 1)
 
-    def _new_revision(self, fid: str) -> None:
+    def _new_revision(self, fid: str, by: Optional[str] = None) -> None:
+        """`by`: somebody else than the account this service answers for."""
         meta = self.store.get(fid) or {}
-        self._revisions[fid].append({"id": f"rev{len(self._revisions[fid]) + 1}",
-                                     "modifiedTime": meta.get("modifiedTime")})
+        when = meta.get("modifiedTime")
+        if when == NATIVE_IMPORT_TIME:      # a version is dated at its write, whatever the file shows (read live, 31 Dec 2026)
+            when = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self._revisions[fid].append({"id": f"rev{len(self._revisions[fid]) + 1}", "modifiedTime": when,
+                                     "lastModifyingUser": {"me": by is None}})
         if fid in self.store and fid in self.content:
             meta["headRevisionId"] = self._revisions[fid][-1]["id"]
 
     # -- source-side edits, as a person would make them (mirror tests) ------
-    def edit_native(self, fid: str, export_bytes: bytes, mtime: str) -> None:
+    def edit_native(self, fid: str, export_bytes: bytes, mtime: str, by: Optional[str] = None) -> None:
         self.exports[fid] = export_bytes
         self.store[fid]["modifiedTime"] = mtime
-        self._new_revision(fid)
+        self._new_revision(fid, by)
         self._mark(fid)
 
     def rename(self, fid: str, name: str) -> None:
@@ -350,14 +403,14 @@ class FakeDrive(FakeService):
         return p
 
     def touch(self, file_id: str, mtime: str,
-              data: Optional[bytes] = None) -> None:
+              data: Optional[bytes] = None, by: Optional[str] = None) -> None:
         """Simulate the user editing a file — drives the delta-pass tests."""
         self.store[file_id]["modifiedTime"] = mtime
         if data is not None:
             self.content[file_id] = data
             self.store[file_id]["size"] = str(len(data))
             self.store[file_id]["md5Checksum"] = hashlib.md5(data).hexdigest()
-            self._new_revision(file_id)
+            self._new_revision(file_id, by)
         self._mark(file_id)
 
     # -- state assertions for tests --------------------------------------
@@ -434,6 +487,13 @@ class FakeDrive(FakeService):
         return cid
 
 
+_SETTINGS = ("folderColorRgb", "contentRestrictions", "copyRequiresWriterPermission", "writersCanShare")
+
+
+def _locked(meta: Optional[dict]) -> bool:
+    return any(r.get("readOnly") for r in (meta or {}).get("contentRestrictions") or [])
+
+
 class _DriveFiles:
     def __init__(self, svc: FakeDrive):
         self.s = svc
@@ -497,6 +557,9 @@ class _DriveFiles:
             rows = [f for f in rows if wanted in (f.get("parents") or [])]
         if "trashed = false" in (q or "") or "trashed=false" in (q or ""):
             rows = [f for f in rows if not f.get("trashed")]
+        kinds = re.findall(r"mimeType\s*=\s*'([^']+)'", q or "")
+        if kinds:
+            rows = [f for f in rows if f.get("mimeType") in kinds]
         for k, v in _Q_APPPROP.findall(q or ""):
             rows = [f for f in rows if (f.get("appProperties") or {}).get(k) == v]
         if "not 'me' in owners" in (q or ""):
@@ -546,7 +609,10 @@ class _DriveFiles:
             return copy.deepcopy(self.s.store[self.s.root_id])
         if fileId not in self.s.store:
             raise http_error(404, "notFound", f"File not found: {fileId}")
-        return copy.deepcopy(self.s.store[fileId])
+        f = copy.deepcopy(self.s.store[fileId])
+        if f.get("owners"):      # as on a listing; one a test stored itself stands
+            f.setdefault("ownedByMe", any(o.get("emailAddress") == self.s.owner for o in f["owners"]))
+        return f
 
     def get_media(self, **kw):
         return _Call(self.s, "files.get_media", self._get_media, kw)
@@ -590,6 +656,7 @@ class _DriveFiles:
         if parents and parents[0] in self.s.shared_drives:
             meta["driveId"] = parents[0]          # in a shared drive: the drive owns it
             meta["owners"] = []
+        meta.update({k: body[k] for k in _SETTINGS if k in body})
         if body.get("shortcutDetails"):
             meta["shortcutDetails"] = body["shortcutDetails"]
         if body.get("appProperties"):
@@ -665,6 +732,7 @@ class _DriveFiles:
             "driveId": parents[0] if parents and parents[0] in dest.shared_drives else None,
             "capabilities": {"canDownload": True},
         }
+        new_meta.update({k: body[k] for k in _SETTINGS if k in body})
         if body.get("appProperties"):
             new_meta["appProperties"] = dict(body["appProperties"])
         if body.get("createdTime"):
@@ -684,7 +752,11 @@ class _DriveFiles:
             new_meta["modifiedTime"] = NATIVE_IMPORT_TIME
         dest.store[new_id] = new_meta
         if new_id in dest.content or new_id in dest.exports:
-            dest._new_revision(new_id)
+            dest._new_revision(new_id, None if dest is src else src.owner)
+        for form in [f for f in list(src.store.values()) if f.get("linkedSheetId") == fileId] if dest is src else []:
+            # The Form that writes into a Sheet is copied along with it (read live, 31 Dec 2026, lesson 232).
+            side = dest.add_native(f"Copy of {form['name']}", kind="form")
+            dest.store[side]["linkedSheetId"] = new_id
         dest._mark(new_id)
         return result
 
@@ -753,10 +825,20 @@ class _DriveFiles:
         if fileId not in self.s.store:
             raise http_error(404, "notFound", fileId)
         meta = self.s.store[fileId]
+        up, seen = list(addParents.split(",") if addParents else []), set()
+        while up:      # Google keeps folders a tree
+            p = up.pop()
+            if p == fileId and meta.get("mimeType") == FOLDER_MIME:
+                raise http_error(403, "cannotMoveIntoItself", "a folder cannot be moved into itself")
+            if p not in seen:
+                seen.add(p)
+                up += (self.s.store.get(p) or {}).get("parents") or []
+        if _locked(meta) and (media_body is not None or "name" in (body or {})):
+            raise http_error(403, "fileLockedError", "a locked file takes no new content and no new title")
         # The move out of staging does not take a native file's modifiedTime
         # either (live); a plain update afterwards does.
         moving_native = bool(removeParents) and fileId in self.s.exports
-        for k in ("name", "modifiedTime", "description", "starred", "trashed"):
+        for k in ("name", "modifiedTime", "description", "starred", "trashed", *_SETTINGS):
             if body and k in body and not (k == "modifiedTime" and moving_native):
                 meta[k] = body[k]
         if body and body.get("appProperties"):
@@ -899,6 +981,11 @@ class _DrivePermissions:
         return _Call(self.s, "permissions.create", self._create, kw)
 
     def _create(self, fileId: str, body: dict, **_):
+        who = lambda p: (p.get("type"), (p.get("emailAddress") or p.get("domain") or "").lower())
+        if any(who(p) == who(body) and not p.get("permissionDetails") for p in self.s.perms[fileId]):
+            # A person has one permission on a file. What Google does with a second create is not published and was not
+            # measured, so no code may count on it: a changed role is permissions.update.
+            raise http_error(400, "alreadyHasAccess", "a second permissions.create for somebody who has access")
         p = dict(body)
         p["id"] = self.s._new_id("perm")
         self.s.perms[fileId].append(p)
@@ -917,19 +1004,24 @@ class _DrivePermissions:
 
     def _delete(self, fileId: str, permissionId: str, **_):
         self.s.perms[fileId] = [p for p in self.s.perms[fileId] if p.get("id") != permissionId]
-        if fileId in self.s.store:
-            self.s._mark(fileId)
+        self._moved(fileId)
         return {}
+
+    def _moved(self, fileId: str) -> None:
+        if fileId in self.s.store:
+            self.s.store[fileId]["modifiedTime"] = PERMISSION_BUMP_TIME
+            self.s._mark(fileId)
 
     def update(self, **kw):
         return _Call(self.s, "permissions.update", self._update, kw)
 
-    def _update(self, fileId: str, permissionId: str, body: dict, **_):
+    def _update(self, fileId: str, permissionId: str, body: dict, removeExpiration: bool = False, **_):
         for p in self.s.perms[fileId]:
             if p.get("id") == permissionId:
                 p.update(body)
-                if fileId in self.s.store:
-                    self.s._mark(fileId)
+                if removeExpiration:
+                    p.pop("expirationTime", None)
+                self._moved(fileId)
                 return dict(p)
         raise http_error(404, "notFound", permissionId)
 
@@ -948,6 +1040,8 @@ class _DriveComments:
         return _Call(self.s, "comments.create", self._create, kw)
 
     def _create(self, fileId: str, body: dict, **_):
+        if _locked(self.s.store.get(fileId)):
+            raise http_error(403, "fileLockedError", "a locked file takes no comments")
         cid = self.s._new_id("cmt")
         entry = {"id": cid, "content": body.get("content", ""),
                 "author": {"displayName": self.s.owner}, "replies": []}
@@ -959,9 +1053,31 @@ class _DriveComments:
         return {"id": cid}
 
 
-class _DriveReplies:
-    def __init__(self, svc: FakeDrive):
-        self.s = svc
+    def update(self, **kw):
+        return _Call(self.s, "comments.update", self._update, kw)
+
+    def _update(self, fileId: str, commentId: str, body: dict, **_):
+        return self._rewrite(next((c for c in self.s.comment_store.get(fileId, []) if c["id"] == commentId), None), fileId, body)
+
+    def _rewrite(self, row: Optional[dict], fileId: str, body: dict) -> dict:
+        if row is None:
+            raise http_error(404, "notFound", "no such comment")
+        if _locked(self.s.store.get(fileId)) or row["author"]["displayName"] != self.s.owner:
+            raise http_error(403, "insufficientFilePermissions", "only the creator of a comment can edit it")
+        row["content"] = body["content"]
+        if fileId in self.s.store:
+            self.s.store[fileId]["modifiedTime"] = COMMENT_BUMP_TIME
+            self.s._mark(fileId)
+        return {"id": row["id"]}
+
+
+class _DriveReplies(_DriveComments):
+    def list(self, **kw):
+        raise NotImplementedError("replies.list")
+
+    def _update(self, fileId: str, commentId: str, replyId: str, body: dict, **_):
+        replies = next((c.get("replies") or [] for c in self.s.comment_store.get(fileId, []) if c["id"] == commentId), [])
+        return self._rewrite(next((r for r in replies if r["id"] == replyId), None), fileId, body)
 
     def create(self, **kw):
         return _Call(self.s, "replies.create", self._create, kw)
@@ -974,9 +1090,12 @@ class _DriveReplies:
         for c in self.s.comment_store.get(fileId, []):
             if c["id"] == commentId:
                 c.setdefault("replies", []).append(
-                    {"id": rid, "content": body.get("content", "")}
+                    {"id": rid, "content": body.get("content", ""), "author": {"displayName": self.s.owner},
+                     **({"action": body["action"]} if body.get("action") else {})}
                 )
-        return {"id": rid}
+                if body.get("action"):
+                    c["resolved"] = body["action"] == "resolve"
+        return {"id": rid, "content": body.get("content", ""), "action": body.get("action")}
 
 
 class _DriveDrives:

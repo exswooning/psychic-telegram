@@ -96,6 +96,7 @@ def test_the_time_google_moves_after_bitports_own_repair_is_not_a_persons_edit(a
         conn.execute("UPDATE audit_log SET timestamp='2026-01-01T07:46:22Z' WHERE item_id=? AND item_type='file'", (fid,))
     dm = DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, DailyQuotaGuard(db, TGT_USER, 1 << 40))
     repaired = utc_now()
+    account_in_use.content_written(db, SRC_USER, fid)
     dm._restore_modified_time(tid, {"id": fid, "modifiedTime": "2026-01-01T06:00:00Z"}, 1, late_bump=True)
     tgt.touch(tid, repaired, b"first")                            # Google's late move, to the repair's own time
     src.touch(fid, "2098-01-01T00:00:00.000Z", b"newer")
