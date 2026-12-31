@@ -442,13 +442,14 @@ class GmailMigrator:
         384 duplicates). Asked once per user."""
         if not hasattr(self, "_unknown_target_mail"):
             try:
-                total = self.tgt.users().getProfile(userId="me").execute().get("messagesTotal", 0)
+                total = self._retry(lambda: self.tgt.users().getProfile(userId="me").execute(),
+                                    label="gmail.getProfile").get("messagesTotal", 0)
                 mapped = self.db.conn.execute("SELECT COUNT(*) FROM id_mapping WHERE source_user=? AND type='message'",
                                               (self.source_user,)).fetchone()[0]
                 # ponytail: 5 spares Google's welcome mail; a per-message lookup is the cost of being wrong
                 self._unknown_target_mail = total - mapped > 5
-            except Exception:      # noqa: BLE001 - unreadable: insert as before (the retry guard still adopts)
-                self._unknown_target_mail = False
+            except Exception:      # noqa: BLE001 - unknown means look: the slow side, and the safe one (lesson 221)
+                self._unknown_target_mail = True
         return self._unknown_target_mail
 
     def _may_have_landed(self, source_id: str | None) -> bool:

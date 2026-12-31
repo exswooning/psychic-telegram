@@ -11,6 +11,11 @@ def _yes(cell) -> bool:
     return bool(re.match(r"(?i)(y|yes)\b", (cell or "").strip()))
 
 
+def _deployed(cell) -> bool:
+    """Yes, the day it went live ("30 Dec 09:35Z", "page 31 Dec 05:49Z"), or nothing to deploy ("-", "tests only")."""
+    return _yes(cell) or bool(re.match(r"(page )?\d{1,2} [A-Z][a-z]{2}\b|-|tests only", (cell or "").strip()))
+
+
 def open_lessons(text: str) -> list[str]:
     rows, header = [], None
     for line in text.splitlines():
@@ -22,7 +27,7 @@ def open_lessons(text: str) -> list[str]:
                 header = cells
             continue
         row = dict(zip(header, cells))
-        if not (_yes(row.get("Automatic")) and _yes(row.get("Deployed"))):
+        if not (_yes(row.get("Automatic")) and _deployed(row.get("Deployed"))):
             rows.append(f"#{row.get('#')} {row.get('Issue', '')[:90]} -> {row.get('Next step', '')[:110]}")
     return rows
 
