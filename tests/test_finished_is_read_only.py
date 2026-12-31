@@ -231,3 +231,18 @@ def test_a_check_of_a_finished_migration_repairs_nothing(cp, monkeypatch, tmp_pa
     said = []
     verify_sample.run_and_save(None, None, SimpleNamespace(account_id=7), progress=said.append, repair_after_user=True)
     assert seen["on_user"] is None and "repairs stay off" in said[0]
+
+
+def test_when_bitport_last_changed_something_is_on_record(tmp_path):
+    from db import MigrationDB
+    db = MigrationDB(str(tmp_path / "ledger.db"))
+    assert lifecycle.last_change(db.path) is None
+    with db.write() as c:
+        c.executemany("INSERT INTO audit_log(source_user, item_id, item_type, status, timestamp) VALUES ('a@x', ?, 'file', ?, ?)", [
+            ("1", "SUCCESS", "2026-11-30T05:05:21Z"), ("2", "SKIPPED_NO_DOWNLOAD", "2026-12-03T00:00:00Z")])      # a skip changed nothing
+    assert lifecycle.last_change(db.path) == "2026-11-30T05:05:21Z"
+    with db.write() as c:
+        c.execute("CREATE TABLE issue_fix_log (fixed_at TEXT)")
+        c.execute("INSERT INTO issue_fix_log VALUES ('2026-12-01T00:00:00Z')")
+    assert lifecycle.last_change(db.path) == "2026-12-01T00:00:00Z"
+    assert lifecycle.last_change(str(tmp_path / "none.db")) is None

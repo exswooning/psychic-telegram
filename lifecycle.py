@@ -26,6 +26,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable
@@ -62,6 +63,19 @@ def state(account_id: int) -> dict:
         row = c.execute("SELECT * FROM migration_lifecycle WHERE account_id=?",
                         (account_id,)).fetchone()
     return dict(row) if row else {}
+
+
+def last_change(ledger: str) -> str | None:
+    """When Bitport last changed something in this pair's Workspaces, by its own records (lesson 247: the operator asked,
+    and only a person with scripts could answer). None: no such record, or it could not be read."""
+    try:
+        with cpdb.ro(ledger) as c:
+            fixes = c.execute("SELECT 1 FROM sqlite_master WHERE name='issue_fix_log'").fetchone()      # made by the first repair
+            return max((at for (at,) in c.execute(
+                "SELECT max(timestamp) FROM audit_log WHERE status='SUCCESS' UNION ALL SELECT max(created_at) FROM id_mapping"
+                + (" UNION ALL SELECT max(fixed_at) FROM issue_fix_log" if fixes else "")) if at), default=None)
+    except sqlite3.Error:
+        return None
 
 
 def _seen(account_id: int, now: datetime) -> None:

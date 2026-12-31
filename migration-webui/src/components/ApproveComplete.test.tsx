@@ -37,7 +37,7 @@ describe('approving in the simple view', () => {
     lifecycle.mockResolvedValue(view())
     approve.mockResolvedValue({ ok: true, actionId: 1, detail: 'approved' })
     render(<ApproveComplete />)
-    expect(await screen.findByText(/removes its own access to both Workspaces 30 days later/)).toBeInTheDocument()
+    expect(await screen.findByText(/changes nothing in either Workspace any more, and removes its own access to both 30 days later/)).toBeInTheDocument()
     expect(screen.queryByTestId('teardown-plan')).toBeNull()
     expect(screen.queryByText(/gcloud/)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Approve as finished' }))
@@ -57,6 +57,14 @@ describe('approving in the simple view', () => {
     render(<ApproveComplete />)
     expect(await screen.findByTestId('teardown-due')).toHaveTextContent(/by boss@x.com.*in 3 days.*take the approval back until then/)
     expect(screen.queryByTestId('approve-complete-go')).toBeNull()
+  })
+  // "check if there have been any modifications on the new side" took a person with scripts (dharan.gov.np, 31 Dec 2026).
+  it.each([false, true])('says that nothing changes there since, and when Bitport last changed something (full view: %s)', async (full) => {
+    setFullView(full)
+    const at = new Date(2026, 10, 30, 10, 50)
+    lifecycle.mockResolvedValue({ ...view({ approved_at: '2026-12-25T05:31:53Z', approved_by: 'boss@x.com', teardown_due_at: '2027-01-24T05:31:53Z' }), lastChangeAt: at.toISOString() })
+    render(<ApproveComplete />)
+    expect(await screen.findByTestId('teardown-due')).toHaveTextContent(/changes nothing in either Workspace\. The last change it made was: .*30.*10:50/)
   })
 })
 

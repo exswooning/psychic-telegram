@@ -189,6 +189,8 @@ export interface LifecycleView {
            torn_down_at?: string | null; last_result?: string | null; first_seen_at?: string }
   plan: TeardownSide[]
   teardownDays: number
+  /** When Bitport last changed something in either Workspace, by its own records. */
+  lastChangeAt?: string | null
   /** Tenants whose "Allow users to create projects" setup turned on for this migration
    *  and nobody has turned off yet. unattended: an admin login is kept, so approval does
    *  it; otherwise the card asks for the password once. */

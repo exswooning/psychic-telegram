@@ -145,6 +145,7 @@ async def lifecycle_view(account_id: int | None = None, op: core.Operator = core
         return {"accountId": aid, "state": lifecycle.state(aid) if aid else {},
                 "plan": lifecycle.plan(aid) if aid else [],
                 "projectCreation": core._project_creation_owed(aid),
+                "lastChangeAt": lifecycle.last_change(core._ledger_path(aid)) if aid else None,
                 "teardownDays": lifecycle.TEARDOWN_DAYS}
     return await core._off_loop(_read)
 

@@ -39,7 +39,7 @@ const HOW: Topic[] = [
   { q: 'How does the client get their domain on the new Workspace?', go: ['Open Migrations', '/migrations'],
     a: 'Once everyone is migrated, the migration\'s page lists the steps in order. The old Workspace has to let go of the domain before the new one can have it. Google can take up to two days for that, and up to seven if the old Workspace was bought from a reseller. Emails sent to the domain may not arrive until then, so pick a quiet time. Who may write to a group is not migrated: before the switch, check in the new Workspace that people outside may write to groups like sales@. When the new Workspace has the domain, one click on that page gives each person and group their address on it, extra addresses too. After the switch, Bitport brings over whatever arrived in the meantime.' },
   { q: 'When is a migration finished?', go: ['Open the final report', '/report'],
-    a: 'When you approve it on the final report, once the client is happy. Bitport\'s access to both Workspaces is removed 30 days later. Until then you can undo the approval.' },
+    a: 'When you approve it on the final report, once the client is happy. From then on Bitport changes nothing in either Workspace, and its access is removed 30 days later. Until then you can undo the approval. The report also says when Bitport last changed something there.' },
   { q: 'Where are past clients?', go: ['Open Migrations', '/migrations'],
     a: 'On Migrations, under Past clients, with when each one ran. History and access, on a client, lists everything Bitport did there and says whether it can still open their Workspaces.' },
   { q: 'Does anything change in the old Workspace?',
