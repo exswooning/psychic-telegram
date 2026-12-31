@@ -97,6 +97,8 @@ _ERRORS = {
                     "run.coverage_incomplete": "a pass whose coverage check runs before its findings are repaired",
                     "run.google_unavailable": "Google's own 5xx through every retry; nothing on our side causes it",
                     "run.shared_drive_5xx": "Google's own 500 on a shared drive lookup; nothing on our side causes it",
+                    "run.shared_drive_deleted": "needs somebody to delete a migrated shared drive on b.; the unit test does",
+                    "run.shared_drive_no_way_in": "needs somebody to take b.'s administrator out of a drive; the unit test does",
                     "gmail.dms_copy_unrewritten": "needs a rewritten email that Gmail reads back differently; the unit test fakes it",
                     "gmail.old_drive_links": "Google's import decides which email it moves as it was; the unit test fakes it",
                     "gmail.dms_reconcile_mismatch": "Google's DMS import decides it; split mail reconciles what it finds",
@@ -192,6 +194,8 @@ UNIT_TESTS = {
     "run.coverage_incomplete": "tests/test_campaign.py",          # named and classified (run 7, 21 Nov 2026)
     "run.google_unavailable": "tests/test_known_issues_run_kinds_dns.py",   # named (incident #255, 22 Nov 2026)
     "run.shared_drive_5xx": "tests/test_owe_dms_stale_snapshot.py",      # named (incident #444, 7 Dec 2026)
+    "run.shared_drive_deleted": "tests/test_shared_drives_follow.py",
+    "run.shared_drive_no_way_in": "tests/test_shared_drives_follow.py",
     "gmail.dms_copy_unrewritten": "tests/test_split_mail_safety.py",     # the pass replaces DMS copies (7 Dec 2026)
     "gmail.old_drive_links": "tests/test_setup_review.py",             # lesson 169
     "gmail.dms_reconcile_mismatch": "tests/test_split_mail_safety.py",   # named (fp2 run 15, t03; 24 Nov 2026)

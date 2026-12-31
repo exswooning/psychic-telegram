@@ -119,7 +119,8 @@ DRIVE_SCOPE = [
               "Dropped and logged SKIPPED_UNMAPPED_IDENTITY. A high count "
               "usually means an incomplete identity_map, not a real change"),
     ScopeItem("drive", "Inherited (folder-derived) permissions", FULL,
-              "Not copied per-file; re-derived from the migrated parent folder"),
+              "Not given to each file again: the migrated folder lets the same people in. A copy that waits "
+              "outside its colleague's folder has them as its own shares meanwhile"),
     ScopeItem("drive", "File ownership", PARTIAL,
               "The target user genuinely owns everything that lands, in both "
               "modes. What is NOT possible is transferring the *original* "
@@ -137,12 +138,13 @@ DRIVE_SCOPE = [
     ScopeItem("drive", "Apps Script projects", PARTIAL,
               "Exported as JSON only. Container-bound scripts lose their binding"),
     ScopeItem("drive", "Shared Drives (Team Drives)", PARTIAL,
-              "Migrated by shared_drives.py, which reuses the Drive engine "
-              "against a corpora='drive' traversal. Drive-level membership "
-              "(organizer/fileOrganizer/writer/commenter/reader) is restored "
-              "organizer-first. Group and domain grants on a drive are NOT "
-              "recreated — they need the group provisioned on the target "
-              "first, and are logged SKIPPED_NOT_A_USER"),
+              "Files, folders, the drive's name, its members with their "
+              "roles (people, groups, everyone in the domain) and who may "
+              "open, download and share what is in it. A catch-up brings "
+              "along what changed there since. NOT carried: the drive's "
+              "colour and picture, and who hid it from their own list. A "
+              "group with no group in the new Workspace is named "
+              "(SKIPPED_NOT_A_USER), and so is a drive nobody can be read as"),
     ScopeItem("drive", "Shared-with-me files owned by a COLLEAGUE", NONE,
               "Skipped when OWNED_ONLY=true (default), and correctly so: the "
               "owner's own migration carries the file, and the recipient's "

@@ -197,7 +197,6 @@ async def migration_metrics(account_id: int, history: int = 60, users: str = "",
             [{"label": k, **v} for k, v in per_label.items()],
             key=lambda o: -(o.get("p95") or 0))
         out["limiters"] = latest.get("limiters") or {}
-        out["inheritedAcls"] = latest.get("inheritedAcls") or {}
 
         # Everything else the tool measures. The API-latency snapshot above
         # is one family of metric; a page called "Metrics" that showed only

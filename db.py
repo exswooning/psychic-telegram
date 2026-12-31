@@ -1655,6 +1655,12 @@ class MigrationDB:
             self._mapping_cache.pop(user, None)
 
     # -- audit_log -----------------------------------------------------------
+    def forget_grants(self, source_user: str, item_ids: list[str], item_type: str = "acl") -> None:
+        if item_ids:
+            with self.write() as conn:
+                conn.executemany("DELETE FROM audit_log WHERE source_user=? AND item_type=? AND item_id=?",
+                                 [(source_user, item_type, i) for i in item_ids])
+
     def log_audit(self, source_user: str, item_id: str, item_type: str,
                   status: str, error_message: str = "",
                   modified_time: Optional[str] = None,

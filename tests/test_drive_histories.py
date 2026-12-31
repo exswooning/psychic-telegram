@@ -1,7 +1,7 @@
-"""Random work on both sides of a migrated Drive, judged after every catch-up (lessons 229 to 232): what the old side changed
-arrives, and what people did in the new Workspace holds. Twelve thousand of these histories found most of what
-test_catch_up_both_sides names. HISTORIES=500 plays more than the suite does, HISTORY=17 that one alone; a failure prints
-who did what."""
+"""Random work on both sides of a migrated Drive, or of a shared drive, judged after every catch-up (lessons 229 to 232 and
+248 to 253): what the old side changed arrives, and what people did in the new Workspace holds. Thousands of these histories
+found most of what test_catch_up_both_sides and test_shared_drives_follow name. HISTORIES=500 plays more than the suite does,
+HISTORY=17 that one alone; a failure prints who did what."""
 import os
 import random
 from datetime import datetime, timedelta, timezone
@@ -10,6 +10,7 @@ import pytest
 
 import account_in_use
 import drive_engine
+import shared_drives
 from db import bulk_seed_identities
 from resilience import DailyQuotaGuard
 from tests.conftest import SRC_USER, TGT_USER
@@ -19,11 +20,13 @@ BOB, BOB_NEW, CLIENT, CAROL = "bob@tenanta.com", "bob@tenantb.com", "client@part
 LOOKS = {"starred": False, "description": "", "folderColorRgb": None, "copyRequiresWriterPermission": False, "writersCanShare": True}
 SEEDS = [int(os.environ["HISTORY"])] if os.getenv("HISTORY") else range(int(os.getenv("HISTORIES", "16")))
 TIME = "%Y-%m-%dT%H:%M:%SZ"
+ROLES = ["reader", "commenter", "writer", "fileOrganizer", "organizer"]
 FIRST = "new_file new_file new_file new_doc new_doc new_doc new_shortcut new_folder share comment look new_form".split()
 OLD_WORK = ("new_folder new_file new_doc new_shortcut new_form edit edit edit rename move share unshare change_role end_date "
             "comment reply edit_comment look look lock unlock bin unbin").split()
 OWNERS_WORK = "edit edit edit edit rename move share unshare change_role look comment reply edit_comment drop_comment bin delete new_file lock".split()
 COLLEAGUES_WORK = "edit edit edit edit comment reply unrecorded".split()
+IN_THE_DRIVE = "let_in let_in take_out re_role name_drive close_drive".split()
 
 
 def kind(m):
@@ -31,16 +34,24 @@ def kind(m):
         m["mimeType"], "doc" if "google-apps" in m["mimeType"] else "binary")
 
 
-def seen(svc, fid, copies=None, dates=True):
-    """What a person sees of an item, as {aspect: value}. `copies` (old id -> copy) puts the old side in the new one's terms."""
-    m, there = svc.store[fid], lambda i: (copies or {}).get(i, i)
-    out = {"name": m["name"], "time": m["modifiedTime"][:19], "folder": there((m.get("parents") or [None])[0]),
-           "content": svc.content.get(fid) or svc.exports.get(fid) or None, "points at": there((m.get("shortcutDetails") or {}).get("targetId")),
-           "locked": any(r.get("readOnly") for r in m.get("contentRestrictions") or []), "in the bin": bool(m.get("trashed")),
-           **{k: m.get(k) if m.get(k) is not None else unset for k, unset in LOOKS.items()}}
-    for p in svc.perms.get(fid, []):
-        who = {BOB: BOB_NEW}.get(p.get("emailAddress"), p.get("emailAddress")) or p["type"]
-        out[f"share:{who}"] = (p["role"], (p.get("expirationTime") or "")[:16] if dates else "")
+def seen(svc, fid, copies=None, dates=True, own=False):
+    """What a person sees of an item, as {aspect: value}. `copies` (old id -> copy) puts the old side in the new one's terms.
+    A share is who can open it, by its folders too; `own`: only whom it was shared with itself."""
+    if fid in svc.shared_drives:
+        out = {"name": svc.shared_drives[fid]["name"], **{k: v for k, v in (svc.shared_drives[fid].get("restrictions") or {}).items() if v}}
+    else:
+        m, there = svc.store[fid], lambda i: (copies or {}).get(i, i)
+        out = {"name": m["name"], "time": m["modifiedTime"][:19], "folder": there((m.get("parents") or [None])[0]),
+               "content": svc.content.get(fid) or svc.exports.get(fid) or None, "points at": there((m.get("shortcutDetails") or {}).get("targetId")),
+               "locked": any(r.get("readOnly") for r in m.get("contentRestrictions") or []), "in the bin": bool(m.get("trashed")),
+               **{k: m.get(k) if m.get(k) is not None else unset for k, unset in LOOKS.items()
+                  if not (svc.shared_drives and k in ("starred", "writersCanShare"))}}      # Google keeps neither in a shared drive
+    for x in [fid, *(() if own else svc.above(fid))]:
+        for p in svc.perms.get(x, []):
+            who = {BOB: BOB_NEW, SRC_USER: TGT_USER}.get(p.get("emailAddress"), p.get("emailAddress")) or p["type"]
+            out.setdefault(f"share:{who}", set()).add((ROLES.index(p["role"]), (p.get("expirationTime") or "9")[:16] if dates else "9"))
+    for what in [k for k in out if k.startswith("share:")]:      # the best one; what is left once that ends, Google does not say
+        out[what] = [(ROLES[r], t) for r, t in [max(out[what])]]
     for c in svc.comment_store.get(fid, []):
         for x in (c, *c["replies"]):
             key = "says:" + x["content"].split("] ", 1)[-1]      # without the author and day Bitport puts in front
@@ -49,10 +60,11 @@ def seen(svc, fid, copies=None, dates=True):
 
 
 class Side:
-    """An account's Drive and a person at work in it. Every operation returns the item it touched."""
+    """An account's Drive, or the shared drive `root`, and a person at work in it. Every operation returns the item it touched."""
 
-    def __init__(self, svc, rnd, now, word="", by=None):
+    def __init__(self, svc, rnd, now, word="", by=None, root=None):
         self.s, self.r, self.now, self.word, self.by, self.n, self.log = svc, rnd, now, word, by, 0, []
+        self.root = root or svc.root_id
 
     def name(self, what):
         self.n += 1
@@ -85,13 +97,13 @@ class Side:
         return not any(r.get("readOnly") for r in m.get("contentRestrictions") or [])
 
     def new_folder(self):
-        return self.s.add_folder(self.name("dir"), self.place() or self.s.root_id, mtime=self.now())
+        return self.s.add_folder(self.name("dir"), self.place() or self.root, mtime=self.now())
 
     def new_file(self):
-        return self.s.add_binary(self.name("f") + ".pdf", self.place() or self.s.root_id, data=self.name("data").encode(), mtime=self.now())
+        return self.s.add_binary(self.name("f") + ".pdf", self.place() or self.root, data=self.name("data").encode(), mtime=self.now())
 
     def new_doc(self, which=("document", "spreadsheet", "presentation")):
-        return self.s.add_native(self.name("doc"), self.place() or self.s.root_id, kind=self.r.choice(which),
+        return self.s.add_native(self.name("doc"), self.place() or self.root, kind=self.r.choice(which),
                                  export_bytes=self.name("text").encode(), mtime=self.now())
 
     def new_form(self):
@@ -99,7 +111,7 @@ class Side:
 
     def new_shortcut(self):
         if to := self.pick("folder", "doc", "form", "binary"):
-            return self.put(self.s.add_shortcut(self.name("short"), to, self.place() or self.s.root_id))
+            return self.put(self.s.add_shortcut(self.name("short"), to, self.place() or self.root))
 
     def edit(self):
         if fid := self.pick("doc", "doc", "form", "binary", only=self.open):
@@ -116,13 +128,14 @@ class Side:
 
     def move(self):
         if fid := self.pick():
-            self.s.move(fid, self.place(beside=self.below(fid)) or self.s.root_id)
+            self.s.move(fid, self.place(beside=self.below(fid)) or self.root)
             return self.put(fid)
 
     def look(self):
         if fid := self.pick():
             of = kind(self.s.store[fid])
-            what = self.r.choice([k for k in LOOKS if k in ("starred", "description") or of != "shortcut" and (k != "folderColorRgb" or of == "folder")])
+            what = self.r.choice([k for k in LOOKS if k in seen(self.s, fid) and (
+                k in ("starred", "description") or of != "shortcut" and (k != "folderColorRgb" or of == "folder"))])
             new = {"description": self.name("about"), "folderColorRgb": self.r.choice(["#ac725e", "#d06b64"])}
             return self.put(fid, what == "description", **{what: new.get(what, not self.s.store[fid].get(what, LOOKS[what]))})
 
@@ -203,10 +216,53 @@ class Side:
             self.s.files().delete(fileId=fid).execute()
             return fid
 
+    def let_in(self):
+        who = self.r.choice([BOB_NEW if self.word else BOB, CLIENT, CAROL if self.word else CLIENT])
+        if not any(p["emailAddress"] == who for p in self.s.perms[self.root]):
+            self.s.add_permission(self.root, "user", self.r.choice(ROLES[:4]), email=who)
+            return self.root
+
+    def _member(self):
+        return self.r.choice([p for p in self.s.perms[self.root] if p["emailAddress"] not in (SRC_USER, TGT_USER)] or [None])
+
+    def take_out(self):
+        if p := self._member():
+            self.s.perms[self.root].remove(p)
+            return self.root
+
+    def re_role(self):
+        if p := self._member():
+            p["role"] = self.r.choice([r for r in ROLES[:4] if r != p["role"]])
+            return self.root
+
+    def name_drive(self):
+        self.s.shared_drives[self.root]["name"] = self.name("drive")
+        return self.root
+
+    def close_drive(self):
+        rules, what = self.s.shared_drives[self.root].setdefault("restrictions", {}), self.r.choice(["driveMembersOnly", "domainUsersOnly"])
+        rules[what] = not rules.get(what)
+        return self.root
+
+    def fold(self):
+        """As Google does with a share that gives no more than the folder's; in a shared drive it stays. {(item, share)}"""
+        if self.s.shared_drives:
+            return set()
+        gives, out = lambda p: (ROLES.index(p["role"]), p.get("expirationTime") or "9"), set()      # noqa: E731
+        for fid, own in list(self.s.perms.items()):
+            over = [q for up in self.s.above(fid) for q in self.s.perms.get(up, [])]
+            for p in list(own):
+                if any(q["type"] == p["type"] and q.get("emailAddress") == p.get("emailAddress")
+                       and all(a >= b for a, b in zip(gives(q), gives(p))) for q in over):
+                    own.remove(p)
+                    out.add((fid, f"share:{p.get('emailAddress') or p['type']}"))
+        return out
+
     def work(self, ops, times):
         for _ in range(times):
             op = self.r.choice(ops)
             self.log.append((op, getattr(self, op)()))
+            self.folded = self.fold()
 
 
 class New(Side):
@@ -220,9 +276,12 @@ class New(Side):
         return next((r[0] for r in self.db.conn.execute("SELECT source_id FROM id_mapping WHERE target_id=?", (copy,))), None)
 
     def _gave(self, copy, who):
-        row = self.db.conn.execute("SELECT error_message FROM audit_log WHERE item_type='acl' AND status='SUCCESS' AND item_id=?",
-                                   (f"{self._of(copy)}:{who}",)).fetchone()
-        return row and row[0][5:]
+        row = self.db.conn.execute("SELECT error_message FROM audit_log WHERE item_type IN ('acl','shared_drive_member') AND "
+                                   "status='SUCCESS' AND item_id=?", (f"{self._of(copy)}:{who}",)).fetchone()
+        return row and row[0].removeprefix("role=").split(" ")[0]
+
+    def items(self):
+        return [*self.s.store, *self.s.shared_drives]
 
     def unrecorded(self):
         """A write of Bitport's own that no record names: in the owner's name, before they ever signed in."""
@@ -234,24 +293,27 @@ class New(Side):
 
     def work(self, ops, times):
         for _ in range(times):
-            was = {f: seen(self.s, f, dates=False) for f in self.s.store}
+            was = {f: seen(self.s, f, dates=False, own=True) for f in self.items()}
             super().work(ops, 1)
-            for f in set(was) - set(self.s.store):
+            for f in set(was) - set(self.items()):
                 self.gone[f] = self._of(f)
                 self.mine = {k: v for k, v in self.mine.items() if k[0] != f}
-            for f in self.s.store:
-                now, before = seen(self.s, f, dates=False), was.get(f, {})
+            for f in self.items():
+                now, before = seen(self.s, f, dates=False, own=True), was.get(f, {})
                 self.own |= set() if before else {f}
                 for what in {k for k in now.keys() | before.keys() if now.get(k) != before.get(k)}:
                     self.mine[(f, what)] = now.get(what)
-                    if what.startswith("share:") and (now.get(what) or (None,))[0] == self._gave(f, what[6:]):
+                    if what.startswith("share:") and [r for r, _t in now.get(what) or []] == [self._gave(f, what[6:])]:
                         del self.mine[(f, what)]      # as Bitport gave it again: nobody could tell it from untouched
+            for k in self.folded:      # by what they did to a folder above it: Google's doing, not theirs
+                if k[0] != self.log[-1][1]:
+                    self.mine.pop(k, None)
 
     def undone(self):
         """What they did and a catch-up took back."""
         out = []
         for (f, what), want in self.mine.items():
-            have = seen(self.s, f, dates=False).get(what) if f in self.s.store else "the copy is gone"
+            have = seen(self.s, f, dates=False, own=True).get(what) if f in self.items() else "the copy is gone"
             if what == "time" and ((f, "content") not in self.mine or kind(self.s.store.get(f) or {"mimeType": ""}) == "form"):
                 continue      # a time of theirs is kept with an edit; a Form's edit cannot be told from the form editor's own
             if have != want:
@@ -262,60 +324,95 @@ class New(Side):
 def left_out(old, new, db, used):
     """What the old side has and the copy does not, unless it is people's own doing there or named for a person."""
     row = lambda t: {"folder": "folder", "shortcut": "shortcut"}.get(kind(t), "file")      # noqa: E731
-    copies = {f["id"]: db.get_target_id(SRC_USER, f["id"], row(f)) for f in old.s.store.values()} | {old.s.root_id: new.s.root_id}
+    copies = {f["id"]: db.get_target_id(SRC_USER, f["id"], row(f)) for f in old.s.store.values()} | {
+        old.s.root_id: new.s.root_id, old.root: new.root}
     theirs = lambda copy: (copy, "in the bin") in new.mine or copy in new.gone      # noqa: E731
+    here_binned = lambda copy: bool(new.s.store[copy].get("trashed"))      # noqa: E731
     out = []
+    if old.s.shared_drives:
+        there, here = seen(old.s, old.root), seen(new.s, new.root)
+        out += [(f"drive {what}", old.root, new.root, there.get(what), here.get(what)) for what in sorted(there.keys() | here.keys())
+                if there.get(what) != here.get(what) and (new.root, what) not in new.mine]
     for sid, copy in copies.items():
-        m = old.s.store[sid]
-        if sid == old.s.root_id or m.get("trashed") or theirs(copy):
+        m = old.s.store.get(sid) or {}
+        if sid in (old.s.root_id, old.root) or m.get("trashed") or theirs(copy):
             continue
         if copy not in new.s.store:
             to = old.s.store[m["shortcutDetails"]["targetId"]] if kind(m) == "shortcut" else {}
             if not (to.get("trashed") and not copies.get(to["id"])):      # it points at what was binned before it ever moved
                 out.append(("missing", sid, copy, m["name"], None))
             continue
+        if not here_binned(copy) and any(here_binned(up) for up in new.s.above(copy) if up != new.root):
+            out.append(("in a folder they binned", sid, copy, None, None))
         named = lambda what, status: (db.get_audit(SRC_USER, sid, what) or {"status": 0})["status"] == status      # noqa: E731
         there, here = seen(old.s, sid, copies, dates=not used), seen(new.s, copy, dates=not used)
         for what in sorted(k for k in there.keys() | here.keys() if there.get(k) != here.get(k) and (copy, k) not in new.mine):
             if (what == "time" and any(f == copy for f, _ in new.mine)      # what they did moved it
+                    or what.startswith("share:") and ((copy, "folder") in new.mine or any(      # what they did to a folder over it
+                        up in new.gone or any((up, how) in new.mine for how in (what, "folder", "in the bin"))
+                        for up in (*new.s.above(copy), *(copies.get(x) for x in old.s.above(sid)))))
                     or kind(m) == "form" and what in ("content", "time") and named("file_edited_twice", "KEPT_NEW_EDIT")
                     or what.startswith("says:") and (named("comment", "COMMENTS_HELD") or any(
                         f == copy and k.startswith("says:") and v is None for (f, k), v in new.mine.items()))
                     or used and (what in LOOKS or what == "locked" or what == "time" and kind(m) in ("folder", "shortcut"))
-                    or what == "folder" and theirs(there[what])):
+                    or what == "folder" and (theirs(there[what]) or copy in new.s.above(there[what]))):      # nor into itself
                 continue
             out.append((what.split(":")[0], sid, copy, there.get(what), here.get(what)))
     for f in new.s.store.values():
         up, seen_ = f, set()
         while up["id"] != new.s.root_id and up["id"] not in seen_:
             seen_.add(up["id"])
-            up = new.s.store.get((up.get("parents") or [new.s.root_id])[0], new.s.store[new.s.root_id])
+            up = new.s.store.get((up.get("parents") or [new.root])[0], new.s.store[new.s.root_id])
         if up["id"] != new.s.root_id:
             out.append(("inside itself", None, f["id"], None, None))
-        if f["id"] not in {*copies.values(), *new.own} and not f.get("trashed") and not f.get("driveId"):
+        if f["id"] not in {*copies.values(), *new.own, new.s.root_id} and not f.get("trashed") and not f.get("driveId"):
             out.append(("a copy too many", None, f["id"], None, f["name"]))
     return out
 
 
 @pytest.mark.parametrize("seed", SEEDS)
-@pytest.mark.parametrize("who", ["nobody", "a colleague", "the owner"])
+@pytest.mark.parametrize("who", ["nobody", "a colleague", "the owner", "nobody in the drive", "a member"])
 def test_history(who, seed, auth, db, settings, identity, monkeypatch):
-    """`who` works in the copies between the catch-ups; "a colleague": while the copies' owner has not signed in yet."""
+    """`who` works in the copies between the catch-ups; "a colleague": while the copies' owner has not signed in yet. The last
+    two in a shared drive."""
     bulk_seed_identities(db, [(BOB, BOB_NEW)])
     settings.transfer_mode, settings.rewrite_drive_links = ("server_side", "download_upload")[seed % 2], False
     monkeypatch.setattr(drive_engine, "MTIME_RECHECK_ROUNDS", 1)
     monkeypatch.setattr(drive_engine, "STAGING_SETTLE_SEC", 0)
     monkeypatch.setattr("resilience.RateLimiter.acquire", lambda self, *a, **k: None)
-    rnd, ticks, used = random.Random(seed), iter(range(100_000)), who == "the owner"
+    rnd, ticks, used, drive = random.Random(seed), iter(range(100_000)), who in ("the owner", "a member"), who in ("nobody in the drive", "a member")
     src, tgt = auth.source_drive(SRC_USER, writable=True), auth.target_drive(TGT_USER)
-    old = Side(src, rnd, lambda: (datetime(2026, 12, 1) + timedelta(minutes=next(ticks))).strftime(TIME))
+    if drive:
+        src.shared_drives["old"] = {"id": "old", "name": "Finance"}
+        src.add_permission("old", "user", "organizer", email=SRC_USER)
+        for (side, api, _), svc in list(auth._svcs.items()):      # one drive, whoever looks at it
+            for name in (BOB, BOB_NEW):
+                auth._svcs[(side, api, name)] = src if side == "source" else tgt
+    old = Side(src, rnd, lambda: (datetime(2026, 12, 1) + timedelta(minutes=next(ticks))).strftime(TIME), root="old" if drive else None)
     new = New(tgt, rnd, lambda: (datetime.now(timezone.utc) + timedelta(hours=1, seconds=next(ticks))).strftime(TIME), "new-",
-              BOB_NEW if who == "a colleague" else None, db=db)
+              BOB_NEW if who in ("a colleague", "a member") else None, db=db)
+
+    def run(delta):
+        if drive:
+            out = shared_drives.SharedDriveMigrator(auth, db, settings, SRC_USER, TGT_USER, delta).migrate_all(True)
+            new.root = next(iter(tgt.shared_drives))
+            return out
+        quota = DailyQuotaGuard(db, TGT_USER, settings.effective_upload_cap())
+        return drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota).run(delta=delta)
+
+    shared = {}      # what the old side shared itself, as the last catch-up saw it
 
     def catch_up(delta=True):
-        assert used or not account_in_use.in_use(auth, db, SRC_USER, TGT_USER)      # as main asks before each
-        quota = DailyQuotaGuard(db, TGT_USER, settings.effective_upload_cap())
-        out = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota).run(delta=delta)
+        db.__dict__.pop("_not_ended", None)      # asked once a run
+        assert used or drive or not account_in_use.in_use(auth, db, SRC_USER, TGT_USER)      # as main asks before each
+        for f, what in [k for k, v in new.mine.items() if v is None and k[1].startswith("share:")]:
+            if what not in shared.get(new._of(f), ()):
+                del new.mine[(f, what)]      # ended there, and the old side has made it since, or neither has it any more
+        out = run(delta)
+        shared.update({f: set(seen(src, f, own=True)) for f in [*src.store, *src.shared_drives]})
+        for what in [w for f, w in new.mine if f == new.root and not w.startswith("share:")] if drive else ():
+            if seen(src, old.root).get(what) == seen(tgt, new.root).get(what):
+                del new.mine[(new.root, what)]      # the same on both sides by now: nobody could tell whose it was
         wrong = left_out(old, new, db, used) + new.undone()
         if out.get("failed"):
             wrong += [("failed", None, None, None, r[0]) for r in db.conn.execute("SELECT error_message FROM audit_log WHERE status='FAILED'")]
@@ -325,12 +422,16 @@ def test_history(who, seed, auth, db, settings, identity, monkeypatch):
         assert not wrong, f"history {seed}, {who}: " + ", ".join(sorted({w[0] for w in wrong}))
         old.log.append(("--", None))
         new.log.append(("--", None))
+    in_drive = IN_THE_DRIVE if drive else []
     old.work(["new_folder"], 4)
-    old.work(FIRST, 12)
+    old.work(FIRST + in_drive[:4] * 2, 12)
     catch_up(False)
-    settings.keep_deletions = used
+    if used and drive:
+        auth.directory("target").users().patch(userKey=TGT_USER, body={"lastLoginTime": "2099-01-01T00:00:00Z"}).execute()
+    elif used:
+        settings.keep_deletions = True
     for _ in range(4):
-        old.work(OLD_WORK, rnd.randint(1, 6))
-        if who != "nobody":
-            new.work(OWNERS_WORK if used else COLLEAGUES_WORK, rnd.randint(1, 4))
+        old.work(OLD_WORK + in_drive, rnd.randint(1, 6))
+        if used or who == "a colleague":
+            new.work((OWNERS_WORK if used else COLLEAGUES_WORK) + in_drive, rnd.randint(1, 4))
         catch_up()

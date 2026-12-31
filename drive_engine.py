@@ -93,7 +93,7 @@ LIST_PAGE_SIZE = 1000
 ITEM_FIELDS = ("id,name,mimeType,parents,modifiedTime,createdTime,size,md5Checksum,"
                "shared,capabilities(canDownload),shortcutDetails,description,starred,"
                "folderColorRgb,properties,copyRequiresWriterPermission,writersCanShare,"
-               "contentRestrictions")
+               "contentRestrictions,hasAugmentedPermissions")
 # What an outsider's share into a user needs for the client's report: the user's role and a link.
 SHARED_FIELDS = (ITEM_FIELDS.replace("capabilities(canDownload)", "capabilities(canDownload,canEdit,canComment)")
                  + ",webViewLink")
@@ -292,22 +292,12 @@ def _project_limiter(qps: float, tenant: str = "target", db=None):
         return _PROJECT_LIMITERS[tenant]
 
 
-# ---------------------------------------------------------------------------
-# Inherited-ACL density: decide once per process whether recreating
-# folder-inherited grants on every file is affordable on THIS corpus.
-# ---------------------------------------------------------------------------
-_INHERIT_LOCK = threading.Lock()
-_INHERIT_STATS = {"files": 0, "inherited": 0, "disabled": False}
-
-# Sample before deciding: a handful of heavily-shared files says nothing about
-# a tenant, and disabling on one outlier would silently change what a small
-# migration preserves.
-INHERIT_SAMPLE_FILES = 50
-# Average inherited grants per file above which per-file recreation stops
-# paying. Normal per-file sharing is a few grantees; a folder shared with a
-# whole department shows up here as dozens. Live on a 201-user tenant: 50.7
-# average, one sampled file carrying 202 inherited grants and zero direct.
-INHERIT_DENSITY_LIMIT = 25.0
+# A copy that waits outside its colleague's folder is given that folder's shares itself, up to this many: a folder shared
+# with a whole department would cost a call a person a file (202 on one, live on a 201-user tenant), until it is placed.
+STRAY_GRANTS_LIMIT = 25
+# On the record of a share the new Workspace has had from somebody there, when the old side made the same one: never Bitport's to
+# change or end, and once somebody there ends it, not given again.
+MADE_THERE = "made in the new Workspace too"
 
 
 _ROLES = ("reader", "commenter", "writer", "fileOrganizer", "organizer", "owner")
@@ -316,32 +306,6 @@ _ROLES = ("reader", "commenter", "writer", "fileOrganizer", "organizer", "owner"
 def _role_rank(role: str) -> int:
     """Drive roles from least to most access; an unknown one ranks lowest."""
     return _ROLES.index(role) if role in _ROLES else -1
-
-
-def _inherited_acls_affordable(settings) -> bool:
-    """Should this run keep recreating folder-inherited grants per file?
-
-    The setting defaults to on, which is right for an ordinary tenant: it
-    makes each document carry its own sharing, so access survives the file
-    being moved out of the folder it was shared through.
-
-    It stops being right when a corpus shares at folder level. Every file in
-    a shared folder then carries a copy of that folder's whole grant list,
-    and the cost is one permissions.create per grantee per file. Measured on
-    a live 201-user tenant: 9,721,368 ACL operations across 191,672 files,
-    roughly 97% of every API call the migration made -- for access the
-    migrated folder tree already provided. Users took 15 to 35 hours each.
-
-    config.py has always carried a flag for this and its comment always said
-    to turn it off "on very large tenants". That requires knowing the flag
-    exists, knowing this tenant is one of those, and knowing before starting.
-    Nobody has all three on the first run, so the measurement is taken here
-    instead, from the grants actually seen.
-    """
-    if not settings.recreate_inherited_acls:
-        return False
-    with _INHERIT_LOCK:
-        return not _INHERIT_STATS["disabled"]
 
 
 # A native link check reads the whole document -- every cell of a Sheet -- and each user's
@@ -371,37 +335,6 @@ def _inherited_grants(perms: list[dict]) -> int:
     return sum(1 for x in perms
                if x.get("role") != "owner"
                and any(d.get("inherited") for d in (x.get("permissionDetails") or [])))
-
-
-def _note_inherited_density(inherited: int, settings, log_fn=None) -> None:
-    """Record one file's inherited-grant count; disable per-file recreation
-    once the sample says it is pathological. Decided once, process-wide,
-    because it is a property of the corpus rather than of a user."""
-    with _INHERIT_LOCK:
-        if _INHERIT_STATS["disabled"]:
-            return
-        _INHERIT_STATS["files"] += 1
-        _INHERIT_STATS["inherited"] += inherited
-        if _INHERIT_STATS["files"] < INHERIT_SAMPLE_FILES:
-            return
-        density = _INHERIT_STATS["inherited"] / _INHERIT_STATS["files"]
-        if density < INHERIT_DENSITY_LIMIT:
-            return
-        _INHERIT_STATS["disabled"] = True
-        _INHERIT_STATS["density"] = density
-    (log_fn or log.warning)(
-        "inherited ACLs average %.0f grants per file over %d files -- this "
-        "corpus shares at FOLDER level, so recreating them per file would "
-        "cost about %.0f extra permissions.create calls for every file "
-        "migrated, for access the copied folder tree already gives. "
-        "Switching to folder-derived sharing for the rest of this run. "
-        "Set MIGRATE_INHERITED_ACLS=true to force per-file grants anyway.",
-        density, INHERIT_SAMPLE_FILES, density)
-
-
-def inherited_acl_stats() -> dict:
-    with _INHERIT_LOCK:
-        return dict(_INHERIT_STATS)
 
 
 def limiter_stats() -> dict:
@@ -504,8 +437,19 @@ def _share_key(source_id: str, p: dict) -> str:
     return f"{source_id}:" + str({"domain": f"domain:{p.get('domain')}", "anyone": "anyone"}.get(p.get("type"), p.get("emailAddress")))
 
 
+def _own_role(p: dict) -> str | None:
+    """The role somebody was given on the item itself; None when all of it comes from its folder or its shared drive."""
+    details = p.get("permissionDetails") or [{"role": p.get("role")}]
+    return max((d.get("role") or p.get("role") for d in details if not d.get("inherited")), key=_role_rank, default=None)
+
+
 def _until(p: dict) -> str:
     return (p.get("expirationTime") or "")[:16]
+
+
+def _covers(there: dict | None, p: dict) -> bool:
+    """Somebody has at least that role already, and for at least as long."""
+    return bool(there) and _role_rank(there.get("role")) >= _role_rank(p["role"]) and (_until(there) or "9") >= (_until(p) or "9")
 
 
 def _end_date_refused(exc: Exception) -> bool:
@@ -1289,11 +1233,20 @@ class DriveMigrator:
                                tenant="source")
             token = next_page_token(resp, token, seen, "Drive child inventory")
             for f in resp.get("files", []):
+                self._as_in_a_drive(f)
                 if with_owners and f.get("driveId") and f.get("driveId") != self.shared_drive:
                     f["_inSharedDrive"] = True
                 yield f
             if not token:
                 return
+
+    def _as_in_a_drive(self, f: dict) -> dict:
+        """In a shared drive Google leaves `shared` out and says instead whether an item has access of its own, beside its
+        folder's and the drive's; and a star there is the reader's, not the drive's."""
+        if self.shared_drive:
+            f["shared"] = f.get("hasAugmentedPermissions")
+            f.pop("starred", None)
+        return f
 
     def _walk_shared_with_me(self, tgt_root: str) -> None:
         """Copy files shared INTO the user from owners outside the source org.
@@ -3055,7 +3008,7 @@ class DriveMigrator:
             def paced(fn, op="read"):
                 _native_project_limiter(kind, op).acquire()
                 return self._retry(fn, label=f"{kind}.realign")
-            return native_styles.realign(kind, self.auth.api("source", kind, self.source_user),
+            return native_styles.realign(kind, self.auth.api("source", kind, self.reader or self.source_user),
                                          self.auth.api("target", kind, self.target_user), item["id"], tgt_id,
                                          paced) > 0
         except Exception as exc:      # noqa: BLE001 - the file migrated; the style check will name what is left
@@ -3270,9 +3223,9 @@ class DriveMigrator:
                 while True:
                     r = self._retry(lambda t=token: self.tgt.files().list(
                         pageSize=1000, pageToken=t, **self._where_copies(),
-                        fields="nextPageToken,files(id,mimeType,shared,modifiedTime,contentRestrictions,"
+                        fields="nextPageToken,files(id,mimeType,shared,hasAugmentedPermissions,modifiedTime,contentRestrictions,"
                                f"{','.join(_LOOKS)}{',name,parents' if keep else ''})").execute(), write=False)
-                    for f in r.get("files", []):
+                    for f in map(self._as_in_a_drive, r.get("files", [])):
                         row = {k: v for k, v in _looks(f).items() if v != _LOOKS[k]}
                         if f.get("shared"):
                             row["shared"] = True
@@ -3360,7 +3313,8 @@ class DriveMigrator:
         """The copy's sharing follows the old file's: added, given another role, taken away. Read only for an item shared
         on either side. a. -> b. P5.7, 12 Dec 2026: 5 files whose last share was removed on a. kept it on b. -- the
         person cut off on the source still opened the copy. True when something was written."""
-        if not item.get("shared") and not have.get("shared"):
+        if not item.get("shared") and not have.get("shared"):      # what was given once says nothing of a share made later
+            self.db.forget_grants(self.source_user, [row for _role, row in self._given(item["id"]).values()])
             return False
         try:
             return bool(self._follow_shares(item, target_id))
@@ -3369,6 +3323,13 @@ class DriveMigrator:
         except Exception as exc:      # noqa: BLE001 - a share that cannot be carried is logged; the content still goes
             log.warning("[%s] delta share on %s: %s", self.source_user, item.get("name"), exc)
             return True
+
+    def _given(self, sid: str) -> dict[str, tuple[str, str]]:
+        """{whom, as in the record's key: (the role Bitport gave them on this item, or MADE_THERE; that key)}"""
+        return {r["item_id"].lower(): (r["error_message"].removeprefix("role="), r["item_id"]) for r in self.db.conn.execute(
+            "SELECT item_id, error_message FROM audit_log WHERE source_user=? AND item_type='acl' AND status='SUCCESS' AND "
+            "item_id >= ? AND item_id < ? AND (error_message LIKE 'role=%' OR error_message=?)",
+            (self.source_user, f"{sid}:", f"{sid};", MADE_THERE))}
 
     def _follow_shares(self, item: dict, target_id: str) -> int:
         """Bitport changes and takes away only what it gave itself (its own record of the grant, with the role the copy
@@ -3381,24 +3342,19 @@ class DriveMigrator:
             label="drive.permissions.list", write=False, **kw))
         source = read(self.src, sid, tenant="source")
         wanted = {_grantee(b): (b, key) for b, key in self._translate_grants(sid, source)}
-        # Whoever still reaches it on the old side, by its folder too: no reason to take their own grant away.
-        reach = {_grantee(b) for b, _k in self._translate_grants(
-            sid, [{k: v for k, v in p.items() if k != "permissionDetails"} for p in source])}
-        held = {}
+        held, there = {}, {}
         for p in read(self.tgt, target_id):
-            details = p.get("permissionDetails") or []
-            if p.get("role") != "owner" and not (details and all(d.get("inherited") for d in details)):
-                held[_grantee(p)] = p
-        given = {r["item_id"].lower(): (r["error_message"][5:], r["item_id"]) for r in self.db.conn.execute(
-            "SELECT item_id, error_message FROM audit_log WHERE source_user=? AND item_type='acl' AND status='SUCCESS' "
-            "AND item_id >= ? AND item_id < ? AND error_message LIKE 'role=%'", (self.source_user, f"{sid}:", f"{sid};"))}
-
-        gave = lambda p: given.get(_share_key(sid, p).lower(), (None, None))      # the role, and its row in the ledger
-        keep, new, writes = keeps(self.settings), [], 0
+            there[_grantee(p)] = p
+            if p.get("role") != "owner" and (role := _own_role(p)):
+                held[_grantee(p)] = {**p, "role": role}
+        given, keep, new, writes = self._given(sid), keeps(self.settings), [], 0
+        gave = lambda p: given.get(_share_key(sid, p).lower(), (None, None))
         for who, (body, key) in wanted.items():
             now = held.get(who)
             if now is None:
-                if not (keep and gave(body)[0]):      # given before and gone now: removed by the person who uses it (lesson 210)
+                # Given before and gone now: removed by the person who uses it (lesson 210). Outside a shared drive Google
+                # folds a share into the folder's when that gives as much: there only a better one is something to give.
+                if not (keep and gave(body)[0]) and (self.shared_drive or not _covers(there.get(who), body)):
                     new.append((body, key))
             elif (now.get("role") != body["role"] or not keep and _until(now) != _until(body)) and gave(body)[0] in (
                     (now.get("role"),) if keep else (now.get("role"), None)):
@@ -3406,9 +3362,15 @@ class DriveMigrator:
                 if put_share(self.tgt, lambda fn: self._retry(fn, label="drive.permissions.update"), target_id, body, now):
                     self.db.log_audit(self.source_user, key, "acl", "SUCCESS", f"role={body['role']}")
                     writes += 1
-        for who, p in held.items():
-            role, row = gave(p)
-            if who not in reach and role == p.get("role") and ended_there(self.auth, self.db, self.settings, who[1]):
+            elif keep and not gave(body)[0]:
+                self.db.log_audit(self.source_user, key, "acl", "SUCCESS", MADE_THERE)
+        ended = [(who, p) for who, p in held.items() if who not in wanted and gave(p)[0] == p.get("role")]
+        # What they still have on the old side, by its folders: their own share here goes where it gives more than that.
+        reach = {_grantee(b): b for b, _k in self._translate_grants(
+            sid, [{k: v for k, v in p.items() if k != "permissionDetails"} for p in source])} if ended else {}
+        for who, p in ended:
+            if not _covers(reach.get(who), p) and ended_there(self.auth, self.db, self.settings, who[1]):
+                role, row = gave(p)
                 self._their_edit(item, target_id)
                 self._retry(lambda pid=p["id"]: self.tgt.permissions().delete(
                     fileId=target_id, permissionId=pid, supportsAllDrives=True).execute(), label="drive.permissions.delete")
@@ -3416,6 +3378,11 @@ class DriveMigrator:
                                   f"role={role}: the source no longer shares it")
                 self._bump("shares_removed")
                 writes += 1
+        # Neither side has it any more, or the folder gives as much by now and Google folded it into the folder's: what the
+        # old side shares later, or what is left once the folder's share ends, is given anew.
+        live = {_share_key(sid, p).lower() for p in (*held.values(), *(
+            b for who, (b, _k) in wanted.items() if self.shared_drive or not _covers(there.get(who), b)))}
+        self.db.forget_grants(self.source_user, [row for who, (_role, row) in given.items() if who not in live])
         if new:
             self._their_edit(item, target_id)
             writes += self._create_permissions_batched(target_id, new)
@@ -3479,9 +3446,9 @@ class DriveMigrator:
         return item["_theirs"]
 
     def _parent_in_use(self, tgt_parent: str) -> str:
-        """Where something new goes: its folder, or My Drive when the person binned or deleted that folder -- inside
-        it, Google would delete the new item with it after 30 days (lesson 210)."""
-        if not (self.delta and keeps(self.settings)) or self.shared_drive or self.settings.dry_run:
+        """Where something new goes: its folder, or the top of the Drive when somebody binned or deleted that folder --
+        inside it, Google would delete the new item with it after 30 days (lesson 210)."""
+        if not (self.delta and keeps(self.settings)) or self.settings.dry_run:
             return tgt_parent
         cache = self.__dict__.setdefault("_folder_gone", {})
         if tgt_parent not in cache:
@@ -3597,7 +3564,8 @@ class DriveMigrator:
         import native_repair
         try:
             self._retry(lambda: native_repair.carry_into_linked_sheet(
-                self.auth.api("source", "sheets", self.source_user), self.auth.api("target", "sheets", self.target_user),
+                self.auth.api("source", "sheets", self.reader or self.source_user),
+                self.auth.api("target", "sheets", self.target_user),
                 item["id"], target_id, self.db.target_for_source_id,
                 pace=_native_project_limiter("sheets", "read").acquire), label="sheets.linked")
         except (PermanentAPIError, RuntimeError) as exc:
@@ -3659,6 +3627,7 @@ class DriveMigrator:
                 self._bump("files")
                 continue
 
+            tgt_parent = self._parent_in_use(tgt_parent)
             # Its own times too: live, seeduser200's shortcut was the one Drive item
             # whose created/modified time was the copy's. Dropped if Drive refuses them.
             times = {k: item[k] for k in ("createdTime", "modifiedTime", "starred", "description") if item.get(k)}
@@ -3781,20 +3750,13 @@ class DriveMigrator:
 
         Only an explicit False skips. `None` means the caller did not ask for
         the field, and guessing there would trade a round trip for silently
-        dropped ACLs.
-
-        Not applied inside a shared drive. Every measurement behind this was
-        taken over `'me' in owners` -- pure My Drive -- and a shared drive
-        grants access through membership rather than per-file permissions, so
-        whether Drive reports `shared` the same way there is unverified. If it
-        said False on an item that still carried a real per-file grant, the
-        skip would drop it silently. One round trip per file is a cheap price
-        for not guessing; lift this once contract_probe covers a shared drive.
+        dropped ACLs. In a shared drive it is Google's hasAugmentedPermissions
+        (_as_in_a_drive): "whether there are permissions directly on this file".
         """
         # A MOVED file (same id on both sides) carries its own sharing across, and only
         # the target can still read it -- the source no longer holds it.
         moved = source_id == target_id
-        if shared is False and self.shared_drive is None and not moved:
+        if shared is False and not moved:
             return 0
         try:
             perms = every_permission(lambda t: self._retry(lambda: (self.tgt if moved else self.src).permissions().list(
@@ -3831,10 +3793,6 @@ class DriveMigrator:
                 self._bump("acl_failed")
             return 0
 
-        # Counted before the loop decides anything, so the measurement is of
-        # what this corpus actually contains rather than of what the current
-        # setting happens to let through.
-        _note_inherited_density(_inherited_grants(perms), self.settings)
         listed = f"{source_id}:(list-failed)"
         if only is None and (self.db.get_audit(self.source_user, listed, "acl") or {"status": ""})["status"] == "FAILED":
             self.db.log_audit(self.source_user, listed, "acl", "SUCCESS", "read on a later try")
@@ -3894,41 +3852,20 @@ class DriveMigrator:
         key. Shared with the mirror's sharing diff (mirror.py), so a migrated file and a
         mirrored one can never translate the same source sharing differently."""
         batch: list[tuple[dict, str | None]] = []
-        keep_inherited = _inherited_acls_affordable(self.settings)
-        # Per file too. A file inheriting more grantees than the limit is the very case
-        # the run-wide switch exists for, and that switch trips on a running average:
-        # every lightly shared file before it bought ~25 grants of headroom first. Live,
-        # 280,000 grants and an hour of a 16-user run (12-15k for one user) went on
-        # copying folder grants onto files before the average crossed.
-        if keep_inherited and _inherited_grants(perms) > INHERIT_DENSITY_LIMIT:
-            keep_inherited = False
+        # An item gets what it was shared with itself: whom its folder or its shared drive lets in, the copied folder and
+        # drive let in too. Given to each file as well, Google folds it into the folder's (60 of 60 files of a client, read
+        # 31 Dec 2026), and in a shared drive it outlived the membership: who had left went on opening every file (lesson
+        # 249). Only a copy that lies outside its folder needs the folder's shares as its own: one that waits at the top of
+        # its owner's Drive for a colleague's folder (_place_later), and what an outsider shared.
+        in_drive = bool(self.shared_drive) or any(d.get("inheritedFrom") for p in perms for d in p.get("permissionDetails") or [])
+        keep_inherited = (not in_drive and _inherited_grants(perms) <= STRAY_GRANTS_LIMIT
+                          and (self.db.get_audit(self.source_user, source_id, "placement") is not None
+                               or not self._owned_by_source_org({"owners": [p for p in perms if p.get("role") == "owner"]})))
 
         for p in perms:
             if p.get("role") == "owner":
                 continue
-            # organizer/fileOrganizer exist only at SHARED DRIVE level. They
-            # show up in a file's permission list because a shared drive's
-            # membership is inherited by everything inside it, but they are
-            # not per-file grants and Drive refuses them as such:
-            #
-            #   403 organizerOnNonTeamDriveNotSupported
-            #
-            # Replaying them per file therefore cannot ever succeed -- it
-            # only writes permanent failures into the ledger (29 of them on
-            # the first shared-drive run, all unfixable by any retry).
-            # shared_drives.py restores drive-level membership itself, in
-            # _sync_members, which is where these actually belong.
-            if p.get("role") in ("organizer", "fileOrganizer"):
-                continue
             details = p.get("permissionDetails") or []
-            # An inherited grant is really the parent folder's permission, so
-            # preserving the copy tree already keeps the access. Recreating it
-            # on the target file lets the doc carry its own share access even
-            # if the folder is later moved or unshared -- the per-file model
-            # the corpus shares in. Off for very large tenants, where that
-            # specificity costs a permissions.create per inherited grantee
-            # per file.
-            #
             # Skipped only when ALL of it is inherited. A grantee can hold a
             # direct grant on the file on top of an inherited one (commenter on
             # the file, reader through its folder) and Drive lists that as ONE
@@ -3940,10 +3877,14 @@ class DriveMigrator:
             if details and not direct and not keep_inherited:
                 continue
 
-            role = p["role"]
-            if details and direct and not keep_inherited:
-                # The folder carries the inherited part; the file gets its own.
-                role = max((d.get("role") or role for d in direct), key=_role_rank)
+            # The folder carries the inherited part; the file gets its own.
+            role = p["role"] if keep_inherited else _own_role(p) or p["role"]
+            # organizer/fileOrganizer exist only in a shared drive. They show up in a file's list because its membership
+            # reaches everything inside, and Drive refuses them on a file outside one (403
+            # organizerOnNonTeamDriveNotSupported: 29 failures no retry could fix on the first shared-drive run).
+            # shared_drives._sync_members carries the membership itself; a folder in there can be given one directly.
+            if role in ("organizer", "fileOrganizer") and not (in_drive and direct):
+                continue
             body: dict = {"type": p["type"], "role": role}
 
             if p["type"] in ("user", "group"):

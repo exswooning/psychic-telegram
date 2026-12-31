@@ -1478,18 +1478,15 @@ class DriveSync:
         if perms is None:
             self.c.cannot_check(f"{self.key}: the sharing of {f.get('name')!r} could not be read")
             return 0
-        from drive_engine import _grantee as key, _until, put_share
+        from drive_engine import _grantee as key, _own_role, _until, put_share
         want = {key(b): b for b, _k in self.dm._translate_grants(f["id"], perms)}
         have = {}
         tgt = self.dm.tgt
         for p in every_permission(lambda t: _call(lambda: tgt.permissions().list(
                 fileId=tid, supportsAllDrives=True, pageToken=t, fields=PERM_FIELDS).execute())):
-            if p.get("role") in ("owner", "organizer", "fileOrganizer"):
-                continue
-            details = p.get("permissionDetails") or []
-            if details and all(d.get("inherited") for d in details):
-                continue
-            have[key(p)] = p
+            role = _own_role(p)      # its own share: whom the folder or the drive lets in is theirs
+            if role and role != "owner":
+                have[key(p)] = {**p, "role": role}
         writes = 0
         for k, body in want.items():
             cur = have.get(k)

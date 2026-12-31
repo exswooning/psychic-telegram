@@ -1292,7 +1292,7 @@ def retry_failed_shared_drives(auth, db, settings, apply: bool = False) -> int:
     fixed = 0
     for d in (d for d in mig.list_source_drives(True) if d["id"] in failed):
         mig._safe_migrate_one(d)
-        if db.get_target_id(settings.source_admin, d["id"], "shared_drive"):
+        if db.target_for_source_id(d["id"], ("shared_drive",)):
             db.log_audit(settings.source_admin, d["id"], "shared_drive", "SUCCESS",
                          "created on a repair retry")
             fixed += 1

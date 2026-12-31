@@ -17,10 +17,8 @@ What it compares
 ----------------
 The *effective* grant set: who can reach this file, and in what role. Not the
 implementation. A grant that was inherited from a parent folder on the source
-and was recreated directly on the target counts as preserved, because the
-person's access is identical -- and `recreate_inherited_acls` exists precisely
-to make that choice, so an audit that treated the two shapes as different
-would fail a run that did exactly what it was told.
+and is the item's own on the target counts as preserved, because the person's
+access is identical: a copy that waits outside its colleague's folder has them so.
 
 Owner rows are excluded on both sides. The target file is owned by the target
 user by construction, and reporting that as a difference would bury the real

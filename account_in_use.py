@@ -27,16 +27,23 @@ def in_use(auth, db, source_user: str, target_user: str) -> bool:
     first = db.conn.execute("SELECT MIN(created_at) FROM id_mapping WHERE source_user=?", (source_user,)).fetchone()[0]
     if not first:
         return False
-    try:
-        seen = auth.directory("target").users().get(
-            userKey=target_user, fields="lastLoginTime").execute().get("lastLoginTime") or ""
-    except Exception as exc:      # noqa: BLE001
-        log.warning("[%s] could not read when %s last signed in; treated as in use: %s", source_user, target_user, exc)
-        return True
-    if seen[:19] > first[:19]:
+    if signed_in_since(auth, target_user, first):
         return True
     db.stamp_event(source_user, UNUSED, utc_now())
     return False
+
+
+def signed_in_since(auth, target_user: str, since: str, asked: dict | None = None) -> bool:
+    """`asked`: the answers so far, {account: its last sign-in}, for a caller with the same people many times."""
+    asked = {} if asked is None else asked
+    if target_user not in asked:
+        try:
+            asked[target_user] = auth.directory("target").users().get(
+                userKey=target_user, fields="lastLoginTime").execute().get("lastLoginTime") or ""
+        except Exception as exc:      # noqa: BLE001
+            log.warning("could not read when %s last signed in; treated as in use: %s", target_user, exc)
+            asked[target_user] = "9999"
+    return asked[target_user][:19] > since[:19]
 
 
 def edited_there(db, source_user: str, source_id: str, kind: str, updated: str | None) -> bool:

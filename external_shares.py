@@ -115,8 +115,9 @@ def collect(db: MigrationDB, settings: Settings) -> dict:
           FROM audit_log
          WHERE item_type = 'shared_drive_member' AND status = 'SUCCESS'
     """):
-        if is_external(r["grantee"] or ""):
-            drives[r["grantee"]].append(r["detail"] or "")
+        who = (r["grantee"] or "").rsplit(":", 1)[-1]      # "<drive>:<address>" since lesson 248
+        if is_external(who):
+            drives[who].append(r["detail"] or "")
 
     people = sorted(set(files) | set(drives)
                     | {k for k in stranded if "@" in k}

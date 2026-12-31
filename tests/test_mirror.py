@@ -144,6 +144,24 @@ class TestDrive:
         cycle(auth, db, settings)
         assert tgt.perms[pdf_t] == []
 
+    def test_a_role_is_compared_as_the_file_itself_was_shared(self, auth, db, settings, migrator):
+        """In a shared drive a member has the drive's role on every file: read as the file's own, it was written over in
+        every cycle that saw another share change."""
+        from types import SimpleNamespace
+        src, tgt = auth.source_drive(SRC_USER, writable=True), auth.target_drive(TGT_USER)
+        for svc, drive in ((src, "old"), (tgt, "new")):
+            svc.shared_drives[drive] = {"id": drive, "name": "Finance"}
+            svc.add_permission(drive, "user", "writer", email="carol@partner.com")
+        a, b = src.add_binary("a.pdf", parent="old"), tgt.add_binary("a.pdf", parent="new")
+        for svc, fid in ((src, a), (tgt, b)):
+            svc.add_permission(fid, "user", "reader", email="carol@partner.com")
+        src.add_permission(a, "user", "reader", email="dave@partner.com")
+        migrator.shared_drive = "old"
+        sync = mirror.DriveSync(SimpleNamespace(settings=settings, db=db), migrator, key_user=SRC_USER, target_user=TGT_USER,
+                                service="drive:old", owner=None, drive_id="old")
+        assert sync._sharing_diff({"id": a, "name": "a.pdf"}, b) == 1
+        assert {p["emailAddress"]: p["role"] for p in tgt.perms[b]} == {"carol@partner.com": "reader", "dave@partner.com": "reader"}
+
     def test_a_grant_that_went_with_the_old_account_stays(self, world, auth, db, settings):
         src, tgt = world["src"], world["tgt"]
         bulk_seed_identities(db, [("bob@tenanta.com", "bob@tenantb.com")])

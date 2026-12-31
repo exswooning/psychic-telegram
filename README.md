@@ -684,7 +684,7 @@ separates a good migration from a bad one is that the list was agreed **before**
 cutover. Run `scope --status NONE` and walk the output with your stakeholders.
 
 The items people are most often surprised by: Drive revision history and
-comments, native Docs over 10 MB, Shared Drives, Gmail drafts and filters,
+comments, native Docs over 10 MB, Gmail drafts and filters,
 secondary calendars, room-resource bookings, and Contacts/Tasks/Keep/Chat
 entirely. User accounts are **mapped, not provisioned** — every target address
 must exist and be unsuspended before you start.
@@ -747,7 +747,7 @@ category too. Set expectations with stakeholders before cutover.
 | Doc comments & suggestions | Lost in the export/import round trip. The Drive Comments API can migrate them as a separate pass if required. |
 | Forms, Sites, Jamboards | No export representation. Logged `SKIPPED_UNEXPORTABLE`. |
 | File ownership | Everything is owned by the impersonated target user. Cross-domain ownership transfer is blocked by policy in most tenants. |
-| Shared Drives | Out of scope here — different traversal (`corpora='drive'`, `driveId`) and a membership model rather than per-file ACLs. |
+| Shared Drives | Migrated by `shared_drives.py` in every whole-tenant run: files, members, name and restrictions. The drive's colour and picture are not. |
 | Meet links | Source-tenant conference data does not resolve for target users; stripped deliberately (`conferenceDataVersion=0`). |
 | Room resources | Dropped from attendee lists; migrate calendar resources separately and re-book. |
 | Vault / retention | Not covered. Legal hold obligations need a separate export path. |

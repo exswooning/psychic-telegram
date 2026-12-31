@@ -677,6 +677,24 @@ with a handler if one can be automatic. What the live kinds taught:
   check keeps to the same rule, one a person orders does not (`settings.unasked`). The mirror is another contract: there the
   source wins. After any change here, play more histories than the suite does: `HISTORIES=500 .venv/bin/python -m pytest
   tests/test_drive_histories.py -n 7`.
+- **An item gets what it was shared with itself, never again what its folder gives** (lesson 252; it reverses 2 August's
+  "every document carries its own share access"). Google folds a share that says what the folder's says into the folder's, so
+  those writes left nothing behind but Bitport's record of having given them, and by that record a later, better share read
+  as taken away by the person. So whatever compares shares compares *own* roles on both sides (`drive_engine._own_role`,
+  from `permissionDetails`: only `permissions.list` fills it, the `permissions` of a listing never). Only a copy that waits
+  outside its colleague's folder (`placement`) or an outsider's item has the folder's people itself, `STRAY_GRANTS_LIMIT`
+  at most. A record says something only while its share is there: one that both sides ended, or that Google folded, is
+  forgotten (`db.forget_grants`), and one that both sides made is on record as `MADE_THERE`, never Bitport's to end.
+- **A catch-up follows a shared drive as it follows anybody's** (lessons 248, 250, 251): its files go through the same
+  `_catch_up`, and once one of its people has signed in to the new account, what was done in the new drive stays
+  (`SharedDriveMigrator._worked_in`). Members go by Bitport's own record, one per drive and person (`shared_drive_member`,
+  `<old drive>:<new address>`, "<role> on <name>"); the last manager and Bitport's own account are never touched. The name
+  and each restriction have a mark of their own, under the *new* drive's id, for a reset clears records and leaves marks:
+  kept as one mark, a drive closed later did not close. Google makes a drive open, takes no restriction with it and says for
+  half a minute that it does not exist (`_change_drive` waits), so closing it comes before anybody is let in and any file
+  lands. What the new Workspace closes by itself is not Bitport's to open. The ledger keeps a drive under whoever it was
+  first migrated as (`_key`), for two signed-in people can be in one. Items in a shared drive have no `shared` and no
+  `writersCanShare`: `hasAugmentedPermissions` says that one was shared itself (`_as_in_a_drive`).
 - **A name, a place and a share follow in mail, calendars, contacts and to-do lists too** (lesson 235): a mark per thing
   (`db.setting_carried`, kept in `mirror_fingerprint` as `setting:<service>:...`) says what the old side said and what the
   copy showed when Bitport last wrote it. `account_in_use.follows` compares both: only what changed on the old side since

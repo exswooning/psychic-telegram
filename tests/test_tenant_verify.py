@@ -101,7 +101,8 @@ def test_every_item_in_a_shared_drive_is_found_or_named(settings, db, monkeypatc
         db.record_mapping(adm, s_, t_, "file")
     db.log_audit(adm, "f5", "file", "SKIPPED_UNEXPORTABLE", "a Site")
     monkeypatch.setattr(shared_drives.SharedDriveMigrator, "list_source_drives",
-                        lambda self, all_drives: [{"id": "SD", "name": "Finance"}])
+                        lambda self, all_drives: [{"id": "SD", "name": "Finance", "restrictions": {
+                            "driveMembersOnly": True, "domainUsersOnly": False}}])
     monkeypatch.setattr(shared_drives.SharedDriveMigrator, "_members", lambda self, did, svc=None: (
         [{"type": "user", "emailAddress": "a@tenanta.com", "role": "organizer"}] if did == "SD"
         else [{"type": "user", "emailAddress": "a@tenantb.com", "role": "organizer"},
@@ -121,7 +122,7 @@ def test_every_item_in_a_shared_drive_is_found_or_named(settings, db, monkeypatc
     assert s["status"] == "DIFFERENCES"
     assert sorted(s["differences"][0]["diffs"]) == sorted([
         "b.pdf: content checksum differs or target checksum unavailable", "c.pdf: copied, now missing on the target",
-        "d.pdf: never copied", "stray: on the target only"])
+        "d.pdf: never copied", "stray: on the target only", "restriction missing: driveMembersOnly"])
 
 
 def test_a_room_compares_what_a_booking_needs(settings, db, monkeypatch):

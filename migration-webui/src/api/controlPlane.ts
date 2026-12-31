@@ -1895,15 +1895,6 @@ export interface MetricsSnapshot {
   } | null
   operations: OperationMetric[]
   limiters: Record<string, LimiterState>
-  /** Whether the engine stopped recreating folder-inherited grants per file,
-   *  and the density that decided it. A run that changed what it preserves
-   *  has to be able to explain that afterwards. */
-  inheritedAcls?: {
-    files: number
-    inherited: number
-    disabled: boolean
-    density?: number
-  }
   history: {
     recordedAt: string; requestsPerSec: number; p95: number; failures: number
     /** Added alongside p95/failures -- optional so a snapshot from before this

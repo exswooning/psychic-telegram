@@ -80,11 +80,10 @@ class TestMembership:
         from db import bulk_seed_identities
         sd._members = lambda drive_id, *a: [{"type": "user", "role": "organizer", "emailAddress": "late@tenanta.com"}]
         sd._sync_members("drv-1", "drv-2", "DM Plans")                   # no target account yet
-        assert db.conn.execute("SELECT status FROM audit_log WHERE item_id='late@tenanta.com'").fetchone()[0] \
-            == "SKIPPED_UNMAPPED_IDENTITY"
+        assert db.get_audit(SRC_USER, "drv-1:late@tenanta.com", "shared_drive_member")["status"] == "SKIPPED_UNMAPPED_IDENTITY"
         bulk_seed_identities(db, [("late@tenanta.com", "late@tenantb.com")])
         sd._sync_members("drv-1", "drv-2", "DM Plans")                   # the rerun, once mapped
-        assert db.conn.execute("SELECT status FROM audit_log WHERE item_id='late@tenanta.com'").fetchone()[0] == "SUCCESS"
+        assert db.get_audit(SRC_USER, "drv-1:late@tenantb.com", "shared_drive_member")["status"] == "SUCCESS"
         assert not db.conn.execute("SELECT 1 FROM audit_log WHERE status='SKIPPED_UNMAPPED_IDENTITY'").fetchone()
 
     def test_a_member_list_that_reads_fine_later_replaces_its_failure(self, sd, db, auth):
@@ -246,6 +245,7 @@ class TestReadingADriveTheAdminIsNotIn:
         sd._members = lambda drive_id: [{"type": "user", "role": "organizer", "emailAddress": "o@tenanta.com"}]
         sd._can_act = lambda e: True
         sd._sync_members = sd._copy_contents = lambda *a, **k: None
+        sd.tgt.shared_drives["t-1"] = {"id": "t-1", "name": "Finance"}
         db.record_mapping(SRC_USER, "drv-1", "t-1", "shared_drive")
         sd._migrate_one({"id": "drv-1", "name": "Finance"})
         assert db.get_audit(SRC_USER, "drv-1", "shared_drive")["status"] == "SUCCESS"
@@ -864,13 +864,16 @@ class TestAMappedDriveIsNotReGrantedMemberByMember:
         src = [{"type": "user", "role": "writer", "emailAddress": "partner@othercorp.com"},
                {"type": "user", "role": "reader", "emailAddress": "new@othercorp.com"},
                {"type": "user", "role": "writer", "emailAddress": "promoted@othercorp.com"}]
-        tgt = [{"type": "user", "role": "writer", "emailAddress": "partner@othercorp.com"},
-               {"type": "user", "role": "reader", "emailAddress": "promoted@othercorp.com"}]
+        tgt = [{"id": "p1", "type": "user", "role": "writer", "emailAddress": "partner@othercorp.com"},
+               {"id": "p2", "type": "user", "role": "reader", "emailAddress": "promoted@othercorp.com"}]
         sd._members = lambda drive_id, svc=None: tgt if svc is not None else src
+        sd.tgt.perms["drv-2"] = [dict(p) for p in tgt]
         sd._sync_members("drv-1", "drv-2", "Finance")
-        granted = {c["body"]["emailAddress"] for c in sd.tgt.calls_to("permissions.create")}
-        assert granted == {"new@othercorp.com", "promoted@othercorp.com"}
-        assert sd.stats["members_present"] == 1
+        assert {(p["emailAddress"], p["role"]) for p in sd.tgt.perms["drv-2"]} == {
+            ("partner@othercorp.com", "writer"), ("new@othercorp.com", "reader"), ("promoted@othercorp.com", "writer")}
+        # Google does not say what a second permissions.create for the same person does: a changed role is an update.
+        assert [c["body"]["emailAddress"] for c in sd.tgt.calls_to("permissions.create")] == ["new@othercorp.com"]
+        assert (sd.stats["members_present"], sd.stats["members"], sd.stats["members_changed"]) == (1, 1, 1)
 
 
 def _managed_drive(auth, db, settings, quota, managers):

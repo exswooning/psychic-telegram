@@ -1,0 +1,297 @@
+"""A shared drive after its migration (lessons 248 to 251): a catch-up brings what changed in the old drive, its members, name
+and restrictions as well as its files, and leaves what people did in the new one. test_drive_histories plays both sides of a
+drive at random; these name what was wrong."""
+import json
+from types import SimpleNamespace
+
+import pytest
+
+import drive_engine
+import main
+import shared_drives
+from db import bulk_seed_identities
+from known_issues import classify_failure
+
+OLD, NEW = "{}@tenanta.com", "{}@tenantb.com"
+BOSS, BOSS_NEW, GUEST = OLD.format("boss"), NEW.format("boss"), "guest@partner.com"
+LATER, THEIRS = "2098-01-01T00:00:00Z", "2099-01-02T00:00:00Z"
+CLOSED = {"domainUsersOnly": True, "driveMembersOnly": True, "adminManagedRestrictions": True,
+          "sharingFoldersRequiresOrganizerPermission": True, "copyRequiresWriterPermission": True,
+          "downloadRestriction": {"restrictedForReaders": True, "restrictedForWriters": True}}
+
+
+@pytest.fixture
+def d(auth, db, settings, monkeypatch):
+    """The drive "Finance", with its people; boss@ is the administrator on both sides and in no old drive."""
+    people = ("alice", "bob", "carol", "dave")
+    bulk_seed_identities(db, [(OLD.format(n), NEW.format(n)) for n in ("boss", *people)])
+    settings.source_admin, settings.target_admin, settings.rewrite_drive_links = BOSS, BOSS_NEW, False
+    monkeypatch.setattr(drive_engine, "MTIME_RECHECK_ROUNDS", 1)
+    monkeypatch.setattr(drive_engine, "STAGING_SETTLE_SEC", 0)
+    waited = []
+    monkeypatch.setattr(shared_drives, "time", SimpleNamespace(sleep=waited.append))
+    src, tgt = auth.source_drive(BOSS, writable=True), auth.target_drive(BOSS_NEW)
+    for n in people:      # one drive, whoever looks at it
+        auth._svcs[("source", "drive", OLD.format(n))], auth._svcs[("target", "drive", NEW.format(n))] = src, tgt
+    src.shared_drives["old"] = {"id": "old", "name": "Finance"}
+    for who, role in ((OLD.format("alice"), "organizer"), (OLD.format("bob"), "writer"), (OLD.format("carol"), "reader"),
+                      (GUEST, "commenter")):
+        src.add_permission("old", "user", role, email=who)
+
+    def go(delta=True):
+        db.__dict__.pop("_not_ended", None)      # asked once a run
+        tgt.reset_calls()
+        main._migrate_shared_drives(db, auth, settings, delta)
+
+    def role(svc, drive, who, to):
+        next(p for p in svc.perms[drive] if p["emailAddress"] == who)["role"] = to
+
+    new = lambda: next(iter(tgt.shared_drives))      # noqa: E731
+    return SimpleNamespace(
+        src=src, tgt=tgt, go=go, db=db, auth=auth, settings=settings, new=new, role=role, waited=waited,
+        members=lambda: {p["emailAddress"].split("@tenantb")[0]: p["role"] for p in tgt.perms[new()] if p["emailAddress"] != BOSS_NEW},
+        signs_in=lambda who: auth.directory("target").users().patch(userKey=NEW.format(who), body={"lastLoginTime": THEIRS}).execute(),
+        copy=lambda fid, kind="file": db.get_target_id(BOSS, fid, kind),
+        rules=lambda: tgt.drives().get(driveId=new()).execute()["restrictions"],
+        failed=lambda: [r[0] for r in db.conn.execute("SELECT error_message FROM audit_log WHERE status='FAILED'")])
+
+
+# ------------------------------------------------------------------------------------------ who is in the drive (lesson 248)
+
+@pytest.mark.parametrize("used", [False, True])
+def test_who_was_let_in_given_another_role_or_taken_out_follows(d, used):
+    """A catch-up only ever let people in: who had left the old drive went on opening everything in the new one."""
+    d.go(False)
+    assert d.members() == {"alice": "organizer", "bob": "writer", "carol": "reader", GUEST: "commenter"}
+    if used:
+        d.signs_in("alice")
+    d.src.remove_permission("old", OLD.format("bob"))
+    d.src.remove_permission("old", GUEST)
+    d.role(d.src, "old", OLD.format("carol"), "writer")
+    d.src.add_permission("old", "user", "reader", email=OLD.format("dave"))
+    d.go()
+    assert d.members() == {"alice": "organizer", "carol": "writer", "dave": "reader"} and not d.failed()
+    d.go()
+    assert not [m for m, _ in d.tgt.calls if m.startswith("permissions.") and m != "permissions.list"]
+
+
+def test_what_somebody_did_in_the_new_drive_stays(d):
+    """Who was taken out there was back within half an hour, and a role given there was put back."""
+    d.go(False)
+    d.signs_in("alice")
+    d.tgt.remove_permission(d.new(), NEW.format("carol"))
+    d.role(d.tgt, d.new(), NEW.format("bob"), "organizer")
+    d.tgt.add_permission(d.new(), "user", "writer", email=NEW.format("erin"))
+    there = {"alice": "organizer", "bob": "organizer", "erin": "writer", GUEST: "commenter"}
+    d.go()
+    assert d.members() == there
+    d.role(d.src, "old", OLD.format("carol"), "writer")
+    d.role(d.src, "old", OLD.format("bob"), "reader")
+    d.go()
+    d.src.remove_permission("old", OLD.format("bob"))
+    d.go()
+    assert d.members() == there
+
+
+def test_who_was_taken_out_on_both_sides_is_let_in_again(d):
+    """The record of what Bitport once gave them kept them out for good."""
+    d.go(False)
+    d.signs_in("alice")
+    d.src.remove_permission("old", GUEST)
+    d.tgt.remove_permission(d.new(), GUEST)
+    d.go()
+    d.src.add_permission("old", "user", "reader", email=GUEST)
+    d.go()
+    assert d.members()[GUEST] == "reader"
+
+
+def test_who_was_let_in_on_both_sides_is_the_new_ones_to_keep_or_take_out(d):
+    d.go(False)
+    d.signs_in("alice")
+    for svc, drive, who in ((d.src, "old", OLD), (d.tgt, d.new(), NEW)):
+        svc.add_permission(drive, "user", "writer", email=who.format("dave"))
+        svc.add_permission(drive, "user", "writer", email="other@partner.com")
+    d.go()
+    d.src.remove_permission("old", OLD.format("dave"))
+    d.tgt.remove_permission(d.new(), "other@partner.com")
+    d.go()
+    assert d.members()["dave"] == "writer" and "other@partner.com" not in d.members()
+
+
+def test_who_left_with_their_old_account_keeps_the_new_drive(d):
+    """After a domain switch the old accounts are deleted, and Google takes them off every old drive (lesson 246)."""
+    d.go(False)
+    d.src.remove_permission("old", OLD.format("bob"))
+    d.auth.gone_accounts.add(OLD.format("bob"))
+    d.go()
+    assert d.members()["bob"] == "writer"
+
+
+def test_the_last_manager_stays(d):
+    d.go(False)
+    d.role(d.tgt, d.new(), BOSS_NEW, "writer")
+    d.src.remove_permission("old", OLD.format("alice"))
+    d.go()
+    assert d.members()["alice"] == "organizer"
+
+
+def test_a_refused_change_is_named_and_made_later(d):
+    """And what Bitport gave stays known: it is what tells its own role from one given there."""
+    d.go(False)
+    d.role(d.src, "old", OLD.format("bob"), "commenter")
+    d.tgt.fail_next("permissions.update", status=403, reason="insufficientFilePermissions")
+    d.go()
+    assert d.members()["bob"] == "writer" and len(d.failed()) == 1 and "commenter on Finance" in d.failed()[0]
+    d.go()
+    assert d.members()["bob"] == "commenter" and not d.failed()
+
+
+def test_records_from_before_become_the_drives_own(d):
+    """They stood under the person's address, one for all their drives, and nothing went by them."""
+    d.go(False)
+    with d.db.write() as conn:
+        conn.execute("DELETE FROM audit_log WHERE item_type='shared_drive_member'")
+    d.db.log_audit(BOSS, NEW.format("carol"), "shared_drive_member", "SUCCESS", "reader on Finance")
+    d.db.log_audit(BOSS, NEW.format("bob"), "shared_drive_member", "SUCCESS", "writer on Finance")
+    d.db.log_audit(BOSS, OLD.format("bob"), "shared_drive_member", "SUCCESS", "writer on Finance as bob@tenantb.com, once their account existed")
+    d.db.log_audit(BOSS, OLD.format("dave"), "shared_drive_member", "SKIPPED_UNMAPPED_IDENTITY", "no target account")
+    d.signs_in("alice")
+    d.src.remove_permission("old", OLD.format("carol"))
+    d.src.add_permission("old", "user", "reader", email=OLD.format("dave"))
+    d.go()
+    assert d.members() == {"alice": "organizer", "bob": "writer", "dave": "reader", GUEST: "commenter"}
+    assert not d.db.conn.execute("SELECT 1 FROM audit_log WHERE item_type='shared_drive_member' AND item_id NOT LIKE 'old%'").fetchall()
+
+
+# ------------------------------------------------------------------------------------------------- its files (248 and 249)
+
+@pytest.mark.parametrize("used", [False, True])
+def test_what_changed_in_the_drives_files_follows(d, used):
+    """A catch-up went through a drive as a first run does: what was there already was never looked at again."""
+    a, b = (d.src.add_binary(f"{n}.pdf", parent="old", data=b"first") for n in "ab")
+    d.go(False)
+    if used:
+        d.signs_in("bob")
+        d.tgt.touch(d.copy(b), THEIRS, data=b"theirs", by=NEW.format("bob"))
+    for fid in (a, b):
+        d.src.touch(fid, LATER, data=b"second")
+    d.src.rename(a, "a2.pdf")
+    later = d.src.add_binary("later.pdf", parent=d.src.add_folder("2027", parent="old"), data=b"new")
+    d.go()
+    assert d.tgt.content[d.copy(a)] == b"second" and d.tgt.store[d.copy(a)]["name"] == "a2.pdf"
+    assert d.tgt.content[d.copy(b)] == (b"theirs" if used else b"second")
+    assert d.tgt.content[d.copy(later)] == b"new" and len(d.tgt.by_name("later.pdf")) == 1
+
+
+def test_who_leaves_the_drive_can_open_nothing_in_it_any_more(d):
+    """Every file had been shared with each member, so leaving the drive changed nothing for them (lesson 249)."""
+    fid = d.src.add_binary("plan.pdf", parent=d.src.add_folder("Plans", parent="old"))
+    d.src.add_permission(fid, "user", "reader", email="outside@x.com")
+    d.go(False)
+    copy = d.copy(fid)
+    assert [p["emailAddress"] for p in d.tgt.perms[copy]] == ["outside@x.com"]
+    who = lambda svc, f: {p["emailAddress"].split("@tenant")[0]: p["role"] for p in svc.access(f)}      # noqa: E731
+    assert who(d.tgt, copy) == {**who(d.src, fid), "boss": "organizer"}
+    d.src.remove_permission("old", OLD.format("bob"))
+    d.go()
+    assert who(d.tgt, copy) == {**who(d.src, fid), "boss": "organizer"} and "bob" not in who(d.tgt, copy)
+
+
+# ------------------------------------------------------------------------------------------------- a drive once (lesson 250)
+
+def test_a_drive_two_signed_in_people_are_in_arrives_once(d, tmp_path):
+    """Without an administrator each person who signed in lists their drives: the second one's run made it again, whole."""
+    fid = d.src.add_binary("plan.pdf", parent="old")
+    for n in ("alice", "bob"):
+        (tmp_path / f"{OLD.format(n)}.json").write_text(json.dumps({}))
+    d.settings.source_auth, d.settings.user_token_dir = "user", str(tmp_path)
+    for delta in (False, False, True):
+        d.go(delta)
+        assert len(d.tgt.shared_drives) == 1 and len(d.tgt.by_name("plan.pdf")) == 1 and not d.failed()
+    (tmp_path / f"{OLD.format('alice')}.json").unlink()      # the first one withdrew: the other goes on with the same drive
+    d.src.touch(fid, LATER, data=b"second")
+    d.go()
+    assert len(d.tgt.shared_drives) == 1 and [d.tgt.content[f["id"]] for f in d.tgt.by_name("plan.pdf")] == [b"second"]
+
+
+def test_another_administrator_goes_on_with_the_same_drive(d):
+    d.src.add_binary("plan.pdf", parent="old")
+    d.go(False)
+    d.settings.source_admin = OLD.format("alice")
+    d.go(False)
+    assert len(d.tgt.shared_drives) == 1 and len(d.tgt.by_name("plan.pdf")) == 1
+
+
+def test_a_drive_deleted_in_the_new_workspace_stays_deleted(d):
+    d.go(False)
+    d.tgt.shared_drives.clear()
+    d.go()
+    assert not d.tgt.shared_drives and not d.failed()
+    d.go(False)      # asked for as a whole: it says why nothing can be migrated
+    assert not d.tgt.shared_drives and "Finance was deleted in the new Workspace" in d.failed()[0]
+    assert classify_failure("shared_drive", d.failed()[0]) == "run.shared_drive_deleted"      # and what a person can do about it
+
+
+def test_where_bitports_own_account_was_taken_out_it_says_so(d):
+    d.go(False)
+    d.tgt.remove_permission(d.new(), BOSS_NEW)
+    d.go()
+    assert BOSS_NEW in d.failed()[0] and "taken out of Finance" in d.failed()[0]
+    assert classify_failure("shared_drive", d.failed()[0]) == "run.shared_drive_no_way_in"
+    d.tgt.add_permission(d.new(), "user", "organizer", email=BOSS_NEW)
+    d.go()
+    assert not d.failed()
+
+
+# --------------------------------------------------------------------------------------- its name and restrictions (lesson 251)
+
+@pytest.mark.parametrize("closed", [CLOSED, {"driveMembersOnly": True}, {"copyRequiresWriterPermission": True}])
+def test_a_closed_drive_arrives_closed(d, closed):
+    """It arrived as open as Google makes a new drive: what only members could open could be shared with anybody. Google takes
+    no restrictions when it makes a drive, and says for half a minute that the drive does not exist."""
+    d.src.shared_drives["old"]["restrictions"] = closed
+    d.src.add_binary("plan.pdf", parent="old")
+    d.tgt.drive_updates_refused = 2
+    d.go(False)
+    assert not d.failed() and d.waited == [10, 10]
+    now = d.rules()
+    assert {k: now[k] for k in closed} == closed
+    done = [m for m, _ in d.tgt.calls]
+    assert max(i for i, m in enumerate(done) if m == "drives.update") < min(done.index("permissions.create"), done.index("files.create"))
+
+
+def test_a_drive_that_cannot_be_closed_gets_nobody_and_nothing(d):
+    d.src.shared_drives["old"]["restrictions"] = {"driveMembersOnly": True}
+    d.src.add_binary("plan.pdf", parent="old")
+    d.tgt.fail_next("drives.update", status=403, reason="teamDrivesRestrictionNotAllowed")
+    d.go(False)
+    assert d.failed() and not d.members() and not d.tgt.by_name("plan.pdf")
+    d.go(False)
+    assert not d.failed() and d.rules()["driveMembersOnly"] and d.tgt.by_name("plan.pdf")
+
+
+def test_a_stricter_new_workspace_is_not_opened(d):
+    """Its administrator closed new drives there; only what the old drive closes later is Bitport's to send."""
+    d.go(False)
+    d.tgt.shared_drives[d.new()]["restrictions"] = {"domainUsersOnly": True}
+    d.src.shared_drives["old"]["restrictions"] = {"driveMembersOnly": True}
+    d.go()
+    assert d.rules()["domainUsersOnly"] and d.rules()["driveMembersOnly"]
+
+
+@pytest.mark.parametrize("used", [False, True])
+def test_a_later_name_and_restriction_follow_unless_changed_there(d, used):
+    d.go(False)
+    if used:
+        d.signs_in("alice")
+    d.src.shared_drives["old"].update(name="Finance 2027", restrictions={"driveMembersOnly": True})
+    d.go()
+    there = lambda: (d.tgt.shared_drives[d.new()]["name"], d.rules()["driveMembersOnly"])      # noqa: E731
+    assert there() == ("Finance 2027", True)
+    if used:
+        d.tgt.shared_drives[d.new()]["name"] = "Accounts"
+        d.go()
+        assert there() == ("Accounts", True)
+    d.src.shared_drives["old"].update(name="Finance", restrictions={})
+    d.go()
+    assert there() == ("Accounts" if used else "Finance", False)

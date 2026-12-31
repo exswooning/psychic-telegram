@@ -169,27 +169,30 @@ class TenantCheck:
         sd = shared_drives.SharedDriveMigrator(self.auth, self.db, s, s.source_admin, s.target_admin)
         tsvc = self.auth.target_drive(s.target_admin)
         drives = self._x(lambda: sd.list_source_drives(all_drives=True))
-        mapping = self.db.mapped_ids(s.source_admin, ("file", "folder", "shortcut"))
-        skipped = {r[0] for r in self.db.conn.execute(
-            "SELECT item_id FROM audit_log WHERE source_user=? AND status LIKE 'SKIPPED%'",
-            (s.source_admin,))}
-        diffs, notes, items = [], [], 0
+        diffs, notes, items, ledgers = [], [], 0, {}
         for drv in drives:
             sid, name = drv["id"], drv.get("name") or drv["id"]
-            label = f"{name} ({sid})"
-            tid = self.db.get_target_id(s.source_admin, sid, "shared_drive")
+            label, key = f"{name} ({sid})", sd._key(sid)
+            tid = self.db.get_target_id(key, sid, "shared_drive")
             if not tid:
                 diffs.append({"item": label, "diffs": ["not migrated: no drive on the target"]})
                 continue
             d = []
             try:
                 t = self._x(lambda: tsvc.drives().get(driveId=tid, useDomainAdminAccess=True,
-                                                      fields="id,name").execute())
+                                                      fields="id,name,restrictions").execute())
             except Exception as exc:      # noqa: BLE001 - gone, or unreadable: say which
                 diffs.append({"item": label, "diffs": [f"target drive {tid} unreadable: {str(exc)[:160]}"]})
                 continue
             if t.get("name") != drv.get("name"):
                 d.append(f"name {drv.get('name')!r} -> {t.get('name')!r}")
+            if key not in ledgers:
+                ledgers[key] = (self.db.mapped_ids(key, ("file", "folder", "shortcut")),
+                                {r[0] for r in self.db.conn.execute(
+                                    "SELECT item_id FROM audit_log WHERE source_user=? AND status LIKE 'SKIPPED%'", (key,))})
+            mapping, skipped = ledgers[key]
+            d += [f"restriction missing: {k}" for k, v in (drv.get("restrictions") or {}).items()
+                  if shared_drives.closes(v) and v != (t.get("restrictions") or {}).get(k)]
             members = self._x(lambda: sd._members(sid))
             def grant_key(permission, source=False):
                 kind = permission.get("type")

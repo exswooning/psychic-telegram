@@ -492,18 +492,24 @@ class TestUnsharedFilesSkipTheAclCall:
     which do match permissions.list exactly: it does not populate
     permissionDetails there even when asked. Verified on a folder-inherited
     share -- inline reported 0 inherited, permissions.list reported 2 -- and
-    _sync_acls reads that flag to honour recreate_inherited_acls, so the
-    inline list would silently ignore the setting rather than fail.
+    _translate_grants gives each item its own shares by that flag.
     """
 
-    def test_the_skip_does_not_apply_inside_a_shared_drive(self, migrator):
-        """Every measurement behind this was taken over 'me' in owners -- pure
-        My Drive. A shared drive grants access through membership, so whether
-        `shared` means the same thing there is unverified, and guessing would
-        drop real per-file grants silently."""
-        migrator.shared_drive = "drv-1"
-        migrator._sync_acls("src-1", "tgt-1", False)
-        assert migrator.src.call_count("permissions.list") == 1
+    def test_in_a_shared_drive_it_goes_by_whether_the_file_has_access_of_its_own(self, migrator, auth):
+        """Google leaves `shared` out there and says hasAugmentedPermissions instead (read on a client's drive, 31 Dec
+        2026). Until lesson 249 every file's sharing was read, and its members given to it again."""
+        src, tgt = auth.source_drive(migrator.source_user, writable=True), auth.target_drive(migrator.target_user)
+        for svc, drive in ((src, "drv-1"), (tgt, "drv-2")):
+            svc.shared_drives[drive] = {"id": drive, "name": "Finance"}
+        src.add_permission("drv-1", "user", "writer", email="member@partner.com")
+        own = src.add_binary("own.pdf", parent="drv-1")
+        src.add_permission(own, "user", "reader", email="guest@partner.com")
+        src.add_binary("plain.pdf", parent="drv-1")
+        migrator.shared_drive, migrator.target_drive_id = "drv-1", "drv-2"
+        assert migrator.run()["files"] == 2
+        assert [c["fileId"] for c in src.calls_to("permissions.list")] == [own]
+        assert {f["name"]: [p["emailAddress"] for p in tgt.perms.get(f["id"], [])] for f in tgt.children_of("drv-2")} == {
+            "own.pdf": ["guest@partner.com"], "plain.pdf": []}
 
     def test_an_unshared_file_costs_no_permissions_list(self, migrator, auth, db):
         src = auth.source_drive(migrator.source_user)

@@ -28,6 +28,13 @@ everything inside, and losing an `organizer` leaves a drive nobody can
 administer. They are migrated first, before any file, so that a run
 interrupted half way leaves a drive its owners can still manage.
 
+After the migration
+-------------------
+A catch-up follows what changed in the old drive since: its files as in
+anybody's Drive, its name, its restrictions and its members. What somebody
+did in the new Workspace stays: only what Bitport gave itself is changed or
+taken away (lesson 248).
+
 Who runs it
 -----------
 An admin, impersonating a user who can see the drive. `--all-drives` uses
@@ -52,8 +59,8 @@ Granting the admin access is not the answer: SOURCE_SCOPES is
 (insufficientPermissions), and widening that scope would break both the
 read-only guarantee and every deployment whose Admin Console grant does not
 already include it. Instead each drive is read as one of its own members
-(`reader_for`), or as a person in one of its member groups (`readers`), which
-needs no write and no new scope. A drive nobody can read is reported and
+(`reader_for`), a manager where there is one, or as a person in one of its
+member groups (`readers`), which needs no write and no new scope. A drive nobody can read is reported and
 skipped, not fatal.
 
     python3 shared_drives.py --inventory --all-drives
@@ -68,15 +75,18 @@ import logging
 import os
 import sys
 import threading
+import time
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from account_in_use import careful, follows, keeps, signed_in_since      # noqa: E402
 from auth import AuthManager            # noqa: E402
 from config import Settings             # noqa: E402
 from db import MigrationDB              # noqa: E402
-from drive_engine import DriveMigrator  # noqa: E402
-from resilience import DailyQuotaGuard  # noqa: E402
+from drive_engine import MADE_THERE, DriveMigrator, _grantee, _is_unreachable_grantee, put_share      # noqa: E402
+from people_left import ended_there     # noqa: E402
+from resilience import DailyQuotaGuard, PermanentAPIError      # noqa: E402
 
 log = logging.getLogger("shared_drives")
 
@@ -85,18 +95,32 @@ log = logging.getLogger("shared_drives")
 ROLE_ORDER = ["organizer", "fileOrganizer", "writer", "commenter", "reader"]
 
 
+def _rank(p: dict) -> int:
+    return ROLE_ORDER.index(p["role"]) if p.get("role") in ROLE_ORDER else len(ROLE_ORDER)
+
+
+def closes(restriction) -> bool:
+    """A drive's setting that takes something away from somebody. The download ban names whom."""
+    return any(restriction.values()) if isinstance(restriction, dict) else bool(restriction)
+
+
 class SharedDriveMigrator:
     def __init__(self, auth: AuthManager, db: MigrationDB, settings: Settings,
-                 admin_user: str, target_admin: str):
+                 admin_user: str, target_admin: str, delta: bool = False, done: set | None = None):
         self.auth = auth
         self.db = db
         self.settings = settings
         self.admin_user = admin_user
         self.target_admin = target_admin
+        self.delta = delta      # a catch-up
+        # The drives this run has been through: without an administrator each signed-in person lists theirs, and two of them
+        # can be in the same one.
+        self.done = set() if done is None else done
+        self._signed_in: dict[str, str] = {}      # when each person last signed in to the new account, asked once a run
         self.stats = {"drives": 0, "members": 0, "files": 0, "folders": 0,
                       "skipped": 0, "failed": 0, "unmapped_members": 0,
                       "unreadable": 0, "external_members": 0,
-                      "members_present": 0}
+                      "members_present": 0, "members_changed": 0, "members_removed": 0}
         # Mutated from every worker thread once drives migrate concurrently.
         # `stats[k] += 1` is read-modify-write, so without this two drives
         # finishing together silently lose a count -- and a number that
@@ -144,12 +168,20 @@ class SharedDriveMigrator:
         return retry_on_google_error(max_retries=self.settings.max_retries, base_delay=self.settings.base_backoff,
                                      max_delay=self.settings.max_backoff, label=label)(fn)()
 
+    def _key(self, drive_id: str) -> str:
+        """The name the ledger keeps this drive under: whoever it was first migrated as. Looked for under the name of whoever
+        runs it now, a drive that two signed-in people are in, or whose administrator is somebody else by now, was not found
+        and arrived a second time, whole (lesson 250)."""
+        row = self.db.conn.execute("SELECT source_user FROM id_mapping WHERE type='shared_drive' AND source_id=? "
+                                   "ORDER BY created_at LIMIT 1", (drive_id,)).fetchone()
+        return row[0] if row else self.admin_user
+
     # -- reading -------------------------------------------------------------
     def list_source_drives(self, all_drives: bool) -> list[dict]:
         out, token = [], None
         while True:
             kw = {"pageSize": 100, "pageToken": token,
-                  "fields": "nextPageToken,drives(id,name,createdTime)"}
+                  "fields": "nextPageToken,drives(id,name,createdTime,restrictions)"}
             if all_drives and not self._adminless():
                 kw["useDomainAdminAccess"] = True
             resp = self._retry(lambda kw=kw: self.src.drives().list(**kw).execute(), "drive.drives.list")
@@ -213,20 +245,21 @@ class SharedDriveMigrator:
     def readers(self, members: list[dict]) -> list[str]:
         """Whom Bitport can read a drive with these members as, best first. Writes nothing.
 
-        The admin where it is a member (fewer impersonations, and the access least likely to be revoked), then this
-        tenant's own members by role, then people in its groups. Somebody outside comes last: kept only because an
-        unmapped person on a second domain of this tenant looks the same."""
+        A manager, the admin before the others, for only a manager sees every folder and may copy every file; then this
+        tenant's own members by role, then people in its groups. Somebody outside comes last: kept only because an unmapped
+        person on a second domain of this tenant looks the same."""
         users = sorted((p for p in members if p.get("type") == "user" and p.get("emailAddress")
                         and self._can_act(p["emailAddress"])),
-                       key=lambda p: ROLE_ORDER.index(p["role"]) if p.get("role") in ROLE_ORDER else len(ROLE_ORDER))
+                       key=lambda p: (_rank(p), p["emailAddress"].lower() != self.admin_user.lower()))
         emails = [p["emailAddress"] for p in users]
-        if any(e.lower() == self.admin_user.lower() for e in emails):
-            return [self.admin_user]
         if self._adminless():
             # Listed without admin access, so whoever listed the drive is in it, through a group if not by name.
             return emails or ([self.admin_user] if self._can_act(self.admin_user) else [])
-        own = [e for e in emails if self._own(e)]
-        return own or self._group_people(members) + emails
+        own = [p for p in users if self._own(p["emailAddress"])]
+        named = [p["emailAddress"] for p in own]
+        if own and own[0]["role"] != ROLE_ORDER[0]:      # its managers may all be in a group
+            named = self._group_people(members, ROLE_ORDER[:1]) + named
+        return named or self._group_people(members) + emails
 
     def reader_for(self, drive_id: str, name: str = "") -> str | None:
         """Someone who can actually read this drive, or None if nobody can.
@@ -261,12 +294,12 @@ class SharedDriveMigrator:
             log.warning("cannot list members of %r: %s", name or drive_id,
                         str(exc)[:120])
             # On the record: one refused listing skipped a whole drive with a log line only (lesson 165).
-            self.db.log_audit(self.admin_user, drive_id, "shared_drive", "FAILED",
+            self.db.log_audit(self._key(drive_id), drive_id, "shared_drive", "FAILED",
                               f"{name}: its members could not be listed, so nothing was copied: {str(exc)[:200]}")
             return None
         people = self.readers(members)
         if not people:
-            self.db.log_audit(self.admin_user, drive_id, "shared_drive",
+            self.db.log_audit(self._key(drive_id), drive_id, "shared_drive",
                               "SKIPPED_NO_READABLE_MEMBER",
                               f"{name}: nobody to read it as, by name or in its groups")
             log.warning("no member can read %r -- skipping", name or drive_id)
@@ -299,10 +332,10 @@ class SharedDriveMigrator:
 
     def _members(self, drive_id: str, svc=None) -> list[dict]:
         out, token = [], None
-        while True:
+        while True:      # `svc`: the new side, which always has an administrator
             resp = self._retry(lambda t=token: (svc or self.src).permissions().list(
                 fileId=drive_id, supportsAllDrives=True,
-                useDomainAdminAccess=not self._adminless(), pageSize=100, pageToken=t,
+                useDomainAdminAccess=svc is not None or not self._adminless(), pageSize=100, pageToken=t,
                 fields=("nextPageToken,permissions(id,type,role,"
                         "emailAddress,domain)")).execute(), "drive.members.list")
             out.extend(resp.get("permissions", []))
@@ -333,7 +366,7 @@ class SharedDriveMigrator:
         one without turning a small VPS into the swap stall resources.py
         exists to prevent.
         """
-        drives = self.list_source_drives(all_drives)
+        drives = [d for d in self.list_source_drives(all_drives) if d["id"] not in self.done]
         n = max(1, int(workers if workers is not None
                        else getattr(self.settings, "shared_drive_workers", 2)))
         # [done/total] per drive, for the Jobs page's Progress and ETA.
@@ -371,7 +404,7 @@ class SharedDriveMigrator:
         except Exception as exc:      # noqa: BLE001
             name = drive.get("name") or drive.get("id")
             log.exception("[%s] shared drive failed outright", name)
-            self.db.log_audit(self.admin_user, drive.get("id") or "?",
+            self.db.log_audit(self._key(drive.get("id") or "?"), drive.get("id") or "?",
                               "shared_drive", "FAILED",
                               f"{type(exc).__name__}: {exc}")
             self._bump("failed", 1)
@@ -387,34 +420,114 @@ class SharedDriveMigrator:
             self._bump("unreadable", 1)
             return
 
-        existing = self.db.get_target_id(self.admin_user, src_id, "shared_drive")
-        if existing:
-            tgt_id = existing
+        key, settings, new = self._key(src_id), self.settings, False
+        tgt_id, there = self.db.get_target_id(key, src_id, "shared_drive"), {"name": name}
+        if tgt_id:
             self._bump("skipped", 1)
+            there = self._there(tgt_id)
+            if there is None:
+                if not self.delta:
+                    raise RuntimeError(f"{name} was deleted in the new Workspace, so nothing can be migrated into it")
+                log.info("[%s] was deleted in the new Workspace and stays so", name)
+                self.done.add(src_id)
+                return
+            if self.delta and self._worked_in(key, src_id, tgt_id):
+                settings = careful(settings)      # what somebody did there stays (lesson 210)
         elif self.settings.dry_run:
             log.info("[DRY RUN] would create shared drive %r", name)
             self._bump("drives", 1)
             return
         else:
             try:
-                tgt_id = self._create_target_drive(src_id, name)
+                tgt_id, new = self._create_target_drive(src_id, name), True
             except Exception as exc:  # noqa: BLE001
-                self.db.log_audit(self.admin_user, src_id, "shared_drive",
-                                  "FAILED", str(exc))
+                self.db.log_audit(key, src_id, "shared_drive", "FAILED", str(exc))
                 self._bump("failed", 1)
                 return
-            self.db.record_mapping(self.admin_user, src_id, tgt_id,
-                                   "shared_drive", source_name=name)
+            self.db.record_mapping(key, src_id, tgt_id, "shared_drive", source_name=name)
             self._bump("drives", 1)
+            there.update(self._there(tgt_id) or {})      # a new Workspace may close its drives by itself
 
-        # An earlier pass's "nobody could read it" or refused listing is settled: the gate reads it (lesson 167).
-        if (self.db.get_audit(self.admin_user, src_id, "shared_drive") or {"status": "SUCCESS"})["status"] != "SUCCESS":
-            self.db.log_audit(self.admin_user, src_id, "shared_drive", "SUCCESS", f"{name}: read and being copied")
+        # An earlier pass's "nobody could read it" or refused listing is settled: the gate reads it (lesson 167). So is
+        # another person's try at it.
+        if (self.db.get_audit(key, src_id, "shared_drive") or {"status": "SUCCESS"})["status"] != "SUCCESS":
+            self.db.log_audit(key, src_id, "shared_drive", "SUCCESS", f"{name}: read and being copied")
+        if not self.settings.dry_run:
+            with self.db.write() as conn:
+                conn.execute("DELETE FROM audit_log WHERE item_type='shared_drive' AND item_id=? AND source_user<>? "
+                             "AND status<>'SUCCESS'", (src_id, key))
 
+        self._follow_drive(key, drive, tgt_id, there, settings, new)
         # Members before files: an interrupted run must not leave a drive that
         # nobody on the target can administer.
-        self._sync_members(src_id, tgt_id, name)
-        self._copy_contents(src_id, tgt_id, name, reader)
+        self._sync_members(src_id, tgt_id, name, settings)
+        self._copy_contents(src_id, tgt_id, name, reader, settings)
+        self.done.add(src_id)
+
+    def _there(self, tgt_id: str) -> dict | None:
+        """The new drive as it is now; None once somebody there deleted it."""
+        try:
+            return self._retry(lambda: self.tgt.drives().get(
+                driveId=tgt_id, useDomainAdminAccess=True, fields="name,restrictions").execute(), "drive.drives.get")
+        except PermanentAPIError as exc:
+            if "HTTP 404" in str(exc):
+                return None
+            raise
+
+    def _worked_in(self, key: str, src_id: str, tgt_id: str) -> bool:
+        """Somebody may be at work in the new drive: one of its people has signed in to their new account since it was made
+        there, or it is open to somebody whose sign-in cannot be asked for (an outsider, a group nobody can list). Bitport's
+        own account counts only where it is a member of the old drive too."""
+        try:
+            old, new = self._members(src_id), self._members(tgt_id, self.tgt)
+        except Exception as exc:      # noqa: BLE001 - unknown is in use: a named difference is better than work undone
+            log.warning("cannot read who is in %s; treated as in use: %s", src_id, str(exc)[:200])
+            return True
+        mapped = lambda email: (self.db.resolve_identity(email) or "").lower()
+        people = {_grantee(p)[1] for p in new if p.get("type") == "user"}
+        if self.target_admin.lower() not in {mapped(p.get("emailAddress")) for p in old}:
+            people.discard(self.target_admin.lower())
+        for group in (p for p in old if p.get("type") != "user"):
+            inside = self._group_people([group])
+            if not inside:
+                return True
+            people |= {mapped(e) for e in inside}
+        since = self.db.conn.execute("SELECT created_at FROM id_mapping WHERE source_user=? AND source_id=? "
+                                     "AND type='shared_drive'", (key, src_id)).fetchone()[0]
+        return any(signed_in_since(self.auth, who, since, self._signed_in) for who in sorted(people - {""}))
+
+    def _follow_drive(self, key: str, drive: dict, tgt_id: str, there: dict, settings, new: bool) -> None:
+        """The drive's name, and who may open, download and share what is in it, as the old drive has them. A new drive is as
+        open as Google makes it: one closed to everybody but its members arrived open until lesson 251. So this comes before
+        anybody is let in and any file lands, and a refusal ends the drive's turn."""
+        flat = lambda d: {"name": d.get("name"), **(d.get("restrictions") or {})}      # noqa: E731
+        mark = lambda what: f"shared_drive:{tgt_id}:{what}"      # noqa: E731
+        now = flat(there)
+        due = {what: old for what, old in flat(drive).items()
+               if old is not None and follows(self.db, settings, key, mark(what), old, now.get(what))}
+        # The first time only what closes the drive: where the new Workspace closes its drives by itself, that is not
+        # Bitport's to open.
+        send = {what: old for what, old in due.items() if closes(old) or self.db.mirror_fingerprint(key, f"setting:{mark(what)}")}
+        if "downloadRestriction" in send:      # Google takes the download ban in one of its two forms, not in both
+            send.pop("copyRequiresWriterPermission", None)
+        if send:
+            body = {"name": send.pop("name")} if "name" in send else {}
+            now = flat(self._change_drive(tgt_id, {**body, **({"restrictions": send} if send else {})}, new))
+        for what, old in due.items():
+            if now.get(what) is not None:      # not read yet: the next run notes it
+                self.db.setting_carried(key, mark(what), old, now[what])
+
+    def _change_drive(self, tgt_id: str, body: dict, new: bool) -> dict:
+        """The drive as Google answers it is now."""
+        for left in range(9 if new else 0, -1, -1):
+            try:
+                return self._retry(lambda: self.tgt.drives().update(
+                    driveId=tgt_id, useDomainAdminAccess=True, body=body, fields="name,restrictions").execute(), "drive.drives.update")
+            except PermanentAPIError as exc:
+                # Google makes a drive and says for half a minute that it does not exist (GAM's notes on Shared Drives).
+                if not left or "HTTP 404" not in str(exc):
+                    raise
+                time.sleep(10)
 
     def _create_target_drive(self, src_id: str, name: str) -> str:
         """Create the target drive, safely under a retry and a resend.
@@ -464,186 +577,165 @@ class SharedDriveMigrator:
         free.sort(key=lambda d: d.get("createdTime") or "", reverse=True)
         return free[0]["id"] if free else None
 
-    def _sync_members(self, src_id: str, tgt_id: str, name: str) -> None:
+    def _sync_members(self, src_id: str, tgt_id: str, name: str, settings=None) -> None:
+        """The drive's members, its managers first: an interrupted run must not leave a drive nobody can administer.
+
+        A catch-up follows what changed in the old drive since: somebody let in, given another role, taken out. It changes
+        and takes away only what Bitport gave itself, by its own record, as it does for a file's shares: whoever was let in,
+        given another role or taken out in the new Workspace stays so. Until lesson 248 it only ever added: who had left the
+        old drive kept the new one, and who was taken out there was back within half an hour. A full run still puts every old
+        member's role back, and takes nothing away."""
+        key, keep, mine = self._key(src_id), keeps(settings or self.settings), (self.target_admin or "").lower()
+
+        def unread(which: str, exc: Exception) -> None:
+            self.db.log_audit(key, src_id, "shared_drive_member", "FAILED", f"could not list {which}members of {name}: {exc}")
+            self._bump("failed", 1)
         try:
             members = self._members(src_id)
         except Exception as exc:  # noqa: BLE001
-            self.db.log_audit(self.admin_user, src_id, "shared_drive_member",
-                              "FAILED", f"could not list members: {exc}")
-            self._bump("failed", 1)
-            return
-        # Listed this time: an earlier run's "could not list members" sat under the drive's id, a key no member
-        # row ever writes, and read as a failure for good (lesson 121). Same key, so this row replaces it.
-        earlier = self.db.get_audit(self.admin_user, src_id, "shared_drive_member")
-        if earlier is not None and earlier["status"] == "FAILED" and not self.settings.dry_run:
-            self.db.log_audit(self.admin_user, src_id, "shared_drive_member", "SUCCESS", f"members of {name} listed")
-
-        members.sort(key=lambda p: ROLE_ORDER.index(p.get("role"))
-                     if p.get("role") in ROLE_ORDER else len(ROLE_ORDER))
+            return unread("", exc)
         # Who already holds which role on the target, read once. Re-granting
         # every member of an already-mapped drive was ~99% of every
         # whole-tenant run's shared-drive step: measured live, ~300 creates and
         # 2.5-3.5 min per drive against 2.5 s for its content walk -- 36 min
         # for 20 drives that were already fully migrated. A list is ~3 calls.
         try:
-            present = {((m.get("emailAddress") or m.get("domain") or "").lower(), m.get("role"))
-                       for m in self._members(tgt_id, self.tgt)}
-        except Exception:      # noqa: BLE001 - unknown means grant as before
-            present = set()
-        for p in members:
-            if p.get("type") != "user":
-                self._grant_non_user(p, src_id, tgt_id, name, present)
-                continue
-            email = (p.get("emailAddress") or "").lower()
-            if not email:
-                # Same guard drive_engine._sync_acls has for per-file grants: a
-                # member with no address is a deleted account's leftover. It fell
-                # into the external branch below, was granted to "", and sat as
-                # the run's last FAILED row (SEEDED-SD-3, a reader) under an
-                # empty key nobody could trace.
-                self.db.log_audit(self.admin_user, f"{src_id}:{p.get('id') or '(no-email)'}",
-                                  "shared_drive_member", "SKIPPED_UNMAPPED_IDENTITY",
-                                  f"member has no emailAddress (likely a deleted account); "
-                                  f"role={p.get('role')} on {name}")
-                self._bump("skipped", 1)
-                continue
-            mapped = self.db.resolve_identity(email)
-            if mapped:
-                grantee = mapped
-            elif email.split("@")[-1] == (self.settings.source_domain or "").lower():
-                # Someone in the source domain with no target account: they
-                # are not migrating, so there is nobody to grant this to.
-                self.db.log_audit(
-                    self.admin_user, p.get("emailAddress") or "?",
-                    "shared_drive_member", "SKIPPED_UNMAPPED_IDENTITY",
-                    f"no target account; role={p.get('role')} lost on {name}")
-                self._bump("unmapped_members", 1)
-                continue
-            else:
-                # An EXTERNAL member -- a partner, a contractor, a personal
-                # account. They are not in identity_map and never will be,
-                # because they are not part of this migration. Their address
-                # is equally valid on the target, so it carries over as-is.
-                #
-                # drive_engine._sync_acls has always done this for per-file
-                # grants. Doing the opposite here meant an external
-                # collaborator kept their grants on individual files inside a
-                # shared drive and silently lost their membership OF it --
-                # the access that actually cascades.
-                grantee = email
-                self._bump("external_members", 1)
-            if (grantee.lower(), p.get("role", "reader")) in present:
-                self._bump("members_present", 1)
-                self._supersede_skip(p, grantee, name)
-                self._clear_member_failure(src_id, grantee, name)
-                continue
+            there = {_grantee(p)[1]: p for p in self._members(tgt_id, self.tgt)}
+        except Exception as exc:      # noqa: BLE001
+            if self.delta:      # nothing to compare with, so nothing is changed
+                return unread("the new Workspace's ", exc)
+            there = {}      # unknown means grant as before
+        # Listed this time: an earlier run's "could not list members" sat under the drive's id, a key no member
+        # row ever writes, and read as a failure for good (lesson 121). Same key, so this row replaces it.
+        earlier = self.db.get_audit(key, src_id, "shared_drive_member")
+        if earlier is not None and earlier["status"] == "FAILED" and not self.settings.dry_run:
+            self.db.log_audit(key, src_id, "shared_drive_member", "SUCCESS", f"members of {name} listed")
+        if self.delta and mine not in there:
+            raise RuntimeError(f"{self.target_admin} was taken out of {name} in the new Workspace, and Bitport migrates into it "
+                               "as that account: make it a manager there again and the next run goes on")
+
+        given, wanted = self._given(key, src_id, name, members, there), {}
+        for p in sorted(members, key=_rank):
+            body = self._grant_for(p, key, src_id, name)
+            if body:      # two people who became one keep the better role
+                wanted.setdefault(_grantee(body)[1], body)
+
+        def write(who: str, status: str, what: str, call) -> bool:
+            """`call` on the new drive, and its record; a refusal is one under a key of its own, for the record of what
+            Bitport gave is what a later change goes by."""
             if self.settings.dry_run:
-                self._bump("members", 1)
-                continue
+                return True
             try:
-                self._retry(lambda: self.tgt.permissions().create(
-                    fileId=tgt_id, supportsAllDrives=True,
-                    sendNotificationEmail=False,
-                    body={"type": "user", "role": p.get("role", "reader"),
-                          "emailAddress": grantee}).execute(), "drive.members.create")
+                call()
             except Exception as exc:  # noqa: BLE001
-                if "already" in str(exc).lower():
-                    continue
-                # Under this drive: keyed by the person alone, their next drive's success hid it (lesson 165).
-                self.db.log_audit(self.admin_user, f"{src_id}:{grantee}",
-                                  "shared_drive_member", "FAILED", f"{p.get('role', 'reader')} on {name}: {exc}")
-                self._bump("failed", 1)
-                continue
-            # Audited, not just counted. Only failures and skips were recorded
-            # before, so a restored drive-level role left no trace at all --
-            # nothing could answer "who got organizer on this drive, and when"
-            # after the run, and the UI's member count read 0 on a migration
-            # that had just restored eleven of them.
-            self.db.log_audit(self.admin_user, grantee, "shared_drive_member",
-                              "SUCCESS", f"{p.get('role', 'reader')} on {name}")
-            self._bump("members", 1)
-            self._supersede_skip(p, grantee, name)
-            self._clear_member_failure(src_id, grantee, name)
+                if "already" not in str(exc).lower():
+                    gone = _is_unreachable_grantee(exc)
+                    self.db.log_audit(key, f"{src_id}:{who}" + (":change" if who in there else ""), "shared_drive_member",
+                                      "SKIPPED_GRANTEE_NOT_ON_GOOGLE" if gone else "FAILED", f"{what} on {name}: {exc}")
+                    self._bump("skipped" if gone else "failed", 1)
+                return False
+            # Audited, not just counted: nothing could answer "who got organizer on this drive, and when" after the run.
+            self.db.log_audit(key, f"{src_id}:{who}", "shared_drive_member", status, f"{what} on {name}")
+            return True
 
-    def _clear_member_failure(self, src_id: str, grantee: str, name: str) -> None:
-        row = self.db.get_audit(self.admin_user, f"{src_id}:{grantee}", "shared_drive_member")
-        if row and row["status"] == "FAILED" and not self.settings.dry_run:
-            self.db.log_audit(self.admin_user, f"{src_id}:{grantee}", "shared_drive_member", "SUCCESS", f"on {name}")
+        def only_manager(who: str) -> bool:
+            return there[who].get("role") == "organizer" and not any(
+                p.get("role") == "organizer" for w, p in there.items() if w != who)
 
-    def _non_user_body(self, p: dict) -> tuple[dict | None, str]:
-        """The target's grant for a group or domain member of a source drive, or why there is none. A domain member
-        of the source's own domain becomes the target's domain; another domain stays as it is. A group of the source's
-        domain is the group migrated for it (groups_engine's mapping); another domain's group stays as it is, like an
-        external person."""
-        kind, role = p.get("type"), p.get("role", "reader")
-        src_dom = (self.settings.source_domain or "").lower()
+        for who, body in wanted.items():
+            now, role = there.get(who), body["role"]
+            was = now and now.get("role")
+            if now and (was == role or who == mine or only_manager(who)      # Bitport's own account stays its manager
+                        or self.delta and given.get(who) != was and (keep or who in given)):
+                self._bump("members_present", 1)
+                if self.delta and keep and who not in given and who != mine:
+                    write(who, "SUCCESS", f"{MADE_THERE}: {role}", lambda: None)
+            elif not now and keep and who in given:
+                continue      # taken out by somebody there
+            elif write(who, "SUCCESS", role, lambda: put_share(
+                    self.tgt, lambda fn: self._retry(fn, "drive.members.write"), tgt_id, body, now)):
+                self._bump("members_changed" if now else "members", 1)
+                there[who] = {**(now or {}), **body}
+        # Neither drive has them any more: let in again on the old side, they are new.
+        gone = [f"{src_id}:{who}" for who in given if self.delta and who not in wanted and who not in there]
+        for who, p in list(there.items()) if self.delta else ():
+            role = p.get("role")
+            if (who not in wanted and who != mine and given.get(who) == role and not only_manager(who)
+                    and ended_there(self.auth, self.db, self.settings, who)
+                    and write(who, "REMOVED_ON_SOURCE", role, lambda: self._retry(lambda: self.tgt.permissions().delete(
+                        fileId=tgt_id, permissionId=p["id"], supportsAllDrives=True).execute(), "drive.members.delete"))):
+                self._bump("members_removed", 1)
+                del there[who]
+        if not self.settings.dry_run:
+            self.db.forget_grants(key, gone, "shared_drive_member")
+
+    def _given(self, key: str, src_id: str, name: str, members: list[dict], there: dict) -> dict[str, str]:
+        """{address: the role Bitport gave it in this drive, "" where somebody there let them in}, by its own records.
+
+        Until lesson 248 a person had one record for all their drives, the last one's: where it names this drive and the role
+        they still have there, it becomes this drive's own. And each run says afresh who could not be given a role, so what
+        the last one said goes."""
+        mine = (key, f"{src_id}:", f"{src_id};")
+        if not self.settings.dry_run:
+            with self.db.write() as conn:
+                conn.executemany(
+                    "UPDATE OR REPLACE audit_log SET item_id=? WHERE source_user=? AND item_id IN (?,?) AND "
+                    "item_type='shared_drive_member' AND status='SUCCESS' AND error_message=?",
+                    [(f"{src_id}:{who}", key, who, p.get("emailAddress"), f"{p.get('role')} on {name}") for who, p in there.items()])
+                conn.execute("DELETE FROM audit_log WHERE source_user=? AND item_id>=? AND item_id<? AND "
+                             "item_type='shared_drive_member' AND status NOT IN ('SUCCESS','REMOVED_ON_SOURCE')", mine)
+                conn.executemany(
+                    "DELETE FROM audit_log WHERE source_user=? AND item_id=? AND item_type='shared_drive_member' AND "
+                    "(status<>'SUCCESS' OR error_message LIKE '%once their account existed')",
+                    [(key, p["emailAddress"]) for p in members if p.get("emailAddress")])
+        given = {}
+        for r in self.db.conn.execute("SELECT item_id, error_message FROM audit_log WHERE source_user=? AND item_id>=? AND item_id<? "
+                                      "AND item_type='shared_drive_member' AND status='SUCCESS'", mine):
+            role = (r["error_message"] or "").split(" ")[0]
+            if role in ROLE_ORDER or (r["error_message"] or "").startswith(MADE_THERE):
+                given[r["item_id"][len(src_id) + 1:]] = role if role in ROLE_ORDER else ""
+        return given
+
+    def _grant_for(self, p: dict, key: str, src_id: str, name: str) -> dict | None:
+        """The new drive's grant for a member of the old one; None, and on record why, where there is nobody to give it to.
+
+        A person or a group of this migration goes by their new address, the old domain becomes the new one, and somebody
+        outside stays as they are: they are not in identity_map and never will be, and their address is as valid there.
+        Dropped, an outside partner kept their grants on single files and lost the membership, the access that cascades."""
+        kind, role, who = p.get("type"), p.get("role", "reader"), (p.get("emailAddress") or "").lower()
+        old = (self.settings.source_domain or "").lower()
         if kind == "domain" and p.get("domain"):
-            dom = p["domain"].lower()
-            return {"type": "domain", "role": role, "domain": self.settings.target_domain if dom == src_dom else dom}, ""
-        if kind == "group" and p.get("emailAddress"):
-            email = p["emailAddress"].lower()
-            if email.split("@")[-1] != src_dom:
-                return {"type": "group", "role": role, "emailAddress": email}, ""
-            row = self.db.conn.execute("SELECT target_id FROM id_mapping WHERE type='group' AND lower(source_id)=?",
-                                       (email,)).fetchone()
-            if row:
-                return {"type": "group", "role": role, "emailAddress": row[0]}, ""
-            return None, f"group {email} is not on the target yet (groups are migrated first)"
-        return None, f"type={kind}"
-
-    def _grant_non_user(self, p: dict, src_id: str, tgt_id: str, name: str, present: set) -> None:
-        """A group or domain member, carried where the target has it (was always SKIPPED_NOT_A_USER)."""
-        key = f"{src_id}:{p.get('type')}:{(p.get('emailAddress') or p.get('domain') or '').lower()}"
-        body, why = self._non_user_body(p)
-        if body is None:
-            self.db.log_audit(self.admin_user, key, "shared_drive_member", "SKIPPED_NOT_A_USER",
-                              f"{why}; role={p.get('role')} on {name}")
-            self._bump("skipped", 1)
-            return
-        who = body.get("emailAddress") or body.get("domain")
-        if (who.lower(), body["role"]) in present:
-            self._bump("members_present", 1)
-            return
-        if self.settings.dry_run:
-            self._bump("members", 1)
-            return
-        try:
-            self.tgt.permissions().create(fileId=tgt_id, supportsAllDrives=True, sendNotificationEmail=False,
-                                          body=body).execute()
-        except Exception as exc:  # noqa: BLE001
-            if "already" in str(exc).lower():
-                return
-            self.db.log_audit(self.admin_user, key, "shared_drive_member", "FAILED",
-                              f"{body['type']} {who}: {str(exc)[:200]}")
-            self._bump("failed", 1)
-            return
-        self.db.log_audit(self.admin_user, key, "shared_drive_member", "SUCCESS",
-                          f"{body['role']} on {name} for the {body['type']} {who}")
-        self._bump("members", 1)
-
-    def _supersede_skip(self, p: dict, grantee: str, name: str) -> None:
-        """A member skipped while they had no target account, holding the role now: the skip no longer stands.
-        infinexcreation.com (26 Dec 2026): the first run, before the user map, skipped rohanbhandari@ as DM Plans'
-        organizer; the rerun granted it, and the skip stayed, read as "a sharing grant to a deleted account"
-        (lesson 117). Same key as the skip, so this row replaces it."""
-        key = p.get("emailAddress") or ""
-        if key and self.db.conn.execute(
-                "SELECT 1 FROM audit_log WHERE source_user=? AND item_id=? AND item_type='shared_drive_member' "
-                "AND status='SKIPPED_UNMAPPED_IDENTITY'", (self.admin_user, key)).fetchone():
-            self.db.log_audit(self.admin_user, key, "shared_drive_member", "SUCCESS",
-                              f"{p.get('role', 'reader')} on {name} as {grantee}, once their account existed")
+            domain = p["domain"].lower()
+            return {"type": "domain", "role": role, "domain": self.settings.target_domain if domain == old else domain}
+        if kind in ("user", "group") and who:
+            new = (self.db.resolve_identity(who) or (self.db.target_for_source_id(who, ("group",)) if kind == "group" else None)
+                   or (who if who.split("@")[-1] != old else None))
+            if new:
+                self._bump("external_members", int(kind == "user" and new == who))
+                return {"type": kind, "role": role, "emailAddress": new}
+        if kind == "user" and who:      # in the old domain with no new account: nobody to grant it to
+            status, why, stat = "SKIPPED_UNMAPPED_IDENTITY", "no target account", "unmapped_members"
+        elif kind == "group" and who:
+            status, why, stat = "SKIPPED_NOT_A_USER", f"group {who} is not on the target yet (groups are migrated first)", "skipped"
+        else:      # a deleted account's leftover. Granted to "", it sat as a run's last FAILED row under an empty key
+            status, why, stat = "SKIPPED_UNMAPPED_IDENTITY", "member has no emailAddress (likely a deleted account)", "skipped"
+        self.db.log_audit(key, f"{src_id}:{who or p.get('id') or '(no-email)'}", "shared_drive_member", status,
+                          f"{why}; role={role} lost on {name}")
+        self._bump(stat, 1)
+        return None
 
     def _copy_contents(self, src_id: str, tgt_id: str, name: str,
-                       reader: str | None = None) -> None:
-        """Hand the tree to the engine that already knows how to copy one."""
+                       reader: str | None = None, settings=None) -> None:
+        """Hand the tree to the engine that already knows how to copy one, and how a catch-up follows one."""
+        key, settings = self._key(src_id), settings or self.settings
         quota = DailyQuotaGuard(self.db, self.target_admin,
-                                self.settings.effective_upload_cap())
-        engine = DriveMigrator(self.auth, self.db, self.settings,
-                               self.admin_user, self.target_admin, quota)
+                                settings.effective_upload_cap())
+        engine = DriveMigrator(self.auth, self.db, settings,
+                               key, self.target_admin, quota)
         engine.shared_drive = src_id
         engine.target_drive_id = tgt_id
-        # Read as the member, but keep source_user=admin_user so the ledger
-        # keys stay stable: which member happens to be readable can change
+        # Read as the member, but keep the drive's own key as source_user so the
+        # ledger keys stay stable: which member happens to be readable can change
         # between runs, and a moving key would re-copy the whole drive
         # instead of resuming it. A name, not a client: a client built here
         # belongs to this thread, and the engine's file pool would share it.
@@ -651,7 +743,7 @@ class SharedDriveMigrator:
         engine.copiers = self.copiers_for(
             src_id, managers_only=self.settings.transfer_mode == "move") or [engine.reader]
         try:
-            result = engine.run()
+            result = engine.run(delta=self.delta)
         except Exception as exc:  # noqa: BLE001 - one drive must not lose the rest
             # log.exception, not str(exc). The first real run of this module
             # failed with "Error binding parameter 1 - probably unsupported
@@ -661,15 +753,15 @@ class SharedDriveMigrator:
             # arbitrarily deep code names the symptom and hides the site,
             # which turns a five-minute fix into a bisect.
             log.exception("[%s] shared drive %r contents failed", name, src_id)
-            self.db.log_audit(self.admin_user, src_id, "shared_drive",
+            self.db.log_audit(key, src_id, "shared_drive",
                               "FAILED", f"contents: {type(exc).__name__}: {exc}")
             self._bump("failed", 1)
             return
         self._bump("files", result.get("files", 0))
         self._bump("folders", result.get("folders", 0))
         self._bump("failed", result.get("failed", 0))
-        self.db.log_audit(self.admin_user, src_id, "shared_drive", "SUCCESS",
-                          f"{result.get('files', 0)} file(s) in {name}")
+        self.db.log_audit(key, src_id, "shared_drive", "SUCCESS",
+                          f"{result.get('files', 0)} file(s) {'new or changed ' if self.delta else ''}in {name}")
 
 
 def cleanup_staging_drives(auth: AuthManager, settings: Settings,

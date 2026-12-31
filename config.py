@@ -121,9 +121,8 @@ EXPORT_MIME_MAP: dict[str, tuple[str, str]] = {
 # inline and the counts match permissions.list exactly, but it does not
 # populate permissionDetails there even when asked -- verified against a
 # folder-inherited share, where inline reported 0 inherited and
-# permissions.list reported 2. _sync_acls reads that flag to honour
-# recreate_inherited_acls, so adopting the inline list would silently ignore
-# that setting rather than fail.
+# permissions.list reported 2. _translate_grants gives each item its own
+# shares by that flag.
 DRIVE_FILE_FIELDS = (
     "id,name,mimeType,parents,modifiedTime,createdTime,size,md5Checksum,"
     "owners,shared,capabilities(canDownload),shortcutDetails,trashed,"
@@ -940,21 +939,11 @@ class Settings:
     # owner with the author named in the text. The original date is not carried: no API can set it.
     comments_as_author: bool = field(
         default_factory=lambda: _env_bool("COMMENTS_AS_AUTHOR", True))
-    # When a file is shared through its parent folder, Drive reports the grant
-    # as inherited. Preserving the folder hierarchy already preserves that
-    # access -- but it survives only so long as the file stays in that folder.
-    # Setting this recreates the grant explicitly on the target file itself,
-    # so every document carries its own share access independent of the tree.
-    # The cost is one permissions.create per inherited grantee per file; turn
-    # it off to go back to folder-derived sharing on very large tenants.
     # Resolve a run's own resolvable failures when it finishes, so the count
     # an operator reads is the residue that needs them. Live, that was the
     # difference between 119,600 and roughly 28,000.
     auto_repair: bool = field(
         default_factory=lambda: _env_bool("AUTO_REPAIR", True)
-    )
-    recreate_inherited_acls: bool = field(
-        default_factory=lambda: _env_bool("MIGRATE_INHERITED_ACLS", True)
     )
     # Google Chat. Needs chat.spaces/chat.messages on BOTH tenants, plus the
     # Chat service switched on for each organisation and a Chat app configured

@@ -384,7 +384,8 @@ def classify(service: str, item) -> str:
 
 # Bump when classification rules change. Unknown is a result, not an instruction
 # to rescan every historical finding for every newly checked message.
-CLASSIFIER_VERSION = 6       # 6: calendar.event_differs (lesson 244)
+CLASSIFIER_VERSION = 7       # 7: run.shared_drive_deleted, run.shared_drive_no_way_in (lesson 248)
+                             # 6: calendar.event_differs (lesson 244)
                              # 5: a Sheet's "cell content/style differs" is drive.native_structure (lesson 149)
 CLASSIFY_BATCH = 5000
 
@@ -561,6 +562,15 @@ RUN_KINDS = [
      "SEEDED-SD-4, during the final run); nothing was created.",
      "The next whole-tenant run's shared-drive step looks it up again, and repair re-creates a FAILED, unmapped "
      "shared drive.", True),
+    ("run.shared_drive_deleted", ("shared_drive",), lambda t: "was deleted in the new Workspace" in t,
+     "A migrated shared drive was deleted in the new Workspace",
+     "Somebody there deleted it. A catch-up leaves it so; a full run was asked to migrate into it.",
+     "None by itself: whether it should come back is the client's to say.", False),
+    ("run.shared_drive_no_way_in", ("shared_drive",), lambda t: "Bitport migrates into it as that account" in t,
+     "Bitport's own account was taken out of a shared drive in the new Workspace",
+     "Bitport puts files into a shared drive as the new Workspace's administrator, who is no member of it any more.",
+     "None by itself: Bitport does not let itself back in where somebody took it out (shared_drives._sync_members). As a "
+     "manager there again, the next run goes on where the last one stopped.", False),
     ("run.coverage_incomplete", ("drive", "gmail", "calendar", "contacts", "tasks"),
      lambda t: "ID coverage is incomplete" in t,
      "A user's pass ended with its coverage check incomplete",
@@ -841,6 +851,11 @@ PLAIN = {
         "In admin.google.com, switch the account on or give it a licence with Calendar. The next run migrates it."),
     "run.outsider_share_refused": ("Someone outside has to share a file again",
         "Ask the file's owner to share it with the person's new address."),
+    "run.shared_drive_deleted": ("A shared drive was deleted in the new Workspace",
+        f"If it should come back, the new Workspace's administrator can restore it. If not, {_LEAVE}."),
+    "run.shared_drive_no_way_in": ("Bitport was taken out of a shared drive",
+        "In the new Workspace, make the administrator Bitport works with a manager of that shared drive again. "
+        "The next run carries on with it."),
 }
 
 

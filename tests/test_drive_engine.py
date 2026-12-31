@@ -17,6 +17,7 @@ from __future__ import annotations
 import pytest
 
 from config import FOLDER_MIME
+from drive_engine import STRAY_GRANTS_LIMIT
 from resilience import PermanentAPIError, QuotaExhausted
 from tests.conftest import SRC_USER, TGT_USER
 from tests.fakes import http_error
@@ -450,68 +451,42 @@ def test_owner_permission_is_never_reapplied(migrator, auth):
     assert all(p["role"] != "owner" for p in _target_perms(auth, "mine.pdf"))
 
 
-def test_inherited_permissions_are_recreated_per_file(migrator, auth, db):
-    """A grant a document gets through its parent folder is made explicit on
-    the migrated document itself, so the share access does not depend on the
-    file staying put in the tree."""
+def test_what_the_folder_gives_is_not_given_to_each_file_again(migrator, auth, db):
+    """Google folds such a share into the folder's (60 of 60 files of a client, 31 Dec 2026): it cost a write and a
+    restored time a person a file -- 97% of all calls on a tenant that shares its folders -- and left a record of a
+    share the file never had."""
     from db import bulk_seed_identities
 
     bulk_seed_identities(db, [("bob@tenanta.com", "bob@tenantb.com")])
-    src = auth.source_drive(SRC_USER)
-    fid = src.add_binary("child.pdf")
-    src.add_permission(fid, "user", "reader", email="bob@tenanta.com",
-                       inherited=True)
+    src = auth.source_drive(SRC_USER, writable=True)
+    folder = src.add_folder("team")
+    fid = src.add_binary("child.pdf", parent=folder)
+    src.add_permission(folder, "user", "writer", email="bob@tenanta.com")
+    src.add_permission(fid, "user", "reader", email="jo@partner.com")
     migrator.run()
-    perms = _target_perms(auth, "child.pdf")
-    assert any(p["emailAddress"] == "bob@tenantb.com"
-               and p["role"] == "reader" for p in perms)
+    tgt = auth.target_drive(TGT_USER)
+    copy = db.get_target_id(SRC_USER, fid, "file")
+    assert {(p["emailAddress"], p["role"]) for p in tgt.access(copy)} == {("bob@tenantb.com", "writer"), ("jo@partner.com", "reader")}
+    assert [c["body"]["emailAddress"] for c in tgt.calls_to("permissions.create") if c["fileId"] == copy] == ["jo@partner.com"]
+    assert db.get_audit(SRC_USER, f"{fid}:bob@tenantb.com", "acl") is None
 
 
-def test_a_heavily_shared_folder_is_not_copied_onto_each_file(migrator, auth, db):
-    """Live: the run-wide switch trips on a running average, so a corpus whose first
-    files were lightly shared copied 280,000 folder grants onto files -- an hour of a
-    16-user run -- before it tripped. A file inheriting more grantees than the limit
-    keeps its folder's sharing and its own direct grant; a lightly shared file still
-    gets its inherited grant made explicit."""
-    import drive_engine
+@pytest.mark.parametrize("people", [2, STRAY_GRANTS_LIMIT + 1])
+def test_a_copy_outside_its_colleagues_folder_has_the_folders_shares_itself(migrator, auth, db, people):
+    """It waits at the top of its owner's Drive until that folder is copied, or for good where its owner may not write
+    there any more: whoever opens it through the folder opens it there. Not for a folder a whole department is in."""
     from db import bulk_seed_identities
 
-    n = int(drive_engine.INHERIT_DENSITY_LIMIT) + 5
-    bulk_seed_identities(db, [(f"u{i}@tenanta.com", f"u{i}@tenantb.com") for i in range(n)]
-                         + [("bob@tenanta.com", "bob@tenantb.com")])
-    src = auth.source_drive(SRC_USER)
-    heavy = src.add_binary("heavy.pdf")
-    for i in range(n):
-        src.add_permission(heavy, "user", "reader", email=f"u{i}@tenanta.com", inherited=True)
-    src.add_permission(heavy, "user", "writer", email="bob@tenanta.com")
-    light = src.add_binary("light.pdf")
-    src.add_permission(light, "user", "reader", email="u0@tenanta.com", inherited=True)
+    bulk_seed_identities(db, [(f"u{i}@tenanta.com", f"u{i}@tenantb.com") for i in range(people)])
+    src = auth.source_drive(SRC_USER, writable=True)
+    src.store["carols"] = {"id": "carols", "name": "carol's", "mimeType": FOLDER_MIME, "parents": [], "trashed": False,
+                           "modifiedTime": "2024-01-01T00:00:00Z", "owners": [{"emailAddress": "carol@tenanta.com"}]}
+    for i in range(people):
+        src.add_permission("carols", "user", "reader", email=f"u{i}@tenanta.com")
+    fid = src.add_binary("mine.pdf", parent="carols")
     migrator.run()
-    assert [p["emailAddress"] for p in _target_perms(auth, "heavy.pdf")] == ["bob@tenantb.com"]
-    assert [p["emailAddress"] for p in _target_perms(auth, "light.pdf")] == ["u0@tenantb.com"]
-
-
-def test_inherited_permission_default_is_on():
-    from config import Settings
-
-    s = Settings()
-    assert s.recreate_inherited_acls is True
-
-
-def test_inherited_permissions_can_stay_folder_derived(
-        migrator, auth, db, settings):
-    """MIGRATE_INHERITED_ACLS=false returns to folder-derived sharing: no
-    per-file grant is recreated, only the parent folder's."""
-    from db import bulk_seed_identities
-
-    settings.recreate_inherited_acls = False
-    bulk_seed_identities(db, [("bob@tenanta.com", "bob@tenantb.com")])
-    src = auth.source_drive(SRC_USER)
-    fid = src.add_binary("child.pdf")
-    src.add_permission(fid, "user", "reader", email="bob@tenanta.com",
-                       inherited=True)
-    migrator.run()
-    assert _target_perms(auth, "child.pdf") == []
+    assert db.get_audit(SRC_USER, fid, "placement") is not None
+    assert len(_target_perms(auth, "mine.pdf")) == (people if people == 2 else 0)
 
 
 def test_permissions_never_send_notification_email(migrator, auth, db):
@@ -2162,7 +2137,6 @@ def test_a_direct_grant_on_top_of_an_inherited_one_is_kept(migrator, auth, db, s
     nearly every user's sample."""
     from db import bulk_seed_identities
 
-    settings.recreate_inherited_acls = False
     bulk_seed_identities(db, [("sarah@tenanta.com", "sarah@tenantb.com")])
     src = auth.source_drive(SRC_USER)
     fid = src.add_binary("spec.pdf")
@@ -2179,7 +2153,6 @@ def test_the_direct_role_is_granted_not_the_effective_one(migrator, auth, db, se
     so the file gets reader -- the same grant the source file has on itself."""
     from db import bulk_seed_identities
 
-    settings.recreate_inherited_acls = False
     bulk_seed_identities(db, [("sarah@tenanta.com", "sarah@tenantb.com")])
     src = auth.source_drive(SRC_USER)
     fid = src.add_binary("plan.pdf")

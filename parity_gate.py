@@ -77,6 +77,7 @@ REMAINDER = {
     "SKIPPED_UNEXPORTABLE": "no API can copy it (Sites, My Maps, Jamboards); listed for a person",
     "SKIPPED_UNMAPPED_IDENTITY": "a sharing grant to a deleted account (no email to map)",
     "SKIPPED_GRANTEE_NOT_ON_GOOGLE": "a share with someone who has no Google account",
+    "SKIPPED_NOT_A_USER": "a group that is in a shared drive and has no group in the new Workspace",
     "SKIPPED_RESHARE_BY_OWNER": "an outsider's file: the user has a copy; only its owner can share the original again",
     "SKIPPED_NO_PERMISSION": "an outsider's file whose sharing this person may not read",
     "SKIPPED_OTHER_ORG_SHARED_DRIVE": "in another organisation's shared drive; stays there",

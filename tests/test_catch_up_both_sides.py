@@ -81,6 +81,79 @@ def test_a_share_ended_there_and_given_again_here_stays(d):
     assert d.shares(d.copy(fid)) == {who: "reader"}
 
 
+def test_a_share_ended_on_both_sides_and_made_again_arrives(d):
+    """The record of the first one kept the second out: nobody shared the file any more, so it was not looked at."""
+    fid = d.src.add_binary("plan.pdf", data=b"x")
+    d.src.add_permission(fid, "user", "reader", email=CLIENT)
+    d.go(False)
+    _signs_in(d.auth)
+    d.src.remove_permission(fid, CLIENT)
+    d.tgt.remove_permission(d.copy(fid), CLIENT)
+    d.go()
+    d.src.add_permission(fid, "user", "writer", email=CLIENT)
+    d.go()
+    assert d.shares(d.copy(fid)) == {CLIENT: "writer"}
+
+
+@pytest.mark.parametrize("used", [False, True])
+def test_a_better_role_on_a_file_of_a_shared_folder_comes_and_goes(d, used):
+    """Each file was given the folder's shares as its own, which Google does not keep: Bitport's record of them made a better
+    role look ended by the person, so it never came. And one that had ended stayed, for the folder still let them read."""
+    folder = d.src.add_folder("Plans")
+    fid = d.src.add_binary("plan.pdf", data=b"x", parent=folder)
+    d.src.add_permission(folder, "user", "reader", email=BOB)
+    d.go(False)
+    assert not [c for c in d.tgt.calls_to("permissions.create") if c["fileId"] == d.copy(fid)]
+    if used:
+        _signs_in(d.auth)
+    d.src.add_permission(fid, "user", "writer", email=BOB)
+    d.go()
+    assert d.shares(d.copy(fid)) == {BOB_NEW: "writer"}
+    d.src.remove_permission(fid, BOB)
+    d.go()
+    assert d.shares(d.copy(fid)) == {} and [p["role"] for p in d.tgt.access(d.copy(fid)) if p.get("emailAddress") == BOB_NEW] == ["reader"]
+
+
+def test_a_new_shortcut_never_lands_in_a_folder_they_binned(d):
+    """Google deletes what is in the bin after 30 days."""
+    folder, fid = d.src.add_folder("Plans"), d.src.add_binary("plan.pdf", data=b"x")
+    d.go(False)
+    _signs_in(d.auth)
+    d.tgt.trash(d.copy(folder, "folder"))
+    d.src.add_shortcut("to the plan", fid, parent=folder)
+    d.go()
+    assert [s["parents"] for s in d.tgt.by_name("to the plan")] == [[d.tgt.root_id]]
+
+
+def test_a_share_folded_into_the_folders_is_given_again_once_that_ends(d):
+    """Google drops a file's own share where its folder gives as much. It read as one the person had taken away."""
+    folder = d.src.add_folder("Plans")
+    fid = d.src.add_binary("plan.pdf", data=b"x", parent=folder)
+    d.src.add_permission(fid, "user", "reader", email=CLIENT)
+    d.go(False)
+    _signs_in(d.auth)
+    d.src.add_permission(folder, "user", "writer", email=CLIENT)
+    d.go()
+    d.tgt.perms[d.copy(fid)].clear()
+    d.go()
+    d.src.remove_permission(folder, CLIENT)
+    d.go()
+    assert d.shares(d.copy(folder, "folder")) == {} and d.shares(d.copy(fid)) == {CLIENT: "reader"}
+
+
+def test_a_share_both_sides_made_and_this_one_ended_stays_ended(d):
+    """No record of Bitport's named it, so it was given once more."""
+    fid = d.src.add_binary("plan.pdf", data=b"x")
+    d.go(False)
+    _signs_in(d.auth)
+    d.src.add_permission(fid, "user", "reader", email=CLIENT)
+    d.tgt.add_permission(d.copy(fid), "user", "reader", email=CLIENT)
+    d.go()
+    d.tgt.remove_permission(d.copy(fid), CLIENT)
+    d.go()
+    assert d.shares(d.copy(fid)) == {}
+
+
 @pytest.mark.parametrize("then", ["rename", "share", "move", "nothing"])
 @pytest.mark.parametrize("who", ["the owner", "a colleague"])
 def test_an_edit_is_never_written_over(d, who, then):

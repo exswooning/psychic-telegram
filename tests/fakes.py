@@ -225,11 +225,25 @@ _Q_PARENT = re.compile(r"'([^']+)'\s+in\s+parents")
 _Q_APPPROP = re.compile(r"appProperties has \{ key='([^']+)' and value='([^']*)' \}")
 
 
+_ROLES = ("reader", "commenter", "writer", "fileOrganizer", "organizer", "owner")
+# Read live on infinex's shared drive (31 Dec 2026): a new one has them all, and all of them off.
+_RESTRICTIONS = {"copyRequiresWriterPermission": False, "domainUsersOnly": False, "driveMembersOnly": False,
+                 "adminManagedRestrictions": False, "sharingFoldersRequiresOrganizerPermission": False,
+                 "downloadRestriction": {"restrictedForReaders": False, "restrictedForWriters": False}}
+
+
+def _who(p: dict) -> tuple:
+    return p.get("type"), (p.get("emailAddress") or p.get("domain") or "").lower()
+
+
 class FakeDrive(FakeService):
     """
     Minimal working Drive: files keyed by id, parent pointers, content blobs,
     per-file permission lists.
     """
+
+    inherits = True      # what a folder or a shared drive lets in, everything inside lets in too
+
 
     def __init__(self, owner: str, tenant: str):
         super().__init__(owner, tenant)
@@ -239,6 +253,7 @@ class FakeDrive(FakeService):
         self.perms: dict[str, list[dict]] = defaultdict(list)
         self.comment_store: dict[str, list[dict]] = defaultdict(list)
         self.shared_drives: dict[str, dict] = {}
+        self.drive_updates_refused = 0      # a drive just made: drives.update says so many times it does not exist
         # Server-side copy crosses tenants, so the fake needs a way to reach
         # the other side's store. FakeAuth wires this up.
         self.peer: Optional["FakeDrive"] = None
@@ -459,6 +474,57 @@ class FakeDrive(FakeService):
     def comments(self):
         return _DriveComments(self)
 
+    # -- who can open what -------------------------------------------------
+    def above(self, fid: str) -> list[str]:
+        """What an item lies in, its own folder first, up to My Drive or the shared drive."""
+        out: list[str] = []
+        while (up := ((self.store.get(fid) or {}).get("parents") or [None])[0]) and up not in out:
+            out.append(up)
+            fid = up
+        return out
+
+    def drive_of(self, fid: str) -> Optional[str]:
+        """The shared drive an item lies in; one this Drive does not hold, where a test stored it."""
+        return next((d for d in self.above(fid) if d in self.shared_drives), None) or (self.store.get(fid) or {}).get("driveId")
+
+    def access(self, fid: str) -> list[dict]:
+        """permissions.list as Google answers it: whom the item was shared with and whom its folders and its shared drive
+        let in, one entry a person, with the best role and where each comes from. `perms` holds what was given where."""
+        out: dict[tuple, dict] = {}
+        for place in [fid, *(self.above(fid) if self.inherits else ())]:
+            for p in self.perms.get(place, []):
+                if place != fid and p.get("role") == "owner":
+                    continue
+                p = copy.deepcopy(p)
+                p.setdefault("permissionDetails", [{
+                    "permissionType": "member" if place in self.shared_drives else "file", "role": p.get("role"),
+                    "inherited": place != fid, **({"inheritedFrom": place} if place != fid and self.drive_of(fid) else {})}])
+                first = out.setdefault(_who(p), p)
+                if first is not p:
+                    first["permissionDetails"] += p["permissionDetails"]
+                    better = lambda x: (_ROLES.index(x["role"]) if x.get("role") in _ROLES else -1, x.get("expirationTime") or "9")
+                    if better(p) > better(first):
+                        first["role"] = p.get("role")
+                        first.update({k: p.get(k) for k in ("expirationTime",) if k in first or k in p})
+        return list(out.values())
+
+    def shown(self, meta: dict) -> dict:
+        """An item as files.list and files.get give it."""
+        f, drive = copy.deepcopy(meta), self.drive_of(meta["id"])
+        if not drive:
+            f["shared"] = self._shared_flag(f["id"])
+            if f.get("owners"):      # one a test stored itself stands
+                f.setdefault("ownedByMe", any(o.get("emailAddress") == self.owner for o in f["owners"]))
+            return f
+        for k in ("owners", "ownedByMe", "shared", "writersCanShare"):      # "Not populated for items in shared drives."
+            f.pop(k, None)
+        f.update(driveId=drive, hasAugmentedPermissions=any(
+            not d.get("inherited") for p in self.access(f["id"]) for d in p["permissionDetails"]))
+        rules = (self.shared_drives.get(drive) or {}).get("restrictions") or {}
+        if rules.get("copyRequiresWriterPermission"):      # the drive's own setting reads as each file's
+            f["copyRequiresWriterPermission"] = True
+        return f
+
     def _shared_flag(self, fid: str) -> bool:
         """
         Drive reports `shared` on every file, and the engine now skips the
@@ -469,7 +535,7 @@ class FakeDrive(FakeService):
         rather than stored so it cannot drift from the permission store the
         tests manipulate directly.
         """
-        return any(p.get("role") != "owner" for p in self.perms.get(fid, []))
+        return any(p.get("role") != "owner" for p in self.access(fid))
 
     def replies(self):
         return _DriveReplies(self)
@@ -581,22 +647,20 @@ class _DriveFiles:
 
         start = int(pageToken or 0)
         page = rows[start: start + pageSize]
-        out: dict[str, Any] = {"files": [copy.deepcopy(f) for f in page]}
-        # Drive returns `shared` on every file, and the engine skips the
-        # per-file permissions.list when it is False. Verified against a live
+        # Drive returns `shared` on every file of a My Drive, and the engine skips
+        # the per-file permissions.list when it is False. Verified against a live
         # tenant (504/504 populated) rather than assumed -- the whole reason
         # this fake can be trusted on the point.
+        out: dict[str, Any] = {"files": [self.s.shown(f) for f in page]}
         for f in out["files"]:
-            f["shared"] = self.s._shared_flag(f["id"])
-            if f.get("owners"):
-                f["ownedByMe"] = any(o.get("emailAddress") == self.s.owner for o in f["owners"])
             # Drive returns the grants inline on files.list too -- measured
             # live at 96/96 files, with counts matching permissions.list
             # exactly (contract_probe: "files.list returns permissions
             # inline"). The engine deliberately does not rely on it, because
             # permissionDetails is absent there, but acl_audit does: it needs
             # who-can-reach-this, not how the grant arrived.
-            f["permissions"] = copy.deepcopy(self.s.perms.get(f["id"], []))
+            if "shared" in f:
+                f["permissions"] = [{k: v for k, v in p.items() if k != "permissionDetails"} for p in self.s.access(f["id"])]
         if start + pageSize < len(rows):
             out["nextPageToken"] = str(start + pageSize)
         return out
@@ -609,10 +673,7 @@ class _DriveFiles:
             return copy.deepcopy(self.s.store[self.s.root_id])
         if fileId not in self.s.store:
             raise http_error(404, "notFound", f"File not found: {fileId}")
-        f = copy.deepcopy(self.s.store[fileId])
-        if f.get("owners"):      # as on a listing; one a test stored itself stands
-            f.setdefault("ownedByMe", any(o.get("emailAddress") == self.s.owner for o in f["owners"]))
-        return f
+        return self.s.shown(self.s.store[fileId])
 
     def get_media(self, **kw):
         return _Call(self.s, "files.get_media", self._get_media, kw)
@@ -975,17 +1036,24 @@ class _DrivePermissions:
         return _Call(self.s, "permissions.list", self._list, kw)
 
     def _list(self, fileId: str, **_):
-        return {"permissions": copy.deepcopy(self.s.perms.get(fileId, []))}
+        return {"permissions": self.s.access(fileId)}
 
     def create(self, **kw):
         return _Call(self.s, "permissions.create", self._create, kw)
 
     def _create(self, fileId: str, body: dict, **_):
-        who = lambda p: (p.get("type"), (p.get("emailAddress") or p.get("domain") or "").lower())
-        if any(who(p) == who(body) and not p.get("permissionDetails") for p in self.s.perms[fileId]):
+        if any(_who(p) == _who(body) and not p.get("permissionDetails") for p in self.s.perms[fileId]):
             # A person has one permission on a file. What Google does with a second create is not published and was not
             # measured, so no code may count on it: a changed role is permissions.update.
             raise http_error(400, "alreadyHasAccess", "a second permissions.create for somebody who has access")
+        there = next((p for p in self.s.access(fileId) if _who(p) == _who(body)), None)
+        lasts = lambda p: p.get("expirationTime") or "9"
+        if there and not self.s.drive_of(fileId) and _ROLES.index(there["role"]) >= _ROLES.index(body["role"]) and lasts(there) >= lasts(body):
+            # What the folder gives already is folded into the folder's (60 of 60 files and 28 of 28 folders, infinex,
+            # 31 Dec 2026). In a shared drive "you can grant permissions on individual files or folders ... even if the
+            # user or group is already a member" (guides/manage-sharing).
+            self._moved(fileId)
+            return {"id": there["id"]}
         p = dict(body)
         p["id"] = self.s._new_id("perm")
         self.s.perms[fileId].append(p)
@@ -1002,8 +1070,17 @@ class _DrivePermissions:
     def delete(self, **kw):
         return _Call(self.s, "permissions.delete", self._delete, kw)
 
+    def _own(self, fileId: str, permissionId: str) -> dict:
+        for p in self.s.perms[fileId]:
+            if p.get("id") == permissionId:
+                return p
+        if any(p.get("id") == permissionId for p in self.s.access(fileId)):
+            raise http_error(403, "cannotModifyInheritedPermission",
+                             "You cannot remove or reduce an inherited permission on a child item.")
+        raise http_error(404, "notFound", permissionId)
+
     def _delete(self, fileId: str, permissionId: str, **_):
-        self.s.perms[fileId] = [p for p in self.s.perms[fileId] if p.get("id") != permissionId]
+        self.s.perms[fileId].remove(self._own(fileId, permissionId))
         self._moved(fileId)
         return {}
 
@@ -1016,14 +1093,12 @@ class _DrivePermissions:
         return _Call(self.s, "permissions.update", self._update, kw)
 
     def _update(self, fileId: str, permissionId: str, body: dict, removeExpiration: bool = False, **_):
-        for p in self.s.perms[fileId]:
-            if p.get("id") == permissionId:
-                p.update(body)
-                if removeExpiration:
-                    p.pop("expirationTime", None)
-                self._moved(fileId)
-                return dict(p)
-        raise http_error(404, "notFound", permissionId)
+        p = self._own(fileId, permissionId)
+        p.update(body)
+        if removeExpiration:
+            p.pop("expirationTime", None)
+        self._moved(fileId)
+        return dict(p)
 
 
 class _DriveComments:
@@ -1110,15 +1185,38 @@ class _DriveDrives:
         m = re.search(r"name\s*=\s*'([^']+)'", q or "")
         if m:
             rows = [d for d in rows if d.get("name") == m.group(1)]
-        return {"drives": copy.deepcopy(rows)}
+        return {"drives": [self._shown(d) for d in rows]}
+
+    def _shown(self, d: dict) -> dict:
+        return {**copy.deepcopy(d), "restrictions": {**copy.deepcopy(_RESTRICTIONS), **copy.deepcopy(d.get("restrictions") or {})}}
 
     def create(self, **kw):
         return _Call(self.s, "drives.create", self._create, kw)
 
     def _create(self, body: dict, requestId: str = "", **_):
+        if "restrictions" in body:      # "Note that restrictions can't be set when creating a shared drive."
+            raise http_error(400, "invalid", "restrictions cannot be set when a shared drive is created")
         did = self.s._new_id("sdrive")
         self.s.shared_drives[did] = {"id": did, "name": body.get("name")}
+        self.s.perms[did].append({"id": self.s._new_id("perm"), "type": "user", "role": "organizer", "emailAddress": self.s.owner})
         return {"id": did, "name": body.get("name")}
+
+    def update(self, **kw):
+        return _Call(self.s, "drives.update", self._update, kw)
+
+    def _update(self, driveId: str, body: dict, **_):
+        if self.s.drive_updates_refused or driveId not in self.s.shared_drives:
+            self.s.drive_updates_refused = max(0, self.s.drive_updates_refused - 1)
+            raise http_error(404, "notFound", f"Shared drive not found: {driveId}")
+        d, new = self.s.shared_drives[driveId], copy.deepcopy(body.get("restrictions") or {})
+        if {"copyRequiresWriterPermission", "downloadRestriction"} <= set(new):
+            raise http_error(400, "invalid", "one download ban or the other, not both")      # they "might conflict" (Google)
+        if "downloadRestriction" in new:
+            new["copyRequiresWriterPermission"] = any(new["downloadRestriction"].values())
+        elif "copyRequiresWriterPermission" in new:
+            new["downloadRestriction"] = {"restrictedForReaders": new["copyRequiresWriterPermission"], "restrictedForWriters": False}
+        d.update({k: body[k] for k in ("name",) if k in body}, restrictions={**(d.get("restrictions") or {}), **new})
+        return self._shown(d)
 
     def get(self, **kw):
         return _Call(self.s, "drives.get", self._get_drive, kw)
@@ -1126,7 +1224,7 @@ class _DriveDrives:
     def _get_drive(self, driveId: str, **_):
         if driveId not in self.s.shared_drives:
             raise http_error(404, "notFound", driveId)
-        return dict(self.s.shared_drives[driveId])
+        return self._shown(self.s.shared_drives[driveId])
 
     def delete(self, **kw):
         return _Call(self.s, "drives.delete", self._delete, kw)

@@ -43,6 +43,7 @@ def test_a_shortcut_to_a_colleagues_file_resolves_to_their_copy(db):
     m = object.__new__(drive_engine.DriveMigrator)
     m.db, m.source_user, m.stats = db, "u1@src", {}
     m.settings = type("S", (), {"dry_run": False})()
+    m.delta = False
     import threading
     m._stats_lock = threading.Lock()
     made = []

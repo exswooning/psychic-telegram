@@ -1503,13 +1503,13 @@ def _phase_run(db, rec, name, fn):
     return out
 
 
-def _after_drive(db, auth, settings, only, more_passes: bool) -> None:
+def _after_drive(db, auth, settings, only, more_passes: bool, delta: bool = False) -> None:
     """What follows a Drive pass, once its worker pool has drained."""
     # Shared drives are tenant-level, so only a whole-tenant run owns them --
     # and right after Drive, before mail, for the same reason the passes are
     # ordered at all: a link in mail can name a shared-drive file too.
     if not only and not getattr(settings, "sample_limit", None):
-        _migrate_shared_drives(db, auth, settings)
+        _migrate_shared_drives(db, auth, settings, delta)
     # The next pass uses these Drive mappings to rewrite links. This repair
     # scans the entire account, so only a whole-tenant run can request it.
     if more_passes and not only:
@@ -1647,7 +1647,7 @@ def _run_with_memory_pause(auth, db, settings, services, delta, delta_days,
                 # ordered at all: a link in mail can name a shared-drive file too.
                 if "drive" in one and not (skipped and run_phases.is_done(db, rec, "after_drive")):
                     _phase_run(db, rec, "after_drive",
-                               lambda: _after_drive(db, auth, settings, only, i < len(plan)))
+                               lambda: _after_drive(db, auth, settings, only, i < len(plan), delta))
             if "calendar" in everything and not settings.dry_run and not getattr(
                     settings, "sample_limit", None) and not (
                     MEMORY_PAUSE.is_set() or SHUTDOWN.is_set()):
@@ -1849,14 +1849,6 @@ def _metrics_flusher(stop_event: threading.Event, db,
                 import drive_engine
                 payload["limiters"] = drive_engine.limiter_stats()
                 payload["limiter_events"] = drive_engine.limiter_events()
-                # A run that quietly changed what it preserves has to be able
-                # to say so. When the corpus shares at folder level the engine
-                # stops recreating inherited grants per file -- correct, and
-                # about 50x less work, but it means a document no longer
-                # carries its own sharing if it is later moved out of the
-                # folder it was shared through. That belongs on a screen, not
-                # only in one log line at the moment it was decided.
-                payload["inheritedAcls"] = drive_engine.inherited_acl_stats()
             except Exception:      # noqa: BLE001
                 logging.getLogger(__name__).debug("ignored an error", exc_info=True)
             # Thread count is not pool occupancy. The metrics object receives
@@ -2166,24 +2158,25 @@ def _auto_repair(db, auth, settings) -> None:
         log.warning("post-run repair skipped: %s", str(exc)[:200])
 
 
-def _migrate_shared_drives(db, auth, settings) -> None:
+def _migrate_shared_drives(db, auth, settings, delta: bool = False) -> None:
     """Every shared drive in the tenant, as part of the run that owns the tenant.
 
     This was a separate button (Other services -> Shared drives) that nothing
     pressed for you: a whole-tenant migration finished "clean" with every
     shared drive still on the source unless someone remembered. Idempotent --
-    SharedDriveMigrator skips drives it has already mapped -- so a resumed run
-    only creates what is still missing. Never fatal: what fails here is left
+    SharedDriveMigrator goes on with a drive it has already mapped -- so a resumed run
+    only creates what is still missing, and a catch-up (`delta`) follows what changed in it. Never fatal: what fails here is left
     FAILED for repair's `shared_drives` family to retry.
     """
     if getattr(settings, "source_auth", "admin") == "user" and getattr(settings, "target_admin", ""):
         # Adminless: no admin lists the tenant's drives, so each person who signed in lists the drives they belong to
-        # and a signed-in member reads and copies each one; a drive already mapped is skipped (t03/t04, 15 Dec 2026).
+        # and a signed-in member reads and copies each one, once however many of them are in it (t03/t04, 15 Dec 2026).
         import oauth_store
         import shared_drives
+        done: set[str] = set()
         for person in oauth_store.signed_in(settings.user_token_dir):
             try:
-                stats = shared_drives.SharedDriveMigrator(auth, db, settings, person, settings.target_admin
+                stats = shared_drives.SharedDriveMigrator(auth, db, settings, person, settings.target_admin, delta, done
                                                           ).migrate_all(all_drives=False)
                 log.info("shared drives seen by %s: %s", person, stats)
             except Exception as exc:      # noqa: BLE001 - one withdrawn sign-in must not cost the others' drives
@@ -2195,7 +2188,7 @@ def _migrate_shared_drives(db, auth, settings) -> None:
     try:
         import shared_drives
         stats = shared_drives.SharedDriveMigrator(
-            auth, db, settings, settings.source_admin, settings.target_admin,
+            auth, db, settings, settings.source_admin, settings.target_admin, delta,
         ).migrate_all(all_drives=True)
         log.info("shared drives: %s", stats)
     except Exception as exc:      # noqa: BLE001 - the per-user work is done; keep it
@@ -3070,13 +3063,8 @@ def cmd_restore_direct_grants(args, settings: Settings, db: MigrationDB,
 def cmd_syncacls(args, settings: Settings, db: MigrationDB,
                  auth: AuthManager) -> int:
     """
-    Recreate share access on every already-migrated file and folder.
-
-    The copy pass preserves a file's direct grants and, for inherited ones,
-    relies on the target tree recreating the parent folder's permission. This
-    pass makes the access explicit on the item itself (per-file model), so a
-    document keeps its collaborators even if it is later moved or the folder
-    unshared. Idempotent: creating a grant that already exists is a no-op.
+    Give every migrated file and folder its own shares again, as the copy
+    pass does. Idempotent: creating a grant that already exists is a no-op.
     """
     from drive_engine import DriveMigrator
     from resilience import DailyQuotaGuard
@@ -3086,8 +3074,7 @@ def cmd_syncacls(args, settings: Settings, db: MigrationDB,
         want = {u.lower() for u in args.user}
         rows = [r for r in rows if r["source_email"] in want]
 
-    print("Recreating per-file share access on the target "
-          f"(recreate_inherited_acls={settings.recreate_inherited_acls})")
+    print("Recreating share access on the target")
     applied = synced = users_done = 0
     for r in rows:
         # main.py installs the SIGINT/SIGTERM handler for every subcommand

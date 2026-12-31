@@ -126,7 +126,7 @@ def _deep_drive(auth: AuthManager, user: str) -> dict:
         "owned": len(files),
         "native_big": _too_large_to_export(svc, files),
         "timed_shares": sum(1 for f in files for p in f.get("permissions") or [] if p.get("expirationTime")),
-        # My Drive reports no "inherited" flag: a grant the parent folder also holds came from it.
+        # A listing says of no grant whether it is inherited (permissions.list does): one the folder also holds came from it.
         "inherited": sum(1 for f in files if perms[f["id"]] & set().union(
             *(perms.get(p, set()) for p in f.get("parents") or []))),
     }
