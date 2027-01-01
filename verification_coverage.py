@@ -171,7 +171,7 @@ def drive(v, result):
                 pageToken=token,
                 includeItemsFromAllDrives=True,
                 supportsAllDrives=True,
-                fields="nextPageToken,files(id,name,mimeType,parents,shortcutDetails,starred,description,ownedByMe,owners(emailAddress),driveId,"
+                fields="nextPageToken,files(id,name,mimeType,parents,shortcutDetails,starred,description,folderColorRgb,ownedByMe,owners(emailAddress),driveId,"
                        "inheritedPermissionsDisabled,capabilities(canShare))",
             ),
             "files",
@@ -353,6 +353,20 @@ def drive(v, result):
             )
 
         add(v, result, "drive.structure", "Drive structure inventory", structure)
+        import repair
+        from drive_engine import SETTING_TEXT, marks
+        for item, tid, due in repair.marks_due(v.db, v.src_user, files):      # their own items' were compared with the items
+            try:
+                there = marks(v._x(lambda: v.auth.target_drive(v.tgt_user).files().get(
+                    fileId=tid, fields="mimeType,starred,folderColorRgb", supportsAllDrives=True).execute()))
+            except Exception as exc:      # noqa: BLE001
+                if status_of(exc) != 404:      # not open to them there: its owner's check, or the shared drive's, says so
+                    raise
+                continue
+            lost = [f"setting not carried: {SETTING_TEXT[k]}" for k in due if k not in there]
+            if lost:
+                result["differences"].append({"source": item["id"], "target": tid, "item": item.get("name", item["id"]),
+                                              "scope": "marks", "diffs": lost})
         return check(
             "drive.inventory",
             "Source item coverage",

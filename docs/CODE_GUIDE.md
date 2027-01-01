@@ -673,6 +673,11 @@ with a handler if one can be automatic. What the live kinds taught:
   use, the same one for what lies in no shared drive. It raises where nobody can be asked; that is unknown, never "gone".
   The check does it in `Verifier._inside`, which also names once, on the drive, what the two drives' members differ in
   (every file in a drive lists its members too). `useDomainAdminAccess` opens a drive's own record and members, never an item.
+- **A star and a folder's colour are one person's own** (`drive_engine.PERSONAL`, lesson 269), never the item's: Google says
+  of the colour that "it only applies to your version of Drive". On what somebody owns they come with the item. A colleague's
+  item, or one in a shared drive, is migrated in somebody else's name, so `repair.carry_marks` puts each person's on as that
+  person after every Drive pass: once (`starred:<copy>`, `folderColorRgb:<copy>` among the carried settings), and only where
+  the copy shows none. In a shared drive nothing reads, writes or compares either as the drive's.
 - **Directory profiles are reported, never a block**: `run_batch` still migrates a user
   whose profile could not be synced (the operator's rule, 2026-10-23).
 - **A run leaves what somebody changed in the new Workspace's profiles** (lesson 225): `user_profiles` keeps a mark per

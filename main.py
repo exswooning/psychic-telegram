@@ -1527,6 +1527,14 @@ def _after_drive(db, auth, settings, only, more_passes: bool, delta: bool = Fals
                      pl["moved"], pl["shortcut"], len(pl["errors"]), "; ".join(pl["errors"][:3]))
     except Exception as exc:      # noqa: BLE001 - what is migrated stays; the next pass tries again
         log.warning("items not placed in colleagues' folders: %s", str(exc)[:200])
+    try:
+        import repair
+        mk = repair.carry_marks(auth, db, settings, only)
+        if mk["carried"] or mk["errors"]:
+            log.info("put %d star(s) and folder colour(s) on colleagues' items and in shared drives, %d error(s): %s",
+                     mk["carried"], len(mk["errors"]), "; ".join(mk["errors"][:3]))
+    except Exception as exc:      # noqa: BLE001
+        log.warning("stars and folder colours on colleagues' items not carried: %s", str(exc)[:200])
 
 
 def _run_with_memory_pause(auth, db, settings, services, delta, delta_days,

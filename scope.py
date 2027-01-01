@@ -51,7 +51,10 @@ DRIVE_SCOPE = [
               "Mirrored depth-first; cycle- and depth-guarded"),
     ScopeItem("drive", "Binary files (PDF, video, Office, images, archives)", FULL,
               "Byte-for-byte; source md5Checksum verified against target"),
-    ScopeItem("drive", "File names, descriptions, starred flag", FULL, ""),
+    ScopeItem("drive", "File names, descriptions, starred flag", FULL,
+              "A star, and the colour somebody gave a folder, are their own: what they put on a colleague's "
+              "item or in a shared drive is set for them once that item is there and open to them. One on an "
+              "outsider's file that stays with its owner is not"),
     ScopeItem("drive", "modifiedTime on files and folders", FULL,
               "Set explicitly so 'sort by modified' stays meaningful"),
     ScopeItem("drive", "Google Docs / Sheets / Slides / Drawings", PARTIAL,

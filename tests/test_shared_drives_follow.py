@@ -485,3 +485,20 @@ def test_without_an_administrator_another_member_who_signed_in_can_read_it(d, tm
     other = next(OLD.format(n) for n in ("alice", "bob") if OLD.format(n) != who)
     found = verify_sample.run(d.auth, d.db, d.settings, [who], ("drive",), progress=lambda *_: None)["users"][who]["drive"]
     assert (found["checked"], found["identical"], found["errors"]) == (1, 1, []), other
+
+
+def test_each_members_stars_and_colours_arrive(d):
+    """What lies in a shared drive is nobody's own, and everybody in it has their own stars there, and their own colours for
+    its folders: all of them were lost. One member's colours were given to Bitport's own account instead (lesson 269)."""
+    box, plan, red, green = d.src.add_folder("box", "old"), d.src.add_binary("plan.pdf", "old", data=b"x"), "#ac725e", "#16a765"
+    for who, what, mark in (("alice", box, {"starred": True, "folderColorRgb": red}), ("alice", plan, {"starred": True}),
+                            ("bob", box, {"folderColorRgb": green}), ("carol", plan, {"starred": True})):
+        d.auth.source_drive(OLD.format(who), writable=True).files().update(fileId=what, body=mark).execute()
+    for delta in (False, True):
+        main._after_drive(d.db, d.auth, d.settings, None, False, delta)
+        sees = lambda who: [{k: f[k] for k in ("starred", "folderColorRgb") if f.get(k)} for f in (      # noqa: E731
+            d.auth.target_drive(NEW.format(who)).files().get(fileId=d.copy(*i)).execute() for i in ((box, "folder"), (plan, "file")))]
+        assert {who: sees(who) for who in ("alice", "bob", "carol", "boss")} == {
+            "alice": [{"starred": True, "folderColorRgb": red}, {"starred": True}], "bob": [{"folderColorRgb": green}, {}],
+            "carol": [{}, {"starred": True}], "boss": [{}, {}]}
+    assert d.whole() == [] and d.check()["differences"] == []

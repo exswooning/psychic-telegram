@@ -94,6 +94,10 @@ def test_a_star_in_a_shared_drive_is_one_persons_own():
     one = {"name": "a", "mimeType": "application/pdf", "driveId": "D", "starred": True}
     assert compare_drive_file(one, {**one, "starred": False}, "/", "/") == []
     assert compare_drive_file({**one, "driveId": None}, {**one, "starred": False}, "/", "/") == ["setting not carried: the star"]
+    box, grey = {"name": "b", "mimeType": "application/vnd.google-apps.folder", "folderColorRgb": "#f83a22"}, {"folderColorRgb": "#8f8f8f"}
+    assert compare_drive_file({**box, "driveId": "D"}, {**box, **grey}, "/", "/") == []
+    assert compare_drive_file({**box, **grey}, box, "/", "/") == []      # coloured in the new account alone
+    assert compare_drive_file(box, {**box, **grey}, "/", "/") == ["setting not carried: the folder colour"]
 
 
 def test_a_shortcut_has_no_sharing_rule_of_its_own():

@@ -1735,6 +1735,89 @@ def place_unreached(auth, db, settings, apply: bool = False, final: bool = False
     return out
 
 
+def marks_due(db, person: str, files: list[dict]) -> list[tuple[dict, str, dict]]:
+    """[(the old item, its copy's id, {mark: value})] for what somebody starred or gave a colour and does not own, where the
+    copy never had it.
+
+    Both are one person's own (drive_engine.PERSONAL). Their own items bring them along; a colleague's, and what lies in a
+    shared drive, are migrated once, in somebody else's name, and arrived without them, and nothing said so (lesson 269).
+    Once there, they are theirs to take off. `files`: as Google lists them, with ownedByMe."""
+    from drive_engine import marks
+    out = []
+    for f in files:
+        theirs = {} if f.get("ownedByMe") else marks(f)      # an outsider's file can have a copy for each who had it: their own
+        row = theirs and db.conn.execute("SELECT target_id FROM id_mapping WHERE source_id=? AND type IN ('file','folder','shortcut') "
+                                         "ORDER BY source_user=? DESC LIMIT 1", (f["id"], person)).fetchone()
+        due = {k: v for k, v in theirs.items() if row and db.setting_due(person, f"{k}:{row[0]}", True)}
+        if due:
+            out.append((f, row[0], due))
+    return out
+
+
+def carry_marks(auth, db, settings, only=None) -> dict:
+    """Put those on, each as the person whose it is; what is not open to them there (yet) waits for the next pass.
+
+    After every Drive pass, for the owners' files and the shared drives are there only then. One listing a person, and nothing
+    more once all are there. If Google moves the item's time with it, whoever holds the item puts that back."""
+    from concurrent.futures import ThreadPoolExecutor
+    from config import FOLDER_MIME
+    from drive_engine import marks
+    from pagination import next_page_token
+    from resilience import PermanentAPIError, retry_on_google_error
+    call = lambda fn: retry_on_google_error(max_retries=settings.max_retries)(fn)()      # noqa: E731
+    people = [(r["source_email"], r["target_email"]) for r in db.all_identities() if r["entity_type"] == "user" and r["target_email"]]
+    if getattr(settings, "source_auth", "admin") == "user":      # only who signed in can be read
+        import oauth_store
+        signed_in = set(oauth_store.signed_in(settings.user_token_dir))
+        people = [p for p in people if p[0] in signed_in]
+    if only:
+        wanted = {u.lower() for u in only}
+        people = [p for p in people if p[0].lower() in wanted]
+
+    def put_on(person: str, account: str, f: dict, tid: str, due: dict) -> int:
+        mine, item, done = auth.target_drive(account), dict(fileId=tid, supportsAllDrives=True), 0
+        try:
+            was = call(lambda: mine.files().get(**item, fields="mimeType,starred,folderColorRgb,modifiedTime").execute())
+        except PermanentAPIError:      # not shared with them there, or not yet
+            return 0
+        for k in [k for k in due if k not in marks(was)]:
+            try:
+                now = call(lambda k=k: mine.files().update(**item, body={k: due[k]}, fields="modifiedTime").execute())
+            except PermanentAPIError as exc:      # said once
+                db.log_audit(person, f["id"], "carried", "CARRIED_DROPPED", f"{k}: {str(exc)[:200]}")
+                continue
+            done += 1
+            if now.get("modifiedTime") != was.get("modifiedTime"):
+                owner = db.resolve_identity((f.get("owners") or [{}])[0].get("emailAddress")) or account      # an outsider's: their own copy
+                holder = auth.target_drive(settings.target_admin if f.get("driveId") else owner)
+                call(lambda: holder.files().update(**item, body={"modifiedTime": was["modifiedTime"]}, fields="id").execute())
+        for k in due:
+            db.setting_carried(person, f"{k}:{tid}", True)
+        return done
+
+    def one(pair: tuple) -> tuple[int, str]:
+        done = 0
+        try:
+            src, token, seen, files = auth.source_drive(pair[0]), None, set(), []
+            while True:
+                r = call(lambda t=token: src.files().list(
+                    q=f"not 'me' in owners and trashed = false and (starred = true or mimeType = '{FOLDER_MIME}')",
+                    pageSize=1000, pageToken=t, spaces="drive", supportsAllDrives=True, includeItemsFromAllDrives=True,
+                    fields="nextPageToken,files(id,mimeType,starred,folderColorRgb,ownedByMe,driveId,owners(emailAddress))").execute())
+                files += r.get("files", [])
+                token = next_page_token(r, token, seen, "Starred items and folders")
+                if not token:
+                    break
+            for f, tid, due in marks_due(db, pair[0], files):
+                done += put_on(*pair, f, tid, due)
+        except Exception as exc:      # noqa: BLE001 - one person's never stop the rest
+            return done, f"{pair[0]}: {str(exc)[:160]}"
+        return done, ""
+    with ThreadPoolExecutor(8) as pool:
+        got = [] if settings.dry_run else list(pool.map(one, people))
+    return {"carried": sum(n for n, _ in got), "errors": [e for _, e in got if e]}
+
+
 def relink_forms(db, settings, apply: bool) -> dict:
     """Link each copied Form to its copied responses Sheet (form_relink.py), on the target.
 

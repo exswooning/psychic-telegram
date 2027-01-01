@@ -70,7 +70,7 @@ def seen(svc, fid, copies=None, dates=True, own=False):
                "content": svc.content.get(fid) or svc.exports.get(fid) or None, "points at": there((m.get("shortcutDetails") or {}).get("targetId")),
                "locked": any(r.get("readOnly") for r in m.get("contentRestrictions") or []), "in the bin": bool(m.get("trashed")),
                **{k: m.get(k) if m.get(k) is not None else unset for k, unset in LOOKS.items()
-                  if not (svc.shared_drives and k in ("starred", "writersCanShare"))}}      # Google keeps neither in a shared drive
+                  if not (svc.shared_drives and k in ("starred", "folderColorRgb", "writersCanShare"))}}      # two are each person's own there
         out |= {"limited": bool(m.get(LIMITED)), "closed": box} if kind(m) == "folder" else {"closed": box or bool(m.get(LIMITED))}
     for x in [fid, *(() if own else gives(svc, fid))]:
         for p in svc.perms.get(x, []):

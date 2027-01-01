@@ -257,6 +257,7 @@ class FakeDrive(FakeService):
         self.comment_store: dict[str, list[dict]] = defaultdict(list)
         self.shared_drives: dict[str, dict] = {}
         self.drive_updates_refused = 0      # a drive just made: drives.update says so many times it does not exist
+        self.marks: dict[tuple, dict] = defaultdict(dict)      # {(who, item in a shared drive): their star, their colour for it}
         # Server-side copy crosses tenants, so the fake needs a way to reach
         # the other side's store. FakeAuth wires this up.
         self.peer: Optional["FakeDrive"] = None
@@ -540,6 +541,8 @@ class FakeDrive(FakeService):
             return f
         for k in ("owners", "ownedByMe", "shared", "writersCanShare"):      # "Not populated for items in shared drives."
             f.pop(k, None)
+        f.update({"starred": False, **dict.fromkeys(["folderColorRgb"] if f.get("mimeType") == FOLDER_MIME else []),
+                  **self.marks.get((self.viewer, f["id"]), {})})      # a My Drive is one person's view, and so are its marks
         f.update(driveId=drive, hasAugmentedPermissions=any(
             not d.get("inherited") for p in self.access(f["id"]) for d in p["permissionDetails"]))
         rules = (self.shared_drives.get(drive) or {}).get("restrictions") or {}
@@ -647,19 +650,21 @@ class _DriveFiles:
             rows = [f for f in rows if wanted in (f.get("parents") or [])]
         if "trashed = false" in (q or "") or "trashed=false" in (q or ""):
             rows = [f for f in rows if not f.get("trashed")]
+        either = re.search(r"\(starred = true or mimeType = '([^']+)'\)", q or "")
+        if either:
+            rows = [f for f in rows if f.get("mimeType") == either[1] or self.s.shown(f).get("starred")]
+            q = q.replace(either[0], "")
         kinds = re.findall(r"mimeType\s*=\s*'([^']+)'", q or "")
         if kinds:
             rows = [f for f in rows if f.get("mimeType") in kinds]
         for k, v in _Q_APPPROP.findall(q or ""):
             rows = [f for f in rows if (f.get("appProperties") or {}).get(k) == v]
+        mine = lambda f: not self.s.drive_of(f["id"]) and any(      # noqa: E731 - nobody owns what is in a shared drive
+            o.get("emailAddress") == self.s.owner for o in f.get("owners", []))
         if "not 'me' in owners" in (q or ""):
-            rows = [f for f in rows
-                    if not any(o.get("emailAddress") == self.s.owner
-                               for o in f.get("owners", []))]
+            rows = [f for f in rows if not mine(f)]
         elif "'me' in owners" in (q or ""):
-            rows = [f for f in rows
-                    if any(o.get("emailAddress") == self.s.owner
-                           for o in f.get("owners", []))]
+            rows = [f for f in rows if mine(f)]
         if "sharedWithMe" in (q or ""):
             # The engine's external-share walk asks for the user's "Shared
             # with me" space: files the requester can see but does not own.
@@ -950,6 +955,8 @@ class _DriveFiles:
                 meta["driveId"] = None
                 meta["owners"] = [{"emailAddress": self.s.owner}]
 
+        if body and self.s.drive_of(fileId):
+            self.s.marks[self.s.viewer, fileId].update({k: body[k] for k in ("starred", "folderColorRgb") if k in body})
         result = {"id": fileId, "modifiedTime": meta.get("modifiedTime")}
         if media_body is not None:
             data = media_body.read_all()

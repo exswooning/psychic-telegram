@@ -943,6 +943,16 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                 elif apply and not settings.dry_run:
                     at_work(sid, tid)
                 continue
+            if item.get("scope") == "marks":      # this person's star or colour on what is not theirs: nothing of the item's own
+                if apply and not settings.dry_run:
+                    import repair
+                    left = repair.carry_marks(auth, db, settings, [user])["errors"]      # all of theirs at once
+                    if left:
+                        raise RuntimeError(left[0])
+                    out["changed"] += 1
+                    out["verified"] += 1
+                    record(db, user, "drive", sid, "RECHECK_REQUIRED", {"target": tid, "scope": "star and colour"})
+                continue
             at = inside(sid)
             src, tgt = at.source_drive(user), at.target_drive(target)
             kind = next((k for k in ("file", "folder") if db.get_target_id(user, sid, k)), "shortcut")

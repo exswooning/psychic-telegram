@@ -123,14 +123,23 @@ def carried_metadata(item: dict) -> dict:
 
 
 # What a person sees of an item besides its name, place and content, each with Drive's own default: compared by a
-# catch-up, which used to leave them as they were on the day of the first copy (lesson 230).
-_LOOKS = {**_CARRIED_DEFAULTS, "description": "", "folderColorRgb": None}
+# catch-up, which used to leave them as they were on the day of the first copy (lesson 230). A folder nobody gave a colour
+# reads grey (infinexcreation.com, 1 Jan 2027).
+_LOOKS = {**_CARRIED_DEFAULTS, "description": "", "folderColorRgb": "#8f8f8f"}
+# Two of them Drive keeps for each person, not for the item: "If you change any colors, it only applies to your version of
+# Drive" (support.google.com/drive/answer/2375091). Their own items bring them along; the rest is repair.carry_marks' (269).
+PERSONAL = ("starred", "folderColorRgb")
 
 
 def _looks(f: dict) -> dict:
     return {k: f.get(k, default) or default if k != "writersCanShare" else f.get(k) is not False for k, default in _LOOKS.items()
             if (k != "folderColorRgb" or f.get("mimeType") == FOLDER_MIME and f.get(k))
             and (f.get("mimeType") != SHORTCUT_MIME or k in ("starred", "description"))}      # the rest is what it points at
+
+
+def marks(f: dict) -> dict:
+    """{PERSONAL: value} of an item, as whoever asked Google for it sees it."""
+    return {k: v for k, v in _looks(f).items() if k in PERSONAL and v != _LOOKS[k]}
 
 
 # The same settings as the one-to-one check names them when the old item has one and its copy has not.
@@ -144,10 +153,10 @@ CLOSED_THERE = "whoever its folder lets in may open it"
 def lost_settings(src: dict, tgt: dict) -> dict:
     """{setting: its value} for what the old item has and its copy has not (lesson 263). What only the copy has, somebody
     in the new Workspace gave it; not so a folder closed there alone: that took the access of whom its folder lets in (267).
-    A star on an item of a shared drive is one person's own, not the drive's."""
+    In a shared drive a star and a folder's colour are those of whoever read it, and not the drive's."""
     have = _looks(tgt)
     out = {k: v for k, v in _looks(src).items()
-           if v not in (_LOOKS[k], have.get(k, _LOOKS[k])) and not (k == "starred" and src.get("driveId"))}
+           if v not in (_LOOKS[k], have.get(k, _LOOKS[k])) and not (k in PERSONAL and src.get("driveId"))}
     if read_only_lock(src) and not read_only_lock(tgt):
         out["lock"] = read_only_lock(src)
     limited = bool(src.get("inheritedPermissionsDisabled"))
@@ -1285,10 +1294,11 @@ class DriveMigrator:
 
     def _as_in_a_drive(self, f: dict) -> dict:
         """In a shared drive Google leaves `shared` out and says instead whether an item has access of its own, beside its
-        folder's and the drive's; and a star there is the reader's, not the drive's."""
+        folder's and the drive's; and a star or a folder's colour there is the reader's, not the drive's."""
         if self.shared_drive:
             f["shared"] = f.get("hasAugmentedPermissions")
-            f.pop("starred", None)
+            for k in PERSONAL:
+                f.pop(k, None)
         return f
 
     def _walk_shared_with_me(self, tgt_root: str) -> None:

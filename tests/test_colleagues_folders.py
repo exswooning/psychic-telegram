@@ -3,9 +3,11 @@ it up, and no catch-up looked there again."""
 import pytest
 
 import drive_engine
+import finding_repairs
 import main
 import repair
 import verification_coverage
+import verify_sample
 from db import bulk_seed_identities
 from tests.conftest import SRC_USER, TGT_USER
 from tests.fakes import FOLDER_MIME, _DriveFiles, http_error
@@ -279,3 +281,87 @@ def test_the_check_knows_what_lies_at_the_top_for_a_reason(c, where):
     assert check() == []
     c.tgt.move(c.copy(part, "folder"), c.tgt.add_folder("elsewhere"))
     assert ["lies in another folder there"] in check()
+
+
+# ------------------------------------------------- their star and their colour on what a colleague owns (lesson 269)
+
+def _check(c):
+    return verify_sample.run(c.auth, c.db, c.settings, [SRC_USER], ("drive",), progress=lambda *_: None)["users"][SRC_USER]["drive"]
+
+
+RED, GREEN, GREY = "#ac725e", "#16a765", "#8f8f8f"
+
+
+def test_a_star_and_a_colour_on_a_colleagues_folder_arrive_once(c):
+    """The folder comes with its owner, and both are the person's own: every one was lost, and nothing said so."""
+    has = lambda name: [c.tgt.store[f"{name}-copy"].get(k) for k in ("starred", "folderColorRgb")]      # noqa: E731
+    c.src.store["carols"].update(starred=True, folderColorRgb=RED)
+    c.src.store["other"]["folderColorRgb"] = GREY      # what Google says of a folder nobody gave a colour
+    c.go(False)
+    assert has("carols") == [True, RED] and has("other") == [None, None]
+    _signs_in(c.auth)
+    c.tgt.store["carols-copy"].update(starred=False, folderColorRgb=GREY)      # theirs to take off
+    c.tgt.store["other-copy"]["folderColorRgb"] = GREEN      # and to choose
+    c.src.store["other"].update(starred=True, folderColorRgb=RED)
+    c.go()
+    assert has("carols") == [False, GREY] and has("other") == [True, GREEN] and _check(c)["differences"] == []
+    c.tgt.reset_calls()
+    c.go()
+    assert not [x for m in ("files.get", "files.update") for x in c.tgt.calls_to(m) if x["fileId"] in ("carols-copy", "other-copy")]
+
+
+def test_a_star_waits_until_the_item_is_open_to_them(c):
+    c.src.store["carols"]["starred"] = True
+    later = c.tgt.store.pop("carols-copy")
+    c.go(False)
+    assert _check(c)["differences"] == []      # the missing access is its owner's finding
+    c.tgt.store["carols-copy"] = later
+    c.go()
+    assert later["starred"]
+
+
+def test_a_star_google_refuses_is_on_record_and_not_asked_for_again(c, monkeypatch):
+    update, asked = _DriveFiles._update, []
+
+    def refused(self, fileId, body=None, **kw):
+        if "starred" in (body or {}):
+            asked.append(fileId)
+            raise http_error(403, "insufficientFilePermissions", "The user does not have sufficient permissions for this file.")
+        return update(self, fileId, body, **kw)
+    monkeypatch.setattr(_DriveFiles, "_update", refused)
+    c.src.store["carols"]["starred"] = True
+    for delta in (False, True):
+        c.go(delta)
+    row = c.db.get_audit(SRC_USER, "carols", "carried")
+    assert asked == ["carols-copy"] and row["status"] == "CARRIED_DROPPED" and row["error_message"].startswith("starred: ")
+
+
+def test_a_star_leaves_the_items_time_alone(c, monkeypatch):
+    """Google does not say whether one moves it. If so, its owner puts the time back: who starred it may only read it."""
+    update, theirs = _DriveFiles._update, c.auth.target_drive(CAROL_NEW)
+    theirs.store["carols-copy"] = c.tgt.store["carols-copy"]      # one folder, two people
+
+    def moves(self, fileId, body=None, **kw):
+        out = update(self, fileId, body, **kw)
+        if "starred" in (body or {}):
+            out["modifiedTime"] = self.s.store[fileId]["modifiedTime"] = "2030-01-01T00:00:00Z"
+        return out
+    monkeypatch.setattr(_DriveFiles, "_update", moves)
+    c.src.store["carols"]["starred"] = True
+    c.go(False)
+    assert c.tgt.store["carols-copy"]["starred"] and c.tgt.store["carols-copy"]["modifiedTime"] == "2024-01-01T00:00:00Z"
+    assert [x["body"] for x in theirs.calls_to("files.update")] == [{"modifiedTime": "2024-01-01T00:00:00Z"}]
+
+
+def test_the_check_names_what_never_came_and_the_repair_puts_it_on(c, monkeypatch):
+    monkeypatch.setattr(main, "_after_drive", lambda *a, **k: None)      # a migration from before it
+    c.src.store["carols"].update(starred=True, folderColorRgb=RED)
+    c.go(False)
+    found = _check(c)
+    assert [(x["item"], x["diffs"]) for x in found["differences"]] == [
+        ("carols", ["setting not carried: the star", "setting not carried: the folder colour"])]
+    c.settings.source_read_only = True
+    done = finding_repairs.repair_drive(c.auth, c.db, c.settings, SRC_USER, found, apply=True)
+    assert (done["changed"], done["errors"]) == (1, []) and c.tgt.store["carols-copy"]["starred"]
+    assert c.tgt.store["carols-copy"]["folderColorRgb"] == RED
+    assert _check(c)["differences"] == []

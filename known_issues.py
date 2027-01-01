@@ -241,9 +241,11 @@ ISSUES = [
      "A file or folder lost one of its settings",
      "The old one has a star, a description, a folder colour, a lock, or a rule on who may open, download or share it, and "
      "its copy has not: Google refused it when the copy was made, or it was changed since, on either side. Until lesson "
-     "263 nothing compared them, so such a copy read as identical.",
+     "263 nothing compared them, so such a copy read as identical; until 269 the star and the colour somebody gives an item "
+     "they do not own were never carried.",
      "Put on the copy (finding_repairs.repair_drive); in an account somebody already works in only when a person orders "
-     "the repair, for it may be their own change.", True),
+     "the repair, for it may be their own change. A star or a colour on a colleague's item or in a shared drive comes with "
+     "the next Drive pass (repair.carry_marks), once.", True),
     ("drive.group_grant", "drive", lambda t: "grant missing on the target: ['group'" in t,
      "A group's share did not come across",
      "The group does not exist on the target. Classroom-made groups are hidden from the "
