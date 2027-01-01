@@ -172,14 +172,18 @@ def last_full_run(account_id) -> datetime | None:
 
 
 def record_started(account_id, job_name: str, pid=None, started_at=None, users=None, services=None) -> None:
+    with cpdb.rw() as c:
+        _note_start(c, account_id, job_name, pid, started_at, users, services)
+
+
+def _note_start(c, account_id, job_name: str, pid, started_at, users, services) -> None:
     # The run's chosen users ride on its started row, so its report judges those users, not the whole ledger
     # (VM, 29 Nov 2026: every one-user scenario run read "users_failed 13%" from earlier runs' rows).
     # Its services too when it left mail or calendar out: such a run moves no look-back (last_full_run).
     scope = {k: v for k, v in (("users", users), ("services", services)) if v}
     detail = json.dumps(scope) if scope else ""
-    with cpdb.rw() as c:
-        c.execute("INSERT INTO run_events(account_id, job_name, event, pid, started_at, detail) "
-                  "VALUES(?,?,?,?,?,?)", (account_id, job_name, "started", pid, started_at, detail))
+    c.execute("INSERT INTO run_events(account_id, job_name, event, pid, started_at, detail) "
+              "VALUES(?,?,?,?,?,?)", (account_id, job_name, "started", pid, started_at, detail))
 
 
 def users_of_run(account_id, job_name: str, pid) -> list[str]:
@@ -194,11 +198,14 @@ def users_of_run(account_id, job_name: str, pid) -> list[str]:
         return []
 
 
-def record_finished(account_id, job_name: str, rc, pid=None, started_at=None, detail: str = "") -> None:
+def record_finished(account_id, job_name: str, rc, pid=None, started_at=None, detail: str = "", argv=None) -> None:
     """One finished event per run. A second call for the same run (the launcher
     saw the exit and so did the observer) is ignored rather than doubled -- and
     the first one wins, which is the launcher's, because it holds the real exit
-    code and the observer only knows the process is gone."""
+    code and the observer only knows the process is gone.
+
+    `argv`: the launcher's command line. A run that was over before the observer's first look had no start on record, and what
+    goes by starts never saw it: the last catch-up of a small Workspace read "has not started" (lesson 285)."""
     same = "job_name=? AND COALESCE(account_id,-1)=COALESCE(?,-1) AND COALESCE(pid,-1)=COALESCE(?,-1)"
     key = (job_name, account_id, pid)
     with cpdb.rw() as c:
@@ -207,6 +214,8 @@ def record_finished(account_id, job_name: str, rc, pid=None, started_at=None, de
                 f"SELECT 1 FROM run_events WHERE event='finished' AND {same} AND id > ?",
                 (*key, start)).fetchone():
             return
+        if start is None and argv is not None:
+            _note_start(c, account_id, job_name, pid, started_at, chosen_users(argv), partial_services(argv))
         c.execute("INSERT INTO run_events(account_id, job_name, event, pid, rc, started_at, detail) "
                   "VALUES(?,?,?,?,?,?,?)", (account_id, job_name, "finished", pid, rc, started_at, detail))
 

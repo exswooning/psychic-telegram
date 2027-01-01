@@ -1336,6 +1336,14 @@ has their new address, `domain_guard.former_address` keeps `user_profiles` and `
 Anything that holds an address across the switch must ask `domain_guard.address_today`. Half way through, the temporary
 addresses of the old accounts stand in `colleague_map` (`people_left._follow`, noted at the start of each run), or a share
 there would name an outsider; `domain_rename._rewrite` drops those rows before it writes the switch (lesson 246).
+Without an administrator in the old Workspace the sign-ins say what it is called now (`user_signin.tried` gives each one's
+address of today; `domain_rename._watch_signins`, lesson 283). When nobody's works and the new side has the domain, the old one
+goes by Bitport's own `old.<domain>`, no last catch-up is owed (`user_signin.over`), and a check that can read nobody is refused
+(`user_signin.nobody`), so the last verdict stands. Nothing may tell such a client's operator to sign in there as an administrator.
+Google itself goes on naming people by the address they had before, on old shares and in old events (lesson 284): an address it
+gives for the new side is compared only after `domain_guard.since_switch(address, "target")` (shares and members through
+`pagination.as_called_now`, calendar rules through `calendar_engine.whom`), one of the old side always goes through
+`db.resolve_identity`. And it deletes every site built on a domain with that domain: `cutover.by_hand` names them first (286).
 
 **A person's mail can go to its own account (User map, 22 Dec 2026).** `identity_map` stays one target per
 person and means "Drive and everything else" (sharing, calendar, contacts, tasks); `mail_target_map` moves

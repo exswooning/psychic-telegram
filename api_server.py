@@ -1812,7 +1812,7 @@ def _start_admitted(argv: list[str], account_id: int | None, job_name: str,
         # and the watcher records the exit as not observed rather than guessing.)
         try:
             import run_watch
-            run_watch.record_finished(account_id, job_name, rc, proc.pid, started_at=admitted_at or started)
+            run_watch.record_finished(account_id, job_name, rc, proc.pid, started_at=admitted_at or started, argv=argv)
         except Exception as exc:      # noqa: BLE001 - recording must never block the release
             print(f"could not record the exit of {job_name!r}: {exc}", flush=True)
         owed = _owe(account_id, job_name, followups) if rc == 0 and followups else []

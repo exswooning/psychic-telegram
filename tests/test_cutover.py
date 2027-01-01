@@ -14,6 +14,7 @@ import control_plane_db as cpdb
 import cutover
 import domain_rename
 import lifecycle
+import oauth_store
 from db import MigrationDB
 from tests.fakes import FakeAuth
 from tests.test_client_issue_gaps import GOOD_KEY, _dns
@@ -40,9 +41,9 @@ def _switch(aid, applied=APPLIED, db_path=None):
             c.execute("INSERT INTO domain_renames(account_id, side, from_domain, to_domain, admin_local, recorded_by, "
                       "recorded_at, applied_at) VALUES (?,?,?,?,?,?,?,?)",
                       (aid, side, frm, to, "admin", "boss", "2026-12-17T15:30:00.000Z", applied))
-        if db_path:
-            c.execute("INSERT INTO tenant_configs (account_id,side,domain,db_path) VALUES(?,?,?,?)",
-                      (aid, "target", "x.example", db_path))
+        for side, domain in (("source", "old.x.example"), ("target", "x.example")):      # every connected account has both
+            c.execute("INSERT OR IGNORE INTO tenant_configs (account_id,side,domain,db_path) VALUES(?,?,?,?)",
+                      (aid, side, domain, db_path))
 
 
 def _run(aid, event, at, pid=5, rc=None):
@@ -335,6 +336,24 @@ def test_the_list_names_who_differs_in_a_group_and_asks_who_may_write_to_it(sett
     assert cutover.groups(None, db, settings)["status"] == "unknown"
 
 
+def test_the_list_says_which_sites_go_with_the_domain(db):
+    """Lesson 286: Google deletes every site built on a domain when that domain is removed, and the list said to remove it."""
+    from config import no_copy
+    from drive_engine import _named
+    assert cutover.by_hand(db, "x.example") is None
+    site, earth, sheet = (f"application/vnd.google-apps.{k}" for k in ("site", "earth", "fusiontable"))
+    for who, fid, mime in (("a@x.example", "1", earth), ("a@x.example", "2", earth), ("b@x.example", "3", sheet)):
+        status, why = no_copy(mime)
+        db.log_audit(who, fid, "file", status, _named({"name": "Our plan"}, why))
+    it = cutover.by_hand(db, "x.example")
+    assert [(r["label"], r["detail"][:27]) for r in it["rows"]] == [("a@x.example (2)", "A Google Earth project. Its")]
+    assert it["status"] == "action" and "Sites come first" not in it["detail"]
+    db.log_audit("b@x.example", "4", "file", no_copy(site)[0], _named({"name": "Intranet"}, no_copy(site)[1]))
+    it = cutover.by_hand(db, "x.example")
+    assert it["detail"].endswith("Google deletes them for good as soon as x.example is removed from the old Workspace.")
+    assert it["rows"][1]["label"] == "b@x.example" and "Duplicate site" in it["rows"][1]["detail"]
+
+
 def test_half_way_through_a_switch_the_list_says_what_is_left_and_who_has_no_new_address():
     """The old Workspace gives the domain up first; Google may take days before the new one can have it (lesson 206).
     Until then the page showed the list for after a switch: another domain's email settings, and an approval."""
@@ -373,3 +392,86 @@ def test_after_the_switch_the_message_asks_to_add_the_signature_again():
     m = _item(cutover.view(9411), "oldAccounts")["message"]
     assert m["to"] == ["d@old.x.example"] and "Remove the old account" in m["text"]
     assert "we will migrate those emails" in m["text"]
+
+
+# -- without an administrator in the old Workspace (lesson 283) ------------------------------------------------------------
+@pytest.fixture
+def alone(tmp_path):
+    """A migration after its switch where each person signed in for themselves, and nobody's sign-in works any more."""
+    (tmp_path / "key.json").write_text("{}")
+    (tmp_path / "user-oauth-client.json").write_text("{}")
+    _switch(9414, db_path=str(tmp_path / "ledger.db"))
+    with cpdb.rw() as c:
+        c.execute("UPDATE tenant_configs SET sa_key_path=? WHERE account_id=9414 AND side='target'", (str(tmp_path / "key.json"),))
+    oauth_store.save_user(str(tmp_path / "user-tokens"), "ann@old.x.example", {"refresh_token": "r"})
+    oauth_store.set_aside(str(tmp_path / "user-tokens"), "ann@old.x.example", True)
+    return str(tmp_path / "user-tokens")
+
+
+def test_the_last_catch_up_where_nobody_can_be_read_any_more(alone):
+    """The old accounts were closed to free the domain: there is no last catch-up, and the page said to start one."""
+    run = lambda event, at, **kw: _run(9414, event, at, **kw)      # noqa: E731
+    run("started", "2026-12-17T14:45:00.000Z", pid=4)
+    run("finished", "2026-12-17T14:47:00.000Z", pid=4, rc=0)
+    v = cutover.view(9414)
+    f = _item(v, "finalDelta")
+    assert (f["status"], f["at"]) == ("unknown", "2026-12-17T14:45:00.000Z")          # up to when everything was fetched
+    assert "so there is none" in f["detail"] and "sign-in link again" in f["detail"]
+    assert v["switch"]["sides"]["source"]["to"] == "no longer open to Bitport" and "oldAccounts" not in [i["key"] for i in v["items"]]
+    assert 9414 in cutover.due()                                                      # the rest of the list is still read
+    oauth_store.set_aside(alone, "ann@old.x.example", False)                          # Ann opened her link again
+    v = cutover.view(9414)
+    assert v["switch"]["sides"]["source"]["to"] == "old.x.example" and "oldAccounts" in [i["key"] for i in v["items"]]
+    assert _item(v, "finalDelta")["detail"].startswith("It has not started.")
+    run("started", "2026-12-17T16:00:00.000Z", pid=6)
+    run("finished", "2026-12-17T16:02:00.000Z", pid=6, rc=0)
+    oauth_store.set_aside(alone, "ann@old.x.example", True)
+    assert _item(cutover.view(9414), "finalDelta")["status"] == "ok"                  # closed after it: nothing is missing
+
+
+def test_who_is_asked_for_what_without_an_administrator():
+    do, ask = (" ".join(cutover._let_go("x.example", a)) for a in (False, True))
+    assert do.startswith("In the old Workspace, sign in to admin.google.com as the admin.") and do.endswith("and remove x.example.")
+    assert "as the admin" not in ask and ask.count("x.example") >= 3
+    for what in ("Ask whoever runs the old Workspace", "two more weeks", "close the old Workspace instead",
+                 "https://toolbox.googleapps.com/apps/recovery/domain_in_use"):
+        assert what in ask
+    before, after = (cutover.own_apps(["ann@x.example"], switched) for switched in (False, True))
+    assert before["status"] == "action" and "myaccount.google.com/linkedapps" in before["message"]["text"]
+    assert after["status"] == "unknown" and "try each of them once" in after["message"]["text"]
+    assert before["message"]["to"] == after["message"]["to"] == ["ann@x.example"]
+
+
+def test_a_side_that_was_renamed_twice_reads_from_its_first_name_to_its_last():
+    _switch(9415)
+    with cpdb.rw() as c:
+        c.execute("INSERT INTO domain_renames(account_id, side, from_domain, to_domain, admin_local, recorded_by, applied_at) "
+                  "VALUES (9415,'source','old.x.example','moved.example','-','domain watch',?)", (APPLIED,))
+    assert cutover.switch(9415)["sides"]["source"] == {"from": "x.example", "to": "moved.example"}
+
+
+def test_a_deleted_accounts_switch_stops_nobody_elses_list():
+    _switch(9418)
+    with cpdb.rw() as c:
+        c.execute("DELETE FROM tenant_configs WHERE account_id=9418")
+    cutover.due()
+    assert _item(cutover.view(9418), "finalDelta")["status"] == "error"
+
+
+def test_everything_matches_names_what_is_still_open():
+    """ "2 of 3 people match" said nothing of the shared drive that was the reason: it is nobody's own."""
+    path = cutover._path(9416).with_name("parity-gate-latest.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"verdict": "NOT AT PARITY", "users": 3, "usersAtParity": 3, "asOf": "2026-12-27T12:32:22Z",
+                                "differences": [{"kind": "shared_drive_copies", "name": "Sales", "how": "person"}]}))
+    it = cutover._parity(9416)
+    assert it["status"] == "action" and "Still open: " in it["detail"] and it["detail"].endswith("Finish the rest before the switch.")
+
+
+def test_the_last_catch_up_of_a_small_workspace_was_over_before_anybody_looked():
+    """Lesson 285: the observer looks every 30 seconds. Over by then, the run had no start on record, and the page said for good
+    that it had not started."""
+    import run_watch
+    _switch(9417)
+    run_watch.record_finished(9417, "delta", 0, 41, "2026-12-17T15:48:00.000Z", argv=["main.py", "delta", "--account-id", "9417"])
+    assert _item(cutover.view(9417), "finalDelta")["status"] == "ok"

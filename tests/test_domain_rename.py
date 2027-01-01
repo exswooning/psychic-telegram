@@ -672,3 +672,92 @@ def test_an_approved_account_has_no_pending_rename_stepped_and_no_final_delta_ow
     assert domain_rename.apply(7, by="operator")["ok"] and domain_rename.final_runs_owed()
     lifecycle.approve(7, "operator")
     assert domain_rename.final_runs_owed() == []                 # a closed migration gets no Delta
+
+
+# -- without an administrator in the old Workspace (lesson 283) ------------------------------------------------------------
+ANN, BEN = f"ann@{SRC}", f"ben@{SRC}"
+
+
+@pytest.fixture
+def alone(cp, monkeypatch, incidents):
+    """Account 7, where each person signed in for themselves. `said` is what Google answers of each sign-in (user_signin.tried);
+    the new Workspace's administrator was seen once before anything happened."""
+    import oauth_store
+    import user_signin
+    (cp.tmp / "user-oauth-client.json").write_text("{}")
+    with cpdb.rw() as c:
+        c.execute("UPDATE tenant_configs SET admin_email=NULL, sa_key_path=NULL WHERE account_id=7 AND side='source'")
+    _ledger(cp.ledger)
+    cp.said, cp.kept, cp.incidents = {ANN: ("", ANN), BEN: ("", BEN)}, str(cp.tmp / "user-tokens"), incidents
+    for who in cp.said:
+        oauth_store.save_user(cp.kept, who, {"refresh_token": who, "account": who})
+
+    def tried(settings):
+        for who, (bad, _) in cp.said.items():
+            if bad is not None and who in {*oauth_store.signed_in(cp.kept), *oauth_store.signed_in(cp.kept, oauth_store.REFUSED)}:
+                oauth_store.set_aside(cp.kept, who, bool(bad))
+        return dict(cp.said)
+    monkeypatch.setattr(user_signin, "tried", tried)
+    cp.signed_in = lambda ending=".json": oauth_store.signed_in(cp.kept, ending)
+    domain_rename.watch(7, HEALTHY)
+    return cp
+
+
+AGAIN = ("their sign-in link, again", "invalid_grant")
+
+
+@pytest.mark.parametrize("said, state, to", [
+    ({ANN: ("", f"ann@{SRC_TO}"), BEN: ("", BEN)}, "ok", None),                       # people are renamed one by one
+    ({ANN: ("", f"ann@{SRC_TO}"), BEN: AGAIN}, "switched", SRC_TO),
+    ({ANN: ("", f"ann@{SRC_TO}"), BEN: (None, "503")}, "unreachable", None),          # Google did not say of somebody: no guess
+    ({ANN: AGAIN, BEN: AGAIN}, "ended", None),                                        # and the domain is not the new side's
+], ids=["half of them", "everybody", "not said", "nobody"])
+def test_the_sign_ins_say_when_the_old_workspace_has_switched(alone, said, state, to):
+    alone.said = said
+    got = domain_rename.watch(7, HEALTHY)
+    assert (got["source"]["state"], got["source"]["to"], got["target"]["state"]) == (state, to, "ok")
+    assert [(p["side"], p["to_domain"]) for p in domain_rename.plans(7)] == ([("source", to)] if to else [])
+    if to:
+        assert domain_rename.detect(7, HEALTHY)["source"]["state"] == "renamed"
+        alone.said = {ANN: ("", f"ann@{SRC_TO}"), BEN: ("", BEN)}                     # his works again, and he is still there
+        assert domain_rename.detect(7, HEALTHY)["source"]["state"] == "moving"
+        alone.said = {ANN: (None, "503")}
+        assert domain_rename.detect(7, HEALTHY)["source"]["state"] == "unreachable"
+
+
+def test_nobody_has_signed_in_yet_is_no_switch(alone):
+    import shutil
+    shutil.rmtree(alone.kept)
+    alone.said = {}
+    assert domain_rename.watch(7, HEALTHY)["source"]["state"] == "unknown" and not domain_rename.plans(7)
+
+
+def test_a_switch_is_applied_without_an_administrator_and_the_sign_ins_go_by_the_new_addresses(alone):
+    alone.said = {ANN: ("", f"ann@{SRC_TO}"), BEN: AGAIN}
+    domain_rename.watch(7, HEALTHY)
+    alone.said = {ANN: ("", f"ann@{SRC_TO}"), BEN: AGAIN}
+    assert domain_rename.auto_step(7, lookup=HEALTHY)["state"] == "applied"
+    assert alone.signed_in() == [f"ann@{SRC_TO}"] and alone.signed_in(".refused") == [f"ben@{SRC_TO}"]
+    with cpdb.ro() as c:
+        assert [tuple(r) for r in c.execute("SELECT domain, admin_email FROM tenant_configs WHERE account_id=7 ORDER BY side")] == [
+            (SRC_TO, None), (TGT, T_ADMIN)]                                           # nobody became its administrator
+    assert os.path.exists(domain_rename._final_path(alone.ledger, 7))                 # one last catch-up, as with an administrator
+
+
+def test_a_closed_old_workspace_goes_by_our_own_name_and_owes_nothing(alone):
+    """Nobody can say what it is called now, and nothing can be fetched any more: the migration ends there."""
+    alone.said = {ANN: AGAIN, BEN: AGAIN}
+    look = _people(target=TGT_TO)
+    got = domain_rename.watch(7, look)
+    assert (got["source"]["to"], got["target"]["to"]) == (f"old.{SRC}", TGT_TO)
+    assert domain_rename.auto_step(7, lookup=look)["state"] == "applied"
+    assert _rows(alone.ledger, "SELECT source_domain, target_domain FROM ledger_pair") == [(f"old.{SRC}", TGT_TO)]
+    assert not os.path.exists(domain_rename._final_path(alone.ledger, 7))
+
+
+def test_only_a_source_without_an_administrator_is_planned_without_one(cp):
+    with cpdb.rw() as c:
+        c.execute("UPDATE tenant_configs SET admin_email=NULL WHERE account_id=7")
+    for renames in ({"source": (SRC, SRC_TO)}, {"target": (TGT, TGT_TO)}):
+        with pytest.raises(ValueError, match="is not on"):
+            domain_rename.plan(7, renames, "tests")

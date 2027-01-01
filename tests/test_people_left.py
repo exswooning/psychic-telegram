@@ -26,6 +26,7 @@ import webui_spa
 from config import Settings
 from db import MigrationDB
 from tests.test_switch_addresses import AID, _old_side_lets_go, _refusal, day  # noqa: F401 - the fixture
+from tests.test_user_signin import id_token
 
 BOSS, ROHAN, NINA = "boss@x.example", "rohan@x.example", "nina@x.example"
 NEW_ROHAN = "rohan.b@new.x.example"
@@ -378,14 +379,15 @@ AGAIN = f"{ROHAN} has to open their sign-in link again"
 @pytest.fixture
 def alone(run, monkeypatch, tmp_path):
     """The same migration where each person's own sign-in is all there is. `google` holds what Google answers when one is
-    used, by the sign-in itself: nothing while it works."""
+    used, by the sign-in itself: nothing while it works; `called`, what an account is called now."""
     st = run.st
     st.source_auth, st.source_admin, st.user_token_dir = "user", "", str(tmp_path / "user-tokens")
-    run.google = {}
+    run.google, run.called = {}, {}
 
     def refresh(self, request):
         if self.refresh_token in run.google:
             raise run.google[self.refresh_token]
+        self._id_token = id_token(run.called[self.refresh_token]) if self.refresh_token in run.called else None
     monkeypatch.setattr("google.oauth2.credentials.Credentials.refresh", refresh)
     run.sign_in = lambda who, token=None: oauth_store.save_user(st.user_token_dir, who, {"refresh_token": token or who})
     run.signed_in = lambda: oauth_store.signed_in(st.user_token_dir)
@@ -455,6 +457,21 @@ def test_without_an_administrator_an_account_deleted_in_the_new_workspace_is_not
     alone.go()
     assert _row(alone, ROHAN)["notes"] == f"{AGAIN} and {NEW_ROHAN} was deleted in the new Workspace"
     assert [s[:2] for s in _said()] == [("open", 1)]                              # nothing new about the account
+
+
+def test_without_an_administrator_another_address_in_the_old_workspace_is_followed(alone):
+    """Each renewal of a sign-in names its account as it is called now (lesson 283): until then the next colleague who got the
+    address would have been taken for them."""
+    now = "r.sharma@x.example"
+    alone.go()
+    alone.called[ROHAN] = now
+    assert alone.go(only=[ROHAN]).people == [now] and alone.go().people == [BOSS, now] and _said() == []
+    assert _row(alone, now)["target_email"] == NEW_ROHAN and alone.signed_in() == [BOSS, now]
+    assert alone.db.mapped_ids(now, ("file",)) == {f"f-{ROHAN}": f"t-{ROHAN}"}
+    assert oauth_store.load_user(alone.st.user_token_dir, now)["account"] == now      # or nothing could be read with it
+    alone.called[ROHAN] = "rohan@moved.example"                                       # another domain: domain_rename's to follow
+    assert alone.go().people == [BOSS, now] and alone.signed_in() == [BOSS, now]
+    assert alone.db.resolve_identity("rohan@moved.example") == NEW_ROHAN
 
 
 def test_everyone_signed_out_at_once_marks_nobody(alone):

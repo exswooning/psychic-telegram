@@ -279,6 +279,18 @@ def former_address(email: str, account_id) -> str | None:
                  and r["account_id"] == account_id and _norm(r["to_domain"]) == dom), None)
 
 
+def since_switch(email: str, side: str) -> str:
+    """`email` as its Workspace and the ledger call that account since an applied domain switch of `side`. Google itself goes on
+    naming somebody by the address they had before: on what was shared then, while that address is still an extra one of theirs,
+    and in events made then. Compared as it stands, a colleague's share read as missing and as a stranger's (lesson 284)."""
+    local, _, dom = (email or "").partition("@")
+    now = _norm(dom)
+    for r in renames():
+        if r["applied_at"] and r["side"] == side and _norm(r["from_domain"]) == now:
+            now = _norm(r["to_domain"])
+    return email if now == _norm(dom) else f"{local}@{now}"
+
+
 def address_today(email: str, account_id, side: str) -> str:
     """`email`, an address of `side` kept before its domain switch, as that Workspace has it now. "" when its domain is the
     other Workspace's now and this side's new one is not known: whoever has that address there is somebody else."""

@@ -14,6 +14,7 @@ import domain_guard
 import domain_rename
 import groups_engine
 import lifecycle
+import oauth_store
 import switch_addresses as S
 from db import MigrationDB
 from tests.test_control_plane import cp  # noqa: F401 - the fixture
@@ -281,6 +282,37 @@ def test_groups_bitport_may_not_read_are_never_no_groups(day):
     S.look(AID, auth=day.auth)
     assert S._load(AID)["error"] == S._load(AID)["lookError"] == "503 backend" and len(S._load(AID)["addresses"]) == 6
     assert "could not be read" in S.give(AID, auth=day.auth)[1]
+
+
+def test_without_an_administrator_the_list_has_what_bitport_knows_and_asks_for_the_rest(day, tmp_path):
+    """Nobody can list the old Workspace's addresses there (lesson 283). The daily note failed, and the list stayed empty."""
+    (tmp_path / "user-oauth-client.json").write_text("{}")             # beside the new side's key: each person signs in
+    day.auth.source_directory = lambda: pytest.fail("there is nobody to ask")
+    for who in ("rohan@x.example", "cat@x.example"):
+        oauth_store.save_user(str(tmp_path / "user-tokens"), who, {"refresh_token": "r"})
+    d = MigrationDB(day.ledger)
+    with d.write() as c:
+        c.execute("INSERT INTO colleague_map(source_email, target_email) VALUES ('dan@x.example','dan@new.x.example')")
+    d.close()
+    day.new.all["C_NEW-9"] = {"what": "users", "main": "dan@new.x.example", "aliases": []}
+    S.note(AID, auth=day.auth)
+    S.note(AID, auth=day.auth)
+    it = _item("addresses")
+    assert it["detail"].startswith("Bitport knows of 4 people and 1 group. On the day, one click gives the same addresses")
+    assert [r["label"] for r in it["rows"]] == ["cat@x.example", "Any other address"]      # cat@ has no account there yet
+    assert "Ask whoever runs it for the list" in it["rows"][1]["detail"]
+    with cpdb.ro() as c:                                               # a late sign-in is the sign-in watch's to say
+        assert not c.execute("SELECT 1 FROM incidents WHERE fingerprint LIKE '%:joined'").fetchone()
+    with cpdb.rw() as c:
+        for side, frm, to in (("source", "x.example", "old.x.example"), ("target", "new.x.example", "x.example")):
+            c.execute("INSERT INTO domain_renames(account_id, side, from_domain, to_domain, admin_local, recorded_by, applied_at) "
+                      "VALUES (?,?,?,?,'boss','domain watch','2027-01-04T10:00:00.000Z')", (AID, side, frm, to))
+    day.new.domains.add("x.example")
+    day.new.find("boss@new.x.example")[1]["aliases"].append("cat@x.example")
+    assert S.give(AID, auth=day.auth)[0] and "dan@x.example" in day.new.given
+    S.look(AID, auth=day.auth)
+    it = _item("addresses")
+    assert it["status"] == "ok" and it["detail"].startswith("All 5 reach someone in the new Workspace. Bitport knows of no others")
 
 
 def test_the_old_workspace_is_read_once_a_day_until_approval(day):

@@ -234,8 +234,14 @@ _RESTRICTIONS = {"copyRequiresWriterPermission": False, "domainUsersOnly": False
                  "downloadRestriction": {"restrictedForReaders": False, "restrictedForWriters": False}}
 
 
+# {a former address: what that account is called now}. "If you kept the old email address as an email alias, previously shared
+# items list the users' old address" (Google's page on changing an address): one person, whichever of the two is shown.
+CALLED: dict = {}
+
+
 def _who(p: dict) -> tuple:
-    return p.get("type"), (p.get("emailAddress") or p.get("domain") or "").lower()
+    who = (p.get("emailAddress") or p.get("domain") or "").lower()
+    return p.get("type"), CALLED.get(who, who)
 
 
 class FakeDrive(FakeService):
@@ -1337,6 +1343,20 @@ SYSTEM_LABELS = ["INBOX", "SENT", "DRAFT", "SPAM", "TRASH", "UNREAD",
                  "STARRED", "IMPORTANT", "CHAT", "CATEGORY_PERSONAL"]
 
 
+def _dated(m: dict) -> str:
+    """internalDate, which Google gives for every email: the Date header's, where a test set none."""
+    import email as _email
+    from email.utils import parsedate_to_datetime
+    if m.get("internalDate"):
+        return m["internalDate"]
+    raw = m.get("raw") or ""
+    said = _email.message_from_bytes(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))["Date"]
+    try:
+        return str(int(parsedate_to_datetime(said).timestamp() * 1000))
+    except (TypeError, ValueError):
+        return "0"
+
+
 class FakeGmail(FakeService):
     def __init__(self, owner: str, tenant: str):
         super().__init__(owner, tenant)
@@ -1532,7 +1552,7 @@ class _GmailMessages:
         if term == "in:chats":
             return "CHAT" in (m.get("labelIds") or [])
         if term.startswith("in:sent after:"):      # the API takes seconds; internalDate is in milliseconds
-            return "SENT" in (m.get("labelIds") or []) and int(m["internalDate"]) >= int(term.rsplit(":", 1)[1]) * 1000
+            return "SENT" in (m.get("labelIds") or []) and int(_dated(m)) >= int(term.rsplit(":", 1)[1]) * 1000
         if term.startswith("filename:"):
             ext = term.split(":", 1)[1].encode()
             return bool(_re.search(rb'filename="?[^"\r\n]*\.' + ext + rb'"?', raw, _re.I))
@@ -1551,6 +1571,7 @@ class _GmailMessages:
             r = out["raw"]
             out["sizeEstimate"] = len(base64.urlsafe_b64decode(r + "=" * (-len(r) % 4)))
         if format in ("metadata", "minimal", "full"):
+            out["internalDate"] = _dated(out)
             # What the real API returns for these: the headers parsed out, not the
             # raw bytes. Enough for callers that ask only for a header.
             import email as _email

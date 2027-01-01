@@ -1,8 +1,9 @@
 """
 cutover.py -- the checklists before and after a domain switch (the cutover assistant on the Migration page). Read-only.
 
-Before a switch, once something has migrated: does everything match, the groups, whose signature has to be saved by hand,
-which apps people sign into with Google, the mail DNS of the domain that moves, and what to do on the day. Both lists carry
+Before a switch, once something has migrated: does everything match, the groups, what only its owner can migrate (Google deletes
+a site with its domain, lesson 286), whose signature has to be saved by hand, which apps people sign into with Google, the mail
+DNS of the domain that moves, and what to do on the day. Both lists carry
 a message for the people whose signature Google cannot show Bitport; the operator sends it, Bitport never does.
 
 A switch (domain_rename.py: the client moved its domain to the new Workspace) ends a migration. What is left:
@@ -18,6 +19,10 @@ A switch (domain_rename.py: the client moved its domain to the new Workspace) en
   5. the apps people signed into with Google, from both audit logs (third_party_scan.py): who has not signed back in
   6. approval -- the operator's click on the final report page, never automatic
 
+Without an administrator in the old Workspace (each person signed in for themselves) nobody at Bitport's end can do or see
+what one could: whoever runs the old Workspace is asked to let the domain go, each person looks up their own apps, and once the
+old accounts are closed there is nothing left to fetch or to compare (lesson 283).
+
 Items 2-5 read Google and are saved (logs/reports/<account>/cutover-latest.json): the API's domain-rename sweep
 checks once the final Delta has finished, then daily until approval, and "Check again" on the page checks on demand.
 Items 1 and 6 are read live each time the page asks.
@@ -31,6 +36,7 @@ import json
 import os
 import sqlite3
 import sys
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -70,8 +76,9 @@ def switch(account_id: int) -> dict | None:
         return None
     if not rows:
         return None
-    applied = [r["applied_at"] for r in rows if r["applied_at"]]
-    sides = {r["side"]: {"from": r["from_domain"], "to": r["to_domain"]} for r in rows}
+    applied, sides = [r["applied_at"] for r in rows if r["applied_at"]], {}
+    for r in rows:      # a side renamed twice: what it was called first, and now
+        sides[r["side"]] = {"from": sides.get(r["side"], {}).get("from") or r["from_domain"], "to": r["to_domain"]}
     freed = "" if "target" in sides else sides["source"]["from"]
     waits = freed if freed and (_config(account_id)["domain"] or "").endswith("." + freed) else None
     return {"recordedAt": max(r["recorded_at"] for r in rows),
@@ -87,6 +94,19 @@ def _config(account_id: int) -> dict:
             "admin": next((r["admin_email"] for r in rows if r["side"] == "target"), None),
             "source": next((r["domain"] for r in rows if r["side"] == "source"), None),
             "db_path": next((r["db_path"] for r in rows if r["db_path"]), None)}
+
+
+def _alone(account_id: int) -> tuple:
+    """(the Settings of a migration whose old Workspace has no administrator, else None; nobody can be read there any more)."""
+    import domain_rename
+    import user_signin
+    st = domain_rename._alone(account_id)
+    return st, bool(st) and user_signin.over(st)
+
+
+def _stamp(when: datetime) -> str:
+    """The control plane's own time format (run_events.at), so due() compares like with like."""
+    return when.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
 def final_delta(account_id: int, since: str, db_path: str | None) -> dict:
@@ -105,6 +125,13 @@ def final_delta(account_id: int, since: str, db_path: str | None) -> dict:
                                   "LIMIT 1", (account_id, row["pid"], row["id"])).fetchone()
             if f and f["rc"] == 0:
                 break
+    if not (f and f["rc"] == 0) and _alone(account_id)[1]:
+        import run_watch
+        last = run_watch.last_full_run(account_id)
+        return {"status": UNKNOWN, "at": _stamp(last) if last else since, "detail":
+                "Nobody's sign-in to the old Workspace works any more, so there is none. If the old accounts still exist, have "
+                "everyone open their sign-in link again (Get started, Sign-ins), then start a catch-up of everything on the Migrate "
+                "tab. Otherwise, what arrived there after the last catch-up stays behind"}
     if not s:
         return {"status": ERROR, "detail": "It has not started. Start a catch-up of everything on the Migrate tab."}
     if not f:
@@ -173,6 +200,8 @@ def _signature(auth, src: str, tgt: str) -> tuple[str, str]:
         return ACTION, f"Set on {', '.join(elsewhere)}, not on the new address {new}. In Gmail's settings, choose it there too."
     try:
         old = any(_signed(e) for e in _send_as(auth.source_gmail(src)) if e.get("isPrimary"))
+    except PermissionError:      # without an administrator, and their own sign-in there has ended: only they know
+        old = False
     except Exception as exc:      # noqa: BLE001
         return UNKNOWN, f"None on {new}, and the old mailbox could not be read: {str(exc)[:120]}"
     if old:
@@ -211,6 +240,26 @@ def groups(auth, db, settings) -> dict | None:
                        f"{'The one group is' if n == 1 else f'All {n} are'} in the new Workspace with the same people.")
                       + " Who may write to a group is not migrated: for each one that gets emails from outside, such as sales@, "
                         "check in the new Workspace (admin.google.com, Directory, Groups) that people outside may write to it."}
+
+
+def by_hand(db, domain: str) -> dict | None:
+    """What stayed in the old Workspace because Google hands it to nobody but its owner (config.BY_HAND). It goes with the old
+    account, and a Google Site sooner: "If you remove a domain, any sites built in that domain are permanently deleted" (Google's
+    page on removing a domain, read 1 Jan 2027; lesson 286). None when there is none."""
+    from config import BY_HAND
+    found = Counter((who, one) for who, said in db.conn.execute(
+        "SELECT source_user, error_message FROM audit_log WHERE item_type='file' AND status='SKIPPED_UNEXPORTABLE' ORDER BY source_user")
+        for _, _, one, _ in BY_HAND.values() if f"no API can copy {one}:" in (said or ""))
+    if not found:
+        return None
+    todo = {one: what for _, _, one, what in BY_HAND.values()}
+    site = BY_HAND["application/vnd.google-apps.site"][2]
+    return {"status": ACTION, "rows": [{"label": who if n == 1 else f"{who} ({n})", "status": ACTION,
+                                        "detail": f"{one[0].upper()}{one[1:]}. {todo[one][0].upper()}{todo[one][1:]}."}
+                                       for (who, one), n in found.items()],
+            "detail": "Google lets only its owner migrate what is named here, while the old account still opens." + (
+                f" Sites come first: Google deletes them for good as soon as {domain} is removed from the old Workspace."
+                if any(one == site for _, one in found) else "")}
 
 
 def _only_in_old(auth, src: str, tgt: str, after: int) -> list[int]:
@@ -288,6 +337,15 @@ def apps(events) -> dict:
             "detail": f"{todo} of {len(rows)} {'person' if len(rows) == 1 else 'people'} still to sign back in." + after}
 
 
+def own_apps(people: list[str], switched: bool) -> dict:
+    """apps() and apps_before() without an administrator in the old Workspace: only one could see who signs into what with
+    Google. Each person sees their own, before the switch."""
+    return {"status": UNKNOWN if switched else ACTION, "rows": [], "message": {"to": people, "text": TRY_APPS if switched else LOOK_UP_APPS},
+            "detail": "Only an administrator of the old Workspace could see " + (
+                "which apps people used, so who still has to sign back in is not known. Ask everyone to try theirs." if switched else
+                "them. Each person sees their own, so ask everyone to look before the switch.")}
+
+
 SAVE_IT = """Hello,
 
 Your email will soon change over to your new Google Workspace. If your emails end with a signature, please keep a copy of it before then:
@@ -325,6 +383,30 @@ Nothing you sent is lost: we will migrate those emails to your new account.
 Thank you."""
 
 
+LOOK_UP_APPS = """Hello,
+
+Your email will soon change over to your new Google Workspace. If you use "Sign in with Google" on other websites or apps, please make sure before then that you can also get into them without it:
+
+1. On a computer, open https://myaccount.google.com/linkedapps and check at the top right that it shows your work account.
+2. Choose "Sign in with Google". You see every website and app you get into that way. If there are none, there is nothing to do.
+3. In each one you still need, set a password, or check that it can send you a sign-in code by email.
+
+After the change some of them may not recognise you when you press "Sign in with Google". You can then use the password or the code.
+
+Thank you."""
+TRY_APPS = """Hello,
+
+Your email has changed over to your new Google Workspace. If you use "Sign in with Google" on other websites or apps, please try each of them once:
+
+1. Press "Sign in with Google" there and choose your usual email address.
+2. If it does not recognise you, or opens a new, empty account, sign out again. Then sign in with your email address and your password there, or have a code or a new password sent to you by email.
+3. In the settings of that website or app, connect Google again.
+
+If you cannot get into something you need, tell us which one it is.
+
+Thank you."""
+
+
 def reminder(found: dict, text: str) -> dict:
     """{"message": {to, text}} for the people who have something to do themselves, {} when there are none."""
     to = [r["label"] for r in found.get("rows", []) if r["status"] == ACTION]
@@ -342,10 +424,12 @@ def _parity(account_id: int) -> dict:
         g = json.loads(_path(account_id).with_name("parity-gate-latest.json").read_text())
     except (OSError, ValueError):
         return {"status": UNKNOWN, "detail": "Not checked yet. Run the final checks first."}
-    ok = g.get("verdict") == "PARITY"
+    import status_view
+    ok, left = g.get("verdict") == "PARITY", (status_view._check(g) or {}).get("left") or []
     return {"status": OK if ok else ACTION, "at": g.get("asOf"),
             "detail": f"{g.get('usersAtParity')} of {g.get('users')} people match on both sides."
-                      + ("" if ok else " Finish the rest before the switch.")}
+                      + ("" if ok else f"{' Still open: ' + '; '.join(k['title'] for k in left) + '.' if left else ''}"
+                                       " Finish the rest before the switch.")}
 
 
 def apps_before(events) -> dict:
@@ -363,13 +447,30 @@ def apps_before(events) -> dict:
             "rows": [{"label": who, "status": ACTION, "detail": ", ".join(names)} for who, names in used.items()]}
 
 
-def _steps(domain: str) -> list[str]:
-    """In Google's order (its help pages on changing and removing a domain, read 29 Dec 2026): it removes a domain only
-    once no person, group or extra address uses it, and changes nobody's address by itself."""
-    return [f"In the old Workspace, sign in to admin.google.com as the admin. In Account, Domains, Manage domains, make "
-            "another domain the main one. In Directory, give each person and group an address on that other domain, and "
-            f"remove any extra address on {domain}. Then go back to Manage domains and remove {domain}.",
-            f"In the new Workspace, open Manage domains, add {domain} and make it the main domain.",
+def _let_go(domain: str, alone: bool) -> list[str]:
+    """How the old Workspace gives the domain up, in Google's order (its help pages on changing and removing a domain, read 29
+    Dec 2026): it removes a domain only once no person, group or extra address uses it, and changes nobody's address by itself.
+    `alone`: nobody here can sign in there as an administrator, so whoever runs it is asked (the same pages and Google's form
+    for a domain still in use elsewhere, read 1 Jan 2027)."""
+    if not alone:
+        return ["In the old Workspace, sign in to admin.google.com as the admin. In Account, Domains, Manage domains, make "
+                "another domain the main one. In Directory, give each person and group an address on that other domain, and "
+                f"remove any extra address on {domain}. Then go back to Manage domains and remove {domain}."]
+    return ["Tell everyone the day: from then on they use only their new account. Wait for one more catch-up, and for \"Everything "
+            "matches\" above. Once the old accounts are closed, nothing more can be fetched from them.",
+            f"Ask whoever runs the old Workspace, usually the company it was bought from, to let go of {domain}. In their "
+            "admin.google.com, under Account, Domains, Manage domains, they make another domain the main one. Under Directory, they "
+            f"give each person and group an address on it and remove any extra address on {domain}. Then they remove {domain}. Ask them "
+            "to leave the accounts open for two more weeks, so that Bitport can still fetch what arrived last.",
+            f"Google may not let them change the main domain, for example where they bought {domain} together with the Workspace. They "
+            "then have to close the old Workspace instead.",
+            "Nobody there answers? Tell Google with its form for a domain that is still in use, and it replies within two days: "
+            "https://toolbox.googleapps.com/apps/recovery/domain_in_use"]
+
+
+def _take(domain: str) -> list[str]:
+    """How the new Workspace takes it, and what Bitport does then."""
+    return [f"In the new Workspace, open Manage domains, add {domain} and make it the main domain.",
             f"Then click \"Give everyone their address\" below: it gives each person and group in the new Workspace their address on "
             f"{domain}. By hand it is one at a time, in Directory.",
             "Leave the rest to Bitport: it notices the change within about ten minutes, waits until everyone has their new "
@@ -387,6 +488,7 @@ def _people_left(account_id: int) -> list[dict]:
 
 def before(account_id: int, domain: str | None) -> list[dict]:
     import switch_addresses
+    alone = bool(_alone(account_id)[0])
     try:
         saved = json.loads(_before_path(account_id).read_text())
     except (OSError, ValueError):
@@ -396,6 +498,7 @@ def before(account_id: int, domain: str | None) -> list[dict]:
         {"key": "parity", "title": "Everything matches", "rows": [], **_parity(account_id)},
         switch_addresses.before(account_id, domain),
         *([{"key": "groups", "title": "Groups", **saved["groups"]}] if saved.get("groups") else []),
+        *([{"key": "byHand", "title": "What only its owner can migrate", **saved["byHand"]}] if saved.get("byHand") else []),
         {"key": "passwords", "title": "First passwords", **(saved.get("passwords") or NOT_CHECKED)},
         {"key": "signatures", "title": "Email signatures", **sig, **reminder(sig, SAVE_IT)},
         {"key": "apps", "title": "Apps people sign into with Google", **saved.get("apps", NOT_CHECKED)},
@@ -405,7 +508,7 @@ def before(account_id: int, domain: str | None) -> list[dict]:
          "detail": f"Once the old Workspace lets go of {domain}, Google can take up to two days before the new one can have "
                    "it, and up to seven if the old Workspace was bought from a reseller. Emails sent to it may not arrive "
                    "until then, so pick a quiet time.", "steps": [
-             *_steps(domain), "In the new Workspace, turn on email signing: Apps, Google Workspace, Gmail, Authenticate email (DKIM)."]}]
+             *_let_go(domain, alone), *_take(domain), "In the new Workspace, turn on email signing: Apps, Google Workspace, Gmail, Authenticate email (DKIM)."]}]
 
 
 def approval(account_id: int) -> dict:
@@ -437,8 +540,10 @@ def view(account_id: int) -> dict:
              **switch_addresses.action(account_id, d),
              "detail": f"The old Workspace now uses {sw['sides']['source']['to']}. The new one does not have {d} yet, and "
                        "emails sent to it may not arrive until it does. Done already? Google can take a while to show it.",
-             "steps": [f"In the old Workspace, open Account, Domains, Manage domains on admin.google.com. If {d} is still "
-                       "listed there, remove it.", *_steps(d)[1:]]}]}
+             "steps": [(f"Ask whoever runs the old Workspace whether {d} is still listed in their admin.google.com, under Account, "
+                        "Domains, Manage domains. If it is, they remove it." if _alone(account_id)[0] else
+                        f"In the old Workspace, open Account, Domains, Manage domains on admin.google.com. If {d} is still "
+                        "listed there, remove it."), *_take(d)]}]}
     if not sw["appliedAt"]:
         return {"accountId": account_id, "switch": sw, "items": [
             *_people_left(account_id),
@@ -452,11 +557,14 @@ def view(account_id: int) -> dict:
         saved = {}
     domain = (sw["sides"].get("target") or {}).get("to") or cfg["domain"]
     sig, old = saved.get("signatures", NOT_CHECKED), saved.get("oldAccounts", NOT_CHECKED)
+    over = _alone(account_id)[1]
+    if over and "source" in sw["sides"]:      # its name may be one Bitport gave it (domain_rename.watch)
+        sw["sides"]["source"]["to"] = "no longer open to Bitport"
     return {"accountId": account_id, "switch": sw, "checkedAt": saved.get("checkedAt"), "items": [
         {"key": "finalDelta", "title": "The last catch-up", "rows": [], **final_delta(account_id, sw["appliedAt"],
                                                                                       cfg["db_path"])},
         *switch_addresses.after(account_id, domain),
-        {"key": "oldAccounts", "title": "Emails sent from the old accounts", **old, **reminder(old, SIGN_OUT)},
+        *([] if over else [{"key": "oldAccounts", "title": "Emails sent from the old accounts", **old, **reminder(old, SIGN_OUT)}]),
         {"key": "dns", "title": f"Email settings of {domain}", **saved.get("dns", NOT_CHECKED)},
         {"key": "signatures", "title": "Email signatures on the new addresses", **sig, **reminder(sig, ADD_IT)},
         {"key": "apps", "title": "Apps people signed into with Google", **saved.get("apps", NOT_CHECKED)},
@@ -479,28 +587,29 @@ def check(account_id: int, *, settings=None, auth=None, events=None, lookup=mail
         import third_party_scan
         events = lambda side: third_party_scan._reports_events(settings, side, 180)      # noqa: E731
     from db import MigrationDB, mail_account
-    db = MigrationDB(_config(account_id)["db_path"] or settings.db_path)
+    cfg = _config(account_id)
+    db = MigrationDB(cfg["db_path"] or settings.db_path)
     try:      # people only (a group has no mailbox), each with the account their mail goes to (User map)
         pairs = [(r["source_email"], mail_account(db, r["source_email"], r["target_email"]))
                  for r in db.all_identities() if r["entity_type"] == "user" and r["target_email"]]
         in_groups = None if sw or not settings.migrate_groups else groups(auth, db, settings)
+        left = None if sw else by_hand(db, cfg["source"] or settings.source_domain)
     finally:
         db.close()
-    cfg = _config(account_id)
     if sw:
         domain = (sw["sides"].get("target") or {}).get("to") or cfg["domain"] or settings.target_domain
     else:
         domain = cfg["source"] or settings.source_domain
-    # The control plane's own time format (run_events.at), so due() compares like with like.
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-    found = signatures(auth, pairs)
+    found, (alone, over) = signatures(auth, pairs), _alone(account_id)
     if not sw:      # people still work in the old Workspace: name them, and write to them, by the address they use
         found["rows"] = [{**r, "label": src} for (src, _), r in zip(pairs, found["rows"])]
-    saved = {"checkedAt": now, "dns": dns(domain, lookup), "signatures": found, "groups": in_groups,
-             "passwords": None if sw else first_passwords(auth, pairs), "apps": apps(events) if sw else apps_before(events)}
+    saved = {"checkedAt": _stamp(datetime.now(timezone.utc)), "dns": dns(domain, lookup), "signatures": found, "groups": in_groups,
+             "byHand": left,
+             "passwords": None if sw else first_passwords(auth, pairs),
+             "apps": own_apps([t if sw else s for s, t in pairs], bool(sw)) if alone else apps(events) if sw else apps_before(events)}
     import switch_addresses
     (switch_addresses.look if sw else switch_addresses.note)(account_id, settings=settings, auth=auth)
-    if sw:
+    if sw and not over:
         saved["oldAccounts"] = old_accounts(auth, pairs, sw["appliedAt"])
     path = _path(account_id) if sw else _before_path(account_id)
     path.parent.mkdir(parents=True, exist_ok=True)

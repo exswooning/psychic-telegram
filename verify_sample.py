@@ -48,7 +48,10 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from email.parser import BytesHeaderParser
 from googleapiclient.http import MediaIoBaseDownload
+import user_signin
 from contacts_engine import ALSO, PERSON_FIELDS, STARRED, _contact_write_body, _groups_of, _photo, _source
+from domain_guard import since_switch
+from pagination import as_called_now
 from people_left import ended_there
 from tasks_engine import orders
 from verification_reads import error_detail, status_of
@@ -512,7 +515,7 @@ def compare_event(src: dict, tgt: dict, translate, lookup=None, notes: list | No
     # The calendar an event lives in is added as its attendee when that is not the
     # primary -- Google's import rule, not a guest -- and Google marks it `self`. Ignored
     # only when the source never had it.
-    b = sorted({e for x in tgt.get("attendees") or [] for e in [(x.get("email") or "").lower()]
+    b = sorted({e for x in tgt.get("attendees") or [] for e in [since_switch((x.get("email") or "").lower(), "target")]
                 if e in a or not x.get("self")})
     if a != b:
         out.append(f"attendees: {a} -> {b}")
@@ -529,7 +532,7 @@ def compare_event(src: dict, tgt: dict, translate, lookup=None, notes: list | No
         ring = lambda e: [bool((e.get("reminders") or {}).get("useDefault")),      # noqa: E731
                           sorted((o.get("method"), o.get("minutes")) for o in (e.get("reminders") or {}).get("overrides") or [])]
         may = lambda e: [e.get("guestsCanModify", False), e.get("guestsCanInviteOthers", True), e.get("guestsCanSeeOtherGuests", True)]      # noqa: E731
-        said = {(x.get("email") or "").lower(): x.get("responseStatus") for x in tgt.get("attendees") or []}
+        said = {since_switch((x.get("email") or "").lower(), "target"): x.get("responseStatus") for x in tgt.get("attendees") or []}
         lost = [x for x in src.get("attendees") or [] if x.get("responseStatus") not in (None, "needsAction")
                 and said.get(translate((x.get("email") or "").lower()), x["responseStatus"]) != x["responseStatus"]]
         notes += [f"{what}: not as in the old calendar" for what, off in (
@@ -1480,13 +1483,13 @@ class Verifier:
     def _perms(self, svc, fid) -> list[dict]:
         cache = getattr(self, "_drive_permission_cache", {})
         if fid in cache:
-            return cache.pop(fid)
+            return as_called_now(cache.pop(fid))
         out, token, seen = [], None, set()
         while True:
             r = self._x(lambda t=token: svc.permissions().list(
                 fileId=fid, supportsAllDrives=True, pageToken=t, pageSize=100,
                 fields="nextPageToken,permissions(id,type,role,emailAddress,domain,deleted,expirationTime,view)").execute())
-            out.extend(r.get("permissions", []))
+            out.extend(as_called_now(r.get("permissions", [])))
             token = r.get("nextPageToken")
             if not token:
                 return out
@@ -3752,6 +3755,9 @@ def main(argv=None) -> int:
     # them on for the services a run names. Without this, reading contacts or tasks is a 403.
     settings.migrate_contacts = settings.migrate_contacts or "contacts" in services
     settings.migrate_tasks = settings.migrate_tasks or "tasks" in services
+    if why := user_signin.nobody(settings):
+        print("NOT READY: " + why, flush=True)
+        return 2
     db = MigrationDB(settings.db_path)
     # flush: a job's output is a file, and a buffered "verify: <user>" line made a
     # working run look frozen for half an hour.

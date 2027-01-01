@@ -35,7 +35,17 @@ a. -> b. with p137@a (not an admin). Not deployed. Operator: work it only where 
   (every half hour unless somebody chooses Off). What only a person can end is on Home and the Simple page under "Needs you":
   who has to sign in again with their link, a deleted account, no free licence, a schedule nobody chose. A run that cannot
   start says why, once.
-- **Before the switch** the list names who never opened their new account: Bitport's accounts have a password nobody knows.
+- **Before the switch** the list names who never opened their new account: Bitport's accounts have a password nobody knows. Nobody
+  here can sign in to the old Workspace as its administrator, so it also says what to ask whoever runs it: to let go of the
+  domain, and for the addresses Bitport cannot see. Where Google does not let them change the main domain, they close the old
+  Workspace; where nobody answers, Google has a form. Two messages for the staff are about the apps they open with Google (283).
+- **The switch** is seen by the sign-ins themselves: each renewal names its account as it is called now (`user_signin.tried`).
+  Once nobody is on the domain any more, the old side has switched, and the rest goes as with an administrator: everybody's
+  sign-in goes by their new address, and the last catch-up starts by itself. A link sent before it goes on working.
+- **When the old accounts are closed first** nobody's sign-in works any more. Once the new Workspace has the domain, the old one
+  goes by `old.<domain>` in Bitport, there is no last catch-up, and the last check's result stands: everything that arrived
+  after the last catch-up stays behind. So: one more catch-up and "Everything matches" first, then the domain. If somebody can
+  sign in again after all, Google's permanent id knows them, and the migration goes on.
 - The link is `<origin>/api/v2/signin?account=N`, served by the API (public, like login).
 - Public address (15 Dec 2026, operator enabled Funnel): `https://l3novo.tail085751.ts.net/api/v2/signin`, Tailscale
   Funnel on l3novo for that path ONLY (`tailscale funnel --bg --set-path /api/v2/signin http://127.0.0.1:8090/api/v2/signin`).

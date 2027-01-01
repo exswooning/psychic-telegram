@@ -39,7 +39,8 @@ async def user_signin_start(request: core.Request, account: int, u: str = ""):
         return user_signin.start(s, cfg, redirect, u)
     try:
         got = await core._off_loop(work)
-    except Exception:          # noqa: BLE001 - no account, no app: the same plain answer
+    except Exception as exc:          # noqa: BLE001 - no account, no app: the same plain answer
+        core.log.warning("a sign-in link could not be opened: account %s: %r", account, exc)
         got = None
     if got == "local":
         return core._signin_page("Not ready yet", "This sign-in link is not set up for use from other computers yet. "
@@ -368,8 +369,12 @@ async def final_checks_start(body: core.StartFinalChecks, op: core.Operator = co
 
     def go():
         import final_checks
+        import user_signin
         from config import Settings
-        db_path = Settings(account_id=account_id).db_path
+        settings = Settings(account_id=account_id)
+        db_path = settings.db_path
+        if why := user_signin.nobody(settings):
+            return False, f"Not started: {why}."
         pid = final_checks.running(db_path)
         if pid:
             return False, f"the final checks are already running (pid {pid})"

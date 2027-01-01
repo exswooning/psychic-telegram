@@ -604,7 +604,7 @@ def _off_there_too(v, tgt, event, cid, destination, live) -> bool:
 
 
 def calendar(v, result):
-    from calendar_engine import googles_own, list_settings, own_calendar
+    from calendar_engine import googles_own, list_settings, own_calendar, whom
 
     src, tgt = v.auth.source_calendar(v.src_user), v.auth.target_calendar(v.tgt_user)
     calendars = pages(
@@ -787,11 +787,7 @@ def calendar(v, result):
                 want = {key for r in source_rules if (key := _calendar_key(v, r, cid))}
                 # Target principals must not be translated a second time.
                 have = {
-                    (
-                        r.get("scope", {}).get("type"),
-                        r.get("scope", {}).get("value", "").lower(),
-                        r.get("role"),
-                    )
+                    (*whom(r), r.get("role"))
                     for r in target_rules
                     if not googles_own(r, v.tgt_user)
                 }

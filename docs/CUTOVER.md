@@ -42,5 +42,6 @@ than a later change to the same service reads STALE, so a verdict cannot outlive
 ## What does not reach the target, and says so
 
 The gate lists it under "Not migrated, with the reason": Google's own import refusals (the DMS console's
-failed count), files no API can copy (Sites, My Maps, Jamboards), grants to deleted accounts, encrypted
-mail sent through the DMS as it is. Each is named; nothing is silently left.
+failed count), files no API can copy (Sites, My Maps, Google Earth projects, Jamboards), grants to deleted
+accounts, encrypted mail sent through the DMS as it is. Each is named; nothing is silently left. Google deletes
+a site for good when the domain it was built on is removed from the old Workspace: migrate those first (lesson 286).

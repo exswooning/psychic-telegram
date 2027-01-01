@@ -1570,7 +1570,7 @@ def readd_cancelled_guests(auth, db, settings, user, result, apply=False) -> dic
 
 def repair_calendar(auth, db, settings, user, result, apply=False):
     """Repair exact calendar mappings, subscriptions, settings and missing ACLs."""
-    from calendar_engine import CalendarMigrator, googles_own, list_settings
+    from calendar_engine import CalendarMigrator, googles_own, list_settings, whom
     from verification_coverage import pages
     from types import SimpleNamespace
     from verify_sample import _stop_check
@@ -1701,13 +1701,7 @@ def repair_calendar(auth, db, settings, user, result, apply=False):
                     lambda token: gm.tgt.acl().list(calendarId=tid, pageToken=token),
                     "items",
                 )
-                have = {
-                    (
-                        r.get("scope", {}).get("type"),
-                        r.get("scope", {}).get("value", "").lower(),
-                    ): r
-                    for r in target_rules
-                }
+                have = {whom(r): r for r in target_rules}
                 for rule in source_rules:
                     if googles_own(rule, user):
                         continue

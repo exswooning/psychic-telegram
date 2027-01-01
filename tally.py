@@ -40,6 +40,7 @@ import threading
 from concurrent import futures
 from datetime import datetime, timezone
 
+import user_signin
 from config import DEFERRED_TO_DMS
 
 SERVICES = ("drive_files", "drive_folders", "mail", "calendar", "contacts", "tasks")
@@ -700,6 +701,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--user", action="append", help="limit to these source users")
     a = ap.parse_args(argv)
     settings = Settings(account_id=a.account_id)
+    if why := user_signin.nobody(settings):
+        print("NOT READY: " + why, flush=True)
+        return 2
     db = MigrationDB(settings.db_path)
     auth = AuthManager(settings)
     pairs = [(r["source_email"], r["target_email"]) for r in db.all_identities()

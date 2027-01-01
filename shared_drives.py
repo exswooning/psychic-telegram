@@ -84,6 +84,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from account_in_use import careful, follows, keeps, signed_in_since      # noqa: E402
 from auth import AuthManager            # noqa: E402
 from config import Settings             # noqa: E402
+from pagination import as_called_now    # noqa: E402
 from db import MigrationDB              # noqa: E402
 from drive_engine import MADE_THERE, DriveMigrator, _grantee, _is_unreachable_grantee, put_share      # noqa: E402
 from people_left import ended_there     # noqa: E402
@@ -349,7 +350,7 @@ class SharedDriveMigrator:
                 useDomainAdminAccess=svc is not None or not self._adminless(), pageSize=100, pageToken=t,
                 fields=("nextPageToken,permissions(id,type,role,"
                         "emailAddress,domain)")).execute(), "drive.members.list")
-            out.extend(resp.get("permissions", []))
+            out.extend(as_called_now(resp.get("permissions", [])))
             token = resp.get("nextPageToken")
             if not token:
                 return out

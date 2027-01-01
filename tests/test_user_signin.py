@@ -1,9 +1,12 @@
 """SOURCE_AUTH=user: each source user signs in for themselves; no source admin anywhere."""
 import base64
+import importlib
 import json
 import os
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from google.auth.exceptions import RefreshError
 
 import oauth_store
 import user_signin
@@ -95,12 +98,17 @@ def test_scope_audit_skips_the_source_in_user_mode(tmp_path, monkeypatch):
     assert all(g.tenant != "source" for g in scope_guard.audit(st, ("source",)))
 
 
+def id_token(who, **claims):
+    """Google's word on whose sign-in it is; `hd` is there for a Workspace account only."""
+    said = json.dumps({"email": who, "hd": who.split("@")[1], **claims})
+    return f"head.{base64.urlsafe_b64encode(said.encode()).decode().rstrip('=')}.sign"
+
+
 def _finish(st, tok, who="ann@src.example", **claims):
-    """Google's answer to the code, with the ID token that names the account; `hd` is there for a Workspace account only."""
-    said = base64.urlsafe_b64encode(json.dumps({"email": who, "hd": who.split("@")[1], **claims}).encode()).decode().rstrip("=")
+    """Google's answer to the code, with the ID token that names the account."""
     cfg = {"web": {"client_id": "c", "client_secret": "s"}}
     return user_signin.finish(st, cfg, "http://x/oauth/user-callback", "code", "v",
-                              post=lambda url, data: {**tok, "id_token": f"head.{said}.sign"})
+                              post=lambda url, data: {**tok, "id_token": id_token(who, **claims)})
 
 
 def test_finish_keeps_the_token_of_a_user_of_the_source(tmp_path, monkeypatch):
@@ -129,7 +137,60 @@ def test_start_asks_for_offline_consent_with_pkce(tmp_path, monkeypatch):
     st = _settings(tmp_path, monkeypatch)
     url, state, verifier = user_signin.start(st, {"web": {"client_id": "c"}}, "http://x/oauth/user-callback", "ann@src.example")
     assert "access_type=offline" in url and "prompt=consent" in url and "code_challenge_method=S256" in url
-    assert "login_hint=ann%40src.example" in url and state in url and verifier not in url
+    assert "login_hint=ann%40src.example" in url and "hd=src.example" in url and state in url and verifier not in url
+
+
+# -- once the old Workspace has another domain (lesson 283) ---------------------------------------------------------------
+def test_each_renewal_says_what_the_account_is_called_now(tmp_path, monkeypatch):
+    """Without an administrator there, nobody else can."""
+    st = _settings(tmp_path, monkeypatch)
+    for who in ("ann", "ben", "cat"):
+        oauth_store.save_user(st.user_token_dir, f"{who}@src.example", {"refresh_token": who})
+
+    def refresh(self, request):
+        if self.refresh_token == "cat":
+            raise RefreshError("invalid_grant")
+        self._id_token = id_token("Ann@moved.example") if self.refresh_token == "ann" else None
+    monkeypatch.setattr("google.oauth2.credentials.Credentials.refresh", refresh)
+    assert user_signin.tried(st) == {"ann@src.example": ("", "ann@moved.example"), "ben@src.example": ("", "ben@src.example"),
+                                     "cat@src.example": (user_signin.AGAIN, "invalid_grant")}
+
+
+def test_a_link_from_before_the_switch_goes_on_working(tmp_path, monkeypatch):
+    st = _settings(tmp_path, monkeypatch, SOURCE_DOMAIN="old.src.example")
+    monkeypatch.setattr("domain_guard.renames", lambda: [{"account_id": 1, "side": "source", "applied_at": "2026-12-17",
+                                                          "from_domain": "src.example", "to_domain": "old.src.example"}])
+    tok = {"access_token": "a", "refresh_token": "r", "scope": " ".join(USER_SIGNIN_SCOPES)}
+
+    def asked():
+        url, *_ = user_signin.start(st, {"web": {"client_id": "c"}}, "http://x/oauth/user-callback", "ann@src.example")
+        q = parse_qs(urlsplit(url).query)
+        return q["hd"], q.get("login_hint")
+    _finish(st, tok, who="ann@old.src.example", sub="1")
+    assert asked() == (["old.src.example"], ["ann@old.src.example"])
+    # Nobody's works: what it is called now is not known, and Bitport's own name for it may be made up. Ann is still Ann.
+    oauth_store.set_aside(st.user_token_dir, "ann@old.src.example", True)
+    assert asked() == (["*"], None)
+    with pytest.raises(PermissionError, match="not an account of"):
+        _finish(st, tok, who="eve@moved.example", sub="2")
+    assert _finish(st, tok, who="ann@moved.example", sub="1") == "ann@moved.example"
+    assert oauth_store.signed_in(st.user_token_dir) == ["ann@old.src.example"]      # as the ledger knows them
+
+
+@pytest.mark.parametrize("check", ["verify_sample", "tally", "tenant_verify"])
+def test_a_check_that_can_read_nobody_says_so_and_ends(check, tmp_path, monkeypatch, capsys):
+    """It would have put "not read" in the place of everything the last one found."""
+    st = _settings(tmp_path, monkeypatch)
+    monkeypatch.setattr("config.Settings", lambda account_id=None: st)
+    oauth_store.save_user(st.user_token_dir, "ann@src.example", {"refresh_token": "r"})
+    monkeypatch.setattr(user_signin, "tried", lambda s: oauth_store.set_aside(s.user_token_dir, "ann@src.example", True))
+    assert importlib.import_module(check).main([]) == 2
+    assert capsys.readouterr().out.startswith("NOT READY: nobody's sign-in to the old Workspace works any more")
+    monkeypatch.setattr(user_signin, "tried", lambda s: oauth_store.set_aside(s.user_token_dir, "ann@src.example", False))
+    assert user_signin.nobody(st) == ""
+    st.source_auth = "admin"
+    monkeypatch.setattr(user_signin, "tried", lambda s: pytest.fail("there are no sign-ins to ask about"))
+    assert user_signin.nobody(st) == ""
 
 
 def test_user_mode_never_splits_mail(tmp_path, monkeypatch):

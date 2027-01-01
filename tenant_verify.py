@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 log = logging.getLogger("tenant_verify")
+import user_signin
 from pagination import next_page_token
 
 RANK = {"IDENTICAL": 1, "INCOMPLETE": 2, "DIFFERENCES": 3}
@@ -380,6 +381,9 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = Settings(account_id=a.account_id)
+    if why := user_signin.nobody(settings):
+        print("NOT READY: " + why, flush=True)
+        return 2
     db = MigrationDB(settings.db_path)
     report = TenantCheck(AuthManager(settings), db, settings,
                          retry=retry_on_google_error(max_retries=settings.max_retries)).run(

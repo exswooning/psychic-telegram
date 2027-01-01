@@ -553,9 +553,12 @@ class AuthManager:
         user who has not signed in, the source admin included, has no credential at all, so every admin-only
         read refuses here by name instead of failing somewhere deep."""
         import oauth_store
-        data = oauth_store.load_user(self.settings.user_token_dir, user)
+        where = self.settings.user_token_dir
+        data = oauth_store.load_user(where, user)
         if not data:
-            raise PermissionError(f"{user} has not signed in yet (no source admin: each user signs in for themselves)")
+            from user_signin import AGAIN, NEVER
+            raise PermissionError(f"{user} {AGAIN if oauth_store.load_user(where, user, oauth_store.REFUSED) else NEVER} (no source "
+                                  "admin: each user signs in for themselves)")
         if (data.get("account") or "").lower() != user.lower():
             raise PermissionError(f"the token kept for {user} belongs to {data.get('account')!r}")
         return oauth_store.credentials_from_dict(data)

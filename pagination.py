@@ -1,4 +1,11 @@
 """Small guards for paginated APIs that can repeat a nextPageToken."""
+import domain_guard
+
+
+def as_called_now(permissions: list) -> list:
+    """Whom an item is shared with, each by the address the ledger has for them since a domain switch (lesson 284)."""
+    return [{**p, "emailAddress": domain_guard.since_switch(p["emailAddress"], "target")} if p.get("emailAddress") else p
+            for p in permissions]
 
 
 def every_permission(fetch) -> list:
@@ -10,7 +17,7 @@ def every_permission(fetch) -> list:
     out, token, seen = [], None, set()
     while True:
         r = fetch(token)
-        out += [p for p in r.get("permissions", []) if p.get("view") != "metadata"]
+        out += as_called_now([p for p in r.get("permissions", []) if p.get("view") != "metadata"])
         token = next_page_token(r, token, seen, "Drive permissions")
         if not token:
             return out

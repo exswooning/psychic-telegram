@@ -431,14 +431,19 @@ def watch_tenant_ready(ctx: Context) -> list[dict]:
 
 def signins_of(account_id: int, ask: bool) -> dict | None:
     """Who signed in to the old Workspace of a migration that has no administrator there; None where one has. `ask`: Google
-    is asked whether each sign-in still works, which sets aside one that does not (user_signin.tried)."""
+    is asked whether each sign-in still works, which sets aside one that does not (user_signin.tried). None too once the domain
+    has moved and nobody's works: that is how it ends, and the list after the switch says it (cutover.final_delta)."""
+    import cutover
     import user_signin
     from config import Settings
     s = Settings(account_id=account_id)
     if s.source_auth != "user":
         return None
     why = {who: said for who, (_, said) in user_signin.tried(s).items()} if ask else {}
-    return {"people": [dict(p, link=user_signin.link(s, p["user"]), why=why.get(p["user"])) for p in user_signin.people(s)]}
+    switched = bool((cutover.switch(account_id) or {}).get("appliedAt"))
+    if switched and user_signin.over(s):
+        return None
+    return {"switched": switched, "people": [dict(p, link=user_signin.link(s, p["user"]), why=why.get(p["user"])) for p in user_signin.people(s)]}
 
 
 def watch_signins(ctx: Context) -> list[dict]:
@@ -460,15 +465,19 @@ def watch_signins(ctx: Context) -> list[dict]:
             said = next((p["why"] for p in again if p["why"]), "")
             out.append(finding("watch_signins", aid, "nobody", f"Nobody's sign-in to {domain} works any more",
                                f"Google refuses all {len(again)}" + (f" ({said})" if said else "") + ", so nothing more is migrated. "
-                               "Somebody there removed or blocked the sign-in app, or its Google Cloud project is gone. Nothing was "
-                               "lost: once the app is back, everything goes on by itself. If it stays away, upload a new sign-in file "
-                               "(Get started, Sign-ins) and have everyone open their link again.", "error"))
+                               "Somebody there removed or blocked the sign-in app, its Google Cloud project is gone, or the old "
+                               "Workspace was closed. What is migrated stays as it is. Once the app is back, everything goes on by "
+                               "itself. If it stays away, upload a new sign-in file (Get started, Sign-ins) and have everyone open "
+                               f"their link again. If the old Workspace is closed, {domain} can move to the new one: the list before "
+                               "the domain switch on the Migration page says how.", "error"))
             again = []
         for p in again:
             out.append(finding("watch_signins", aid, f"again:{p['user']}", f"{p['user']} has to sign in again",
                                "Google no longer accepts their sign-in: they took it back in their Google account, or have a new "
-                               f"password. Catch-ups leave them out and go on for everyone else. Send them their link: {p['link']} "
-                               "-- the next catch-up then goes on with them by itself, from where it stopped."))
+                               f"password. Catch-ups leave them out and go on for everyone else. Send them their link: {p['link']} -- "
+                               + ("then start a catch-up of everything on the Migrate tab: after the domain switch none starts by itself."
+                                  if got.get("switched") else
+                                  "the next catch-up then goes on with them by itself, from where it stopped.")))
         begun = any(p["status"] and p["status"] != "PENDING" for p in people)
         late = [p["user"] for p in people if p["signedIn"] and not p["status"]] if begun else []
         if late:      # a new name makes a new incident, and so a new notice

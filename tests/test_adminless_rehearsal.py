@@ -28,9 +28,9 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
 from google.auth.exceptions import RefreshError  # noqa: E402
 
-from tests.fakes import FakeAuth, FakeService, _FakeNativeReader, http_error  # noqa: E402
+from tests.fakes import CALLED, FakeAuth, FakeService, _FakeNativeReader, http_error  # noqa: E402
 
-OLD, NEW = "old.example", "new.example"
+OLD, NEW = "old.example", "i.old.example"      # the new Workspace has a name under the domain it will take over
 ADMIN, CALLBACK = f"admin@{NEW}", "https://bitport.example/api/v2/signin/callback"
 CLIENT = {"web": {"client_id": "cid", "client_secret": "sec", "redirect_uris": [CALLBACK]}}
 STARTER = "1010020027"      # Business Starter
@@ -69,8 +69,7 @@ class Key:
         return self
 
     def refresh(self, _request):
-        if self._subject.lower() not in self.world.accounts:
-            raise invalid("Invalid email or User ID")
+        self.world.account(self._subject)
 
     def before_request(self, *_):
         raise AssertionError("no request leaves this computer")
@@ -101,7 +100,7 @@ class People:
         self.w = world
 
     def _of(self, key):
-        row = self.w.accounts.get(key.lower()) or next((u for u in self.w.accounts.values() if u["id"] == key), None)
+        row = next((u for u in self.w.accounts.values() if key.lower() in (u["id"], u["primaryEmail"], *u["aliases"])), None)
         if not row:
             raise http_error(404, "notFound", "Resource Not Found: userKey")
         return row
@@ -123,6 +122,7 @@ class People:
 
     def _update(self, userKey, body, **_):
         row = self._of(userKey)
+        self.w.rename("target", row["primaryEmail"], self.w.free(body.get("primaryEmail") or row["primaryEmail"], row))
         row.update({k: v for k, v in body.items() if v is not None}, etag=f"{row['etag']}+")
         return dict(row)
 
@@ -138,6 +138,10 @@ class People:
 
 def http_404(what):
     raise http_error(404, "notFound", what)
+
+
+def http_gone():
+    raise invalid("Invalid email or User ID")
 
 
 class Groups:
@@ -156,7 +160,13 @@ class Groups:
         self.w.groups[body["email"].lower()] = {**body, "members": {}}
         return body
 
-    list, get, insert = asks(_list), asks(_get), asks(_insert)
+    def _patch(self, groupKey, body, **_):
+        row = self.w.groups.get(groupKey.lower()) or http_404("groupKey")
+        self.w.groups[self.w.free(body["email"], row)] = self.w.groups.pop(groupKey.lower())
+        row["email"] = body["email"].lower()
+        return {"id": row["email"]}
+
+    list, get, insert, patch = asks(_list), asks(_get), asks(_insert), asks(_patch)
 
 
 class Members:
@@ -205,7 +215,8 @@ class SignedInGroups:
     memberships = groups
 
     def _mine(self, parent, query, **_):
-        assert query == f"member_key_id == '{self.who}'"
+        if query != f"member_key_id == '{self.who}'":
+            raise http_error(403, "forbidden", "Error(2028): Permission denied for resource.")
         return {"memberships": [{"groupKey": {"id": g}, "group": f"groups/{g}", "displayName": g.split("@")[0].title()}
                                 for g, people in self.w.old_groups.items() if self.who in people]}
 
@@ -241,6 +252,7 @@ class World:
         self.held = FakeAuth(None)
         self.accounts, self.licences, self.groups, self.old_groups = {}, {}, {}, {}
         self.names, self.withdrawn, self.seats, self.odd, self.outside = {}, set(), 50, [], []
+        self.domains, self.today, self.holds, self.subs = {NEW}, {"source": {}, "target": {}}, {}, {}
         self.waited = {"usable": 0, "mail": 0}      # seconds a run stood still for a new account, and for its mailbox
         self.signing_in = None
         self.ids = itertools.count(1)
@@ -251,17 +263,73 @@ class World:
         self.licences[who] = STARTER if licence else None
         self.accounts[who] = {"id": f"u{n}", "etag": f"e{n}", "primaryEmail": who, "name": {"displayName": " ".join(
             [name["givenName"], name["familyName"]]), **name}, "isAdmin": who == ADMIN, "suspended": False, "isMailboxSetup": licence,
-            "lastLoginTime": "1970-01-01T00:00:00.000Z", "creationTime": "2027-01-01T00:00:00.000Z",
+            "lastLoginTime": "1970-01-01T00:00:00.000Z", "creationTime": "2027-01-01T00:00:00.000Z", "aliases": [], "customerId": "C_NEW",
             "emails": [{"address": who, "primary": True}]}
         if licence:
             self.new("tasks", who.split("@")[0]).give_main_list()
         return self.accounts[who]
 
     def old(self, api, name):
-        return self.held._get("source", api, at(name, OLD))
+        """Somebody's Drive, mailbox, ... of the old Workspace, by the name they had at the start."""
+        return self.held._get("source", api, self.today["source"].get(at(name, OLD), at(name, OLD)))
 
     def new(self, api, name):
-        return self.held._get("target", api, at(name, NEW))
+        return self.held._get("target", api, self.today["target"].get(at(name, NEW), at(name, NEW)))
+
+    def account(self, key):
+        """The new Workspace's account a token may be made for: by its address of today or its id, not by a former one."""
+        return next((u for u in self.accounts.values() if key.lower() in (u["id"], u["primaryEmail"])), None) or http_gone()
+
+    def free(self, address, row):
+        """An address an administrator may give to this person or group: on a domain of their Workspace, and nobody else's."""
+        address = address.lower()
+        if address.split("@")[1] not in self.domains:
+            raise http_error(404, "notFound", "Domain not found.")
+        if any(address in (x.get("primaryEmail"), x.get("email"), *x.get("aliases", [])) for x in
+               (*self.accounts.values(), *self.groups.values()) if x is not row):
+            raise http_error(409, "duplicate", "Entity already exists.")
+        return address
+
+    def rename(self, tenant, who, to):
+        """The same account under another address. The former one stays an extra address of theirs, which Google goes on showing
+        for what was shared with them before, and in old events for good."""
+        if who == to:
+            return
+        CALLED.update({a: to for a, b in CALLED.items() if b == who} | {who: to})
+        held = self.held._svcs
+        for key in [k for k in held if k[0] == tenant and k[2] == who]:
+            held[tenant, key[1], to] = held.pop(key)
+            held[tenant, key[1], to].owner = to
+        for svc in held.values():
+            for f in getattr(svc, "store", {}).values():
+                for x in (*f.get("owners", []), f.get("lastModifyingUser") or {}):
+                    x.update({"emailAddress": to} if x.get("emailAddress") == who else {})
+            for x in getattr(svc, "send_as", []):
+                x.update({"sendAsEmail": to} if x.get("sendAsEmail") == who else {})
+        self.today[tenant] = {**{a: to if b == who else b for a, b in self.today[tenant].items()}, **(
+            {} if who in self.today[tenant].values() else {who: to})}
+        if tenant == "source":
+            self.holds = {t: to if a == who else a for t, a in self.holds.items()}
+            self.subs[to] = self.subs.pop(who, None) or who
+            self.old_groups = {g: {to if m == who else m: r for m, r in ms.items()} for g, ms in self.old_groups.items()}
+            return
+        row = self.accounts[to] = self.accounts.pop(who)
+        row.update(primaryEmail=to, aliases=[a for a in (*row["aliases"], who) if a != to])
+        self.licences[to] = self.licences.pop(who)
+        for g in self.groups.values():
+            g["members"] = {to if m == who else m: r for m, r in g["members"].items()}
+
+    def lets_go(self, domain):
+        """The old Workspace gives up a domain, and with it every extra address on it: what was shared shows the present ones."""
+        for svc in self.held._svcs.values():
+            for p in (p for people in getattr(svc, "perms", {}).values() for p in people):
+                if p.get("emailAddress", "").endswith("@" + domain):
+                    p["emailAddress"] = CALLED.get(p["emailAddress"], p["emailAddress"])
+
+    def says(self, who, hd=None):
+        """The ID token beside an access token: who it is for, by their address of today."""
+        said = {"email": who, "sub": self.subs.get(who, who), **({"hd": hd} if hd else {})}
+        return f"x.{base64.urlsafe_b64encode(json.dumps(said).encode()).decode().rstrip('=')}.y"
 
     def may(self, tenant, api, who, creds):
         if tenant == "source":
@@ -277,7 +345,9 @@ class World:
                 raise http_error(*refused)
 
     def service(self, tenant, api, who, creds):
-        who = who.lower()
+        # A sign-in belongs to the account, whatever Bitport calls it; a key acts as whoever it names.
+        who = self.holds[creds.refresh_token] if tenant == "source" else next(
+            (a for a, u in self.accounts.items() if u["id"] == who), who.lower())
         if api in ("docs", "slides"):
             return _FakeNativeReader(self.service(tenant, "drive", who, creds))
         if api == "cloudidentity" and tenant == "source":
@@ -289,7 +359,7 @@ class World:
         svc = self.held._get(tenant, api, who)
         if "_creds" not in svc.__dict__:
             plain = svc._maybe_fail
-            svc._maybe_fail = lambda name: (self.may(tenant, api, who, svc._creds), plain(name))
+            svc._maybe_fail = lambda name: (self.may(tenant, api, svc.owner, svc._creds), plain(name))
         svc._creds = creds
         return svc
 
@@ -300,9 +370,10 @@ class World:
             creds = http.credentials
         tenant = "target" if isinstance(creds, Key) and os.path.basename(creds.path).startswith("target") else "source"
         who = getattr(creds, "_subject", "")
-        if tenant == "target" and name == "admin" and version == "directory_v1" and who == ADMIN:
+        boss = tenant == "target" and self.account(who)["isAdmin"]
+        if boss and name == "admin" and version == "directory_v1":
             return Directory(self)
-        if tenant == "target" and name == "licensing" and who == ADMIN:
+        if boss and name == "licensing":
             return Licences(self)
         if tenant == "target" and name in ("drive", "gmail", "calendar", "people", "tasks"):
             return self.service(tenant, name, who, creds)
@@ -315,10 +386,10 @@ class World:
             self.outside.append(url)
             raise OSError(f"no network here: {url}")
         who, scopes, hd = self.signing_in
-        claims = base64.urlsafe_b64encode(json.dumps({"email": who, **({"hd": hd} if hd else {})}).encode()).decode().rstrip("=")
         n = next(self.ids)
+        self.holds[f"rt-{who}-{n}"] = who
         return contextlib.closing(SimpleNamespace(close=lambda: None, read=lambda *_: json.dumps({
-            "access_token": f"at{n}", "refresh_token": f"rt-{who}-{n}", "scope": " ".join(scopes), "id_token": f"x.{claims}.y"}).encode()))
+            "access_token": f"at{n}", "refresh_token": f"rt-{who}-{n}", "scope": " ".join(scopes), "id_token": self.says(who, hd)}).encode()))
 
 
 # ----------------------------------------------------------------------------------------------------- Bitport's jobs
@@ -337,6 +408,7 @@ class Job:
         threading.Thread(target=self.run, daemon=True, name=f"job-{self.name}").start()
 
     def run(self):
+        import domain_guard
         import main
         with self.turn:
             before, rc = dict(os.environ), 1
@@ -349,6 +421,7 @@ class Job:
                 os.environ.update(self.env or {})
                 main.SHUTDOWN.clear()
                 main.MEMORY_PAUSE.clear()
+                domain_guard.forget_renames()      # a process of its own, which has looked at nothing yet
                 with contextlib.redirect_stdout(self.out), contextlib.redirect_stderr(self.out):
                     rc = importlib.import_module(self.name).main(self.argv[2:]) or 0
             except SystemExit as exc:
@@ -394,13 +467,15 @@ class Bitport:
         assert r.status_code == 200 and r.json().get("ok"), (path, r.status_code, r.text)
         return r.json()
 
-    def sign_in(self, name, hd=OLD, domain=OLD):
+    def link(self, name):
+        return next((p["link"] for p in self.get("signins")["people"] if p["user"] == at(name, OLD)), self.get("signins")["link"])
+
+    def sign_in(self, name, hd=OLD, domain=OLD, link=""):
         """Somebody opens their own link, signs in to Google and presses Allow."""
         from config import USER_SIGNIN_OPTIONAL_SCOPES, USER_SIGNIN_SCOPES
-        link = next((p["link"] for p in self.get("signins")["people"] if p["user"] == at(name, OLD)), self.get("signins")["link"])
-        r = self.public.get(link, follow_redirects=False)
+        r = self.public.get(link or self.link(name), follow_redirects=False)
         assert r.status_code == 302, r.text
-        asked = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(r.headers["location"]).query))
+        asked = self.asked = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(r.headers["location"]).query))
         self.w.signing_in = (at(name, domain), USER_SIGNIN_SCOPES + USER_SIGNIN_OPTIONAL_SCOPES, hd)
         return self.public.get(f"{asked['redirect_uri']}?state={asked['state']}&code=abc")
 
@@ -460,6 +535,13 @@ class Bitport:
         self.settle()
         self.look()
 
+    def switch_list(self, check=False):
+        """What is on the list around the domain switch, item by item, as the Migration page shows it."""
+        r = self.client.post("/api/v2/cutover/check", params={"account_id": self.aid}) if check else None
+        assert not check or r.status_code == 200, r.text
+        said = r.json() if check else self.get("cutover")
+        return {"": said["switch"], **{i["key"]: i for i in said.get("items", [])}}
+
     def needs_you(self):
         """{what waits for a person, as the page and the message to the operator say it: what to do}."""
         return {a["user"]: a["note"] for a in self.get("status")["attention"]}
@@ -480,6 +562,7 @@ def bitport(tmp_path, monkeypatch, auth):
     import api_server
     import auth as auth_module
     import control_plane_db as cpdb
+    import domain_guard
     import drive_engine
     import main
     import subprocess
@@ -523,7 +606,8 @@ def bitport(tmp_path, monkeypatch, auth):
     def refresh(creds, _request):
         if creds.refresh_token in world.withdrawn:
             raise invalid("Token has been expired or revoked.")
-        creds.token = "fresh"
+        who = world.holds[creds.refresh_token]
+        creds.token, creds._id_token = "fresh", world.says(who, who.split("@")[1])
     monkeypatch.setattr("google.oauth2.credentials.Credentials.refresh", refresh)
     monkeypatch.setattr(urllib.request, "urlopen", world.token)
     import socket
@@ -544,6 +628,15 @@ def bitport(tmp_path, monkeypatch, auth):
     monkeypatch.setattr(subprocess, "Popen", lambda argv, *a, **kw: Job(argv, **kw) if isinstance(argv, (list, tuple)) and len(
         argv) > 1 and os.path.basename(str(argv[1])) in OURS else real(argv, *a, **kw))
     monkeypatch.setattr(main, "_install_signal_handlers", lambda: None)
+    import job_admission
+    import run_watch
+    launched = job_admission.record_launch
+
+    def seen(aid, name, pid, argv, *a, **kw):      # as the observer sees it at its next look: jobs here are over before one
+        at_ = launched(aid, name, pid, argv, *a, **kw)
+        run_watch.record_started(aid, name, pid, at_, run_watch.chosen_users(argv), run_watch.partial_services(argv))
+        return at_
+    monkeypatch.setattr(job_admission, "record_launch", seen)
     for name in ("usable", "mail"):
         monkeypatch.setattr(main, f"_wait_until_{name}", functools.partial(
             getattr(main, f"_wait_until_{name}"), now=lambda name=name: world.waited[name],
@@ -558,8 +651,11 @@ def bitport(tmp_path, monkeypatch, auth):
         self.max_retries, self.base_backoff, self.max_backoff, self.mtime_settle_sec = 4, 0.001, 0.004, 0
     monkeypatch.setattr(Settings, "__post_init__", quick)
     Job.all.clear()
-    seen = {}
-    monkeypatch.setattr("oversight.load_state", lambda *_: seen)
+    CALLED.clear()
+    domain_guard.forget_finished()      # each story has the same number: nothing of the one before is remembered
+    domain_guard.forget_renames()
+    watched = {}
+    monkeypatch.setattr("oversight.load_state", lambda *_: watched)
     monkeypatch.setattr("oversight.save_state", lambda *_: None)
     monkeypatch.setattr("oversight.fetch_google_status", lambda *_, **__: [])
     client = TestClient(api_server.app, cookies={"bp_session": accounts_auth.create_session(aid)},
@@ -747,7 +843,8 @@ def test_who_signs_in_later_is_taken_in_and_their_shared_drive_with_them(started
                          "Sales": {"admin": "organizer", "ann": "organizer", "ben": "writer", "dan": "writer"}}
     assert drive(w, "ann")["Budget.pdf"] == {"ben": "writer", "dan": "reader"}
     assert b.get("parity-gate")["verdict"] == "PARITY" and b.incidents() == [] and b.needs_you() == {}
-    assert b.get("status")["headline"]["text"] == "Everything is migrated and matches on both sides. Next: your approval."
+    assert b.get("status")["headline"]["text"] == (
+        "Everything is migrated and matches on both sides. Next: the domain switch, then your approval.")
 
 
 def test_who_ends_their_sign_in_is_left_out_and_said_once(started):
@@ -852,3 +949,125 @@ def test_the_end(started, monkeypatch):
     done = lifecycle.teardown(b.aid, lambda *_: {"ok": True, "detail": "removed"})
     assert done["signInsRemoved"] == [at("ann", OLD), at("ben", OLD)]
     assert "Link not active" in b.public.get(f"/api/v2/signin?account={b.aid}&u={at('ann', OLD)}").text
+
+
+# ------------------------------------------------------------------------------------------------- the domain switch (283, 284)
+
+THEIRS = "moved.example"      # what whoever runs the old Workspace calls it from then on
+
+
+def they_move(w, *who):
+    """Whoever runs the old Workspace gives people an address on another domain there."""
+    for name in who:
+        w.rename("source", at(name, OLD), at(name, THEIRS))
+
+
+def given(b):
+    """The new Workspace has the domain, and somebody presses Give everyone their address."""
+    b.w.domains.add(OLD)
+    r = b.client.post("/api/v2/cutover/addresses", json={"reason": "the domain is there", "account_id": b.aid}).json()
+    b.settle()
+    return r
+
+
+def test_the_switch_is_prepared_followed_and_finished_by_the_sign_ins_alone(started):
+    b, w = started.b, started.w
+    b.every_half_hour()
+    had = drive(w, "ann"), drive(w, "ben"), shared(w)
+    # Nobody here can sign in there as an administrator: the list says whom to ask, and what only each person can look up.
+    todo = b.switch_list(check=True)
+    steps = todo["day"]["steps"]
+    assert steps[1].startswith(f"Ask whoever runs the old Workspace, usually the company it was bought from, to let go of {OLD}.")
+    assert not [x for x in steps if "sign in to admin.google.com as the admin" in x]
+    assert todo["apps"]["message"]["to"] == [at("ann", OLD), at("ben", OLD)] and "myaccount.google.com/linkedapps" in todo["apps"]["message"]["text"]
+    assert todo["addresses"]["detail"].startswith("Bitport knows of 3 people and 1 group.")      # the new administrator's too
+    assert [x["label"] for x in todo["addresses"]["rows"]] == ["Any other address"]
+
+    they_move(w, "ann", "ben", "cat", "dan")
+    w.lets_go(OLD)
+    w.old("gmail", "ann").add_message(mail("x@partner.com", at("ann", OLD), "Last one", "late", 9), ["INBOX"])
+    for _ in range(2):      # seen, and followed
+        b.look()
+    assert set(letters(w, "ann")) == {"Budget", "Hello", "Bye", "Last one"}
+    half = b.switch_list()
+    assert list(half) == ["", "switch"] and half["switch"]["title"] == "The domain switch is half done"
+    assert half["switch"]["steps"][0].startswith(f"Ask whoever runs the old Workspace whether {OLD} is still listed")
+
+    assert given(b)["detail"].startswith(f"4 addresses given on {OLD}.")
+    assert set(w.accounts) == {at(n, OLD) for n in ("admin", "ann", "ben")} and list(w.groups) == [at("team", OLD)]
+    for _ in range(2):
+        b.look()
+    done = b.switch_list()
+    assert done[""]["sides"] == {"source": {"from": OLD, "to": THEIRS}, "target": {"from": NEW, "to": OLD}}
+    assert {k: done[k]["status"] for k in ("finalDelta", "addresses", "oldAccounts", "apps")} == {
+        "finalDelta": "ok", "addresses": "ok", "oldAccounts": "ok", "apps": "unknown"}
+    assert done["apps"]["message"]["to"] == [at("ann", OLD), at("ben", OLD)]
+    # One last catch-up after each half, and both find what they knew: the same files, shares, members and events as before.
+    assert jobs()[-2:] == [("delta", 0), ("delta", 0)] and (drive(w, "ann"), drive(w, "ben"), shared(w)) == had
+    assert [len(w.new("calendar", n).store) for n in ("ann", "ben")] == [1, 1]
+    assert b.needs_you() == {} and {i["kind"] for i in b.incidents()} <= {"parity_gate", "domain_rename"}
+    ran = len(jobs())
+    b.look()
+    assert len(jobs()) == ran      # one last run, and no more
+    b.post("one-to-one/run", limit=0)      # Google still says the former addresses of whoever was in on something before (284)
+    b.settle()
+    assert {v for _, _, v in b.ledger("SELECT source_user, service, verdict FROM user_verification")} == {"IDENTICAL"}
+
+
+def test_a_closed_old_workspace_ends_it_and_one_that_opens_again_goes_on(started):
+    import domain_guard
+    b, w = started.b, started.w
+    b.every_half_hour()
+    b.look()
+    before, link = b.get("parity-gate"), b.link("ann")      # sent weeks ago
+    they_move(w, "ann", "ben", "cat", "dan")      # with a new password each, and nobody is told: as good as closed
+    w.lets_go(OLD)
+    w.old("gmail", "ann").add_message(mail("x@partner.com", at("ann", OLD), "Last one", "late", 9), ["INBOX"])
+    w.withdrawn |= set(w.holds)
+    assert given(b)["ok"]
+    ran = len(jobs())
+    for _ in range(2):
+        b.look()
+    todo = b.switch_list()
+    assert todo[""]["sides"]["source"] == {"from": OLD, "to": "no longer open to Bitport"}
+    assert todo["finalDelta"]["status"] == "unknown" and "works any more, so there is none" in todo["finalDelta"]["detail"]
+    assert todo["finalDelta"]["at"] and "oldAccounts" not in todo and todo["addresses"]["status"] == "ok"
+    assert len(jobs()) == ran and b.needs_you() == {}      # nothing to start, and no alarm about an end that is one
+
+    # Nobody is left to compare with, so nobody takes the last verdict away by looking again.
+    r = b.client.post("/api/v2/final-checks", json={"reason": "rehearsal", "account_id": b.aid}).json()
+    assert not r["ok"] and "What the last check found stands" in r["detail"]
+    for what in ("one-to-one/run", "tally/run", "one-to-one/tenant/run"):
+        b.post(what)
+        b.settle()
+    assert jobs()[ran:] == [("verify_sample", 2), ("tally", 2), ("tenant_verify", 2)]
+    after = b.get("parity-gate")
+    assert [after[k] for k in ("verdict", "users", "usersAtParity", "unverified")] == [
+        before[k] for k in ("verdict", "users", "usersAtParity", "unverified")]
+
+    # Ann finds out her new password and opens the link she has: Google offers every work account, and she is known again.
+    domain_guard.forget_renames()
+    assert "is connected" in b.sign_in("ann", hd=THEIRS, domain=THEIRS, link=link).text
+    assert b.asked["hd"] == "*" and "login_hint" not in b.asked
+    b.look()
+    assert jobs()[-1] == ("delta", 0) and "Last one" in letters(w, "ann")
+    assert b.switch_list()[""]["sides"]["source"] == {"from": OLD, "to": THEIRS}
+    [(who, todo)] = b.needs_you().items()
+    assert who.startswith("ben@") and "start a catch-up of everything on the Migrate tab" in todo
+
+
+def test_who_gets_another_address_in_the_old_workspace_keeps_their_sign_in_and_their_shares(started):
+    b, w = started.b, started.w
+    b.every_half_hour()
+
+    def sent_to_ann(address, name, n):
+        d = w.old("drive", "ben")
+        d.add_permission(d.add_binary(name, data=name.encode()), "user", "reader", email=address)
+        w.old("gmail", "ann").add_message(mail("x@partner.com", address, name, "late", n), ["INBOX"])
+        b.catch_up()
+        assert drive(w, "ben")[name] == {"ann": "reader"} and name in letters(w, "ann")      # her account, no outsider's
+    w.rename("source", at("ann", OLD), at("ann.smith", OLD))      # married
+    sent_to_ann(at("ann.smith", OLD), "One.pdf", 9)
+    w.rename("source", at("ann.smith", OLD), at("ann.smith", THEIRS))      # and the first of all to get the other domain
+    sent_to_ann(at("ann.smith", THEIRS), "Two.pdf", 10)
+    assert b.needs_you() == {} and b.switch_list()[""] is None      # Ben is still there: no switch yet

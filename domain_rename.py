@@ -24,6 +24,11 @@ name, and the domain guard would refuse every write into a target called dharan.
           while healthy; when it has moved to another domain (found by the old address or, on a source
           that dropped the domain, by that id) records the rename plan; gone with no id: an error incident
 
+A source without an administrator (each person signed in for themselves) is asked through those sign-ins: every renewal names
+the account as it is called today. Once nobody is on the domain any more, the source has switched. When none of them is accepted
+any more, which is how a deleted Workspace reads, and the new one has the domain, nobody can say what the old one is called: it
+goes by old.<domain> in the ledger, and there is no final Delta (lesson 283).
+
 The API runs auto_step each oversight sweep for an account with a plan not yet applied:
 when both sides read renamed it stops the account's jobs, applies, and says which run picks
 the work up again (api_server._domain_rename_sweep).
@@ -42,6 +47,7 @@ import re
 import sqlite3
 import sys
 import time
+from collections import Counter
 from datetime import datetime, timezone
 
 import control_plane_db as cpdb
@@ -80,6 +86,15 @@ def _configs(account_id: int) -> dict:
             (account_id,))}
 
 
+def _alone(account_id: int):
+    """The account's Settings when its source has no administrator and each person signed in for themselves, else None."""
+    from config import Settings
+    if not _configs(account_id):      # an account that was deleted: its switch stays on record
+        return None
+    st = Settings(account_id=account_id)
+    return st if st.source_auth == "user" else None
+
+
 def plan(account_id: int, renames: dict, by: str) -> list[dict]:
     """Record `renames` ({side: (from, to)}) for the account. Each side's from must be what
     it is configured with now; its admin keeps the same local part under the new name."""
@@ -95,9 +110,9 @@ def plan(account_id: int, renames: dict, by: str) -> list[dict]:
         if _norm(have.get("domain")) != frm:
             raise ValueError(f"{side} is configured as {have.get('domain')!r}, not {frm}")
         admin = (have.get("admin_email") or "").strip().lower()
-        if not admin.endswith("@" + frm):
+        if not admin.endswith("@" + frm) and not (side == "source" and _alone(account_id)):
             raise ValueError(f"{side} admin {admin!r} is not on {frm}")
-        rows.append((account_id, side, frm, to, admin.split("@")[0], by or "operator"))
+        rows.append((account_id, side, frm, to, admin.split("@")[0] or "-", by or "operator"))
     with cpdb.rw() as c:
         c.executemany("INSERT INTO domain_renames (account_id, side, from_domain, to_domain, "
                       "admin_local, recorded_by) VALUES (?,?,?,?,?,?)", rows)
@@ -190,13 +205,34 @@ def side_state(p: dict, key_path: str, lookup=_lookup, people=()) -> tuple[str, 
     return "unknown", f"{old} reads as {_primary(o) or 'nothing'}"
 
 
+def _today(settings) -> dict[str, str] | None:
+    """{who signed in: their account's address now}, of a source without an administrator. Whose sign-in has ended is not in
+    it; None when Google did not say of somebody."""
+    import user_signin
+    got = user_signin.tried(settings)
+    return None if any(bad is None for bad, _ in got.values()) else {who: now for who, (bad, now) in got.items() if bad == ""}
+
+
+def _signins_state(p: dict, settings) -> tuple[str, str]:
+    """side_state() for such a source."""
+    now = _today(settings)
+    if now is None:
+        return "unreachable", "Google did not say what everyone who signed in is called now"
+    left = [a for a in now.values() if a.endswith("@" + p["from_domain"])]
+    if left:
+        return "moving" if len(left) < len(now) else "pending", ", ".join(left[:10]) + (
+            f" and {len(left) - 10} more" if len(left) > 10 else "")
+    return "renamed", f"nobody who signed in has an address on {p['from_domain']} any more"
+
+
 def detect(account_id: int, lookup=_lookup) -> dict:
     from config import Settings
     st = Settings(account_id=account_id)
     keys = {"source": st.source_sa_key, "target": st.target_sa_key}
     out = {}
     for p in plans(account_id, pending_only=True):
-        state, why = side_state(p, keys[p["side"]], lookup, _people(st.db_path, p["side"], p["from_domain"]))
+        state, why = _signins_state(p, st) if p["side"] == "source" and st.source_auth == "user" else side_state(
+            p, keys[p["side"]], lookup, _people(st.db_path, p["side"], p["from_domain"]))
         out[p["side"]] = {"state": state, "detail": why, "from": p["from_domain"], "to": p["to_domain"]}
     return out
 
@@ -284,6 +320,22 @@ def _watch_side(side: str, cfg: dict, seen: dict, lookup) -> tuple[str, str | No
     return "switched", new, f"{admin} is now {now}", (u or {}).get("customerId")
 
 
+def _watch_signins(settings) -> tuple[str, str | None, str, None]:
+    """_watch_side() for a source without an administrator. "ended": nobody's sign-in is accepted any more."""
+    import oauth_store
+    now, dom = _today(settings), _norm(settings.source_domain)
+    if now is None:
+        return "unreachable", None, "Google did not say what everyone who signed in is called now", None
+    if any(a.endswith("@" + dom) for a in now.values()):      # somebody is still there: not yet, or not at all
+        return "ok", None, "", None
+    if not now and not oauth_store.signed_in(settings.user_token_dir, oauth_store.REFUSED):
+        return "unknown", None, "nobody has signed in there", None
+    if not now:
+        return "ended", None, "nobody's sign-in is accepted there any more", None
+    return "switched", Counter(a.partition("@")[2] for a in now.values()).most_common(1)[0][0], ", ".join(
+        f"{who} is now {a}" for who, a in list(now.items())[:3]), None
+
+
 def watch(account_id: int, lookup=_lookup) -> dict:
     """One look at every configured side. A side whose admin now lives on another domain is recorded as a
     planned rename (with the tenant id read now), so auto_step applies it once Google shows it complete; a
@@ -297,7 +349,9 @@ def watch(account_id: int, lookup=_lookup) -> dict:
     except (OSError, ValueError):
         seen = {}
     before = json.dumps(seen, sort_keys=True)
-    out = {side: _watch_side(side, cfg[side], seen, lookup) for side in SIDES if side in cfg}
+    alone = _alone(account_id)
+    out = {side: _watch_signins(alone) if alone and side == "source" else _watch_side(side, cfg[side], seen, lookup)
+           for side in SIDES if side in cfg}
     if path and json.dumps(seen, sort_keys=True) != before:
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(seen, fh, indent=1)
@@ -308,6 +362,9 @@ def watch(account_id: int, lookup=_lookup) -> dict:
         # can never be applied, for the source's rows still carry it: gorkhatweed's was refused 734 times (lesson 206).
         if out["source"][0] in ("ok", "unreachable"):
             switched = {}                 # Google has not shown both sides yet: the next look decides
+        elif out["source"][0] == "ended":
+            switched["source"] = (cfg["source"]["domain"], f"old.{freed}")      # a name for the lists only
+            out["source"] = ("switched", f"old.{freed}", out["source"][2] + ", so Bitport's lists call it that", None)
         else:
             out["source"] = ("lost", None, f"{freed} is the new Workspace's now, and what the old one is called could not "
                                            f"be read: {out['source'][2]}"[:400], None)
@@ -429,7 +486,8 @@ def apply(account_id: int, *, dry_run: bool = False, stop: bool = False, by: str
     if not todo:
         return {"ok": False, "detail": f"account {account_id} has no rename waiting"}
     from config import Settings
-    path = Settings(account_id=account_id).db_path
+    st = Settings(account_id=account_id)
+    path = st.db_path
     cfg = _configs(account_id)
     # Only ever from the names the account is configured with: a second apply would rename
     # the target's new dharan.gov.np addresses to old.mdharan.com.
@@ -469,6 +527,8 @@ def apply(account_id: int, *, dry_run: bool = False, stop: bool = False, by: str
     finally:
         job_admission.release(account_id, "domain-rename")
     if res.get("ok"):
+        if st.source_auth == "user":
+            _signins_follow(st.user_token_dir, todo)
         action = cpdb.begin_action(by, "system", "domain-rename.apply", "primary-domain rename applied",
                                    f"account:{account_id}", res, None, account_id)
         cpdb.finish_action(action, "OK", " -> ".join(res["pair"]))
@@ -482,6 +542,15 @@ def apply(account_id: int, *, dry_run: bool = False, stop: bool = False, by: str
         except OSError:      # its own file is a convenience, as in save_teardown_login
             pass
     return res
+
+
+def _signins_follow(where: str, todo: list[dict]) -> None:
+    """Each person's own sign-in goes by their address, as the ledger now does."""
+    import oauth_store
+    for p in todo:
+        for who in {*oauth_store.signed_in(where), *oauth_store.signed_in(where, oauth_store.REFUSED)}:
+            if p["side"] == "source" and who.endswith("@" + p["from_domain"]):
+                oauth_store.rename_user(where, who, f"{who.partition('@')[0]}@{p['to_domain']}")
 
 
 # -- the last run (operator, 17 Dec 2026) --------------------------------------------------
@@ -510,6 +579,10 @@ def owe_final_run(account_id: int, db_path: str, by: str) -> dict:
         owed["repairsPaused"] = True
     except Exception as exc:      # noqa: BLE001 - said in the incident; the Delta is still owed
         owed["repairsPaused"] = f"not paused: {exc!r}"[:200]
+    import user_signin
+    from config import Settings
+    if user_signin.over(Settings(account_id=account_id)):
+        return {**owed, "days": 0, "none": "nobody's sign-in to the old Workspace works any more"}
     with open(_final_path(db_path, account_id), "w", encoding="utf-8") as fh:
         json.dump(owed, fh)
     return owed
@@ -600,7 +673,8 @@ def _commit(account_id: int, path: str, todo: list[dict], cfg: dict) -> dict:
             for p in todo:
                 c.execute("UPDATE tenant_configs SET domain=?, admin_email=?, "
                           "updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE account_id=? AND side=?",
-                          (p["to_domain"], f"{p['admin_local']}@{p['to_domain']}", account_id, p["side"]))
+                          (p["to_domain"], f"{p['admin_local']}@{p['to_domain']}" if cfg[p["side"]]["admin_email"] else
+                           cfg[p["side"]]["admin_email"], account_id, p["side"]))
         configured = True
         conn.execute("COMMIT")
     except BaseException as exc:      # noqa: BLE001 - a Stop too: the ledger rolls back

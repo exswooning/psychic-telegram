@@ -12,6 +12,7 @@ import json
 import sqlite3
 
 from config import FOLDER_MIME, SHORTCUT_MIME
+from pagination import as_called_now
 from verification_reads import error_detail, status_of
 
 CAPS = ("canComment", "canEdit", "canDownload", "canCopy", "canShare",
@@ -158,7 +159,7 @@ def inspect_one(auth, db, settings, user, target, sid, copy_id, execute=lambda f
         page = execute(lambda: tgt.permissions().list(fileId=copy_id, pageToken=token,
             fields="nextPageToken,permissions(type,role,emailAddress,deleted)",
             supportsAllDrives=True, pageSize=100).execute())
-        permissions.extend(p for p in page.get("permissions", []) if not p.get("deleted"))
+        permissions.extend(p for p in as_called_now(page.get("permissions", [])) if not p.get("deleted"))
         token = page.get("nextPageToken")
         if not token:
             break

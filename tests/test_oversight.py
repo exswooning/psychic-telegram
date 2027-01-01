@@ -532,6 +532,8 @@ def test_who_signed_in_is_read_from_what_is_kept(db, tmp_path, monkeypatch):
     from types import SimpleNamespace
     st = SimpleNamespace(source_auth="user", user_token_dir=str(tmp_path / "t"), db_path=str(tmp_path / "none.db"), account_id=3)
     monkeypatch.setattr("config.Settings", lambda account_id: st)
+    switched = {"at": None}      # its domain switch, if any
+    monkeypatch.setattr("cutover.switch", lambda account_id: switched["at"])
     monkeypatch.setenv("BITPORT_SIGNIN_ORIGIN", "https://b.example")
     oauth_store.save_user(st.user_token_dir, "ann@s.example", {"refresh_token": "a", "obtained": "2026-11-01"})
     monkeypatch.setattr(user_signin, "tried", lambda s: oauth_store.set_aside(s.user_token_dir, "ann@s.example", True) or {
@@ -540,5 +542,10 @@ def test_who_signed_in_is_read_from_what_is_kept(db, tmp_path, monkeypatch):
     [ann] = O.signins_of(3, True)["people"]
     assert ann == {"user": "ann@s.example", "signedIn": False, "again": True, "since": None, "status": None,
                    "link": "https://b.example/api/v2/signin?account=3&u=ann%40s.example", "why": "invalid_grant"}
+    assert O.signins_of(3, True)["switched"] is False
+    switched["at"] = {"appliedAt": "2026-12-17T15:40:00.000Z"}      # the domain has moved and the old accounts are closed (lesson 283)
+    assert O.signins_of(3, True) is None
+    monkeypatch.setattr(user_signin, "over", lambda s: False)       # moved, and somebody can still be read there
+    assert O.signins_of(3, True)["switched"] is True
     st.source_auth = "admin"
     assert O.signins_of(3, True) is None

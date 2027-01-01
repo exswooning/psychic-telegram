@@ -26,6 +26,8 @@ import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import domain_guard
+
 CALLBACK = "/oauth/user-callback"
 # Bitport's API serves the same sign-in (api_server: /api/v2/signin), so a public address that proxies only /api/v2/* works.
 API_CALLBACK = "/api/v2/signin/callback"
@@ -88,9 +90,10 @@ def people(settings) -> list[dict]:
 
 
 def tried(settings) -> dict[str, tuple[str | None, str]]:
-    """Every kept sign-in, asked of Google: {address: ("", "") while it works, (AGAIN, Google's words) once it does not,
-    (None, why) when Google did not say}. People end one in their Google account or with a new password; whoever runs the old
-    Workspace, for everybody at once. Who has to sign in again counts as not signed in from here on (oauth_store)."""
+    """Every kept sign-in, asked of Google: {address it is kept under: ("", the account's address today) while it works,
+    (AGAIN, Google's words) once it does not, (None, why) when Google did not say}. People end one in their Google account or
+    with a new password; whoever runs the old Workspace, for everybody at once. Who has to sign in again counts as not signed
+    in from here on (oauth_store)."""
     import oauth_store
     from concurrent.futures import ThreadPoolExecutor
     from google.auth.exceptions import RefreshError
@@ -100,7 +103,8 @@ def tried(settings) -> dict[str, tuple[str | None, str]]:
     def one(who: str, ending: str) -> tuple[str | None, str]:
         try:
             data = oauth_store.load_user(where, who, ending) or {}
-            oauth_store.credentials_from_dict(data).refresh(Request())
+            creds = oauth_store.credentials_from_dict(data)
+            creds.refresh(Request())
         except Exception as exc:      # noqa: BLE001 - Google's answer IS the result
             if not isinstance(exc, RefreshError) or exc.retryable:
                 log.warning("whether the sign-in of %s still works could not be asked: %s", who, str(exc)[:200])
@@ -111,10 +115,27 @@ def tried(settings) -> dict[str, tuple[str | None, str]]:
             return AGAIN, str(exc)[:200]
         if ending == oauth_store.REFUSED:
             oauth_store.set_aside(where, who, False)
-        return "", ""
+        # Each renewal brings an ID token that names the account as it is called now (measured 1 Jan 2027).
+        said = _claims({"id_token": creds.id_token}) if creds.id_token else {}
+        return "", (said.get("email") or who).lower()
     asks = {who: end for end in (oauth_store.REFUSED, ".json") for who in oauth_store.signed_in(where, end)}
     with ThreadPoolExecutor(max_workers=8) as pool:
         return dict(zip(asks, pool.map(one, asks, asks.values())))
+
+
+def over(settings) -> bool:
+    """Nobody in an old Workspace without an administrator can be read: every sign-in has ended, or there is none yet."""
+    import oauth_store
+    return getattr(settings, "source_auth", "admin") == "user" and not oauth_store.signed_in(settings.user_token_dir)
+
+
+def nobody(settings) -> str:
+    """Why nothing can be compared with such an old Workspace now, "" when it can. Google is asked. A check that can read nobody
+    would put "not read" in the place of everything the last one found."""
+    if getattr(settings, "source_auth", "admin") == "user":
+        tried(settings)
+    return ("nobody's sign-in to the old Workspace works any more, so there is nothing to compare with. What the last check found "
+            "stands") if over(settings) else ""
 
 
 def link(settings, user: str = "") -> str:
@@ -134,11 +155,16 @@ def start(settings, cfg: dict, redirect: str, login_hint: str = "") -> tuple[str
     from config import USER_SIGNIN_OPTIONAL_SCOPES, USER_SIGNIN_SCOPES
     state, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    # After a domain switch there, a link sent before it names the former address. And where nobody could be asked what the old
+    # Workspace is called now, Bitport made that name up (domain_rename.watch): Google then offers every work account, and finish()
+    # knows them again (lesson 283).
+    lost = over(settings) and any(r["applied_at"] and r["side"] == "source" and r["to_domain"] == settings.source_domain
+                                  for r in domain_guard.renames())
     q = {"client_id": _section(cfg)["client_id"], "redirect_uri": redirect, "response_type": "code",
          "scope": " ".join(USER_SIGNIN_SCOPES + USER_SIGNIN_OPTIONAL_SCOPES), "access_type": "offline", "prompt": "consent", "state": state,
-         "code_challenge": challenge, "code_challenge_method": "S256", "hd": settings.source_domain or ""}
-    if login_hint:
-        q["login_hint"] = login_hint
+         "code_challenge": challenge, "code_challenge_method": "S256", "hd": "*" if lost else settings.source_domain or ""}
+    if login_hint and not lost:
+        q["login_hint"] = domain_guard.since_switch(login_hint, "source")
     return "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(q), state, verifier
 
 
@@ -175,17 +201,22 @@ def finish(settings, cfg: dict, redirect: str, code: str, verifier: str, post=No
         raise PermissionError("Google sent no lasting permission. Open the link again.")
     creds = Credentials(token=tok["access_token"], refresh_token=tok["refresh_token"], token_uri=token_uri,
                         client_id=sec["client_id"], client_secret=sec["client_secret"], scopes=sorted(granted))
-    claims = _claims(tok)
-    who = claims["email"].lower()
+    claims, where = _claims(tok), settings.user_token_dir
+    now = who = claims["email"].lower()
+    # Somebody who signed in before, whatever their account is called today (Google's permanent id): a domain switch there gives
+    # everybody another address, and often a new password too, which ends their sign-in (lesson 283).
+    known = claims.get("sub") and next((w for end in (".json", oauth_store.REFUSED) for w in oauth_store.signed_in(where, end)
+                                        if (oauth_store.load_user(where, w, end) or {}).get("sub") == claims["sub"]), None)
     if not claims.get("hd"):
         raise PermissionError(f"{who} is a personal Google account here, not the one in your company's Google Workspace, so "
                               "there is nothing to migrate from it. Open your link again and choose your work account.")
-    if who.rsplit("@", 1)[-1] != (settings.source_domain or "").lower():
+    if not known and who.rsplit("@", 1)[-1] != (settings.source_domain or "").lower():
         raise PermissionError(f"{who} is not an account of {settings.source_domain}. Sign in with your "
                               f"{settings.source_domain} account.")
-    oauth_store.save_user(settings.user_token_dir, who,
-                          oauth_store.credentials_to_dict(creds, account=who, domain=settings.source_domain))
-    return who
+    who = known or who
+    oauth_store.save_user(where, who, {**oauth_store.credentials_to_dict(creds, account=who, domain=settings.source_domain),
+                                       "sub": claims.get("sub")})
+    return now
 
 
 def _page(title: str, body: str) -> bytes:

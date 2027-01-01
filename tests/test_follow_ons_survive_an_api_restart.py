@@ -30,7 +30,7 @@ def follow(monkeypatch, tmp_path):
     import run_watch
     finish = run_watch.record_finished
 
-    def record_finished(a, n, rc, pid, started_at=None):
+    def record_finished(a, n, rc, pid, started_at=None, **_):
         recorded.append(rc)
         finish(a, n, rc, pid, started_at=started_at)
 

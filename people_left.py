@@ -28,6 +28,7 @@ from googleapiclient.errors import HttpError
 import domain_guard
 import domain_rename
 import groups_engine
+import oauth_store
 import run_watch
 import switch_addresses
 import user_signin
@@ -58,7 +59,7 @@ def _look(auth, db, settings, only, services: set, delta: bool) -> tuple:
     alone = getattr(settings, "source_auth", "admin") == "user"
     old = _SignIns(settings) if alone else _Side("source", auth.source_directory(), settings.source_admin, known)
     new = _Side("target", auth.directory("target"), settings.target_admin, known)
-    now_called = {} if alone else _follow(db, old)
+    now_called = _follow(db, old)
     _follow(db, new)
     only = [now_called.get(u.lower(), u) for u in only or ()] or only
     chosen = {u.lower() for u in only or ()}
@@ -112,17 +113,6 @@ def _look(auth, db, settings, only, services: set, delta: bool) -> tuple:
                 for r in back), default=0), only
 
 
-class _SignIns:
-    """The old Workspace without an administrator: whose sign-in is there and works."""
-    name, where = "source", ""
-
-    def __init__(self, settings):
-        self.seen, self.got = {}, user_signin.tried(settings)
-
-    def what(self, address: str) -> str | None:
-        return self.got.get(address, (user_signin.NEVER,))[0]
-
-
 class _Side:
     """One Workspace's people as Google lists them now, and the accounts this migration knows there."""
 
@@ -138,6 +128,9 @@ class _Side:
     def called(self, address: str) -> str:
         """What the account this migration knows by `address` is called now."""
         return (self.ids.get(self.known.get((self.name, address))) or {}).get("main") or address
+
+    def follow(self, was: str, now: str) -> None:
+        self.known[(self.name, now)] = self.known.pop((self.name, was))
 
     def renamed(self, address: str) -> str:
         """That, on the same domain; "" when it is its address. Another domain is the switch under way: domain_rename
@@ -163,6 +156,25 @@ class _Side:
             if arrived:
                 return DELETED + (", and another account has the address now," if address in self.by else "")
         return ""
+
+
+class _SignIns(_Side):
+    """The old Workspace without an administrator: whose sign-in is there and works, and what their account is called now."""
+
+    def __init__(self, settings):
+        self.name, self.where, self.seen = "source", "", {}
+        self.kept, self.got = settings.user_token_dir, user_signin.tried(settings)
+
+    def called(self, address: str) -> str:
+        bad, now = self.got.get(address, (user_signin.NEVER, ""))
+        return now if bad == "" else address
+
+    def follow(self, was: str, now: str) -> None:
+        oauth_store.rename_user(self.kept, was, now)
+        self.got[now] = self.got.pop(was)
+
+    def what(self, address: str) -> str | None:
+        return self.got.get(address, (user_signin.NEVER,))[0]
 
 
 def _follow(db, side: _Side) -> dict[str, str]:
@@ -191,7 +203,7 @@ def _follow(db, side: _Side) -> dict[str, str]:
         except ValueError as exc:
             log.warning("%s is %s now, and the ledger could not follow: %s", was, now, exc)
             continue
-        side.known[(side.name, now)] = side.known.pop((side.name, was))
+        side.follow(was, now)
         theirs[now] = theirs.pop(was)
         followed[was] = now
         db._identity_cache = None

@@ -29,6 +29,7 @@ from google.auth.exceptions import RefreshError
 
 from account_in_use import follows, keeps
 from config import Settings
+from domain_guard import since_switch
 from sample_budget import Budget
 from pagination import next_page_token
 from people_left import ended_there
@@ -115,14 +116,20 @@ def _gone(exc) -> bool:
 
 def googles_own(rule: dict, *mine: str) -> bool:
     """The access Google gives by itself: a calendar's own person, and the calendar. Neither carried nor compared."""
-    who = ((rule.get("scope") or {}).get("value") or "").lower()
+    who = since_switch(((rule.get("scope") or {}).get("value") or "").lower(), "target")
     return rule.get("role") == "owner" and (who.endswith("@group.calendar.google.com") or who in {m.lower() for m in mine})
+
+
+def whom(rule: dict) -> tuple[str | None, str]:
+    """(type, address) of a sharing rule of the new account, by the address the ledger has for them since a domain switch."""
+    scope = rule.get("scope") or {}
+    return scope.get("type"), since_switch((scope.get("value") or "").lower(), "target")
 
 
 def _answers(attendees: list[dict] | None, calendar_id: str = "") -> dict[str, str]:
     """Who is invited, and what each has answered ("" = nothing yet). Not the calendar the event lives on: an import
     adds that one itself (_attendees_for)."""
-    return {(a.get("email") or "").lower(): (a.get("responseStatus") or "").replace("needsAction", "")
+    return {since_switch((a.get("email") or "").lower(), "target"): (a.get("responseStatus") or "").replace("needsAction", "")
             for a in attendees or [] if (a.get("email") or "").lower() != calendar_id.lower()}
 
 
@@ -629,8 +636,7 @@ class CalendarMigrator:
         target_rules = self._all_pages(lambda token: self.tgt.acl().list(
             calendarId=tgt_cal_id, pageToken=token
         ))
-        who = lambda scope: (scope.get("type"), (scope.get("value") or "").lower())
-        held = {who(r.get("scope") or {}): r for r in target_rules}
+        held = {whom(r): r for r in target_rules}
         given = {r[0][len(src_cal_id) + 1:].lower(): (r[1][5:].split(":")[0], r[0]) for r in self.db.conn.execute(
             "SELECT item_id, error_message FROM audit_log WHERE source_user=? AND item_type='calendar_acl' "
             "AND status IN ('SUCCESS','FAILED') AND error_message LIKE 'role=%' AND item_id >= ? AND item_id < ?",
@@ -653,10 +659,10 @@ class CalendarMigrator:
                 continue
             body = {"scope": {"type": stype, **({"value": principal} if stype != "default" else {})},
                     "role": rule["role"]}
-            shared.add(who(body["scope"]))
+            shared.add(whom(body))
             if self.settings.dry_run:
                 continue
-            old, gave = held.get(who(body["scope"])), given.get(str(svalue).lower(), (None,))[0]
+            old, gave = held.get(whom(body)), given.get(str(svalue).lower(), (None,))[0]
             now = (old or {}).get("role")
             if now != body["role"] and not first:
                 theirs = gave not in ((now,) if keep else (now, None)) if old else keep and gave
@@ -678,7 +684,7 @@ class CalendarMigrator:
                 continue
             principal = self._principal("user" if "@" in svalue else "domain", None if svalue == "none" else svalue)
             old = next((r for w, r in held.items() if principal is not None and w[1] == principal.lower()), None)
-            if old and old.get("role") == role and who(old["scope"]) not in shared:
+            if old and old.get("role") == role and whom(old) not in shared:
                 try:
                     self._retry(lambda i=old["id"]: self.tgt.acl().delete(calendarId=tgt_cal_id, ruleId=i).execute())
                     self.stats["calendar_acls_removed"] = self.stats.get("calendar_acls_removed", 0) + 1

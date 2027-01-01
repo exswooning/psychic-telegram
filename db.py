@@ -32,6 +32,8 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Iterator, Optional
 
+import domain_guard
+
 log = logging.getLogger(__name__)
 
 # How long a writer waits for another's transaction before "database is locked". Seven processes (a run's
@@ -918,7 +920,7 @@ class MigrationDB:
             cache.update({r["source_email"]: r["target_email"] for r in self.conn.execute(
                 "SELECT source_email, target_email FROM identity_map")})
             self._identity_cache = cache
-        return self._identity_cache.get(email)
+        return self._identity_cache.get(email) or self._identity_cache.get(domain_guard.since_switch(email, "source"))
 
     def mail_overrides(self) -> dict[str, str]:
         """source -> mail target, for people whose mail goes to another account than the rest."""

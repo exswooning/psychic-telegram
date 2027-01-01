@@ -183,6 +183,17 @@ def load_user(directory: str, email: str, ending: str = ".json") -> Optional[dic
         return json.load(fh)
 
 
+def rename_user(directory: str, was: str, now: str) -> None:
+    """The account behind a sign-in is called something else now: the sign-in goes by that name, working or set aside."""
+    for ending in (".json", REFUSED):
+        data = load_user(directory, was, ending)
+        if data:
+            save_user(directory, now, {**data, "account": now, "domain": now.rpartition("@")[2]})
+            if ending == REFUSED:
+                set_aside(directory, now, True)
+            os.remove(_user_path(directory, was, ending))
+
+
 def set_aside(directory: str, email: str, refused: bool) -> None:
     """Google no longer accepts this sign-in, or does again."""
     ends = (".json", REFUSED) if refused else (REFUSED, ".json")

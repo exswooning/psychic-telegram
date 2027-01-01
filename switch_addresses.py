@@ -15,6 +15,9 @@ to be given their address on the domain by hand (lesson 208).
         how Bitport notices the switch (domain_rename.watch). Nothing is deleted, or taken from anyone. A run of this
         migration is stopped first; the last catch-up after the switch covers it.
 
+Without an administrator in the old Workspace nobody can list its addresses. Noted are those Bitport knows: who signed in, whoever
+has an account in the new one (colleague_map), and the groups they are in; whoever runs the old one is asked for the rest (lesson 283).
+
 Kept in logs/reports/<account>/addresses.json. The old Workspace is only ever read.
 """
 from __future__ import annotations
@@ -71,9 +74,19 @@ def _homes(db_path: str) -> dict[str, str]:
     """{address in the old Workspace: its account or group in the new one}, as the migration maps them."""
     with cpdb.ro(db_path) as c:
         return {s.lower(): t.lower() for s, t in c.execute(
-            "SELECT source_email, target_email FROM identity_map WHERE entity_type IN ('user','left') "
+            "SELECT source_email, target_email FROM colleague_map "
+            "UNION ALL SELECT source_email, target_email FROM identity_map WHERE entity_type IN ('user','left') "
             "AND COALESCE(target_email,'')<>'' "
             "UNION ALL SELECT source_id, target_id FROM id_mapping WHERE type='group' AND source_id LIKE '%@%'")}
+
+
+def _known(settings, homes: dict) -> list[dict]:
+    """_holders() of an old Workspace without an administrator, as far as Bitport knows it."""
+    import oauth_store
+    with cpdb.ro(settings.db_path) as c:
+        groups = {s.lower() for s, in c.execute("SELECT source_id FROM id_mapping WHERE type='group'")}
+    return [{"id": a, "main": a, "group": a in groups, "off": False, "addresses": [a]}
+            for a in sorted({*homes, *oauth_store.signed_in(settings.user_token_dir)})]
 
 
 def _holders(directory, what: str) -> list[dict]:
@@ -94,14 +107,14 @@ def _holders(directory, what: str) -> list[dict]:
 def note(account_id: int, *, settings=None, auth=None, now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     settings, auth = _open(account_id, settings, auth)
-    domain, before = settings.source_domain.lower(), _load(account_id)
+    domain, before, alone = settings.source_domain.lower(), _load(account_id), settings.source_auth == "user"
     try:
-        directory = auth.source_directory()
-        holders, homes = _holders(directory, "users"), _homes(settings.db_path)
+        homes, directory = _homes(settings.db_path), None if alone else auth.source_directory()
+        holders = _known(settings, homes) if alone else _holders(directory, "users")
     except Exception as exc:      # noqa: BLE001 - said on the list, tried again tomorrow; what was noted stays
         return _save(account_id, triedAt=_at(now), error=str(exc)[:200])
     try:
-        holders += _holders(directory, "groups")
+        holders += [] if alone else _holders(directory, "groups")
         unread = ""
     except Exception as exc:      # noqa: BLE001 - no permission for groups: said, never "there are none"
         unread = str(exc)[:200]
@@ -119,8 +132,9 @@ def note(account_id: int, *, settings=None, auth=None, now: datetime | None = No
     old_enough = f"{now - timedelta(days=KEEP_DAYS):%Y-%m-%d}"
     was = before.get("addresses") or {} if before.get("domain") == domain else {}
     kept = {a: n for a, n in was.items() if n["seen"] > old_enough}
-    return _save(account_id, domain=domain, at=_at(now), triedAt=_at(now), error="", groupsUnread=unread,
-                 others=dict(others), addresses={**kept, **found}, joined=_joined(account_id, was, found, before))
+    return _save(account_id, domain=domain, at=_at(now), triedAt=_at(now), error="", groupsUnread=unread, alone=alone,
+                 others=dict(others), addresses={**kept, **found},
+                 joined=[] if alone else _joined(account_id, was, found, before))      # a late sign-in: oversight.watch_signins
 
 
 def _joined(account_id: int, was: dict, found: dict, before: dict) -> list[str]:
@@ -324,10 +338,16 @@ def before(account_id: int, domain: str) -> dict:
     if saved["groupsUnread"]:
         rows.append({"label": "Groups", "status": cutover.UNKNOWN, "detail": "Bitport could not read them. Look in the old "
                      "Workspace, admin.google.com, Directory, Groups: each needs its address in the new one too."})
+    people = _n(mains[False], 'person', 'people')
+    if saved.get("alone"):
+        rows.append({"label": "Any other address", "status": cutover.ACTION, "detail": "only an administrator of the old Workspace "
+                     "sees them all: colleagues who never signed in, extra addresses and other groups. Ask whoever runs it for "
+                     "the list, and give each one to somebody in the new Workspace, or emails to it come back to the sender."})
     return {**item, "rows": rows, "at": saved["at"], "status": cutover._worst([cutover.OK, *(r["status"] for r in rows)]),
-            "detail": f"Used in the old Workspace by {_n(mains[False], 'person', 'people')}, "
-                      f"{'groups not read' if saved['groupsUnread'] else _n(mains[True], 'group')} and "
-                      f"{_n(extra, 'extra address', 'extra addresses')}. On the day, one click gives the same addresses in "
+            "detail": (f"Bitport knows of {people} and {_n(mains[True], 'group')}" if saved.get("alone") else
+                       f"Used in the old Workspace by {people}, "
+                       f"{'groups not read' if saved['groupsUnread'] else _n(mains[True], 'group')} and "
+                       f"{_n(extra, 'extra address', 'extra addresses')}") + ". On the day, one click gives the same addresses in "
                       "the new one."}
 
 
@@ -344,7 +364,9 @@ def after(account_id: int, domain: str) -> list[dict]:
     n = len(saved["addresses"])
     return [{**item, "rows": left, "at": saved["lookedAt"], "status": cutover.ACTION if left else cutover.OK,
              "detail": f"{len(left)} of {n} {'has' if len(left) == 1 else 'have'} nobody in the new Workspace yet." if left else
-                       f"{'It reaches' if n == 1 else f'All {n} reach'} someone in the new Workspace.",
+                       f"{'It reaches' if n == 1 else f'All {n} reach'} someone in the new Workspace." + (
+                           " Bitport knows of no others: those on the list from whoever ran the old Workspace are yours to check."
+                           if saved.get("alone") else ""),
              **(action(account_id, domain) if any(r["can"] for r in saved["left"]) else {})}]
 
 

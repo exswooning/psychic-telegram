@@ -4,6 +4,7 @@ nobody observed is not zero, a clean exit with a failing report is still an
 incident, and one recurring problem is one incident, not a hundred."""
 from __future__ import annotations
 
+import json
 import os
 
 import pytest
@@ -106,6 +107,20 @@ class TestRunsAreObserved:
         with cpdb.ro() as c:
             rows = c.execute("SELECT rc FROM run_events WHERE event='finished'").fetchall()
         assert [r["rc"] for r in rows] == [-6]
+
+    def test_a_run_over_before_the_first_look_is_on_record_from_its_start(self, cp):
+        """Lesson 285: whoever goes by starts never saw it, and the last catch-up of a small Workspace "had not started"."""
+        argv = ["main.py", "delta", "--account-id", "2", "--services", "drive", "--user", "ann@x.example"]
+        W.record_finished(2, "delta", 0, 100, "2026-09-26T01:00:00.000Z", argv=argv)
+        with cpdb.ro() as c:
+            rows = [dict(r) for r in c.execute("SELECT event, pid, rc, started_at, detail FROM run_events ORDER BY id")]
+        assert [(r["event"], r["pid"], r["rc"]) for r in rows] == [("started", 100, None), ("finished", 100, 0)]
+        assert json.loads(rows[0]["detail"]) == {"users": ["ann@x.example"], "services": ["drive"]}      # as the observer notes it
+        b = Box(); w = b.watcher(); b.jobs = [job()]
+        w.tick()
+        W.record_finished(2, "migrate", 0, 100, argv=["main.py", "migrate"])
+        with cpdb.ro() as c:
+            assert c.execute("SELECT count(*) FROM run_events WHERE job_name='migrate' AND event='started'").fetchone()[0] == 1
 
     def test_a_slot_freed_before_the_exit_waits_for_the_launchers_code(self, cp):
         """Live: main.py releases its slot just before it exits; the observer's
