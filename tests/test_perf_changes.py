@@ -502,6 +502,7 @@ class TestUnsharedFilesSkipTheAclCall:
         for svc, drive in ((src, "drv-1"), (tgt, "drv-2")):
             svc.shared_drives[drive] = {"id": drive, "name": "Finance"}
         src.add_permission("drv-1", "user", "writer", email="member@partner.com")
+        src.add_permission("drv-1", "user", "organizer", email=migrator.source_user)
         own = src.add_binary("own.pdf", parent="drv-1")
         src.add_permission(own, "user", "reader", email="guest@partner.com")
         src.add_binary("plain.pdf", parent="drv-1")

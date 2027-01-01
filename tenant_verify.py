@@ -207,22 +207,26 @@ class TenantCheck:
                     value = s.target_domain
                 return kind, value.lower()
             want = {grant_key(p, True): p.get("role") for p in members}
-            have = {grant_key(p): p.get("role")
-                    for p in self._x(lambda: sd._members(tid, tsvc))}
-            d += [f"member missing: {m} ({r})" for m, r in sorted(want.items()) if m not in have]
+            there = self._x(lambda: sd._members(tid, tsvc))
+            have = {grant_key(p): p.get("role") for p in there}
+            # The target admin made the drive, so Google made it an organizer, whatever it was in the old one.
+            own = ("user", (s.target_admin or "").lower())
+            left_out = {m for m in want if m not in have and f"{sid}:{m[1]}" in skipped}
+            if left_out:
+                notes.append(f"{label}: {len(left_out)} member(s) with no account there left out, as recorded")
+            d += [f"member missing: {m} ({r})" for m, r in sorted(want.items()) if m not in have and m not in left_out]
             d += [f"member {m}: role {r} -> {have[m]}" for m, r in sorted(want.items())
-                  if m in have and have[m] != r]
-            # The target admin made the drive, so Google made it an organizer.
-            d += [f"member on the target only: {m}" for m in sorted(set(have) - set(want))
-                  if m != ("user", (s.target_admin or "").lower())]
+                  if m in have and have[m] != r and (m, have[m]) != (own, "organizer")]
+            d += [f"member on the target only: {m}" for m in sorted(set(have) - set(want)) if m != own]
             # A member reads it (domain-admin access cannot list a drive's files). Picked
             # here, not by sd.reader_for, which records a skip in the ledger: a check writes nothing.
-            reader = next(iter(sd.readers(members)), None)
-            if reader is None:
+            # The new one too: Bitport's own account leaves it at the approval.
+            reader, looker = next(iter(sd.readers(members)), None), shared_drives.new_reader(self.db, s, there)
+            if reader is None or looker is None:
                 notes.append(f"{label}: no member can read its items, so they were not compared")
             else:
                 src_items = self._drive_items(self.auth.source_drive(reader), sid)
-                tgt_items = self._drive_items(tsvc, tid)
+                tgt_items = self._drive_items(self.auth.target_drive(looker), tid)
                 items += len(src_items)
                 closed = self.db.mapped_ids(key, ("limited_folder",))      # Bitport's own, for single files with limited access
                 placed = set(closed.values())

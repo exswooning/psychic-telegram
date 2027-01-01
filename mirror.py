@@ -256,6 +256,7 @@ def apply_deletion(auth, db, d: dict) -> tuple[bool, str]:
         return False, "moved, not copied: the target holds the only copy"
     svc, tid, tu = d["service"], d["target_id"], d["target_user"]
     import domain_guard
+    import shared_drives
     why = domain_guard.protected_subject(tu)
     if why:
         return False, why
@@ -263,8 +264,10 @@ def apply_deletion(auth, db, d: dict) -> tuple[bool, str]:
         # The source asked again, right before the bin: a proposal is only a reading, and a 404 can be a passing one.
         # dharan, 29 Nov 2026: a first cycle proposed 60 of it.department's files that were live on the source;
         # approving everything held would have binned them.
+        # Asked as somebody who is in the shared drive it lies in: to whoever is not, everything in it is a 404 (lesson 268).
         try:
-            f = _call(lambda: auth.source_drive(d["source_user"]).files().get(
+            at = shared_drives.Inside(auth, db, auth.settings, d["source_user"])(d["item_id"])
+            f = _call(lambda: at.source_drive(d["source_user"]).files().get(
                 fileId=d["item_id"], fields="id,trashed", supportsAllDrives=True).execute())
             if not f.get("trashed"):
                 return False, "live on the source: not deleted"

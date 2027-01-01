@@ -39,7 +39,7 @@ def test_the_budget_is_cleared_after_each_file(db, settings, monkeypatch):
     monkeypatch.setenv("VERIFY_RETRY_PASSES", "1")
     v._retry_ctx = {"f1": {"sm": {}, "tm": {}, "tid": "t", "row": {"mime": "x"}, "err": None, "ev": {}, "entry": None}}
     try:
-        v._retry_unverified({"unverified": [], "errors": [], "differences": [], "identical": 0, "notCopied": []}, object(), object())
+        v._retry_unverified({"unverified": [], "errors": [], "differences": [], "identical": 0, "notCopied": []})
     except Exception:
         pass                                              # the bookkeeping after the compare is not under test here
     assert seen and seen[0] is not None and v._file_deadline is None
@@ -99,7 +99,7 @@ def test_a_file_that_ran_out_of_time_is_retried_with_more_time_not_less(db, sett
     monkeypatch.setenv("VERIFY_DOC_BUDGET_SEC", "300")
     v._retry_ctx = {"f1": {"sm": {}, "tm": {}, "tid": "t", "row": {"mime": "x"}, "err": err, "ev": {}, "entry": None}}
     try:
-        v._retry_unverified({"unverified": [], "errors": [], "differences": [], "identical": 0, "notCopied": []}, object(), object())
+        v._retry_unverified({"unverified": [], "errors": [], "differences": [], "identical": 0, "notCopied": []})
     except Exception:
         pass
     assert seen and budget - 5 < seen[0] <= budget

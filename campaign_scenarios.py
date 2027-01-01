@@ -93,6 +93,7 @@ _ERRORS = {
                     "gmail.reset_leftover": "needs a reset, then a rerun (P3.5 runs 2 and 3 read it on the gate)",
                     "drive.settings": "a copy whose star, colour, lock or rule is gone; the unit test takes each off",
                     "drive.name_or_place": "a copy renamed or moved on b.; the unit test does both",
+                    "drive.shared_drive_unread": "needs everybody to leave a shared drive; the unit test has them leave",
                     "calendar.event_differs": "a copy an earlier version left behind; the unit test makes one",
                     **dict.fromkeys(("gmail.draft_differs", "calendar.extra_grant", "calendar.grant_missing", "calendar.settings",
                                      "calendar.missing_on_target", "contacts.differs", "tasks.missing_on_target", "tasks.differs"),
@@ -201,6 +202,7 @@ UNIT_TESTS = {
     "run.google_unavailable": "tests/test_known_issues_run_kinds_dns.py",   # named (incident #255, 22 Nov 2026)
     "run.shared_drive_5xx": "tests/test_owe_dms_stale_snapshot.py",      # named (incident #444, 7 Dec 2026)
     "run.shared_drive_deleted": "tests/test_shared_drives_follow.py",
+    "drive.shared_drive_unread": "tests/test_shared_drives_follow.py",
     "drive.settings": "tests/test_file_settings_checked.py",
     "run.shared_drive_no_way_in": "tests/test_shared_drives_follow.py",
     "gmail.dms_copy_unrewritten": "tests/test_split_mail_safety.py",     # the pass replaces DMS copies (7 Dec 2026)

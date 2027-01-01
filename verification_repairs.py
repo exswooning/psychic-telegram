@@ -190,11 +190,13 @@ def reconcile_target_copies(auth, db, settings, user) -> int:
     target = (getattr(settings, "target_domain", "") or "").lower()
     if not target:
         return 0
-    svc = auth.source_drive(user)
+    import shared_drives
+    inside = shared_drives.Inside(auth, db, settings, user)
     done = []
     for r, fid in rows:
         try:
-            f = svc.files().get(fileId=fid, supportsAllDrives=True, fields="id,trashed,owners(emailAddress)").execute()
+            f = inside(fid).source_drive(user).files().get(
+                fileId=fid, supportsAllDrives=True, fields="id,trashed,owners(emailAddress)").execute()
         except Exception as exc:      # noqa: BLE001 - only a definite "not there" retires a row
             if getattr(getattr(exc, "resp", None), "status", None) == 404:
                 done.append(r)

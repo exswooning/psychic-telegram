@@ -41,7 +41,8 @@ def setup_native(monkeypatch, mapping='tid', diffs=None, same_id=False):
     mime='application/vnd.google-apps.document'
     def drive():return SimpleNamespace(files=lambda:SimpleNamespace(get=lambda **kw:SimpleNamespace(execute=lambda:{'id':kw['fileId'],'mimeType':mime})))
     auth=SimpleNamespace(source_drive=lambda u:drive(),target_drive=lambda u:drive(),api=lambda side,kind,user:calls.append((side,kind,user)) or 'target-api')
-    db=SimpleNamespace(get_target_id=lambda *a:mapping,resolve_identity=lambda u:'u@target',target_for_source_id=lambda sid:'mapped')
+    db=SimpleNamespace(get_target_id=lambda *a:mapping,resolve_identity=lambda u:'u@target',target_for_source_id=lambda sid:'mapped',
+        conn=SimpleNamespace(execute=lambda *a:SimpleNamespace(fetchone=lambda:None)))      # no shared drive on record
     def rewrite(kind,api,tid,lookup,**kw):calls.append((api,tid,kw['apply']));return 1
     monkeypatch.setattr(link_rewrite,'rewrite_native',rewrite)
     item={'source':'sid','target':'sid' if same_id else 'tid','diffs':diffs or ['links inside still point at the source (1 rewrite(s) due)']}

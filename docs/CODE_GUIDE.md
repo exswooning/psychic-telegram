@@ -666,6 +666,13 @@ with a handler if one can be automatic. What the live kinds taught:
   then gives the shares that are the item's own (`DriveMigrator._own_shares`, as a run does), then the settings, the lock
   last. Nobody owns what is in a shared drive, so there `shared_drives.repairable` decides: a drive Bitport migrated and
   still has its account in (to an outsider everything in it reads as deleted), and by itself only while nobody works there.
+- **What lies in a shared drive is opened as somebody who is in it** (lesson 268). The ledger keeps a drive and its items
+  under one person, mostly the administrator, who need not be in it, and to whoever is not, Google answers 404 for
+  everything in it: "deleted". So nothing may ask Google for an item on a person's records with
+  `auth.source_drive(person)` alone: `shared_drives.Inside(auth, db, settings, person, target)(item)` gives the `auth` to
+  use, the same one for what lies in no shared drive. It raises where nobody can be asked; that is unknown, never "gone".
+  The check does it in `Verifier._inside`, which also names once, on the drive, what the two drives' members differ in
+  (every file in a drive lists its members too). `useDomainAdminAccess` opens a drive's own record and members, never an item.
 - **Directory profiles are reported, never a block**: `run_batch` still migrates a user
   whose profile could not be synced (the operator's rule, 2026-10-23).
 - **A run leaves what somebody changed in the new Workspace's profiles** (lesson 225): `user_profiles` keeps a mark per

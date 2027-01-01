@@ -150,8 +150,9 @@ class TestDrive:
         every cycle that saw another share change."""
         from types import SimpleNamespace
         src, tgt = auth.source_drive(SRC_USER, writable=True), auth.target_drive(TGT_USER)
-        for svc, drive in ((src, "old"), (tgt, "new")):
+        for svc, drive, who in ((src, "old", SRC_USER), (tgt, "new", TGT_USER)):
             svc.shared_drives[drive] = {"id": drive, "name": "Finance"}
+            svc.add_permission(drive, "user", "organizer", email=who)
             svc.add_permission(drive, "user", "writer", email="carol@partner.com")
         a, b = src.add_binary("a.pdf", parent="old"), tgt.add_binary("a.pdf", parent="new")
         for svc, fid in ((src, a), (tgt, b)):

@@ -191,20 +191,22 @@ def check_form(auth, db, source_user: str, target_user: str, sid: str, tid: str)
 def check_user_forms(auth, db, user: str, target: str) -> list[dict]:
     """Every mapped Form of one user, deep-checked (what main() prints, as data)."""
     out = []
-    drive = auth.source_drive(user)
+    import shared_drives
+    inside = shared_drives.Inside(auth, db, getattr(auth, "settings", None), user, target)
     for sid, tid in db.conn.execute("SELECT source_id, target_id FROM id_mapping WHERE source_user=? "
                                     "AND type='file'", (user,)).fetchall():
         try:
-            if drive.files().get(fileId=sid, fields="mimeType", supportsAllDrives=True).execute().get("mimeType") != FORM:
+            at = inside(sid)
+            if at.source_drive(user).files().get(fileId=sid, fields="mimeType", supportsAllDrives=True).execute().get("mimeType") != FORM:
                 continue
             try:
-                r = check_form(auth, db, user, target, sid, tid)
+                r = check_form(at, db, user, target, sid, tid)
             except Exception as first:      # noqa: BLE001
                 if "timed out" not in str(first).lower():
                     raise
                 import time
                 time.sleep(5)               # a read that timed out is the network's, not a finding: once more
-                r = check_form(auth, db, user, target, sid, tid)
+                r = check_form(at, db, user, target, sid, tid)
         except Exception as exc:      # noqa: BLE001
             r = {"source": sid, "target": tid, "error": str(exc)[:200], "parity": False}
         r["user"] = user
@@ -226,17 +228,7 @@ def main(argv=None) -> int:
     ledger = {r["source_email"].lower(): r["target_email"] for r in db.all_identities() if r["entity_type"] == "user"}
     report = []
     for u in args.user:
-        tgt = ledger[u.lower()]
-        rows = db.conn.execute("SELECT source_id, target_id FROM id_mapping WHERE source_user=? AND type='file'", (u,)).fetchall()
-        drive = auth.source_drive(u)
-        for sid, tid in rows:
-            try:
-                if drive.files().get(fileId=sid, fields="mimeType", supportsAllDrives=True).execute().get("mimeType") != FORM:
-                    continue
-                r = check_form(auth, db, u, tgt, sid, tid)
-            except Exception as exc:      # noqa: BLE001
-                r = {"source": sid, "target": tid, "error": str(exc)[:200], "parity": False}
-            r["user"] = u
+        for r in check_user_forms(auth, db, u, ledger[u.lower()]):
             report.append(r)
             it = r.get("items", {})
             sh = r.get("responsesSheet", {})

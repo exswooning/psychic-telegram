@@ -87,6 +87,7 @@ from db import MigrationDB              # noqa: E402
 from drive_engine import MADE_THERE, DriveMigrator, _grantee, _is_unreachable_grantee, put_share      # noqa: E402
 from people_left import ended_there     # noqa: E402
 from resilience import DailyQuotaGuard, PermanentAPIError      # noqa: E402
+from verification_reads import status_of      # noqa: E402
 
 log = logging.getLogger("shared_drives")
 
@@ -791,6 +792,119 @@ def follow(auth: AuthManager, db: MigrationDB, settings: Settings, person: str, 
         if drive["id"] in drives:
             mig._safe_migrate_one(drive)
     return mig.stats
+
+
+def let_in(auth: AuthManager, db: MigrationDB, settings: Settings, person: str, drive: str) -> int:
+    """Put back who is in this old shared drive and not in the new one, or has another role there. Takes nobody out."""
+    mig = _for_repair(auth, db, settings, person)
+    mig.delta = False      # as a full run does
+    tgt_id, name = db.conn.execute("SELECT target_id, source_name FROM id_mapping WHERE type='shared_drive' AND source_id=?",
+                                   (drive,)).fetchone()
+    mig._sync_members(drive, tgt_id, name or "Shared drive")
+    if mig.stats["failed"]:
+        raise RuntimeError("somebody could not be let in again: the migration's report says who and why")
+    return mig.stats["members"] + mig.stats["members_changed"]
+
+
+class _As:
+    """`auth`, opening somebody's Drive as another person, who is in the shared drive at hand: {(side, person): who instead}."""
+
+    def __init__(self, auth: AuthManager, instead: dict):
+        self._auth, self._instead = auth, instead
+
+    def __getattr__(self, name):
+        return getattr(self._auth, name)
+
+    def source_drive(self, user: str, **kw):
+        return self._auth.source_drive(self._instead.get(("source", user), user), **kw)
+
+    def target_drive(self, user: str):
+        return self._auth.target_drive(self._instead.get(("target", user), user))
+
+    def api(self, tenant: str, name: str, user: str):
+        return self._auth.api(tenant, name, self._instead.get((tenant, user), user))
+
+
+class Inside:
+    """Who can open what lies in the shared drives on `person`'s records.
+
+    A shared drive stands there, with everything in it, under one person, mostly the administrator, who need not be in it. To
+    whoever is not, Google says that nothing in it exists: the check called all of it deleted and compared none of it, and the
+    repair could not read it (lesson 268). So the old drive is read as the engine reads it, as somebody who is in it."""
+
+    def __init__(self, auth: AuthManager, db: MigrationDB, settings: Settings, person: str, target: str | None = None):
+        self.auth, self.db, self.settings, self.person = auth, db, settings, person
+        self.target = target or db.resolve_identity(person) or person
+        self._any = db.conn.execute("SELECT 1 FROM id_mapping WHERE source_user=? AND type='shared_drive' LIMIT 1", (person,)).fetchone()
+        self._old: dict[str, tuple] = {}
+        self._at: dict[str, _As] = {}
+
+    def drive_of(self, item: str) -> str | None:
+        """The old shared drive an item of these records lies in."""
+        row = self._any and self.db.conn.execute(
+            "WITH RECURSIVE up(id) AS (SELECT parent_target_id FROM id_mapping WHERE source_user=:u AND source_id=:item "
+            "AND type IN ('file','folder','shortcut') UNION SELECT m.parent_target_id FROM up CROSS JOIN id_mapping m "
+            "WHERE m.target_id=up.id AND m.source_user=:u) "
+            "SELECT d.source_id FROM up CROSS JOIN id_mapping d WHERE d.target_id=up.id AND d.type='shared_drive'",
+            {"u": self.person, "item": item}).fetchone()
+        return row[0] if row else None
+
+    def old(self, drive: str) -> tuple[list[dict] | None, str]:
+        """(its members, whom to read it as); no members once somebody there deleted it."""
+        if drive not in self._old:
+            people = [self.person]
+            if getattr(self.settings, "source_auth", "admin") == "user":      # whoever brought it may have left it since
+                import oauth_store
+                people += [u for u in oauth_store.signed_in(self.settings.user_token_dir) if u != self.person]
+            for who in people:
+                mig = _for_repair(self.auth, self.db, self.settings, who)
+                try:
+                    members = mig._members(drive)
+                except Exception as exc:      # noqa: BLE001 - only Google's own "there is no such drive" is taken for one
+                    if status_of(exc) != 404:
+                        raise
+                    continue
+                readers = mig.readers(members)
+                if not readers:
+                    raise RuntimeError("there is nobody in the old shared drive whom it can be read as")
+                self._old[drive] = members, readers[0]
+                break
+            else:
+                self._old[drive] = None, self.person
+        return self._old[drive]
+
+    def new(self, drive: str) -> tuple[list[dict] | None, str]:
+        """The same of the new drive. Bitport's own account manages it until the approval and is not in it afterwards."""
+        mig = _for_repair(self.auth, self.db, self.settings, self.person)
+        try:
+            members = mig._members(self.db.target_for_source_id(drive, ("shared_drive",)), mig.tgt)
+        except Exception as exc:      # noqa: BLE001
+            if status_of(exc) != 404:
+                raise
+            return None, self.settings.target_admin
+        reader = new_reader(self.db, self.settings, members)
+        if reader is None:
+            raise RuntimeError("there is nobody in the new shared drive whom it can be read as")
+        return members, reader
+
+    def opened_as(self, old: str, new: str) -> _As:
+        return _As(self.auth, {("source", self.person): old, ("target", self.target): new})
+
+    def __call__(self, item: str):
+        """`auth` to work on an item with: its old drive read as somebody who is in it, the new one written to as Bitport's own
+        account, which made it."""
+        drive = self.drive_of(item)
+        if drive and drive not in self._at:
+            self._at[drive] = self.opened_as(self.old(drive)[1], self.settings.target_admin)
+        return self._at[drive] if drive else self.auth
+
+
+def new_reader(db: MigrationDB, settings: Settings, members: list[dict]) -> str | None:
+    """Whom to read a new shared drive with these members as: the best of them in the new Workspace, Bitport's account first."""
+    own, domain = (settings.target_admin or "").lower(), "@" + (settings.target_domain or "").lower()
+    known = {(r["target_email"] or "").lower() for r in db.all_identities()}
+    return min(((_rank(p), who != own, who) for p in members if p.get("type") == "user"
+                and ((who := (p.get("emailAddress") or "").lower()) in known or who.endswith(domain))), default=(None,))[-1]
 
 
 def cleanup_staging_drives(auth: AuthManager, settings: Settings,

@@ -1,6 +1,6 @@
 """A shared drive after its migration (lessons 248 to 251): a catch-up brings what changed in the old drive, its members, name
-and restrictions as well as its files, and leaves what people did in the new one. test_drive_histories plays both sides of a
-drive at random; these name what was wrong."""
+and restrictions as well as its files, and leaves what people did in the new one. Then the check and the repair of it (267, 268).
+test_drive_histories plays both sides of a drive at random; these name what was wrong."""
 import copy
 import json
 from types import SimpleNamespace
@@ -8,12 +8,16 @@ from types import SimpleNamespace
 import pytest
 
 import drive_engine
+import fidelity_audit
 import finding_repairs
+import form_deep_check
 import main
+import mirror
 import shared_drives
+import tenant_verify
 import verify_sample
 from db import bulk_seed_identities
-from known_issues import classify_failure
+from known_issues import classify, classify_failure
 
 OLD, NEW = "{}@tenanta.com", "{}@tenantb.com"
 BOSS, BOSS_NEW, GUEST = OLD.format("boss"), NEW.format("boss"), "guest@partner.com"
@@ -49,14 +53,24 @@ def d(auth, db, settings, monkeypatch):
     def role(svc, drive, who, to):
         next(p for p in svc.perms[drive] if p["emailAddress"] == who)["role"] = to
 
+    def repair(asked, found=None):
+        settings.source_read_only, settings.unasked, tgt.calls = True, not asked, []
+        st = copy.copy(settings)
+        st.transfer_mode = "download_upload"      # as every repair runs
+        return finding_repairs.repair_drive(auth, db, st, BOSS, found or out.check(), apply=True)
+
     new = lambda: next(iter(tgt.shared_drives))      # noqa: E731
-    return SimpleNamespace(
+    out = SimpleNamespace(
         src=src, tgt=tgt, go=go, db=db, auth=auth, settings=settings, new=new, role=role, waited=waited,
         members=lambda: {p["emailAddress"].split("@tenantb")[0]: p["role"] for p in tgt.perms[new()] if p["emailAddress"] != BOSS_NEW},
         signs_in=lambda who: auth.directory("target").users().patch(userKey=NEW.format(who), body={"lastLoginTime": THEIRS}).execute(),
         copy=lambda fid, kind="file": db.get_target_id(BOSS, fid, kind),
         rules=lambda: tgt.drives().get(driveId=new()).execute()["restrictions"],
-        failed=lambda: [r[0] for r in db.conn.execute("SELECT error_message FROM audit_log WHERE status='FAILED'")])
+        failed=lambda: [r[0] for r in db.conn.execute("SELECT error_message FROM audit_log WHERE status='FAILED'")],
+        check=lambda: verify_sample.run(auth, db, settings, [BOSS], ("drive",), progress=lambda *_: None)["users"][BOSS]["drive"],
+        whole=lambda: tenant_verify.TenantCheck(auth, db, settings).shared_drives()["differences"], repair=repair,
+        writes=lambda: [m for m, _ in tgt.calls if m.split(".")[-1] not in ("list", "get", "get_media")])
+    return out
 
 
 # ------------------------------------------------------------------------------------------ who is in the drive (lesson 248)
@@ -323,22 +337,12 @@ def r(d):
     d.deed = d.src.add_binary("deed.pdf", parent=d.box, data=b"signed")
     d.link = d.src.add_shortcut("to the deed", d.deed, parent="old")
     d.src.add_permission(d.plan, "user", "writer", email=OLD.format("dave"))
-    d.src.add_permission("old", "user", "organizer", email=BOSS)
     d.go(False)
-    d.check = lambda: verify_sample.run(d.auth, d.db, d.settings, [BOSS], ("drive",), progress=lambda *_: None)["users"][BOSS]["drive"]
     assert not d.check()["differences"] and not d.check()["missing"]
     gone = d.copy(d.box, "folder")
     d.tgt.remove_permission(d.copy(d.plan), NEW.format("dave"))
     for fid in (gone, d.copy(d.deed)):
         d.tgt.store.pop(fid)
-
-    def repair(asked):
-        d.settings.source_read_only, d.settings.unasked = True, not asked
-        st, d.tgt.calls = copy.copy(d.settings), []
-        st.transfer_mode = "download_upload"
-        return finding_repairs.repair_drive(d.auth, d.db, st, BOSS, d.check(), apply=True)
-    d.repair = repair
-    d.writes = lambda: [m for m, _ in d.tgt.calls if m.split(".")[-1] not in ("list", "get", "get_media")]
     return d
 
 
@@ -368,3 +372,116 @@ def test_a_drive_bitports_account_was_taken_out_of_is_not_migrated_twice(r):
         r.tgt.store.pop(fid)
     out = r.repair(asked=True)
     assert out["recopy_missing"]["recopied"] == 0 and not r.writes() and len(r.tgt.shared_drives) == 1
+
+
+# ------------------------------------------------------------------------------- the check of what lies in a drive (lesson 268)
+
+@pytest.fixture
+def c(d):
+    """The migrated drive with a plan, a deed in a folder and a note that somebody commented on."""
+    d.plan, d.box = d.src.add_binary("plan.pdf", parent="old"), d.src.add_folder("Deeds", parent="old")
+    d.deed, d.note = d.src.add_binary("deed.pdf", parent=d.box, data=b"signed"), d.src.add_native("note", parent="old")
+    d.src.add_comment(d.note, "please check")
+    d.src.add_permission("old", "user", "reader", email=OLD.format("erin"))      # who has no new account
+    d.go(False)
+    d.clean = lambda: (lambda x: (x["checked"], x["identical"], x["differences"], x["missing"], x["errors"],
+                                  x.get("goneFromSource")) == (4, 4, [], [], [], None))(d.check())
+    d.said = lambda: {i["item"]: i["diffs"] for i in d.check()["differences"]}
+    return d
+
+
+def test_what_lies_in_a_drive_the_administrator_is_not_in_is_compared(c):
+    """To whoever is not in a shared drive nothing in it exists: the check called all of it deleted in the old Workspace, and a
+    client's drive was never compared (infinexcreation.com, 1 Jan 2027)."""
+    assert c.clean() and not c.whole()
+    c.tgt.rename(c.copy(c.plan), "another.pdf")
+    c.tgt.comment_store.pop(c.copy(c.note))
+    c.tgt.store[c.copy(c.deed)]["trashed"] = True
+    found = c.check()
+    said = {i["item"]: " ".join(i["diffs"]) for i in found["differences"]}
+    assert "name differs" in said.pop("plan.pdf") and "omment" in " ".join(said.values()) and len(said) == 1
+    assert [m["source"] for m in found["missing"]] == [c.deed] and not found["errors"]
+
+
+@pytest.mark.parametrize("used", [False, True])
+def test_who_is_not_in_the_new_drive_is_named_once_and_let_in_again_unless_people_work_there(c, used):
+    """A drive's members stand on every file in it, and nothing put one back."""
+    if used:
+        c.signs_in("alice")
+    c.tgt.remove_permission(c.new(), NEW.format("carol"))
+    c.role(c.tgt, c.new(), GUEST, "reader")
+    (diffs,) = c.said().values()
+    assert list(c.said()) == ["Finance (shared drive)"] and len(diffs) == 3 and "carol" in "".join(diffs) and "erin" not in "".join(diffs)
+    assert next(x["status"] for x in c.check()["checks"] if x["key"] == "drive.permissions") == "DIFFERENCES"
+    out = c.repair(asked=False)
+    if used:
+        assert [x["reason"] for x in out["needsPerson"]] == [finding_repairs.IN_A_USED_DRIVE] and not c.writes() and not c.clean()
+        out = c.repair(asked=True)
+    assert not out["needsPerson"] and not out["errors"] and c.clean()
+    assert c.members() == {"alice": "organizer", "bob": "writer", "carol": "reader", GUEST: "commenter"}
+
+
+def test_who_was_let_in_there_is_named_once_and_stays(c):
+    c.tgt.add_permission(c.new(), "user", "writer", email="other@partner.com")
+    assert list(c.said()) == ["Finance (shared drive)"] and "other@partner.com" in c.said()["Finance (shared drive)"][0]
+    assert not c.repair(asked=True)["errors"] and "other@partner.com" in c.members()
+
+
+@pytest.mark.parametrize("was", [None, "reader"])
+def test_a_drive_is_compared_after_the_approval_too(c, was):
+    """Bitport's own account leaves the new drive then, or has its old role again. Until then it manages it, and is not named."""
+    if was:
+        c.src.add_permission("old", "user", was, email=BOSS)
+        c.go()
+        assert c.tgt.access(c.new())
+    assert c.clean() and not c.whole()
+    assert len(shared_drives.release_copying_admin(c.auth, c.db, c.settings)) == 1
+    assert {p["emailAddress"]: p["role"] for p in c.tgt.perms[c.new()]}.get(BOSS_NEW) == was
+    assert c.clean() and not c.whole()
+    c.tgt.rename(c.copy(c.plan), "another.pdf")
+    assert list(c.said()) == ["plan.pdf"] and c.whole()
+
+
+def test_a_deleted_drive_is_told_from_one_that_nobody_can_open(c):
+    c.src.fail_next("permissions.list", status=403, reason="insufficientFilePermissions")
+    found = c.check()
+    assert len(found["errors"]) == 1 and "old" in found["errors"][0] and "goneFromSource" not in found and not found["missing"]
+    c.src.perms["old"].clear()      # everybody has left it
+    found = c.check()
+    assert len(found["errors"]) == 1 and "nobody in the old shared drive" in found["errors"][0] and "goneFromSource" not in found
+    assert classify("drive", found["errors"][0]) == "drive.shared_drive_unread"
+    c.src.shared_drives.clear()
+    for fid in (c.plan, c.box, c.deed, c.note, "old"):
+        c.src.store.pop(fid, None), c.src.perms.pop(fid, None)
+    found = c.check()
+    assert found["goneFromSource"] == 4 and not found["errors"] and not found["differences"] and not found["missing"]
+
+
+def test_the_mirror_bins_no_copy_whose_original_still_lies_in_a_drive(c):
+    """Its last question before the bin was asked as the administrator, to whom everything in the drive is gone."""
+    ask = lambda: mirror.apply_deletion(c.auth, c.db, {"service": "drive", "source_user": BOSS, "target_user": BOSS_NEW,      # noqa: E731
+                                                       "item_id": c.plan, "target_id": c.copy(c.plan)})
+    assert ask() == (False, "live on the source: not deleted") and not c.tgt.store[c.copy(c.plan)].get("trashed")
+    c.src.store.pop(c.plan)
+    assert ask()[0] and c.tgt.store[c.copy(c.plan)]["trashed"]
+
+
+def test_the_forms_check_and_the_file_audit_read_the_drive_too(c, monkeypatch):
+    """Every file in it was unreadable to them."""
+    monkeypatch.setattr(fidelity_audit.time, "sleep", lambda s: None)
+    assert form_deep_check.check_user_forms(c.auth, c.db, BOSS, BOSS_NEW) == []
+    assert fidelity_audit.audit_user(c.auth, c.db, c.settings, BOSS, BOSS_NEW, say=lambda *_: None) == {"files": 3, "byKind": {}}
+
+
+def test_without_an_administrator_another_member_who_signed_in_can_read_it(d, tmp_path):
+    """The drive stands on the records of whoever brought it, who may have left it since."""
+    fid = d.src.add_binary("plan.pdf", parent="old")
+    for n in ("alice", "bob"):
+        (tmp_path / f"{OLD.format(n)}.json").write_text(json.dumps({}))
+    d.settings.source_auth, d.settings.user_token_dir = "user", str(tmp_path)
+    d.go(False)
+    who = d.db.conn.execute("SELECT source_user FROM id_mapping WHERE source_id=?", (fid,)).fetchone()[0]
+    d.src.remove_permission("old", who)
+    other = next(OLD.format(n) for n in ("alice", "bob") if OLD.format(n) != who)
+    found = verify_sample.run(d.auth, d.db, d.settings, [who], ("drive",), progress=lambda *_: None)["users"][who]["drive"]
+    assert (found["checked"], found["identical"], found["errors"]) == (1, 1, []), other

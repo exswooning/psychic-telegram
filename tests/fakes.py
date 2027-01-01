@@ -145,6 +145,8 @@ class _Call:
         rng = self.headers.get("Range")
         self.svc.calls.append((self.name, dict(self.kwargs, **({"Range": rng} if rng else {}))))
         self.svc._maybe_fail(self.name)
+        if getattr(self.svc, "viewer", None):
+            self.svc.turn_away(self.kwargs)
         out = _only_asked_for(self.fn(**self.kwargs), self.kwargs)
         if rng and isinstance(out, (bytes, bytearray)):
             first, last = (int(x) for x in rng.split("=", 1)[1].split("-"))
@@ -243,6 +245,7 @@ class FakeDrive(FakeService):
     """
 
     inherits = True      # what a folder or a shared drive lets in, everything inside lets in too
+    viewer: Optional[str] = None      # who asks (FakeAuth): several people's requests can go to one stand-in
 
 
     def __init__(self, owner: str, tenant: str):
@@ -514,6 +517,19 @@ class FakeDrive(FakeService):
             closed = closed or bool((self.store.get(place) or {}).get(LIMITED))
         return list(out.values())
 
+    def hidden(self, fid: str) -> bool:
+        """To whoever is not in a shared drive, nothing in it exists: infinexcreation.com's administrator was told so of two
+        files that lie in "DM Plans" (1 Jan 2027, lesson 268). A drive whose members no test named is open."""
+        let_in = [_who(p) for p in self.access(fid)] if self.viewer and (fid in self.shared_drives or self.drive_of(fid)) else []
+        return bool(let_in) and ("user", (self.viewer or "").lower()) not in let_in and all(kind == "user" for kind, _ in let_in)
+
+    def turn_away(self, kw: dict) -> None:
+        if kw.get("driveId") in self.shared_drives and not kw.get("useDomainAdminAccess") and self.hidden(kw["driveId"]):
+            raise http_error(403, "teamDriveMembershipRequired", "The attempted action requires shared drive membership.")
+        fid = kw.get("fileId") or ""      # an administrator's own way in opens the drive, never what lies in it
+        if self.hidden(fid) and not (kw.get("useDomainAdminAccess") and fid in self.shared_drives):
+            raise http_error(404, "notFound", f"File not found: {fid}.")
+
     def shown(self, meta: dict) -> dict:
         """An item as files.list and files.get give it."""
         f, drive = copy.deepcopy(meta), self.drive_of(meta["id"])
@@ -598,8 +614,7 @@ class _DriveFiles:
               pageToken: Optional[str] = None, corpora: str = "",
               driveId: str = "", includeItemsFromAllDrives: bool = False, **_):
         rows = [f for f in list(self.s.store.values()) if f["id"] != self.s.root_id]
-        if not includeItemsFromAllDrives:      # what lies in shared drives is listed only when asked for
-            rows = [f for f in rows if not self.s.drive_of(f["id"])]
+        rows = [f for f in rows if not (self.s.hidden(f["id"]) if includeItemsFromAllDrives else self.s.drive_of(f["id"]))]
         # corpora="drive" SCOPES the search to one shared drive. It does not
         # replace `q`, and treating it as if it did is what this used to do:
         # it filtered to the drive's direct children and returned early,
@@ -1051,6 +1066,8 @@ class _DrivePermissions:
         return _Call(self.s, "permissions.list", self._list, kw)
 
     def _list(self, fileId: str, **_):
+        if not any(fileId in known for known in (self.s.store, self.s.shared_drives, self.s.perms)):
+            raise http_error(404, "notFound", f"File not found: {fileId}.")
         return {"permissions": self.s.access(fileId)}
 
     def create(self, **kw):
@@ -1195,8 +1212,8 @@ class _DriveDrives:
     def list(self, **kw):
         return _Call(self.s, "drives.list", self._list, kw)
 
-    def _list(self, q: str = "", **_):
-        rows = list(self.s.shared_drives.values())
+    def _list(self, q: str = "", useDomainAdminAccess: bool = False, **_):
+        rows = [d for d in self.s.shared_drives.values() if useDomainAdminAccess or not self.s.hidden(d["id"])]
         m = re.search(r"name\s*=\s*'([^']+)'", q or "")
         if m:
             rows = [d for d in rows if d.get("name") == m.group(1)]
@@ -2400,7 +2417,12 @@ class FakeAuth:
             self._svcs[key] = cls(user, tenant)
             if api == "drive":
                 self._link_drive_peers()
-        return self._svcs[key]
+        svc = self._svcs[key]
+        if api == "drive" and svc.shared_drives and svc.viewer != user:      # the same Drive, seen by this person
+            seen = object.__new__(type("FakeDrive", (type(svc),), {"viewer": user}))
+            seen.__dict__ = svc.__dict__
+            return seen
+        return svc
 
     def _link_drive_peers(self) -> None:
         """
@@ -2768,7 +2790,7 @@ class _FakeNativeReader:
 
     def get(self, documentId: str = "", presentationId: str = "", **_):
         fid = documentId or presentationId
-        if fid not in self.drive.exports:
+        if fid not in self.drive.exports or self.drive.hidden(fid):
             raise http_error(404, "notFound", fid)
         text = self.drive.exports[fid].decode("utf-8", "replace")
         return _Done(lambda: {"body": {"content": [{"paragraph": {"elements": [{"textRun": {"content": text}}]}}]}})

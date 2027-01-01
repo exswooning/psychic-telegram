@@ -291,6 +291,12 @@ ISSUES = [
      "Each one is queued (verification_unverified), retried after a cooldown in the same run and on "
      "every later run, and only a comparison that really happened clears it. The service stays "
      "INCOMPLETE until then; nothing is written to either tenant.", True),
+    ("drive.shared_drive_unread", "drive", lambda t: "what lies in the shared drive" in t,      # after Google's passing refusals
+     "A shared drive could not be compared",
+     "Only somebody who is in a shared drive can read what lies in it, and nobody Bitport can act as is in this one any more, "
+     "in the old or the new Workspace (lesson 268). After a domain switch the old accounts are deleted, and Google takes them "
+     "off every drive.",
+     "None by itself: Bitport lets nobody into a drive to compare it. The next check asks again.", False),
     ("drive.source_changed", "drive", lambda t: "Source changed during migration" in t,
      "The source changed while the user was copied",
      "Someone at the source edited the file during the run (the tripwire saw it).",
@@ -316,8 +322,8 @@ ISSUES = [
      "New copies send the quote un-escaped once (migration_comments.for_writing). Existing copies keep it: "
      "a quote cannot be edited, only the comment deleted and written again.", False),
     ("drive.grant_extra", "drive", lambda t: "extra grant on the target" in t,
-     "Somebody has access to a copy whom the old file does not let in",
-     "Somebody in the new Workspace shared it, or the old file's share has ended and who ended it is not on record.",
+     "Somebody has access to a copy, or is in a new shared drive, whom the old one does not let in",
+     "Somebody in the new Workspace shared it, or the old one's share has ended and who ended it is not on record.",
      "None automatic: Bitport ends only the access it gave itself (lesson 229). Its owner decides.", False),
     ("drive.name_or_place", "drive", lambda t: any(w in t for w in (
         "name differs", "folder path differs", "lies in another folder there", "moved, now named")),
@@ -896,8 +902,11 @@ PLAIN = {
         f"Compare the comments in both files. If nothing that matters is missing, {_LEAVE}."),
     "drive.comment_quote_escaped": ("A comment's quoted text looks odd", "Nothing to do. The comment itself is right."),
     "drive.comments_unreadable": ("A file's comments could not be read", "Open both files and compare their comments."),
-    "drive.grant_extra": ("Someone can open a file who could not before",
-        "Ask its owner. If it should not be so, they take the access away where the file is shared."),
+    "drive.shared_drive_unread": ("A shared drive could not be compared",
+        "Nobody Bitport can work with is in it any more. Let one of its people back in and check again, or open it in both "
+        "Workspaces and compare what is in it."),
+    "drive.grant_extra": ("Someone can open a file or a shared drive who could not before",
+        "Ask its owner, or a manager of the shared drive. If it should not be so, they take the access away there."),
     "drive.name_or_place": ("A file or folder has another name or place",
         "Nothing to do if somebody changed it in the new account. Otherwise give it the name and the folder it has in the old one."),
     "drive.missing_on_target": ("A migrated file is gone from the new account",

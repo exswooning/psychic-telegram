@@ -570,8 +570,10 @@ def repair_verified_native_links(auth, db, settings, report: dict, apply: bool =
     """
     from drive_engine import _NATIVE_KIND, _native_project_limiter
     import link_rewrite
+    import shared_drives
     out = {"candidates": 0, "inspected": 0, "changed": 0, "requests": 0, "errors": []}
     for user, services in (report.get("users") or {}).items():
+        inside = None
         for item in (services.get("drive") or {}).get("differences") or []:
             diffs = item.get("diffs") or []
             if not diffs or not all(d.startswith("links inside still point at the source (") for d in diffs):
@@ -592,13 +594,15 @@ def repair_verified_native_links(auth, db, settings, report: dict, apply: bool =
                 import domain_guard
                 domain_guard.require_not_source(target_user.rsplit("@", 1)[-1],
                     getattr(settings, "source_domain", user.rsplit("@", 1)[-1]))
-                source = auth.source_drive(user).files().get(fileId=sid, fields="id,mimeType", supportsAllDrives=True).execute()
-                target = auth.target_drive(target_user).files().get(fileId=tid, fields="id,mimeType,trashed", supportsAllDrives=True).execute()
+                inside = inside or shared_drives.Inside(auth, db, settings, user, target_user)
+                at = inside(sid)
+                source = at.source_drive(user).files().get(fileId=sid, fields="id,mimeType", supportsAllDrives=True).execute()
+                target = at.target_drive(target_user).files().get(fileId=tid, fields="id,mimeType,trashed", supportsAllDrives=True).execute()
                 kind = _NATIVE_KIND.get(source.get("mimeType"))
                 if not kind or target.get("trashed") or source.get("mimeType") != target.get("mimeType"):
                     raise RuntimeError("native type changed or target is unavailable")
                 out["inspected"] += 1
-                count = link_rewrite.rewrite_native(kind, auth.api("target", kind, target_user), tid,
+                count = link_rewrite.rewrite_native(kind, at.api("target", kind, target_user), tid,
                     db.target_for_source_id, pace=lambda op: _native_project_limiter(kind, op).acquire(), apply=True)
                 out["changed"] += int(count > 0)
                 out["requests"] += count

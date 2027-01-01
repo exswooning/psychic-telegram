@@ -242,7 +242,7 @@ def drive(v, result):
             "notCopiedByDecision": len(reasoned),
             "reachableThroughSharedFolder": len(via_share),
         }
-        result["emptySource"] = not in_scope
+        result["emptySource"] = not in_scope and not result["checked"]      # what lies in a shared drive was compared above
 
         def structure():
             if not owned_items:
@@ -441,9 +441,11 @@ def drive(v, result):
             def read(sid,tid):
                 """Both sides of one file's threads, on a copy of the verifier so this file's budget is its
                 own, with this thread's own Drive clients. Returns the threads, "unread", or None for a Form."""
-                w=copy.copy(v)
+                w=copy.copy(v._inside(sid,result))
+                if w is None:
+                    return "unread"      # it lies in a shared drive that nobody can open: the errors say which, once
                 w._file_deadline=None
-                s,t=v.auth.source_drive(v.src_user),v.auth.target_drive(v.tgt_user)
+                s,t=w.auth.source_drive(w.src_user),w.auth.target_drive(w.tgt_user)
                 w._publish_stats(currentDocument=sid, currentMime="comment threads", currentSince=time.time())
                 try:
                     # One time budget for BOTH sides of this file (VERIFY_DOC_BUDGET_SEC): a slow file is
@@ -489,7 +491,7 @@ def drive(v, result):
                 for base in range(0,len(pairs),COMMENT_WINDOW):
                     window=pairs[base:base+COMMENT_WINDOW]
                     v._report_progress("Drive comment threads",base,len(pairs))
-                    for (sid,tid,_),got in zip(window,pool.map(lambda p: read(p[0],p[1]),[(a,b) for a,b,_ in window])):
+                    for (sid,tid,name),got in zip(window,pool.map(lambda p: read(p[0],p[1]),[(a,b) for a,b,_ in window])):
                         if got is None:
                             continue
                         if got=="unread":
@@ -508,7 +510,7 @@ def drive(v, result):
                         a,b=got
                         diffs=differences(a,b,v.db.target_for_source_id)
                         compared+=len(a);matched+=len(a) if not diffs else 0
-                        if diffs:result["differences"].append({"source":sid,"target":tid,"scope":"drive-comments","diffs":diffs})
+                        if diffs:result["differences"].append({"item":name,"source":sid,"target":tid,"scope":"drive-comments","diffs":diffs})
             v._publish_stats(currentDocument=None, currentMime=None, currentSince=None)
             note="Original author/date are retained as attribution text when replayed; native author identities/history are not reproduced."
             if google:

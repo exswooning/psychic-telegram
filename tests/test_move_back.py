@@ -99,6 +99,7 @@ def test_a_shared_drive_file_goes_back_through_one_of_its_managers(auth, db, set
     main.perms["src-drive"] = [{"id": "o1", "type": "user", "role": "organizer",
                                 "emailAddress": "m1@tenanta.com"}]
     ids = [f for f, m in main.store.items() if m.get("parents") == ["src-drive"]]
+    engine.reader = "m1@tenanta.com"      # as reader_for picks: the administrator is not in the drive
     engine.run()
     assert all(db.get_target_id(SRC_USER, f, "file") == f for f in ids)
 

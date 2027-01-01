@@ -26,6 +26,7 @@ from tests.conftest import SRC_USER, TGT_USER
 from tests.fakes import FOLDER_MIME, LIMITED
 
 BOB, BOB_NEW, CLIENT, CAROL = "bob@tenanta.com", "bob@tenantb.com", "client@partner.com", "carol@tenantb.com"
+ALICE, ALICE_NEW = "alice@tenanta.com", "alice@tenantb.com"
 LOOKS = {"starred": False, "description": "", "folderColorRgb": None, "copyRequiresWriterPermission": False, "writersCanShare": True}
 SEEDS = [int(os.environ["HISTORY"])] if os.getenv("HISTORY") else range(int(os.getenv("HISTORIES", "16")))
 TIME = "%Y-%m-%dT%H:%M:%SZ"
@@ -37,7 +38,8 @@ OWNERS_WORK = "edit edit edit edit rename move share unshare change_role look co
 COLLEAGUES_WORK = "edit edit edit edit comment reply unrecorded".split()
 IN_THE_DRIVE = "let_in let_in take_out re_role name_drive close_drive".split()
 # What a person chose in the new Workspace: a repair leaves it. What took something from somebody, it puts back.
-THEIRS = {"edit", "rename", "move", "share", "comment", "reply", "edit_comment", "drop_comment", "new_file", *IN_THE_DRIVE}
+THEIRS = {"edit", "rename", "move", "share", "comment", "reply", "edit_comment", "drop_comment", "new_file", "let_in", "name_drive",
+          "close_drive"}
 CLOSES = ("driveMembersOnly", "domainUsersOnly")
 for work in (OLD_WORK, OWNERS_WORK):
     work += [op for op in os.getenv("FOCUS", "").split() if op in work] * 8
@@ -72,7 +74,9 @@ def seen(svc, fid, copies=None, dates=True, own=False):
         out |= {"limited": bool(m.get(LIMITED)), "closed": box} if kind(m) == "folder" else {"closed": box or bool(m.get(LIMITED))}
     for x in [fid, *(() if own else gives(svc, fid))]:
         for p in svc.perms.get(x, []):
-            who = {BOB: BOB_NEW, SRC_USER: TGT_USER}.get(p.get("emailAddress"), p.get("emailAddress")) or p["type"]
+            who = {BOB: BOB_NEW, ALICE: ALICE_NEW}.get(p.get("emailAddress"), p.get("emailAddress")) or p["type"]
+            if who in (SRC_USER, TGT_USER):
+                continue      # in the new drive because Bitport made it, in the old one or not
             out.setdefault(f"share:{who}", set()).add((ROLES.index(p["role"]), (p.get("expirationTime") or "9")[:16] if dates else "9"))
     for what in [k for k in out if k.startswith("share:")]:      # the best one; what is left once that ends, Google does not say
         out[what] = [(ROLES[r], t) for r, t in [max(out[what])]]
@@ -258,7 +262,7 @@ class Side:
             return self.root
 
     def _member(self):
-        return self.r.choice([p for p in self.s.perms[self.root] if p["emailAddress"] not in (SRC_USER, TGT_USER)] or [None])
+        return self.r.choice([p for p in self.s.perms[self.root] if p["emailAddress"] not in (SRC_USER, TGT_USER, ALICE)] or [None])
 
     def take_out(self):
         if p := self._member():
@@ -432,7 +436,7 @@ def left_out(old, new, db, used):
 
 def both_sides(seed, drive, auth, db, settings, monkeypatch, by=None):
     """An old Drive with items in it, or a shared drive, the new one, and what migrates between them."""
-    bulk_seed_identities(db, [(BOB, BOB_NEW)])
+    bulk_seed_identities(db, [(BOB, BOB_NEW), (ALICE, ALICE_NEW)])
     settings.transfer_mode, settings.rewrite_drive_links = ("server_side", "download_upload")[seed % 2], False
     monkeypatch.setattr(drive_engine, "MTIME_RECHECK_ROUNDS", 1)
     monkeypatch.setattr(drive_engine, "STAGING_SETTLE_SEC", 0)
@@ -443,9 +447,9 @@ def both_sides(seed, drive, auth, db, settings, monkeypatch, by=None):
     if drive:
         settings.source_admin, settings.target_admin = SRC_USER, TGT_USER
         src.shared_drives["old"] = {"id": "old", "name": "Finance"}
-        src.add_permission("old", "user", "organizer", email=SRC_USER)
+        src.add_permission("old", "user", "organizer", email=(SRC_USER, ALICE)[seed // 2 % 2])      # the administrator need not be in it
         for (side, api, _), svc in list(auth._svcs.items()):      # one drive, whoever looks at it
-            for name in (BOB, BOB_NEW):
+            for name in (BOB, BOB_NEW, ALICE, ALICE_NEW):
                 auth._svcs[(side, api, name)] = src if side == "source" else tgt
     old = Side(src, rnd, lambda: (datetime(2026, 12, 1) + timedelta(minutes=next(ticks))).strftime(TIME), root="old" if drive else None)
     new = New(tgt, rnd, lambda: (datetime.now(timezone.utc) + timedelta(hours=1, seconds=next(ticks))).strftime(TIME), "new-",

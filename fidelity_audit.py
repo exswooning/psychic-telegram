@@ -18,7 +18,6 @@ import argparse
 import collections
 import concurrent.futures as futures
 import sys
-import threading
 import time
 
 from drive_engine import closed_file
@@ -97,35 +96,32 @@ def audit_user(auth, db, settings, source: str, target: str, workers: int = 16, 
     from db import utc_now
     rows = db.conn.execute("SELECT source_id, target_id, created_at FROM id_mapping WHERE source_user=? "
                            "AND type='file' AND target_id IS NOT NULL AND source_id != target_id", (source,)).fetchall()
-    local = threading.local()
+    import shared_drives
+    inside = shared_drives.Inside(auth, db, settings, source, target)
     fmap = collections.defaultdict(list)       # source folder -> its copies, read once, not per thread
     for f in db.conn.execute("SELECT source_id, target_id FROM id_mapping WHERE type='folder' AND target_id IS NOT NULL"):
         fmap[f[0]].append(f[1])
 
-    def clients():
-        # One pair per thread: httplib2 is not thread-safe, and 16 threads sharing one client
-        # corrupted the C heap ("free(): corrupted unsorted chunks", 9 Nov 2026).
-        if not hasattr(local, "src"):
-            local.src, local.tgt = auth.source_drive(source), auth.target_drive(target)
-        return local.src, local.tgt
-
     def one(r):
         sid, tid, copied = r[0], r[1], r[2]
-        src, tgt = clients()
+
+        def read():
+            # Asked for on the thread that uses them: httplib2 is not thread-safe, and 16 threads sharing one client
+            # corrupted the C heap ("free(): corrupted unsorted chunks", 9 Nov 2026). `auth` keeps one a thread.
+            at = inside(sid)
+            src, tgt = at.source_drive(source), at.target_drive(target)
+            return (src.files().get(fileId=sid, fields=FIELDS, supportsAllDrives=True).execute(),
+                    tgt.files().get(fileId=tid, fields=FIELDS, supportsAllDrives=True).execute(),
+                    src.permissions().list(fileId=sid, fields=PERM_FIELDS, supportsAllDrives=True).execute().get("permissions", []),
+                    tgt.permissions().list(fileId=tid, fields=PERM_FIELDS, supportsAllDrives=True).execute().get("permissions", []))
         try:
-            sm = src.files().get(fileId=sid, fields=FIELDS, supportsAllDrives=True).execute()
-            tm = tgt.files().get(fileId=tid, fields=FIELDS, supportsAllDrives=True).execute()
-            sp = src.permissions().list(fileId=sid, fields=PERM_FIELDS, supportsAllDrives=True).execute().get("permissions", [])
-            tp = tgt.permissions().list(fileId=tid, fields=PERM_FIELDS, supportsAllDrives=True).execute().get("permissions", [])
+            sm, tm, sp, tp = read()
         except Exception as first:      # noqa: BLE001
             # Re-read before reporting (plan item 5): a transient error, or a check's own mistake,
             # must not reach the findings as "unreadable". Say which side and why.
             try:
                 time.sleep(2)
-                sm = src.files().get(fileId=sid, fields=FIELDS, supportsAllDrives=True).execute()
-                tm = tgt.files().get(fileId=tid, fields=FIELDS, supportsAllDrives=True).execute()
-                sp = src.permissions().list(fileId=sid, fields=PERM_FIELDS, supportsAllDrives=True).execute().get("permissions", [])
-                tp = tgt.permissions().list(fileId=tid, fields=PERM_FIELDS, supportsAllDrives=True).execute().get("permissions", [])
+                sm, tm, sp, tp = read()
             except Exception as exc:      # noqa: BLE001 - unreadable twice: a finding, with the reason
                 return sid, tid, [("unreadable", f"{str(exc)[:160]} (first: {str(first)[:60]})")]
         return sid, tid, compare(sm, tm, sp, tp, db.resolve_identity, settings.source_domain,

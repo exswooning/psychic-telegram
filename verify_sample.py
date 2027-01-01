@@ -770,6 +770,7 @@ class Verifier:
         self._vr = vr
         self._unverified = vr.UnverifiedStore(db)
         self._retry_ctx: dict[str, dict] = {}       # transient-unverified files awaiting the retry pass
+        self._drives: dict = {}      # old shared drive: this check, for what lies in it (_inside)
         self._known_unverified: set[str] = set()
         self._stats = {"identical": 0, "different": 0, "unverified": 0, "verified": 0, "phase": "idle",
                        "currentDocument": None, "currentMime": None, "currentSince": None,
@@ -1188,7 +1189,7 @@ class Verifier:
                                     "entry": entry, "other": other_diffs}
         self._publish_stats(phase="compare")
 
-    def _retry_unverified(self, res, src, tgt) -> None:
+    def _retry_unverified(self, res) -> None:
         """Compare again the files that failed on a transient fault, after a cooldown, up to
         VERIFY_RETRY_PASSES times. A file still failing stays UNVERIFIED (and the service INCOMPLETE);
         one that now compares is counted as what it is -- identical or different -- and its error
@@ -1213,13 +1214,15 @@ class Verifier:
                 # Sheets failed 300 s, then twice 120 s, and stayed unverified (account 3, 15 Nov 2026). It gets
                 # double the document budget on each pass; a transient error keeps the short retry budget.
                 slow = "time budget ran out" in str(ctx.get("err") or "")
-                self._file_deadline = time.monotonic() + (
+                v = self._inside(sid, res)
+                v._file_deadline = time.monotonic() + (
                     float(os.getenv("VERIFY_DOC_BUDGET_SEC", "300")) * 2 ** n if slow
                     else float(os.getenv("VERIFY_RETRY_FILE_BUDGET_SEC", "120")))
                 try:
-                    content = self._content(src, tgt, sid, ctx["tid"], ctx["sm"], ctx["tm"], ev2)
+                    content = v._content(v.auth.source_drive(v.src_user), v.auth.target_drive(v.tgt_user), sid, ctx["tid"],
+                                         ctx["sm"], ctx["tm"], ev2)
                 finally:
-                    self._file_deadline = None
+                    v._file_deadline = None
                 failure = ev2.get("unverified")
                 if failure is not None:
                     ctx["row"]["attempts"] = self._unverified.record(self.src_user, "drive", sid, ctx["tid"],
@@ -1266,13 +1269,13 @@ class Verifier:
             pairs = self._pairs(kind, sample=True)
             operation = f"Drive compare {kind}s"
             self._report_progress(operation, 0, len(pairs))
-            for window_start in range(0, len(pairs), DRIVE_METADATA_BATCH_SIZE):
-                window = pairs[window_start:window_start + DRIVE_METADATA_BATCH_SIZE]
+            for v, window_start, window in self._windows(pairs, res):
+                old, new = v.auth.source_drive(v.src_user), v.auth.target_drive(v.tgt_user)
                 # Unconsumed ACLs from the previous window (carried-in items read none) are dropped here;
                 # every worker of that window has finished before this read.
-                self._drive_permission_cache = {}
-                source_meta, source_errors = self._drive_meta_many(src, [s for s, t, _ in window if s != t], "source")
-                target_meta, target_errors = self._drive_meta_many(tgt, [t for s, t, _ in window if s != t], "target")
+                v._drive_permission_cache, v._operation = {}, operation
+                source_meta, source_errors = v._drive_meta_many(old, [s for s, t, _ in window if s != t], "source")
+                target_meta, target_errors = v._drive_meta_many(new, [t for s, t, _ in window if s != t], "target")
                 jobs = []
                 for offset, (sid, tid, recorded_name) in enumerate(window):
                     self._report_progress(operation, window_start + offset, len(pairs), f"item {sid}")
@@ -1281,10 +1284,10 @@ class Verifier:
                         # MOVED, not copied (drive_engine._sync_move): the source no longer
                         # holds it, and what is on the target IS the file -- one id, its own
                         # history. So it is checked there: present, not binned, its name.
-                        self._check_moved(tgt, sid, recorded_name, res)
+                        v._check_moved(new, sid, recorded_name, res)
                         continue
                     try:
-                        sm = self._drive_meta_from_batch(src, sid, source_meta, source_errors)
+                        sm = v._drive_meta_from_batch(old, sid, source_meta, source_errors)
                         sc[sid] = sm
                     except Exception as exc:      # noqa: BLE001
                         if _gone_from_source(exc, res):
@@ -1298,7 +1301,7 @@ class Verifier:
                             record(self, res, sid, tid, source_unreadable=True)
                         continue
                     try:
-                        tm = self._drive_meta_from_batch(tgt, tid, target_meta, target_errors)
+                        tm = v._drive_meta_from_batch(new, tid, target_meta, target_errors)
                         tc[tid] = tm
                     except Exception as exc:      # noqa: BLE001
                         if _is_not_found(exc):
@@ -1316,14 +1319,14 @@ class Verifier:
                         res["missing"].append({"source": sid, "target": tid, "name": sm.get("name"), "why": "in the target's trash"})
                         continue
                     jobs.append((sid, tid, sm, tm))
-                for (sid, tid, sm, tm), r in zip(jobs, self._drive_reads_all(kind, jobs, src, tgt, sc, tc)):
+                for (sid, tid, sm, tm), r in zip(jobs, v._drive_reads_all(kind, jobs, old, new, sc, tc)):
                     self._drive_merge(kind, sid, tid, sm, tm, r, res, target_keys)
             self._report_progress(operation, len(pairs), len(pairs))
         # The compare loop is over: no document is "current" any more. It used to keep showing the last file
         # with a timer that grew through the stray check and the comment phase, and read as a 22-minute hang
         # on info@ (7 Nov 2026) when the document itself had finished in seconds.
         self._publish_stats(currentDocument=None, currentMime=None, currentSince=None)
-        self._retry_unverified(res, src, tgt)
+        self._retry_unverified(res)
         # Strays and duplicates on the target the ledger would never mention.
         try:
             extra = self._target_files(tgt)
@@ -1510,9 +1513,69 @@ class Verifier:
         sh["matched"] += g["matched"]
         sh["notReproduced"] += len(g["notReproduced"])
         sh["owed"] = sh.get("owed", 0) + g["owed"]
-        out = [f"grant missing on the target: {m}" for m in g["missing"]]
-        out += [f"extra grant on the target (nobody granted it): {e}" for e in g["extra"] if not self.old_account_gone(e[1])]
-        return out
+        return self._sharing_said(g)
+
+    # Who is in the shared drive that the items at hand lie in and not in the other one, and Bitport's own account while it
+    # manages the new one (_inside). Every file in a drive lists the drive's members with its own shares.
+    _members_differ: frozenset = frozenset()
+    _own_account: str | None = None
+
+    def _sharing_said(self, g: dict) -> list[str]:
+        left = lambda rows: [r for r in rows if tuple(r) not in self._members_differ      # noqa: E731
+                             and (r[0], r[1]) != ("user", self._own_account)]
+        return ([f"grant missing on the target: {m}" for m in left(g["missing"])]
+                + [f"extra grant on the target (nobody granted it): {e}" for e in left(g["extra"]) if not self.old_account_gone(e[1])])
+
+    @functools.cached_property
+    def _shared(self):
+        import shared_drives
+        return shared_drives.Inside(self.auth, self.db, self.settings, self.src_user, self.tgt_user)
+
+    def _inside(self, item: str, res: dict):
+        """This check, for one item: where it lies in a shared drive, both drives are opened as somebody who is in them. The
+        administrator, on whose records it stands, need not be: Google told them that nothing in the drive exists, and all of it
+        read as deleted (lesson 268). What the two drives' members differ in is said here, once and not on every file. None,
+        with the reason in `res`, for a drive that nobody can open."""
+        drive = self._shared.drive_of(item)
+        if drive is None:
+            return self
+        if drive not in self._drives:
+            self._ensure_acl_sets()
+            v = copy.copy(self)
+            try:
+                (old, was), (new, now) = self._shared.old(drive), self._shared.new(drive)
+            except Exception as exc:      # noqa: BLE001 - unknown is not gone, and one drive must not cost the rest
+                res["errors"].append(f"what lies in the shared drive {drive} could not be compared: {error_detail(exc)}")
+                self._drives[drive] = None
+                return None
+            v.auth = self._shared.opened_as(was, now)
+            if old is not None and new is not None:      # one of them was deleted: its files say so
+                g = compare_grants(old, new, self._translate, self.settings.source_domain, self.settings.target_domain,
+                                   self._skipped_ids, drive, self._owed_ids)
+                own = (self.settings.target_admin or "").lower()
+                v._own_account = own if any(who["type"] == "user" and who.get("role") == "organizer"
+                                            and (who.get("emailAddress") or "").lower() == own for who in new) else None
+                diffs = v._sharing_said(g)
+                v._members_differ = frozenset(tuple(r) for k in ("missing", "notReproduced", "extra") for r in g[k])
+                if diffs:
+                    row = self.db.conn.execute("SELECT source_name, target_id FROM id_mapping WHERE type='shared_drive' "
+                                               "AND source_id=?", (drive,)).fetchone()
+                    res["differences"].append({"item": f"{row[0] or drive} (shared drive)", "source": drive, "target": row[1],
+                                               "scope": "shared-drive", "diffs": diffs})
+            self._drives[drive] = v
+        return self._drives[drive]
+
+    def _windows(self, pairs: list, res: dict):
+        """(the check that reads them, their place in the list, 25 pairs at most), what lies in one shared drive together."""
+        lots: dict = {}
+        for pair in pairs:
+            v = self._inside(pair[0], res)
+            lots.setdefault(id(v), (v, []))[1].append(pair)
+        at = 0
+        for v, lot in lots.values():
+            for start in range(0, len(lot) if v else 0, DRIVE_METADATA_BATCH_SIZE):
+                yield v, at + start, lot[start:start + DRIVE_METADATA_BATCH_SIZE]
+            at += len(lot)
 
     def _ensure_acl_sets(self) -> None:
         """The grants this user's migration deliberately did not make, read once per verifier."""
@@ -1520,7 +1583,7 @@ class Verifier:
             self._skipped_ids = {r["item_id"] for r in self.db.conn.execute(
                 # OWED too: a share with a colleague not migrated yet is recorded and granted
                 # once they arrive (repair.reapply_owed_grants) -- explained, not missing.
-                "SELECT item_id FROM audit_log WHERE source_user=? AND item_type='acl' "
+                "SELECT item_id FROM audit_log WHERE source_user=? AND item_type IN ('acl','shared_drive_member') "
                 "AND (status LIKE 'SKIPPED%' OR status LIKE 'OWED%')",
                 (self.src_user,))}
             self._owed_ids = {r["item_id"] for r in self.db.conn.execute(

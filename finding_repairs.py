@@ -819,7 +819,7 @@ def recopy_missing_drive(auth, db, settings, user, result, apply=False) -> dict:
     import repair
     import shared_drives
     target = _target(db, settings, user)
-    src, tgt = auth.source_drive(user), auth.target_drive(target)
+    tgt, inside = auth.target_drive(target), shared_drives.Inside(auth, db, settings, user, target)
     may = functools.cache(lambda did: not did or shared_drives.repairable(      # None: in a My Drive
         auth, db, settings, user, db.target_for_source_id(did, ("shared_drive",)), not getattr(settings, "unasked", False)))
     lost, drives = set(), set()
@@ -829,16 +829,18 @@ def recopy_missing_drive(auth, db, settings, user, result, apply=False) -> dict:
         be owned by someone else on the target and must not be forgotten."""
         while items:
             m = items.pop()
+            at = m.get("at") or inside(m["source"])
             if "drive" not in m:
-                m["drive"] = src.files().get(fileId=m["source"], supportsAllDrives=True, fields="driveId").execute().get("driveId")
+                m["drive"] = at.source_drive(user).files().get(
+                    fileId=m["source"], supportsAllDrives=True, fields="driveId").execute().get("driveId")
             if not may(m["drive"]):
                 continue
             if bin_first:
-                tgt.files().update(fileId=m["target"], supportsAllDrives=True, body={"trashed": True}, fields="id").execute()
-            if reopen_missing_mappings(db, tgt, user, [m]):
+                at.target_drive(target).files().update(fileId=m["target"], supportsAllDrives=True, body={"trashed": True}, fields="id").execute()
+            if reopen_missing_mappings(db, at.target_drive(target), user, [m]):
                 lost.add(m["target"])
                 drives.add(m["drive"])
-                items += [{"source": r[0], "target": r[1], "type": r[2], "drive": m["drive"]} for r in db.conn.execute(
+                items += [{"source": r[0], "target": r[1], "type": r[2], "drive": m["drive"], "at": at} for r in db.conn.execute(
                     "SELECT source_id, target_id, type FROM id_mapping WHERE source_user=? AND parent_target_id=? "
                     "AND type IN ('file','folder','shortcut')", (user, m["target"]))]
     try:
@@ -877,22 +879,25 @@ def repair_drive(auth, db, settings, user, result, apply=False):
     from verify_sample import _stop_check
 
     target = _target(db, settings, user)
-    src, tgt = auth.source_drive(user), auth.target_drive(target)
     out = {"candidates": 0, "changed": 0, "verified": 0, "errors": [], "needsPerson": []}
     repaired_structures = set()
     unasked = getattr(settings, "unasked", False)      # the repair after a check, not one a person ordered
     still_theirs = ("grant missing on the target:", "setting not carried: ")      # put on a copy beside what somebody wrote in it
     # Nobody owns what is in a shared drive: asked for an owner, the repair refused all of it (lesson 267).
     in_drive = functools.cache(lambda did: shared_drives.repairable(auth, db, settings, user, did, not unasked))
-    dm = None      # one Drive migrator for every comment repair, so the late modifiedTime check runs once at the end
+    inside, at = shared_drives.Inside(auth, db, settings, user, target), auth      # `at`: opens the item at hand
+    dms = {}      # one Drive migrator for every repair in one place, so the late modifiedTime check runs once at the end
 
     def migrator():
-        nonlocal dm
-        if dm is None:
-            from drive_engine import DriveMigrator
-            from resilience import DailyQuotaGuard
-            dm = DriveMigrator(auth, db, settings, user, target, DailyQuotaGuard(db, target, settings.effective_upload_cap()))
-        return dm
+        from drive_engine import DriveMigrator
+        from resilience import DailyQuotaGuard
+        if id(at) not in dms:
+            dms[id(at)] = DriveMigrator(at, db, settings, user, target, DailyQuotaGuard(db, target, settings.effective_upload_cap()))
+        return dms[id(at)]
+
+    def at_work(sid, tid):
+        out["needsPerson"].append({"source": sid, "reason": IN_A_USED_DRIVE})
+        record(db, user, "drive", sid, "NEEDS_ATTENTION", {"target": tid, "reason": IN_A_USED_DRIVE})
     for item in result.get("differences", []):
         sid, tid = item.get("source"), item.get("target")
         diffs = item.get("diffs", [])
@@ -930,6 +935,16 @@ def repair_drive(auth, db, settings, user, result, apply=False):
         _stop_check()
         out["candidates"] += 1
         try:
+            if item.get("scope") == "shared-drive":      # who is in the drive, not what is in it
+                if apply and not settings.dry_run and in_drive(tid):
+                    out["changed"] += shared_drives.let_in(auth, db, settings, user, sid)
+                    out["verified"] += 1
+                    record(db, user, "drive", sid, "RECHECK_REQUIRED", {"target": tid, "scope": "members of a shared drive"})
+                elif apply and not settings.dry_run:
+                    at_work(sid, tid)
+                continue
+            at = inside(sid)
+            src, tgt = at.source_drive(user), at.target_drive(target)
             kind = next((k for k in ("file", "folder") if db.get_target_id(user, sid, k)), "shortcut")
             if sid == tid or db.get_target_id(user, sid, kind) != tid:
                 raise RuntimeError(
@@ -957,8 +972,7 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                     "Target file is unavailable or not owned by the mapped target user"
                 )
             if tm.get("driveId") and not in_drive(tm["driveId"]):
-                out["needsPerson"].append({"source": sid, "reason": IN_A_USED_DRIVE})
-                record(db, user, "drive", sid, "NEEDS_ATTENTION", {"target": tid, "reason": IN_A_USED_DRIVE})
+                at_work(sid, tid)
                 continue
             if sm.get("mimeType") != tm.get("mimeType"):
                 raise RuntimeError("Source and target types differ")
@@ -980,7 +994,7 @@ def repair_drive(auth, db, settings, user, result, apply=False):
             if form_title:
                 if sm.get("mimeType") != "application/vnd.google-apps.form":
                     raise RuntimeError("Form title finding does not map to a Form")
-                title = _form_title(auth, db, settings, user, target, sid, tid)
+                title = _form_title(at, db, settings, user, target, sid, tid)
                 out["changed"] += title["changed"]
                 out["verified"] += title["verified"]
                 record(db, user, "drive-form-title", sid, "VERIFIED", {"target": tid,
@@ -989,8 +1003,8 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                 # What a catch-up's re-import loses and the Docs API writes back: spacing, tables' padding and row
                 # heights (lesson 213). Styles only, so no backup; the check says what is still different.
                 import native_styles
-                styled = native_styles.realign("docs", auth.api("source", "docs", user),
-                                               auth.api("target", "docs", target), sid, tid)
+                styled = native_styles.realign("docs", at.api("source", "docs", user),
+                                               at.api("target", "docs", target), sid, tid)
                 if not styled:
                     reason = "The Doc looks different and nothing Bitport can put back is missing: compare the two."
                     out["needsPerson"].append({"source": sid, "reason": reason})
@@ -1008,13 +1022,13 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                 # time zone, padding (a catch-up's in-place update of an edited Sheet: infinexcreation.com, lesson
                 # 149); then target-only protected-range editors, which refuse while any other structure differs.
                 import native_styles
-                realigned = native_styles.realign("sheets", auth.api("source", "sheets", user),
-                                                  auth.api("target", "sheets", target), sid, tid)
+                realigned = native_styles.realign("sheets", at.api("source", "sheets", user),
+                                                  at.api("target", "sheets", target), sid, tid)
                 if realigned and sm.get("modifiedTime"):
                     # Google moves the time again minutes after a batchUpdate: the late check watches it, as a comment's.
                     migrator()._restore_modified_time(tid, {"id": sid, "modifiedTime": sm["modifiedTime"]}, realigned,
                                                       late_bump=True)
-                structure = _sheet_protection_editors(auth, db, settings, user, target, sid, tid)
+                structure = _sheet_protection_editors(at, db, settings, user, target, sid, tid)
                 if realigned or structure["changed"]:
                     content_written(db, user, sid)
                 out["changed"] += realigned + structure["changed"]
@@ -1023,7 +1037,7 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                 record(db, user, "drive-native-structure", sid, "VERIFIED", {"target": tid,
                        "scope": "target-only protected-range editors"})
             if sheet_cells or any(d.startswith("content differs") for d in diffs):
-                changes = _rewrite_once(auth, db, settings, user, target, sid, tid, sm, tm, etag, migrator)
+                changes = _rewrite_once(at, db, settings, user, target, sid, tid, sm, tm, etag, migrator)
                 out["changed"] += changes.get("changed", 0)
                 out["verified"] += changes.get("verified", 0)
             lost, left = lost_settings(sm, tm) if any(d.startswith("setting not carried: ") for d in diffs) else {}, ""
@@ -1035,7 +1049,7 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                     db.setting_carried(user, f"limited:{tid}", True)
                 migrator()._limit(rest, tid, not limited)
             if any(d.startswith("grant missing on the target:") for d in diffs):
-                granted, left = _repair_grants(auth, db, settings, user, target, sid, tid)
+                granted, left = _repair_grants(at, db, settings, user, target, sid, tid)
                 out["changed"] += granted
                 if granted and sm.get("modifiedTime"):
                     # A grant moves the file's modifiedTime at once: put the source's back, as every other granting
@@ -1069,7 +1083,7 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                 "NEEDS_ATTENTION",
                 {"target": tid, "error": message},
             )
-    if dm is not None:
+    for dm in dms.values():
         dm._verify_modified_times()
     # Previous automatic attempts surfaced the Sheet blocker as a saved error, without a
     # current differences row. Re-read the exact mapped Sheet and repair only if the sole
@@ -1093,13 +1107,14 @@ def repair_drive(auth, db, settings, user, result, apply=False):
             continue
         out["candidates"] += 1
         try:
-            sm, _ = _meta(src, sid)
-            tm, _ = _meta(tgt, tid)
+            at = inside(sid)
+            sm, _ = _meta(at.source_drive(user), sid)
+            tm, _ = _meta(at.target_drive(target), tid)
             if (sm.get("mimeType") != "application/vnd.google-apps.spreadsheet"
                     or tm.get("mimeType") != sm.get("mimeType") or tm.get("trashed")
                     or not (in_drive(tm["driveId"]) if tm.get("driveId") else tm.get("ownedByMe"))):
                 raise RuntimeError("Mapped Sheet is unavailable or not target-owned")
-            structure = _sheet_protection_editors(auth, db, settings, user, target, sid, tid)
+            structure = _sheet_protection_editors(at, db, settings, user, target, sid, tid)
             out["changed"] += structure["changed"]
             out["verified"] += structure["verified"]
             repaired_structures.add(sid)

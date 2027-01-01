@@ -1,4 +1,8 @@
 """Plan item 4: every mapped file compared, by the engine's own rules (fidelity_audit.compare)."""
+import threading
+import time
+from types import SimpleNamespace
+
 import fidelity_audit as F
 
 S, T = "s.x", "t.x"
@@ -43,11 +47,23 @@ def test_modified_time_and_settings_but_not_a_source_edited_after_the_copy():
     assert _c([], [], sm={"writersCanShare": False}, tm={"writersCanShare": True}) == [("setting.writersCanShare", "False -> True")]
 
 
-def test_each_thread_builds_its_own_clients():
-    """16 threads sharing one httplib2-backed client aborted the process (9 Nov 2026)."""
-    import inspect
-    src = inspect.getsource(F.audit_user)
-    assert "threading.local()" in src and "auth.source_drive(source)" in src.split("def clients")[1]
+def test_each_thread_asks_for_its_own_clients(db, settings):
+    """16 threads sharing one httplib2-backed client aborted the process (9 Nov 2026). The sign-in keeps one a thread."""
+    class Client:
+        def __init__(self, _user):
+            self.by = threading.get_ident()
+
+        def __getattr__(self, _):
+            return lambda **_: self
+
+        def execute(self):
+            assert threading.get_ident() == self.by
+            time.sleep(0.001)
+            return {}
+    for n in range(40):
+        db.record_mapping("me@s.x", f"s{n}", f"t{n}", "file")
+    auth = SimpleNamespace(source_drive=Client, target_drive=Client)
+    assert F.audit_user(auth, db, settings, "me@s.x", "me@t.x", say=lambda *_: None) == {"files": 40, "byKind": {}}
 
 
 def test_a_source_domain_group_is_expected_on_the_target_domain():
