@@ -129,7 +129,32 @@ _LOOKS = {**_CARRIED_DEFAULTS, "description": "", "folderColorRgb": None}
 
 def _looks(f: dict) -> dict:
     return {k: f.get(k, default) or default if k != "writersCanShare" else f.get(k) is not False for k, default in _LOOKS.items()
-            if k != "folderColorRgb" or f.get("mimeType") == FOLDER_MIME and f.get(k)}
+            if (k != "folderColorRgb" or f.get("mimeType") == FOLDER_MIME and f.get(k))
+            and (f.get("mimeType") != SHORTCUT_MIME or k in ("starred", "description"))}      # the rest is what it points at
+
+
+# The same settings as the one-to-one check names them when the old item has one and its copy has not.
+SETTING_TEXT = {"starred": "the star", "description": "the description", "folderColorRgb": "the folder colour",
+                "copyRequiresWriterPermission": "viewers may not download, print or copy it",
+                "writersCanShare": "editors may not share it", "lock": "locked against changes",
+                "inheritedPermissionsDisabled": "only chosen people may open it"}
+
+
+def lost_settings(src: dict, tgt: dict) -> dict:
+    """{setting: its value} for what the old item has and its copy has not (lesson 263). What only the copy has, somebody
+    in the new Workspace gave it. A star on an item of a shared drive is one person's own, not the drive's."""
+    have = _looks(tgt)
+    out = {k: v for k, v in _looks(src).items()
+           if v not in (_LOOKS[k], have.get(k, _LOOKS[k])) and not (k == "starred" and src.get("driveId"))}
+    if read_only_lock(src) and not read_only_lock(tgt):
+        out["lock"] = read_only_lock(src)
+    if src.get("mimeType") == FOLDER_MIME and src.get("inheritedPermissionsDisabled") and not tgt.get("inheritedPermissionsDisabled"):
+        out["inheritedPermissionsDisabled"] = True
+    return out
+
+
+def setting_diffs(src: dict, tgt: dict) -> list[str]:
+    return [f"setting not carried: {SETTING_TEXT[k]}" for k in lost_settings(src, tgt)]
 
 
 CARRIED_KEYS = tuple(_CARRIED_DEFAULTS) + ("properties", "folderColorRgb", "createdTime", "appProperties")

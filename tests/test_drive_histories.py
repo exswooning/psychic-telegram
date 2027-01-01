@@ -2,6 +2,8 @@
 248 to 254): what the old side changed arrives, and what people did in the new Workspace holds. Thousands of these histories
 found most of what test_catch_up_both_sides and test_shared_drives_follow name. HISTORIES=500 plays more than the suite does,
 HISTORY=17 that one alone, FOCUS="limit share" has those done more often; a failure prints who did what."""
+import copy
+import json
 import os
 import random
 from datetime import datetime, timedelta, timezone
@@ -12,6 +14,8 @@ import account_in_use
 import drive_engine
 import repair
 import shared_drives
+import tenant_verify
+import verify_sample
 from db import bulk_seed_identities
 from resilience import DailyQuotaGuard
 from tests.conftest import SRC_USER, TGT_USER
@@ -28,6 +32,7 @@ OLD_WORK = ("new_folder new_file new_doc new_shortcut new_form edit edit edit re
 OWNERS_WORK = "edit edit edit edit rename move share unshare change_role look comment reply edit_comment drop_comment bin delete new_file lock limit".split()
 COLLEAGUES_WORK = "edit edit edit edit comment reply unrecorded".split()
 IN_THE_DRIVE = "let_in let_in take_out re_role name_drive close_drive".split()
+CLOSES = ("driveMembersOnly", "domainUsersOnly")
 for work in (OLD_WORK, OWNERS_WORK):
     work += [op for op in os.getenv("FOCUS", "").split() if op in work] * 8
 
@@ -264,7 +269,7 @@ class Side:
         return self.root
 
     def close_drive(self):
-        rules, what = self.s.shared_drives[self.root].setdefault("restrictions", {}), self.r.choice(["driveMembersOnly", "domainUsersOnly"])
+        rules, what = self.s.shared_drives[self.root].setdefault("restrictions", {}), self.r.choice(CLOSES)
         rules[what] = not rules.get(what)
         return self.root
 
@@ -419,20 +424,18 @@ def left_out(old, new, db, used):
     return out
 
 
-@pytest.mark.parametrize("seed", SEEDS)
-@pytest.mark.parametrize("who", ["nobody", "a colleague", "the owner", "nobody in the drive", "a member"])
-def test_history(who, seed, auth, db, settings, identity, monkeypatch):
-    """`who` works in the copies between the catch-ups; "a colleague": while the copies' owner has not signed in yet. The last
-    two in a shared drive; in the others a colleague's folders are there to put things in."""
+def both_sides(seed, drive, auth, db, settings, monkeypatch, by=None):
+    """An old Drive with items in it, or a shared drive, the new one, and what migrates between them."""
     bulk_seed_identities(db, [(BOB, BOB_NEW)])
     settings.transfer_mode, settings.rewrite_drive_links = ("server_side", "download_upload")[seed % 2], False
     monkeypatch.setattr(drive_engine, "MTIME_RECHECK_ROUNDS", 1)
     monkeypatch.setattr(drive_engine, "STAGING_SETTLE_SEC", 0)
     monkeypatch.setattr("resilience.RateLimiter.acquire", lambda self, *a, **k: None)
-    rnd, ticks, used, drive = random.Random(seed), iter(range(100_000)), who in ("the owner", "a member"), who in ("nobody in the drive", "a member")
+    rnd, ticks = random.Random(seed), iter(range(100_000))
     src, tgt = auth.source_drive(SRC_USER, writable=True), auth.target_drive(TGT_USER)
     tgt.boxes = set()
     if drive:
+        settings.source_admin, settings.target_admin = SRC_USER, TGT_USER
         src.shared_drives["old"] = {"id": "old", "name": "Finance"}
         src.add_permission("old", "user", "organizer", email=SRC_USER)
         for (side, api, _), svc in list(auth._svcs.items()):      # one drive, whoever looks at it
@@ -440,8 +443,7 @@ def test_history(who, seed, auth, db, settings, identity, monkeypatch):
                 auth._svcs[(side, api, name)] = src if side == "source" else tgt
     old = Side(src, rnd, lambda: (datetime(2026, 12, 1) + timedelta(minutes=next(ticks))).strftime(TIME), root="old" if drive else None)
     new = New(tgt, rnd, lambda: (datetime.now(timezone.utc) + timedelta(hours=1, seconds=next(ticks))).strftime(TIME), "new-",
-              BOB_NEW if who in ("a colleague", "a member") else None, db=db)
-
+              by, db=db)
     for n in () if drive else (1, 2):
         for side, them, there in ((old, BOB, f"bobs{n}"), (new, BOB_NEW, f"bobs{n}-copy")):
             side.s.store[there] = {"id": there, "name": f"Bob's {n}", "mimeType": FOLDER_MIME, "parents": [], "trashed": False,
@@ -458,7 +460,19 @@ def test_history(who, seed, auth, db, settings, identity, monkeypatch):
         out = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota).run(delta=delta)
         assert repair.place_unreached(auth, db, settings, apply=True)["errors"] == []      # as main._after_drive
         return out
+    old.work(["new_folder"], 4)
+    old.work(FIRST + (IN_THE_DRIVE[:4] * 2 if drive else []), 12)
+    return src, tgt, old, new, run
 
+
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("who", ["nobody", "a colleague", "the owner", "nobody in the drive", "a member"])
+def test_history(who, seed, auth, db, settings, identity, monkeypatch):
+    """`who` works in the copies between the catch-ups; "a colleague": while the copies' owner has not signed in yet. The last
+    two in a shared drive; in the others a colleague's folders are there to put things in."""
+    used, drive = who in ("the owner", "a member"), who in ("nobody in the drive", "a member")
+    src, tgt, old, new, run = both_sides(seed, drive, auth, db, settings, monkeypatch, BOB_NEW if who in ("a colleague", "a member") else None)
+    rnd = old.r
     shared, closed = {}, set()      # what the old side shared itself, and closed, as the last catch-up saw it
 
     def catch_up(delta=True):
@@ -488,8 +502,6 @@ def test_history(who, seed, auth, db, settings, identity, monkeypatch):
         old.log.append(("--", None))
         new.log.append(("--", None))
     in_drive = IN_THE_DRIVE if drive else []
-    old.work(["new_folder"], 4)
-    old.work(FIRST + in_drive[:4] * 2, 12)
     catch_up(False)
     if used and drive:
         auth.directory("target").users().patch(userKey=TGT_USER, body={"lastLoginTime": "2099-01-01T00:00:00Z"}).execute()
@@ -500,3 +512,51 @@ def test_history(who, seed, auth, db, settings, identity, monkeypatch):
         if used or who == "a colleague":
             new.work((OWNERS_WORK if used else COLLEAGUES_WORK) + in_drive, rnd.randint(1, 4))
         catch_up()
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("drive", [False, True], ids=["own Drive", "shared drive"])
+def test_the_check_names_every_change(drive, seed, auth, db, settings, identity, monkeypatch):
+    """Right after a migration the one-to-one check names nothing. Then the copies are changed in one thing at a time, and the
+    time that change left is hidden: the check names it, except a setting somebody there only added (lesson 263)."""
+    src, tgt, _old, new, run = both_sides(seed, drive, auth, db, settings, monkeypatch)
+    assert not run(False).get("failed")
+    read = verify_sample.Verifier._content
+
+    def content(self, s, t, sid, tid, sm, tm, ev):
+        if sid not in src.exports:
+            return read(self, s, t, sid, tid, sm, tm, ev)
+        ev["opened"] = True      # how a Doc, a Sheet and a Form are read has tests of its own
+        return [] if src.exports[sid] == tgt.exports.get(tid) else ["content differs when exported"]
+    monkeypatch.setattr(verify_sample.Verifier, "_content", content)
+
+    def check():
+        found = verify_sample.run(auth, db, settings, [SRC_USER], ("drive",), progress=lambda *_: None)["users"][SRC_USER]["drive"]
+        out = [found[k] for k in ("differences", "missing", "extras", "duplicates", "notCopied", "errors")]
+        out.append((found.get("sharing") or {}).get("external"))
+        out.append(drive and tenant_verify.TenantCheck(auth, db, settings).shared_drives()["differences"])
+        return json.dumps([x for x in out if x], default=str)
+    assert check() == "[]"
+    state = ("store", "content", "exports", "perms", "comment_store", "_revisions", "shared_drives")
+    was = {f: seen(tgt, f) for f in new.items()}
+    for op in [*dict.fromkeys(OWNERS_WORK), "unlock", *(IN_THE_DRIVE if drive else ())]:
+        before = copy.deepcopy({k: getattr(tgt, k) for k in state})
+        new.work([op], 1)
+        fid = new.log[-1][1]
+        for f, m in tgt.store.items():
+            m["modifiedTime"] = before["store"].get(f, m)["modifiedTime"]
+        now = {f: seen(tgt, f) for f in new.items()}
+        changed = [(k, was.get(f, {}).get(k), now.get(f, {}).get(k)) for f in {*was, *now} for k in {*was.get(f, {}), *now.get(f, {})}
+                   if was.get(f, {}).get(k) != now.get(f, {}).get(k)]
+        added = [k for k, a, _b in changed if k in LOOKS and a == LOOKS[k] or k in ("locked", "limited", *CLOSES) and not a]
+        found = check()
+        if changed and len(added) == len(changed):
+            assert found == "[]" or "limited" in added, f"{op}: {changed} is theirs, and the check says {found}"
+        elif changed and not (drive and "limited" in added):      # a manager there closed a folder to the drive's members
+            name = (before["store"].get(fid) or tgt.store.get(fid) or {"name": "Finance"})["name"]
+            assert fid in found or name in found, f"{op} of {fid} {name}: {changed} is not named in {found}"
+        touched = {*tgt.store, *before["store"]}
+        for k, v in before.items():
+            setattr(tgt, k, v)
+        for f in touched:      # Google never gives a version number twice, and says what was deleted
+            tgt._mark(f)

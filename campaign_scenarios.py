@@ -90,6 +90,7 @@ _ERRORS = {
                     "run.not_calendar_user": "needs an account without Calendar (suspended or unlicensed); F-suspend suspends one live and "
                                              "reads it (VM #62, 29 Nov 2026)",
                     "gmail.reset_leftover": "needs a reset, then a rerun (P3.5 runs 2 and 3 read it on the gate)",
+                    "drive.settings": "a copy whose star, colour, lock or rule is gone; the unit test takes each off",
                     "calendar.event_differs": "a copy an earlier version left behind; the unit test makes one",
                     "run.backend_500": "Google's own 500 on an upload; nothing on our side causes it",
                     "run.signin_withdrawn": "needs a migration without admin rights (per-person sign-in) and a person who then "
@@ -195,6 +196,7 @@ UNIT_TESTS = {
     "run.google_unavailable": "tests/test_known_issues_run_kinds_dns.py",   # named (incident #255, 22 Nov 2026)
     "run.shared_drive_5xx": "tests/test_owe_dms_stale_snapshot.py",      # named (incident #444, 7 Dec 2026)
     "run.shared_drive_deleted": "tests/test_shared_drives_follow.py",
+    "drive.settings": "tests/test_file_settings_checked.py",
     "run.shared_drive_no_way_in": "tests/test_shared_drives_follow.py",
     "gmail.dms_copy_unrewritten": "tests/test_split_mail_safety.py",     # the pass replaces DMS copies (7 Dec 2026)
     "gmail.old_drive_links": "tests/test_setup_review.py",             # lesson 169

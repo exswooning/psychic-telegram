@@ -153,7 +153,8 @@ def _drive_file_workers() -> int:
     except ValueError:
         return 6
 DRIVE_META_FIELDS = ("id,name,mimeType,parents,size,md5Checksum,modifiedTime,trashed,ownedByMe,version,"
-                     "inheritedPermissionsDisabled,"
+                     "inheritedPermissionsDisabled,starred,description,folderColorRgb,copyRequiresWriterPermission,"
+                     "writersCanShare,contentRestrictions(readOnly,reason),driveId,"
                      "permissions(id,type,role,emailAddress,domain,deleted,expirationTime,view)")
 # Files larger than this are compared by size and MD5 only. Both sides are read into
 # memory to hash, and a sample is small; a 2 GB video is not what it is for.
@@ -230,7 +231,8 @@ def sha256(b: bytes) -> str:
 # ---------------------------------------------------------------------------
 def compare_drive_file(src: dict, tgt: dict, src_path: str, tgt_path: str) -> list[str]:
     """Metadata of one migrated Drive item. `src`/`tgt` carry name, mimeType, size,
-    md5Checksum, modifiedTime."""
+    md5Checksum, modifiedTime and the settings a person sees (drive_engine.lost_settings)."""
+    from drive_engine import setting_diffs
     out = []
     for key, label in (("name", "name"), ("mimeType", "type")):
         if src.get(key) != tgt.get(key):
@@ -244,7 +246,7 @@ def compare_drive_file(src: dict, tgt: dict, src_path: str, tgt_path: str) -> li
         out.append(f"modified time not preserved: {src.get('modifiedTime')} -> {tgt.get('modifiedTime')}")
     if src_path != tgt_path:
         out.append(f"folder path differs: {src_path!r} -> {tgt_path!r}")
-    return out
+    return out + setting_diffs(src, tgt)
 
 
 def normalise_message(raw: bytes, *, ignored_root_headers=(), root_keep=None) -> tuple[dict, bytes]:
@@ -932,8 +934,9 @@ class Verifier:
         out["notOwner"] = bool(getattr(w, "_not_owner", False))
         return out
 
-    # A source edit explains a file's new bytes, size, time, name and native content -- never its sharing, place or type.
-    _EDIT_EXPLAINS = ("MD5 differs", "size differs", "modified time not preserved", "name differs")
+    # A source edit explains a file's new bytes, size, time, name, settings and native content -- never its sharing, place
+    # or type.
+    _EDIT_EXPLAINS = ("MD5 differs", "size differs", "modified time not preserved", "name differs", "setting not carried")
 
     def _edited_on_source(self, sid, sm, diffs, content) -> str | None:
         """While the client still works in the old Workspace, a file it edits after the copy reads as differing until

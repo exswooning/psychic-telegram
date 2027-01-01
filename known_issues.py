@@ -214,6 +214,13 @@ ISSUES = [
      "A later write on the target moved it, or the source was edited after the copy.",
      "Put back on the target (repair.fix_modified_times) -- unless the source changed after the "
      "copy: then the delta brings the edit (editedOnSource).", True),
+    ("drive.settings", "drive", lambda t: "setting not carried: " in t,
+     "A file or folder lost one of its settings",
+     "The old one has a star, a description, a folder colour, a lock, or a rule on who may open, download or share it, and "
+     "its copy has not: Google refused it when the copy was made, or it was changed since, on either side. Until lesson "
+     "263 nothing compared them, so such a copy read as identical.",
+     "Put on the copy (finding_repairs.repair_drive); in an account somebody already works in only when a person orders "
+     "the repair, for it may be their own change.", True),
     ("drive.group_grant", "drive", lambda t: "grant missing on the target: ['group'" in t,
      "A group's share did not come across",
      "The group does not exist on the target. Classroom-made groups are hidden from the "

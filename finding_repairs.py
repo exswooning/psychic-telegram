@@ -161,7 +161,9 @@ def _meta(svc, fid):
     req = svc.files().get(
         fileId=fid,
         supportsAllDrives=True,
-        fields="id,name,mimeType,parents,owners(emailAddress),ownedByMe,createdTime,modifiedTime,version,md5Checksum,size,trashed,appProperties",
+        fields="id,name,mimeType,parents,owners(emailAddress),ownedByMe,createdTime,modifiedTime,version,md5Checksum,size,trashed,appProperties,"
+               "starred,description,folderColorRgb,copyRequiresWriterPermission,writersCanShare,contentRestrictions,driveId,"
+               "inheritedPermissionsDisabled",
     )
     captured = {}
     original = getattr(req, "postproc", None)
@@ -871,6 +873,7 @@ def repair_drive(auth, db, settings, user, result, apply=False):
     out = {"candidates": 0, "changed": 0, "verified": 0, "errors": [], "needsPerson": []}
     repaired_structures = set()
     unasked = getattr(settings, "unasked", False)      # the repair after a check, not one a person ordered
+    still_theirs = ("grant missing on the target:", "setting not carried: ")      # put on a copy beside what somebody wrote in it
     dm = None      # one Drive migrator for every comment repair, so the late modifiedTime check runs once at the end
 
     def migrator():
@@ -908,7 +911,7 @@ def repair_drive(auth, db, settings, user, result, apply=False):
             continue
         wanted = comments or any(
             d.startswith(
-                ("content differs", "native Sheet ", "grant missing on the target:")
+                ("content differs", "native Sheet ", *still_theirs)
             )
             for d in diffs
         ) or form_title or doc_layout
@@ -917,7 +920,7 @@ def repair_drive(auth, db, settings, user, result, apply=False):
         _stop_check()
         out["candidates"] += 1
         try:
-            kind = "file" if db.get_target_id(user, sid, "file") else "folder"
+            kind = next((k for k in ("file", "folder") if db.get_target_id(user, sid, k)), "shortcut")
             if sid == tid or db.get_target_id(user, sid, kind) != tid:
                 raise RuntimeError(
                     "Drive identity changed or still names a source file"
@@ -957,7 +960,7 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                 out["needsPerson"].append({"source": sid, "reason": reason})
                 record(db, user, "drive", sid, "NEEDS_ATTENTION", {"target": tid, "reason": reason})
                 content = form_title = doc_layout = sheet_structure = sheet_cells = False
-                diffs = [d for d in diffs if d.startswith("grant missing on the target:")]
+                diffs = [d for d in diffs if d.startswith(still_theirs)]
                 if not diffs:
                     continue
             if form_title:
@@ -1020,6 +1023,20 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                     # next check (a. -> b., 8 Dec 2026: 6 files of the share_add tests).
                     tgt.files().update(fileId=tid, supportsAllDrives=True, fields="id", body={
                         "modifiedTime": theirs if theirs and not content else sm["modifiedTime"]}).execute()
+                out["verified"] += 1
+            if any(d.startswith("setting not carried: ") for d in diffs):
+                from drive_engine import lost_settings
+                lost = lost_settings(sm, tm)
+                if lost:
+                    rest = {**sm, "_theirs": None if content else theirs}
+                    lock = lost.pop("lock", None)
+                    if lost.pop("inheritedPermissionsDisabled", None):
+                        migrator()._limit(rest, tid)
+                    if lost:
+                        migrator()._restore_modified_time(tid, rest, 1, also=lost)
+                    if lock:      # last, as on a first copy
+                        migrator()._apply_lock(tid, rest, lock)
+                    out["changed"] += 1
                 out["verified"] += 1
             record(
                 db,

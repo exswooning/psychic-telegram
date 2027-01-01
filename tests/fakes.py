@@ -596,8 +596,10 @@ class _DriveFiles:
 
     def _list(self, q: str = "", pageSize: int = 100,
               pageToken: Optional[str] = None, corpora: str = "",
-              driveId: str = "", **_):
+              driveId: str = "", includeItemsFromAllDrives: bool = False, **_):
         rows = [f for f in list(self.s.store.values()) if f["id"] != self.s.root_id]
+        if not includeItemsFromAllDrives:      # what lies in shared drives is listed only when asked for
+            rows = [f for f in rows if not self.s.drive_of(f["id"])]
         # corpora="drive" SCOPES the search to one shared drive. It does not
         # replace `q`, and treating it as if it did is what this used to do:
         # it filtered to the drive's direct children and returned early,
@@ -678,6 +680,8 @@ class _DriveFiles:
     def _get(self, fileId: str, **_):
         if fileId == "root":
             return copy.deepcopy(self.s.store[self.s.root_id])
+        if fileId in self.s.shared_drives:      # a shared drive's id is its top folder's too
+            return {"id": fileId, "name": "Drive", "mimeType": FOLDER_MIME, "driveId": fileId, "trashed": False}
         if fileId not in self.s.store:
             raise http_error(404, "notFound", f"File not found: {fileId}")
         return self.s.shown(self.s.store[fileId])

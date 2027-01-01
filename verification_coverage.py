@@ -171,7 +171,7 @@ def drive(v, result):
                 pageToken=token,
                 includeItemsFromAllDrives=True,
                 supportsAllDrives=True,
-                fields="nextPageToken,files(id,name,mimeType,parents,shortcutDetails,ownedByMe,owners(emailAddress),driveId,"
+                fields="nextPageToken,files(id,name,mimeType,parents,shortcutDetails,starred,description,ownedByMe,owners(emailAddress),driveId,"
                        "inheritedPermissionsDisabled,capabilities(canShare))",
             ),
             "files",
@@ -263,7 +263,7 @@ def drive(v, result):
                         pageToken=token,
                         includeItemsFromAllDrives=True,
                         supportsAllDrives=True,
-                        fields="nextPageToken,files(id,name,mimeType,parents,shortcutDetails)",
+                        fields="nextPageToken,files(id,name,mimeType,parents,shortcutDetails,starred,description)",
                     ),
                     "files",
                 )
@@ -279,7 +279,7 @@ def drive(v, result):
                 for kind in ("file", "folder", "shortcut")
                 for a, b, _ in v._pairs(kind)
             }
-            from drive_engine import closed_file
+            from drive_engine import closed_file, setting_diffs
             at_top = v.at_top()
             matched = 0
             # An item the ledger decided not to copy, with a reason (a My Maps, a Site) has no target to compare;
@@ -321,6 +321,7 @@ def drive(v, result):
                         expected = v.db.target_for_source_id(source_link) or source_link
                         if got != expected and got not in copies:
                             diffs.append("shortcut target differs")
+                        diffs += setting_diffs(item, target)      # a file's and a folder's: verify_sample.compare_drive_file
                 if diffs:
                     result["differences"].append(
                         {

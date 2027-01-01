@@ -1027,7 +1027,10 @@ grant ever includes its scope.
 
 **One-to-one details now carried**: Drive `createdTime`, star, folder colour, custom
 properties, download ban, "writers can share" (in the create/move call, with a retry
-without them if Drive refuses -- `with_carried_fallback`) and a lock (applied last);
+without them if Drive refuses -- `with_carried_fallback`) and a lock (applied last), all of which the one-to-one check
+compares (`drive_engine.lost_settings`, lesson 263: what the old item has and its copy has not; what only the copy has is
+somebody's own) -- `test_drive_histories.test_the_check_names_every_change` changes one thing at a time on the copies and asks
+whether the check names it, so a new setting to carry goes into `seen` there;
 calendar guest permissions, `source`, typed out-of-office/focus/working-location events,
 calendar-list colour/name/reminders, a new Meet link for a future meeting on its
 organizer's copy; exact Gmail threads (`threadId`, one conversation at a time); Chat

@@ -160,13 +160,14 @@ class TenantCheck:
         rows = self._x(lambda: _pages(lambda t: svc.files().list(
             q="trashed = false", corpora="drive", driveId=drive_id,
             includeItemsFromAllDrives=True, supportsAllDrives=True, pageSize=1000, pageToken=t,
-            fields="nextPageToken,files(id,name,mimeType,md5Checksum,parents,shortcutDetails,inheritedPermissionsDisabled)"),
+            fields="nextPageToken,files(id,name,mimeType,md5Checksum,parents,shortcutDetails,inheritedPermissionsDisabled,"
+                   "description,folderColorRgb,copyRequiresWriterPermission,contentRestrictions)"),
             "files"))
         return {f["id"]: f for f in rows}
 
     def shared_drives(self) -> dict:
         import shared_drives
-        from drive_engine import closed_file
+        from drive_engine import closed_file, setting_diffs
         s = self.settings
         sd = shared_drives.SharedDriveMigrator(self.auth, self.db, s, s.source_admin, s.target_admin)
         tsvc = self.auth.target_drive(s.target_admin)
@@ -253,6 +254,7 @@ class TenantCheck:
                             or self.db.target_for_source_id(shortcut.get("targetId"))
                             or shortcut.get("targetId")) != g.get("shortcutDetails", {}).get("targetId"):
                             d.append(f"{f.get('name')}: shortcut target differs")
+                        d += [f"{f.get('name')}: {x}" for x in setting_diffs(f, g)]
                 d += [f"{g.get('name')}: on the target only" for k, g in tgt_items.items()
                       if k not in placed]
             if d:
@@ -261,7 +263,7 @@ class TenantCheck:
             notes.append(f"{items} item(s) inside them compared one by one")
         out = _section(len(drives), diffs, notes)
         out["coverageComplete"] = not drives
-        out["notes"].append("Shared Drive member roles include users, groups, domains and public grants. Item scope covers mapped IDs, parents, names, types, shortcuts and available binary checksums. Native features, comments and per-item access overrides are not yet certified by this tenant check.")
+        out["notes"].append("Shared Drive member roles include users, groups, domains and public grants. Item scope covers mapped IDs, parents, names, types, settings, shortcuts and available binary checksums. Native features, comments and per-item access overrides are not yet certified by this tenant check.")
         if drives and out["status"] == "IDENTICAL":
             out["status"] = "INCOMPLETE"
         return out
