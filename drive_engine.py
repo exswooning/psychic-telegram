@@ -47,6 +47,7 @@ from config import (EXPORT_MIME_MAP, FOLDER_MIME, MOVE_PENDING, OVER_DAILY_CAP, 
 from sample_budget import Budget
 from pagination import every_permission, next_page_token
 from people_left import ended_there
+from verification_reads import status_of
 from resilience import (AdaptiveRateLimiter, DailyQuotaGuard, PermanentAPIError,
                         QuotaExhausted, RateLimiter, retry_on_google_error,
                         shutdown_requested)
@@ -3584,7 +3585,7 @@ class DriveMigrator:
                 cache[folder] = bool((self._retry(lambda: self.tgt.files().get(
                     fileId=folder, fields="trashed", supportsAllDrives=True).execute()) or {}).get("trashed"))
             except (PermanentAPIError, RuntimeError) as exc:
-                cache[folder] = "404" in str(exc)
+                cache[folder] = status_of(exc) == 404
         return cache[folder]
 
     def _content_unchanged(self, item: dict, target_id: str, is_native: bool, last_synced: str | None,
@@ -3777,7 +3778,7 @@ class DriveMigrator:
                     break
                 except (PermanentAPIError, RuntimeError) as exc:
                     last_exc = exc
-                    if "404" in str(exc) or "not found" in str(exc).lower():
+                    if status_of(exc) == 404 or "not found" in str(exc).lower():
                         unreachable += 1
                         continue        # this copy is not visible to this user; try the next
                     break               # any other refusal is a real failure
@@ -3822,7 +3823,7 @@ class DriveMigrator:
             self._bump("comments",written)
             return written
         except Exception as exc:
-            if "404" in str(exc) and self._has_no_comments_api(source_id):
+            if status_of(exc) == 404 and self._has_no_comments_api(source_id):
                 # Apps Script projects and Forms have no Drive comments: the API answers 404 for
                 # them. A failure that can never succeed recurred on every run (since 3 Nov 2026,
                 # oversight's watch_recurring, incident #41) -- it is a fact about the type.
@@ -3830,7 +3831,7 @@ class DriveMigrator:
                                   "this file type has no Drive comments")
                 return 0
             from migration_comments import UNREADABLE_BY_GOOGLE, not_its_type
-            if "500" in str(exc) and not_its_type(self.src, source_id):
+            if status_of(exc) == 500 and not_its_type(self.src, source_id):
                 self.db.log_audit(self.source_user, source_id, "comment", UNREADABLE_BY_GOOGLE,
                                   "Google cannot read this file's comments: its bytes are not the type it claims")
                 return 0

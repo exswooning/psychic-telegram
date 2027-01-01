@@ -72,6 +72,7 @@ from tasks_engine import TasksMigrator
 from keep_engine import KeepMigrator
 from resilience import DailyQuotaGuard, QuotaExhausted
 from resources import cached_probe, pressure_severe
+from verification_reads import status_of
 
 log = logging.getLogger("migrate")
 
@@ -365,7 +366,7 @@ def _service_unreachable(message) -> bool:
     Live (account 3, 7 Nov 2026): Chat answered 403 for six users and, read as fatal, took their
     calendar, contacts and tasks down with it (incident #11)."""
     low = str(message).lower()
-    return ("permission_denied" in low and "403" in low) or "has not been used in project" in low \
+    return ("permission_denied" in low and status_of(message) == 403) or "has not been used in project" in low \
         or "service_disabled" in low
 
 
@@ -2616,7 +2617,7 @@ def cmd_verify_ledger(args, settings: Settings, db: MigrationDB,
                     supportsAllDrives=True).execute()
                 return True
             except Exception as exc:      # noqa: BLE001
-                return "404" not in str(exc)
+                return status_of(exc) != 404
 
     report = ledger_verify.verify(db, directory, identities, spot_check=spot)
     print(report.as_text())

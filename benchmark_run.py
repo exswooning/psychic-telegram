@@ -220,7 +220,7 @@ def rate_limit_hits(*, ledger_path: str | None = None) -> int:
     safety argument for raising drive_file_workers rests on this staying 0."""
     return query("SELECT COUNT(*) n FROM audit_log WHERE "
                  "error_message LIKE '%rateLimitExceeded%' OR "
-                 "error_message LIKE '%429%'", ledger_path=ledger_path)[0]["n"]
+                 "error_message LIKE '%HTTP 429%'", ledger_path=ledger_path)[0]["n"]
 
 
 def run_acl_audit(label: str, *, env: dict | None = None) -> dict:

@@ -13,6 +13,7 @@ import sqlite3
 from datetime import datetime, timedelta
 
 from db import _digest, utc_now
+from verification_reads import status_of
 
 log = logging.getLogger(__name__)
 UNUSED = "unused-until"      # event stamp: the last time the account was seen without a sign-in
@@ -151,7 +152,7 @@ def only_never_arrived(per: dict) -> dict:
         if (result.get("sharing") or {}).get("external"):
             result["sharing"]["external"] = {}
         if result.get("errors"):      # a task list they deleted reads as a 404
-            result["errors"] = [e for e in result["errors"] if not ("task list" in str(e) and "404" in str(e))]
+            result["errors"] = [e for e in result["errors"] if not ("task list" in str(e) and status_of(e) == 404)]
     return out
 
 

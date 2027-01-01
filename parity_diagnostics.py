@@ -1,4 +1,6 @@
 """Deterministic next steps from saved evidence. No model calls or tenant writes."""
+from verification_reads import status_of
+
 
 def diagnose(service, result):
     findings = result.get('differences') or []
@@ -43,10 +45,10 @@ def diagnose(service, result):
         if 'budget' in text and ('allocated cells' in text or 'native sheet' in text):
             add('SHEET_READ_BUDGET', 'A Sheet exceeds the configured read budget.',
                 'Measure its allocated grid and choose a bounded workload; no parity verdict until the required cells can be compared.')
-        elif any(x in text for x in ('503', 'timed out', 'timeout', '429', 'ratelimit')):
+        elif status_of(error) in (429, 503) or any(x in text for x in ('timed out', 'timeout', 'ratelimit')):
             add('READ_RETRY_REQUIRED', 'A required read did not return usable evidence.',
                 'Schedule a bounded affected-item recheck with quota pacing; keep the finding incomplete until a successful read.')
-        elif '404' in text:
+        elif status_of(error) == 404:
             add('READ_NOT_FOUND', 'A mapped resource or comment endpoint returned not found.',
                 'Check the exact item type and source/target access; distinguish inaccessible data from genuinely missing data.')
         if 'labels did not match after repair' in text:

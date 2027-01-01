@@ -3,6 +3,7 @@ from collections import Counter
 sys.path.insert(0, "/opt/bitport")
 from config import Settings
 from auth import AuthManager
+from verification_reads import status_of
 s = Settings(account_id=7); a = AuthManager(s)
 db = sqlite3.connect(f"file:{s.db_path}?mode=ro", uri=True); db.row_factory = sqlite3.Row
 rows = db.execute("select * from mirror_deletions where status='awaiting'").fetchall()
@@ -16,7 +17,7 @@ for r in rows:
         g = d.files().get(fileId=r["item_id"], fields="trashed,explicitlyTrashed,owners(emailAddress)", supportsAllDrives=True).execute()
         k = ("trashed on dharan" if g.get("trashed") else "LIVE on dharan") + f" ({su.split('@')[0]})"
     except Exception as e:      # noqa: BLE001
-        k = ("deleted on dharan (404)" if "404" in str(e) else "unreadable") + f" ({su.split('@')[0]})"
+        k = ("deleted on dharan (404)" if status_of(e) == 404 else "unreadable") + f" ({su.split('@')[0]})"
     state[k] += 1
     ex.setdefault(k, []).append(r["name"])
 print(dict(state))

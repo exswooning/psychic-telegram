@@ -41,6 +41,7 @@ from sample_budget import Budget
 from pagination import next_page_token
 from people_left import ended_there
 from link_rewrite import rewrite_raw
+from verification_reads import error_detail, status_of
 from resilience import (PermanentAPIError, RateLimiter, TransportExhausted,
                         retry_on_google_error, shutdown_requested)
 
@@ -710,7 +711,6 @@ class GmailMigrator:
             full = self._retry(lambda: self.src.users().messages().get(
                 userId="me", id=mid, format="full").execute(), label="gmail.split.text")
         except Exception as exc:
-            from verification_reads import error_detail, status_of
             if status_of(exc) == 404:
                 raise RuntimeError(f"Gmail raw read {mid}: {error_detail(exc)}") from exc
             raise
@@ -730,7 +730,6 @@ class GmailMigrator:
                 got = self._retry(lambda: self.src.users().messages().get(
                     userId="me", id=mid, format="raw").execute(), label="gmail.split.raw")
             except Exception as exc:
-                from verification_reads import error_detail, status_of
                 if status_of(exc) == 404:
                     raise RuntimeError(f"Gmail raw read {mid}: {error_detail(exc)}") from exc
                 raise
@@ -948,7 +947,6 @@ class GmailMigrator:
     @staticmethod
     def _source_message_gone(exc) -> bool:
         """A listed source message that disappears before its raw read is a recorded skip, not a failure."""
-        from verification_reads import status_of
 
         return status_of(exc) == 404 and "gmail raw read" in str(exc).lower()
 
@@ -1568,7 +1566,7 @@ class GmailMigrator:
                 if not token:
                     break
         except Exception as exc:      # noqa: BLE001 - only an expired history (404) is expected here
-            if "404" not in str(exc) and "not found" not in str(exc).lower():
+            if status_of(exc) != 404 and "not found" not in str(exc).lower():
                 raise
             log.warning("[%s] Gmail no longer keeps history from %s: label changes since then were not replayed",
                         self.source_user, start)
@@ -1908,7 +1906,7 @@ class GmailMigrator:
                         userId="me", delegateEmail=a).execute())
                     self.stats["delegates_removed"] = self.stats.get("delegates_removed", 0) + 1
                 except OPTIONAL_PASS_ERRORS as exc:
-                    if "404" not in str(exc) and "notFound" not in str(exc):      # else taken off there too
+                    if status_of(exc) != 404 and "notFound" not in str(exc):      # else taken off there too
                         log.warning("[%s] %s may no longer read the old mailbox, and could not be taken off the new one: %s",
                                     self.source_user, who, exc)
                         continue

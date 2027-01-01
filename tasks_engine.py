@@ -36,6 +36,7 @@ from sample_budget import Budget
 from pagination import next_page_token
 
 from account_in_use import edited_there, follows, keeps, kept_time, taken_along
+from verification_reads import status_of
 from resilience import (PermanentAPIError, RateLimiter, retry_on_google_error,
                         shutdown_requested)
 
@@ -162,7 +163,7 @@ class TasksMigrator:
             self.tgt.tasklists().list(maxResults=1).execute()
             return True
         except Exception as exc:      # noqa: BLE001 - any refusal means no
-            if "404" in str(exc):
+            if status_of(exc) == 404:
                 return False
             # Anything else (a network blip, a quota) is not a statement
             # about provisioning, so do not turn it into a permanent skip.
@@ -242,7 +243,7 @@ class TasksMigrator:
             self.limiter.acquire()
             self._retry(lambda: self.tgt.tasks().list(tasklist=tgt_list, maxResults=1).execute())
         except Exception as exc:      # noqa: BLE001 - unsure is not gone
-            return "404" in str(exc) or "notFound" in str(exc)
+            return status_of(exc) == 404 or "notFound" in str(exc)
         return False
 
     def _migrate_list(self, tl: dict) -> None:
@@ -395,7 +396,7 @@ class TasksMigrator:
             self._retry(lambda: self.tgt.tasks().patch(
                 tasklist=tgt_list, task=target_id, body=body).execute())
         except (PermanentAPIError, RuntimeError) as exc:
-            if keeps(self.settings) and "404" in str(exc):      # deleted there, and Google has forgotten it
+            if keeps(self.settings) and status_of(exc) == 404:      # deleted there, and Google has forgotten it
                 self.stats["skipped"] += 1
                 return
             self.db.log_audit(self.source_user, src_id, "task", "FAILED",

@@ -32,6 +32,7 @@ from config import MOVED_BACK, Settings
 from db import MigrationDB
 from drive_engine import MOVE_OUT_NEEDS, _grant_key, move_preflight
 from resilience import PermanentAPIError, retry_on_google_error
+from verification_reads import status_of
 
 log = logging.getLogger("move_back")
 
@@ -200,7 +201,7 @@ class MoveBack:
                 return self._done(key, fid, name, src, where)
             except (PermanentAPIError, RuntimeError) as exc:
                 last = exc
-                if "notFound" not in str(exc) and "404" not in str(exc):
+                if "notFound" not in str(exc) and status_of(exc) != 404:
                     break                   # waits in staging; the next run tries again
                 # Its folder is gone from the source: its owner's root, or its drive's.
         return self._fail(key, fid, name, f"out of the target, not yet in place (it waits in "

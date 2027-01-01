@@ -56,6 +56,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from config import Settings  # noqa: E402
+from verification_reads import status_of  # noqa: E402
 
 # Everything any engine or the seeder can call. Deliberately the full set
 # rather than "what this run needs": a service toggled on later (contacts,
@@ -253,7 +254,7 @@ def check(key_file: str, project: str) -> dict:
             out[api] = "ENABLED" if r.get("state") == "ENABLED" else "DISABLED"
         except Exception as exc:  # noqa: BLE001
             msg = str(exc)
-            if "PERMISSION_DENIED" in msg or "403" in msg:
+            if "PERMISSION_DENIED" in msg or status_of(exc) == 403:
                 out[api] = "UNKNOWN: no serviceusage permission"
             else:
                 out[api] = f"UNKNOWN: {msg[:70]}"

@@ -84,6 +84,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from config import Settings  # noqa: E402
 from resilience import retry_on_google_error, AdaptiveRateLimiter  # noqa: E402
+from verification_reads import status_of  # noqa: E402
 from corpus import ORG, SCALES, CorpusBuilder, stable_seed  # noqa: E402
 
 # The labels seed_gmail() creates. Reset removes exactly these -- deleting
@@ -593,7 +594,7 @@ def trim_filler(drive, settings: Settings, user: str, share_bytes: int | None,
                 retry(lambda i=f["id"]: drive.files().delete(
                     fileId=i, supportsAllDrives=True).execute())()
             except Exception as exc:  # noqa: BLE001
-                if "404" not in str(exc):      # already gone is the goal, not a failure
+                if status_of(exc) != 404:      # already gone is the goal, not a failure
                     raise
             m["files"] += 1
             m["bytes"] += int(f["size"])
@@ -1561,7 +1562,7 @@ def seed_groups(directory, settings: Settings, users: list[str],
             made[local] = email
             m["groups"] += 1
         except Exception as exc:  # noqa: BLE001
-            if "duplicate" in str(exc).lower() or "409" in str(exc):
+            if "duplicate" in str(exc).lower() or status_of(exc) == 409:
                 made[local] = email          # already there; still fill it
             else:
                 m["note"] = f"group {email}: {str(exc)[:110]}"
@@ -1590,7 +1591,7 @@ def seed_groups(directory, settings: Settings, users: list[str],
                     break
                 except Exception as exc:  # noqa: BLE001
                     text = str(exc)
-                    if "duplicate" in text.lower() or "409" in text:
+                    if "duplicate" in text.lower() or status_of(exc) == 409:
                         break                    # already a member
                     if attempt == 3:
                         m["member_failures"] += 1

@@ -32,6 +32,7 @@ import sys
 import logging
 
 from pagination import every_permission
+from verification_reads import status_of
 
 log = logging.getLogger("repair")
 
@@ -340,7 +341,7 @@ def repair_verified_missing_mail(auth, db, settings, report: dict, apply: bool =
                     prior = db.get_audit(user, mid, "message")
                     gm._migrate_one_message({"id": mid})
                     if (prior and "Split classification incomplete" in (prior["error_message"] or "")
-                            and "404" in (prior["error_message"] or "")
+                            and status_of(prior["error_message"]) == 404
                             and db.get_target_id(user, mid, "message")):
                         db.log_audit(user, mid, "source_link_reference", "NEEDS_ATTENTION",
                                      "Source message contained a Drive reference unreadable before recovery. "
@@ -840,7 +841,7 @@ def _cannot_open(migrator, sid: str) -> bool:
                         write=False, tenant="source")
         return False
     except Exception as exc:      # noqa: BLE001
-        return "404" in str(exc)
+        return status_of(exc) == 404
 
 
 def retry_unreadable_reads(auth, db, settings, apply: bool = False) -> dict:

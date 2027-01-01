@@ -13,6 +13,8 @@ import base64
 import re
 import os
 
+from verification_reads import status_of
+
 
 # Spam is as hidden as the Trash: on a. -> b. the DMS imported 1,247 spam emails twice into the target's Spam (12 Dec).
 HIDDEN = {"TRASH", "SPAM"}
@@ -128,7 +130,7 @@ def plan_trashed(gm, db, svc, source_user: str, kind: str, note: str):
         got = gm._retry(lambda: svc.users().messages().get(
             userId="me", id=t2, format="metadata", metadataHeaders=["Message-ID"]).execute())
     except Exception as exc:      # noqa: BLE001
-        if "404" in str(exc) or "not found" in str(exc).lower():
+        if status_of(exc) == 404 or "not found" in str(exc).lower():
             return "skip", "already gone", t2
         raise
     if not HIDDEN & set(got.get("labelIds") or []):

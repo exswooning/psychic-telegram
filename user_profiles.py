@@ -18,6 +18,8 @@ import sqlite3
 import time
 from datetime import datetime, timezone
 
+from verification_reads import status_of
+
 # Seconds between read-backs of an updated profile (Directory shows writes late).
 CREATION_PAUSES = (5, 10, 20, 40, 60)
 
@@ -577,7 +579,7 @@ def sync_photos(auth, db, settings, pairs, *, apply=False, catch_up=False, progr
             try:
                 photo = src.users().photos().get(userKey=source).execute()
             except Exception as exc:      # noqa: BLE001
-                if "404" in str(exc):
+                if status_of(exc) == 404:
                     out["none"] += 1
                     _settled(db, source, "no photo on the source", apply and not settings.dry_run)
                     continue
@@ -590,7 +592,7 @@ def sync_photos(auth, db, settings, pairs, *, apply=False, catch_up=False, progr
             try:
                 have = tgt.users().photos().get(userKey=target).execute()
             except Exception as exc:      # noqa: BLE001
-                if "404" not in str(exc):
+                if status_of(exc) != 404:
                     raise
                 have = {}
             if have.get("photoData") == photo.get("photoData"):

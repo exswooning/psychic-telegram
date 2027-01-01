@@ -34,6 +34,7 @@ from auth import AuthManager
 from config import Settings
 from db import MigrationDB
 from resilience import PermanentAPIError, retry_on_google_error
+from verification_reads import status_of
 
 # Deleting a folder removes everything inside it, so files must go first or
 # the counts stop meaning anything.
@@ -111,7 +112,7 @@ def undo_user(auth: AuthManager, db: MigrationDB, settings: Settings,
                 stats["deleted"] += 1
             except (PermanentAPIError, RuntimeError) as exc:
                 # 404 means a parent folder already took it, which is fine.
-                if "404" in str(exc) or "notFound" in str(exc):
+                if status_of(exc) == 404 or "notFound" in str(exc):
                     stats["already_gone"] += 1
                 else:
                     stats["failed"] += 1

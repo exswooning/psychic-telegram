@@ -16,7 +16,7 @@ import sqlite3
 from account_in_use import content_written
 from db import utc_now
 from pagination import every_permission
-from verification_reads import error_detail
+from verification_reads import error_detail, status_of
 
 log = logging.getLogger("finding_repairs")
 
@@ -82,7 +82,6 @@ def repair_tasks(auth, db, settings, user, result, apply=False):
                     pair = row
                     break
                 except Exception as exc:
-                    from verification_reads import status_of
 
                     if status_of(exc) != 404:
                         raise
@@ -1143,7 +1142,7 @@ def recopy_gone_items(auth, db, settings, user, per) -> dict:
               for m in (per.get("gmail") or {}).get("missing", [])
               if "draft not on the target" in str(m.get("why"))]
     jobs = []
-    if (any("task list" in str(e) and "404" in str(e) for e in tasks.get("errors", []))
+    if (any("task list" in str(e) and status_of(e) == 404 for e in tasks.get("errors", []))
             or any(i.get("status") == "UNMAPPED_SOURCE" for i in tasks.get("notCopied", []))):
         jobs.append(("tasks", lambda: __import__("tasks_engine").TasksMigrator(auth, db, settings, user, target).run()))
     # A contact deleted on the target, or one added on the source after the run (unmappedSource: the check cannot
@@ -1728,7 +1727,6 @@ def repair_calendar(auth, db, settings, user, result, apply=False):
                         lambda: gm.tgt.calendarList().get(calendarId=tid).execute()
                     )
                 except Exception as exc:
-                    from verification_reads import status_of
 
                     if status_of(exc) != 404:
                         raise

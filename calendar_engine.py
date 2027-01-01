@@ -40,6 +40,7 @@ from resilience import (PermanentAPIError, RateLimiter, retry_on_google_error,
 OPTIONAL_PASS_ERRORS = (PermanentAPIError, RuntimeError, RefreshError)
 
 from link_rewrite import rewrite_text
+from verification_reads import status_of
 
 log = logging.getLogger(__name__)
 
@@ -969,7 +970,7 @@ class CalendarMigrator:
                 failpoints.hit("calendar.subscription.created", created,
                                user=self.source_user)
             except (PermanentAPIError, RuntimeError) as exc:
-                if "duplicate" not in str(exc).lower() and "409" not in str(exc):
+                if "duplicate" not in str(exc).lower() and status_of(exc) != 409:
                     self.db.log_audit(self.source_user, key, "calendar_subscription",
                                       "FAILED", str(exc))
                     continue

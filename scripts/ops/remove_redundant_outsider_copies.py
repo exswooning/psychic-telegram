@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from verification_reads import status_of  # noqa: E402
 
 
 def protected_ids(conn, user: str) -> set:
@@ -39,7 +40,7 @@ def call(req, tries: int = 5):
             return req.execute()
         except Exception as exc:      # noqa: BLE001
             text = str(exc)
-            if "404" in text or "File not found" in text:
+            if status_of(exc) == 404 or "File not found" in text:
                 return None
             if n == tries - 1 or not any(k in text for k in ("timed out", "Timeout", " 500", " 502", " 503", "rateLimit",
                                                              "userRateLimit", "backendError", "Connection")):

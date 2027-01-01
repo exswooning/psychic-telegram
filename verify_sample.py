@@ -49,7 +49,7 @@ from email.utils import parsedate_to_datetime
 from email.parser import BytesHeaderParser
 from googleapiclient.http import MediaIoBaseDownload
 from people_left import ended_there
-from verification_reads import error_detail
+from verification_reads import error_detail, status_of
 
 # The CLI and repair callbacks must share the same module and cancellation type.
 if __name__ == "__main__":
@@ -1947,7 +1947,6 @@ class Verifier:
                 if index not in values and index not in errors:
                     errors[index] = RuntimeError("Gmail batch omitted this message response")
                 if index in errors:
-                    from verification_reads import status_of
                     if status_of(errors[index]) == 400:
                         try:
                             # Single-message fallback still passes through quota pacing.
@@ -2170,7 +2169,6 @@ class Verifier:
     def _gmail_inventory_metadata(self, svc, message_ids: list[str], side: str):
         """Fetch only requested Gmail metadata, keeping the response window bounded."""
         import verification_inventory as vi
-        from verification_reads import status_of
 
         records, missed = {}, set()
         # Bound retained API responses even when a mailbox is much larger than 40k.

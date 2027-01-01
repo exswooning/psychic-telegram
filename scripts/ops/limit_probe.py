@@ -22,6 +22,7 @@ import sqlite3
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+from verification_reads import status_of  # noqa: E402
 
 
 def refusal(settings, jobs: list, no_source: bool) -> str:
@@ -78,7 +79,7 @@ def _try(fn) -> tuple[str, str]:
         return "OK", fn()
     except Exception as exc:      # noqa: BLE001 - a refusal is the answer
         text = str(exc)
-        return ("REFUSED" if "userRateLimitExceeded" in text or "403" in text else "ERROR"), text[:160]
+        return ("REFUSED" if "userRateLimitExceeded" in text or status_of(exc) == 403 else "ERROR"), text[:160]
 
 
 def probe_side(label: str, drive, tag: str, size: int) -> dict[str, str]:

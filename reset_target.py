@@ -53,6 +53,7 @@ from auth import AuthManager        # noqa: E402
 RESET_DELETE_WORKERS = int(os.environ.get("RESET_DELETE_WORKERS", "8"))
 from config import Settings         # noqa: E402
 from db import MigrationDB          # noqa: E402
+from verification_reads import status_of  # noqa: E402
 
 
 def _load_seeder():
@@ -414,7 +415,7 @@ def _delete_ledger_drive_items(settings: Settings, auth: AuthManager, target_use
                 delete(fid)
                 done += 1
             except Exception as exc:  # noqa: BLE001 - gone already, or not this user's
-                if "404" not in str(exc) and "notFound" not in str(exc):
+                if status_of(exc) != 404 and "notFound" not in str(exc):
                     print(f"    ! {target_user} drive item {fid}: {str(exc)[:90]}")
         return done
 
@@ -447,7 +448,7 @@ def _delete_ledger_shared_drives(settings: Settings, auth: AuthManager) -> int:
             admin.drives().delete(driveId=did, useDomainAdminAccess=True, allowItemDeletion=True).execute()
             n += 1
         except Exception as exc:  # noqa: BLE001 - gone already, or refused: say which
-            if "404" not in str(exc) and "notFound" not in str(exc):
+            if status_of(exc) != 404 and "notFound" not in str(exc):
                 print(f"    ! shared drive {did}: {str(exc)[:90]}")
     return n
 
@@ -475,7 +476,7 @@ def _delete_ledger_spaces(settings: Settings, auth: AuthManager, target_user: st
             chat.spaces().delete(name=name).execute()
             n += 1
         except Exception as exc:  # noqa: BLE001 - gone already, or not this user's to delete
-            if "404" not in str(exc) and "NOT_FOUND" not in str(exc):
+            if status_of(exc) != 404 and "NOT_FOUND" not in str(exc):
                 print(f"    ! {target_user} chat space {name}: {str(exc)[:90]}")
     return n
 

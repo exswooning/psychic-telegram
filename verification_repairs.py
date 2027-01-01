@@ -14,6 +14,7 @@ import sqlite3
 import time
 
 from db import utc_now
+from verification_reads import status_of
 
 TERMINAL_QUEUE_STATES = ("RESOLVED", "OUT_OF_SCOPE")
 ACTIVE_QUEUE_SQL = "state NOT IN ('RESOLVED','OUT_OF_SCOPE')"
@@ -427,10 +428,14 @@ def _newly_supported(rows):
             return True
         if service == "gmail" and (row.get("differences") or row.get("notCopied")):
             return True
-        if any(any(code in str(e) for code in ("400", "cannotDownloadAbusiveFile", "Invalid range"))
-               for e in row.get("errors", [])):
+        if any(_read_again(e) for e in row.get("errors", [])):
             return True
     return False
+
+
+def _read_again(error) -> bool:
+    """A read the check could not make, and may make the second time."""
+    return status_of(error) == 400 or "cannotDownloadAbusiveFile" in str(error) or "Invalid range" in str(error)
 
 
 RUN_METADATA = frozenset({"verifiedAt", "provenance", "cache"})
@@ -628,12 +633,11 @@ def scoped_repair(auth, db, settings, user, per, progress=print):
             import external_access
             out["external_access"] = external_access.repair(auth, db, st, user, per["drive"])
     read_errors = [e for result in per.values() for e in result.get("errors", [])
-                   if any(code in str(e) for code in ("400", "cannotDownloadAbusiveFile", "Invalid range"))]
+                   if _read_again(e)]
     if read_errors:
         out["read_retry"] = {"candidates": len(read_errors),
-            "services": [service for service, result in per.items() if any(
-                any(code in str(e) for code in ("400", "cannotDownloadAbusiveFile", "Invalid range"))
-                for e in result.get("errors", []))], "scope": "bounded fresh reads; no source writes"}
+            "services": [service for service, result in per.items()
+                         if any(_read_again(e) for e in result.get("errors", []))], "scope": "bounded fresh reads; no source writes"}
     if "contacts" in per:
         out["contacts"] = repair.retry_failed_contact_names(auth, db, st, apply=True, users={user})
     try:

@@ -25,6 +25,8 @@ import sqlite3
 import sys
 import time
 
+from verification_reads import status_of
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATUSES = ("NOT_FOUND", "NO_ACCESS", "OUTSIDE", "NOT_MIGRATED", "OTHER")
 LABEL = {"NOT_FOUND": "Source file answers 404", "NO_ACCESS": "No access to the source file",
@@ -128,9 +130,9 @@ def classify(error_text: str | None, owners: list | None, own_domain: str) -> tu
         # other organisations' shared drives) -- not a gap, Bitport does not copy what it does not own.
         inside = own_domain and own_domain.lower() in domains
         return ("NOT_MIGRATED" if inside else "OUTSIDE"), f"owned by {who}"
-    if "404" in error_text:
+    if status_of(error_text) == 404:
         return "NOT_FOUND", ""
-    if "403" in error_text:
+    if status_of(error_text) == 403:
         return "NO_ACCESS", ""
     return "OTHER", error_text[:160]
 

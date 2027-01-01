@@ -5,6 +5,8 @@ from __future__ import annotations
 import time
 import json
 
+from verification_reads import error_detail, status_of
+
 VERSION = 2
 
 
@@ -77,15 +79,13 @@ def _source_gone(svc, fid, execute=lambda fn: fn()) -> bool:
         return bool(execute(lambda: svc.files().get(fileId=fid, fields="trashed", supportsAllDrives=True)
                             .execute()).get("trashed"))
     except Exception as exc:      # noqa: BLE001
-        return "404" in str(exc)
+        return status_of(exc) == 404
 
 
 def add(v, result, key, label, fn):
     try:
         result.setdefault("checks", []).append(fn())
     except Exception as exc:
-        from verification_reads import error_detail
-
         detail = error_detail(exc)
         result.setdefault("checks", []).append(
             check(key, label, "INCOMPLETE", note=detail)
@@ -449,20 +449,20 @@ def drive(v, result):
                         except Exception as exc:
                             # A Form has no Drive comments; the API answers 404 for its threads. That is no
                             # comments, not an unreadable file -- confirmed by its type, never assumed.
-                            if "404" in str(exc) and _is_form(s,sid,w._x):
+                            if status_of(exc) == 404 and _is_form(s,sid,w._x):
                                 return None
-                            if "404" in str(exc) and _source_gone(s,sid,w._x):
+                            if status_of(exc) == 404 and _source_gone(s,sid,w._x):
                                 return ("gone",None)
                             # A file whose bytes are not the type it claims: Google answers 500 for its comments every
                             # time, on either tenant, so nobody can read them -- the migration did not either. Named,
                             # not blocking (operator, 6 Dec 2026), and only when the target's are unreadable or empty.
-                            if "500" in str(exc) and not_its_type(s,sid,w._x):
+                            if status_of(exc) == 500 and not_its_type(s,sid,w._x):
                                 try:
                                     b=list_threads(t,tid,w._x)
                                 except RetryBudgetExceeded:
                                     raise
                                 except Exception as texc:
-                                    b=None if "500" in str(texc) else False
+                                    b=None if status_of(texc) == 500 else False
                                 if b is None or b==[]:
                                     return ("google",None)
                             raise
@@ -472,7 +472,6 @@ def drive(v, result):
                 except Exception as exc:
                     # One file Google will not answer for is that file unread, not the whole user's comment check:
                     # a 5-minute HTTP 500 stopped p142/p199/p217/p240's checks at their first file (6 Dec 2026).
-                    from verification_reads import error_detail
                     return ("error",error_detail(exc))
             # Side by side (VERIFY_DRIVE_WORKERS): at one file a time this phase was three times the whole
             # file comparison (buildingpermit@: 540 s of compare, 2,075 s in all -- 8 Nov 2026). Results come
@@ -871,7 +870,6 @@ def gmail_settings_check(read_source, read_target, unread=None):
     try:
         src, tgt = _settings_view(read_source), _settings_view(read_target)
     except Exception as exc:      # noqa: BLE001 - an unreadable setting is a check not made
-        from verification_reads import error_detail
         return check("gmail.settings", "Filters, signature, forwarding and mailbox settings", "INCOMPLETE",
                      note=error_detail(exc), required=False)
     skip = {k for n in (unread or ()) for k in _SETTING_OF.get(n, (n,))}

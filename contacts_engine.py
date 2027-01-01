@@ -38,6 +38,7 @@ from pagination import next_page_token
 
 from account_in_use import edited_there, follows, keeps, kept_time
 from db import utc_now
+from verification_reads import status_of
 from resilience import (PermanentAPIError, RateLimiter, retry_on_google_error,
                         shutdown_requested)
 
@@ -297,7 +298,7 @@ class ContactsMigrator:
                 self._retry(lambda t=target_id: self.tgt.people().get(
                     resourceName=t, personFields="names").execute())
             except Exception as exc:      # noqa: BLE001
-                if "404" in str(exc) or "not found" in str(exc).lower():
+                if status_of(exc) == 404 or "not found" in str(exc).lower():
                     self.db.forget_mapping(self.source_user, source_id, kind)
                     self.stats["recopied_missing"] = self.stats.get("recopied_missing", 0) + 1
 
