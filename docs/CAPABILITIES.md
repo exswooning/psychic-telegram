@@ -207,7 +207,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 | GET | `/api/v2/sharing` | login | api_routes_claims.py | Every sharing grant the migration made for this account: inside the organisation, outside it, or anyone with the link -- totals, the outside people a… |
 | GET | `/api/v2/signin` |  | api_routes_adminless.py | The link each source user opens: straight on to Google's sign-in for this migration's sign-in app. |
 | GET | `/api/v2/signin/callback` |  | api_routes_adminless.py | Where Google sends a person back after their one-click sign-in (adminless source): keeps their token and shows a plain done page. |
-| GET | `/api/v2/signins` | login | api_routes_adminless.py | For the operator: whether this migration's source is adminless, the return address its sign-in app needs, the link to send, and who has signed in. `c… |
+| GET | `/api/v2/signins` | login | api_routes_adminless.py | For the operator: whether this migration's source is adminless, the return address its sign-in app needs, the link to send, who has signed in and who… |
 | PUT | `/api/v2/signins/client` | login | api_routes_adminless.py | Make this migration adminless: keep the source organisation's own sign-in app (the OAuth client JSON from its Google Cloud project), mode 0600 beside… |
 | GET | `/api/v2/simple` | reader | api_routes_read.py | Everything the /simple page shows, from local data only, cached 15 s per account. |
 | GET | `/api/v2/simple/page` | reader | api_routes_read.py | Same gate as the JSON it fetches: a signed-in session (the cookie rides a plain navigation). |

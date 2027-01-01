@@ -331,9 +331,9 @@ class FakeDrive(FakeService):
         self.store[fid]["trashed"] = True
         self._mark(fid)
 
-    def comment_on(self, fid: str, content: str, mtime: str) -> None:
+    def comment_on(self, fid: str, content: str, mtime: str, author: str = "Someone") -> None:
         """A comment moves modifiedTime and version, never the revision."""
-        self.add_comment(fid, content)
+        self.add_comment(fid, content, author)
         self.store[fid]["modifiedTime"] = mtime
         self._mark(fid)
 
@@ -1169,29 +1169,37 @@ class _DrivePermissions:
 
 
 class _DriveComments:
+    """A file's comments are the file's, whoever writes one: a colleague's land where the file lies, if it is shared with them."""
+
     def __init__(self, svc: FakeDrive):
         self.s = svc
+
+    def _holder(self, fid: str) -> FakeDrive:
+        me = ("user", self.s.owner.lower())
+        for d in (self.s, *(self.s.peers[0].peers if self.s.peers else ())):
+            if fid in d.store and (d is self.s or me in [_who(p) for p in d.perms.get(fid, [])]):
+                return d
+        raise http_error(404, "notFound", f"File not found: {fid}")
 
     def list(self, **kw):
         return _Call(self.s, "comments.list", self._list, kw)
 
     def _list(self, fileId: str, **_):
-        return {"comments": copy.deepcopy(self.s.comment_store.get(fileId, []))}
+        return {"comments": copy.deepcopy(self._holder(fileId).comment_store.get(fileId, []))}
 
     def create(self, **kw):
         return _Call(self.s, "comments.create", self._create, kw)
 
     def _create(self, fileId: str, body: dict, **_):
-        if _locked(self.s.store.get(fileId)):
+        d = self._holder(fileId)
+        if _locked(d.store.get(fileId)):
             raise http_error(403, "fileLockedError", "a locked file takes no comments")
         cid = self.s._new_id("cmt")
         entry = {"id": cid, "content": body.get("content", ""),
                 "author": {"displayName": self.s.owner}, "replies": []}
-        self.s.comment_store[fileId].append(entry)
-        meta = self.s.store.get(fileId)
-        if meta is not None:
-            meta["modifiedTime"] = COMMENT_BUMP_TIME
-            self.s._mark(fileId)
+        d.comment_store[fileId].append(entry)
+        d.store[fileId]["modifiedTime"] = COMMENT_BUMP_TIME
+        d._mark(fileId)
         return {"id": cid}
 
 
@@ -1199,17 +1207,17 @@ class _DriveComments:
         return _Call(self.s, "comments.update", self._update, kw)
 
     def _update(self, fileId: str, commentId: str, body: dict, **_):
-        return self._rewrite(next((c for c in self.s.comment_store.get(fileId, []) if c["id"] == commentId), None), fileId, body)
+        return self._rewrite(next((c for c in self._holder(fileId).comment_store.get(fileId, []) if c["id"] == commentId), None), fileId, body)
 
     def _rewrite(self, row: Optional[dict], fileId: str, body: dict) -> dict:
         if row is None:
             raise http_error(404, "notFound", "no such comment")
-        if _locked(self.s.store.get(fileId)) or row["author"]["displayName"] != self.s.owner:
+        d = self._holder(fileId)
+        if _locked(d.store.get(fileId)) or row["author"]["displayName"] != self.s.owner:
             raise http_error(403, "insufficientFilePermissions", "only the creator of a comment can edit it")
         row["content"] = body["content"]
-        if fileId in self.s.store:
-            self.s.store[fileId]["modifiedTime"] = COMMENT_BUMP_TIME
-            self.s._mark(fileId)
+        d.store[fileId]["modifiedTime"] = COMMENT_BUMP_TIME
+        d._mark(fileId)
         return {"id": row["id"]}
 
 
@@ -1218,18 +1226,16 @@ class _DriveReplies(_DriveComments):
         raise NotImplementedError("replies.list")
 
     def _update(self, fileId: str, commentId: str, replyId: str, body: dict, **_):
-        replies = next((c.get("replies") or [] for c in self.s.comment_store.get(fileId, []) if c["id"] == commentId), [])
+        replies = next((c.get("replies") or [] for c in self._holder(fileId).comment_store.get(fileId, []) if c["id"] == commentId), [])
         return self._rewrite(next((r for r in replies if r["id"] == replyId), None), fileId, body)
 
     def create(self, **kw):
         return _Call(self.s, "replies.create", self._create, kw)
 
     def _create(self, fileId: str, commentId: str, body: dict, **_):
-        rid = self.s._new_id("rply")
-        meta = self.s.store.get(fileId)
-        if meta is not None:
-            meta["modifiedTime"] = COMMENT_BUMP_TIME
-        for c in self.s.comment_store.get(fileId, []):
+        rid, d = self.s._new_id("rply"), self._holder(fileId)
+        d.store[fileId]["modifiedTime"] = COMMENT_BUMP_TIME
+        for c in d.comment_store.get(fileId, []):
             if c["id"] == commentId:
                 c.setdefault("replies", []).append(
                     {"id": rid, "content": body.get("content", ""), "author": {"displayName": self.s.owner},
@@ -2896,6 +2902,7 @@ class FakePeople(FakeService):
         self.groups: dict[str, dict] = {}
         self.group_members: dict[str, list[str]] = defaultdict(list)
         self.others: list[dict] = []
+        self.directory: dict[str, str] = {}      # who works there, as this person sees it: {address: full name}
         # Sync tokens, for the mirror; an expired one answers 400 FAILED_PRECONDITION.
         self._pseq = 0
         self._contact_seq: dict[str, int] = {}
@@ -2991,6 +2998,16 @@ class _PeoplePeople:
         if resourceName not in self.s.contacts:
             raise http_error(404, "notFound", resourceName)
         return copy.deepcopy(self.s.contacts[resourceName])
+
+    def listDirectoryPeople(self, **kw):
+        return _Call(self.s, "people.listDirectoryPeople", self._directory, kw)
+
+    def _directory(self, readMask: str, sources: list[str], pageSize: int = 100, pageToken: Optional[str] = None, **_):
+        """A Workspace that keeps its directory from apps gives an empty list, without an error (measured 1 Jan 2027)."""
+        rows, at = sorted(self.s.directory.items()), int(pageToken or 0)
+        out: dict[str, Any] = {"people": [{"names": [{"displayName": name}], "emailAddresses": [
+            {"value": f"alias-of-{who}"}, {"value": who, "metadata": {"primary": True}}]} for who, name in rows[at:at + pageSize]]}
+        return {**out, **({"nextPageToken": str(at + pageSize)} if at + pageSize < len(rows) else {})}
 
     def getBatchGet(self, **kw):
         return _Call(self.s, "people.getBatchGet", self._batch_get, kw)

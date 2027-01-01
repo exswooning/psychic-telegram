@@ -678,7 +678,14 @@ def _find_groups(auth, db, settings, shares) -> str:
     """A group nobody migrated may be in the new Workspace all the same: one of its name, with the same members, is taken for
     it. Guessing one, creating an empty one or letting the old one in would misrepresent who has access after the switch.
     Returns what is left to say."""
-    left = ""
+    from groups_engine import GroupMigrator
+    left, groups = "", GroupMigrator(auth, db, settings)
+
+    def members(side, address):
+        rows = groups.read_members(side, address)
+        if any(not m.get("email") for m in rows):
+            raise RuntimeError("Group member has no resolvable email")
+        return {(m["email"].lower(), m.get("role", "MEMBER")) for m in rows}
     for address in {(p.get("emailAddress") or "").lower() for p in shares if p.get("type") == "group"}:
         name, _, domain = address.rpartition("@")
         if domain != settings.source_domain.lower() or db.resolve_identity(address) or db.target_for_source_id(address, ("group",)):
@@ -686,33 +693,13 @@ def _find_groups(auth, db, settings, shares) -> str:
         desired = name + "@" + settings.target_domain
         try:
             there = auth.directory("target").groups().get(groupKey=desired).execute().get("email", "")
-            members = {((db.resolve_identity(e) or e).lower(), role) for e, role in _group_members(auth.directory("source"), address)}
-            if there.lower() != desired.lower() or members != _group_members(auth.directory("target"), desired):
+            old = {((db.resolve_identity(e) or e).lower(), role) for e, role in members("source", address)}
+            if there.lower() != desired.lower() or old != members("target", desired):
                 raise RuntimeError("its members there are not the same")
             db.record_mapping("groups", address, desired, "group")
         except Exception as exc:      # noqa: BLE001 - the other shares are given all the same
             left = f"Group {address} needs complete member/role migration before its grant can be repaired ({error_detail(exc)})"
     return left
-
-
-def _group_members(svc, address):
-    token, seen, members = None, set(), set()
-    while True:
-        page = (
-            svc.members()
-            .list(groupKey=address, maxResults=200, pageToken=token)
-            .execute()
-        )
-        for m in page.get("members", []):
-            if not m.get("email"):
-                raise RuntimeError("Group member has no resolvable email")
-            members.add((m["email"].lower(), m.get("role", "MEMBER")))
-        token = page.get("nextPageToken")
-        if not token:
-            return members
-        if token in seen:
-            raise RuntimeError("Group members inventory repeated a page token")
-        seen.add(token)
 
 
 def repair_parent_folders(auth, db, settings, user, result, apply=False):

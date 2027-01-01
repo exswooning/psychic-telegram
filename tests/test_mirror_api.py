@@ -92,3 +92,13 @@ def test_a_mirror_follows_one_migrations_users(api):
     body["users"] = None
     api.put("/api/v2/mirror/settings", json=body)
     assert api.get("/api/v2/mirror").json()["settings"]["users"] is None
+
+
+def test_without_an_administrator_there_is_none_and_the_catch_up_is_named(api, monkeypatch):
+    """It went round and round without a word about who is new and the shared drives it cannot see (lesson 287)."""
+    monkeypatch.setattr("api_server._adminless", lambda aid: True)
+    body = {"reason": "turn it on", "enabled": True, "interval_min": 10, "deletion_mode": "mirror", "cap_pct": 2}
+    for r in (api.put("/api/v2/mirror/settings", json=body), api.post("/api/v2/mirror/run", json={"reason": "one now"})):
+        assert r.json()["ok"] is False and "Keep the new Workspace up to date" in r.json()["detail"]
+    assert api.started == [] and api.get("/api/v2/mirror").json()["settings"]["enabled"] is False
+    assert api.put("/api/v2/mirror/settings", json={**body, "enabled": False}).json()["ok"] is True      # off is always possible

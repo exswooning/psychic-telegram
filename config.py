@@ -318,8 +318,8 @@ USER_SIGNIN_SCOPES = ["openid", "https://www.googleapis.com/auth/userinfo.email"
                       "https://www.googleapis.com/auth/tasks.readonly"]
 
 # Asked for too, but optional: a person who unticks them still signs in, and only their Chat (spaces they are in) and
-# Groups (groups they can see) are skipped, by name. Chat's senders are users/{id}, turned into addresses through the
-# directory a user may read (directory.readonly), not the admin's.
+# Groups (groups they can see) are skipped, by name. The directory a user may read (directory.readonly) stands in for the
+# admin's: who has not signed in yet, who wrote a comment, and whose address a Chat sender's users/{id} is.
 USER_SIGNIN_OPTIONAL_SCOPES = ["https://www.googleapis.com/auth/chat.spaces.readonly",
                                "https://www.googleapis.com/auth/chat.messages.readonly",
                                "https://www.googleapis.com/auth/chat.memberships.readonly",

@@ -49,7 +49,7 @@ async def user_profiles_status(account_id: int | None = None, op: core.Operator 
             return []
         with cpdb.ro(path) as c:
             return user_profiles.latest(SimpleNamespace(conn=c))
-    return {"profiles": await core._off_loop(read)}
+    return {"profiles": await core._off_loop(read), "adminless": core._adminless(aid)}
 
 
 @app.get("/api/v2/user-profiles/export.csv")

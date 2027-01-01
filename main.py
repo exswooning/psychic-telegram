@@ -885,7 +885,8 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
         import verify_sample
         from resilience import retry_on_google_error
         done = [s for s in verify_sample.ALL_SERVICES
-                if (s == "directory" or s in _services_that_succeeded(result["services"]))
+                if (s == "directory" and getattr(settings, "source_auth", "admin") != "user"
+                    or s in _services_that_succeeded(result["services"]))
                 and (s != "gmail" or full_mail_check(settings))]
         if done:
             VERIFY.submit(verify_sample.verify_user, auth, db, settings, source_user, tuple(done),
@@ -2936,8 +2937,10 @@ def _enable_selected_services(settings: Settings, services: set[str]) -> None:
     if "keep" in services and "MIGRATE_KEEP" not in off:
         settings.migrate_keep = True
     if getattr(settings, "source_auth", "admin") == "user":
-        # Adminless: Keep is read only as the source's admin (config.USER_AUTH_OFF); choosing it can't turn it on.
+        # Adminless: Keep is read only as the source's admin (config.USER_AUTH_OFF); choosing it can't turn it on. Nor is
+        # it asked for: every run of everything ended with "keep: 0 items" among the services that moved nothing.
         settings.migrate_keep = False
+        services.discard("keep")
 
 
 # The order an --ordered run takes its services in, and why.

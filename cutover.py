@@ -242,6 +242,27 @@ def groups(auth, db, settings) -> dict | None:
                         "check in the new Workspace (admin.google.com, Directory, Groups) that people outside may write to it."}
 
 
+def not_signed_in(settings) -> dict:
+    """Without an administrator in the old Workspace: whose account there Bitport cannot read. Nothing more of theirs is migrated,
+    and the switch may close it for good. Mailboxes such as info@ are forgotten first (lesson 287)."""
+    import user_signin
+
+    def why(r):
+        return ("Google no longer accepts their sign-in, so nothing new of theirs is migrated." if r["again"] else
+                "Has an account in the old Workspace and never signed in." if not r["signedIn"] else
+                "" if r["status"] else "Signed in, and not in the migration yet: \"Migrate them too\" on the list of sign-ins takes "
+                                       "them in.")
+    people, known = user_signin.everybody(settings, fresh=True)
+    rows = [{"label": r["user"], "status": ACTION, "detail": said} for r in people if (said := why(r))]
+    return {"status": ACTION if rows else OK if known else UNKNOWN, "rows": rows, "detail": " ".join(s for s in (
+        "The switch may close their old account for good. Send each of them their link from the list of sign-ins, unless the client "
+        "does not need the account." if rows else "",
+        "Google does not show Bitport who else has an account in the old Workspace. Compare the list of sign-ins with the client's "
+        "own list of people, and of mailboxes such as info@." if not known else
+        "" if rows else "Everybody with an account in the old Workspace has signed in. Accounts that are switched off there do not "
+                        "show.") if s)}
+
+
 def by_hand(db, domain: str) -> dict | None:
     """What stayed in the old Workspace because Google hands it to nobody but its owner (config.BY_HAND). It goes with the old
     account, and a Google Site sooner: "If you remove a domain, any sites built in that domain are permanently deleted" (Google's
@@ -496,6 +517,7 @@ def before(account_id: int, domain: str | None) -> list[dict]:
     sig = saved.get("signatures", NOT_CHECKED)
     return [
         {"key": "parity", "title": "Everything matches", "rows": [], **_parity(account_id)},
+        *([{"key": "signins", "title": "Who has not signed in", **(saved.get("signins") or NOT_CHECKED)}] if alone else []),
         switch_addresses.before(account_id, domain),
         *([{"key": "groups", "title": "Groups", **saved["groups"]}] if saved.get("groups") else []),
         *([{"key": "byHand", "title": "What only its owner can migrate", **saved["byHand"]}] if saved.get("byHand") else []),
@@ -604,7 +626,7 @@ def check(account_id: int, *, settings=None, auth=None, events=None, lookup=mail
     if not sw:      # people still work in the old Workspace: name them, and write to them, by the address they use
         found["rows"] = [{**r, "label": src} for (src, _), r in zip(pairs, found["rows"])]
     saved = {"checkedAt": _stamp(datetime.now(timezone.utc)), "dns": dns(domain, lookup), "signatures": found, "groups": in_groups,
-             "byHand": left,
+             "byHand": left, "signins": not_signed_in(settings) if alone and not sw else None,
              "passwords": None if sw else first_passwords(auth, pairs),
              "apps": own_apps([t if sw else s for s, t in pairs], bool(sw)) if alone else apps(events) if sw else apps_before(events)}
     import switch_addresses

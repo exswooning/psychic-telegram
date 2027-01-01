@@ -31,6 +31,9 @@ DEFAULTS = {"enabled": False, "interval_min": 15, "deletion_mode": "mirror",
             "cap_pct": 2.0, "deletions_paused": False, "enabled_at": None,
             "last_started_at": None, "last_tally_on": None, "updated_at": None,
             "updated_by": None}
+# Why a source without an administrator has none (api_server._adminless): said where it is switched on or started.
+NEEDS_ADMIN = ("The mirror needs an administrator of the old Workspace: without one nobody can say who is new there, or see every "
+               "shared drive. Use \"Keep the new Workspace up to date\" on the Migration page instead: it migrates whatever is new.")
 LAG_INTERVALS = 3
 # Consecutive cycles with errors before the mirror is called failing.
 FAILING_CYCLES = 3

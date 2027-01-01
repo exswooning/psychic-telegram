@@ -218,8 +218,10 @@ def test_choosing_keep_cannot_turn_it_on_for_an_adminless_run_but_chat_can(monke
     monkeypatch.setattr("fidelity.dropped", lambda: set())
     s = type("S", (), {"source_auth": "user", "migrate_keep": False, "migrate_chat": False,
                        "migrate_contacts": False, "migrate_tasks": False})()
-    main._enable_selected_services(s, {"keep", "chat", "contacts", "tasks"})
+    asked = {"keep", "chat", "contacts", "tasks"}
+    main._enable_selected_services(s, asked)
     assert (s.migrate_keep, s.migrate_chat, s.migrate_contacts, s.migrate_tasks) == (False, True, True, True)
+    assert asked == {"chat", "contacts", "tasks"}      # so no run ends with "keep: 0 items" (lesson 289)
 
 
 def test_a_localhost_sign_in_app_is_refused_from_other_computers(tmp_path, monkeypatch):
@@ -231,3 +233,18 @@ def test_a_localhost_sign_in_app_is_refused_from_other_computers(tmp_path, monke
     assert r.status_code == 409 and "other computers" in r.text
     r = c.get("/api/v2/signin?account=7", headers={"host": "localhost:8765"}, follow_redirects=False)
     assert r.status_code == 302
+
+
+def test_who_has_not_signed_in_is_on_the_card_with_their_own_link(api, monkeypatch, tmp_path):
+    """Only who signed in stood there, so nobody saw that info@ was missing until it was too late (lesson 287)."""
+    import oauth_store
+    client, _, keys = api
+    monkeypatch.setenv("SOURCE_DOMAIN", "old.example")
+    monkeypatch.setenv("MIGRATION_DB", str(tmp_path / "none.db"))
+    (keys / "user-oauth-client.json").write_text(json.dumps(CLIENT))
+    oauth_store.save_user(str(keys / "user-tokens"), "ben@old.example", {"refresh_token": "r"})
+    assert client.get("/api/v2/signins?account_id=7").json()["everybody"] is False      # he did not allow Bitport to look
+    monkeypatch.setattr(user_signin, "colleagues", lambda s, fresh: {"info@old.example": "Info", "ben@old.example": "Ben"})
+    out = client.get("/api/v2/signins?account_id=7").json()
+    assert [(p["user"], p["signedIn"]) for p in out["people"]] == [("ben@old.example", True), ("info@old.example", False)]
+    assert out["everybody"] is True and out["signedIn"] == 1 and out["people"][1]["link"].endswith("u=info%40old.example")

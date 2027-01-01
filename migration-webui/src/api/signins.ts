@@ -12,9 +12,10 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 /** `status`: how far this person's migration is; null for who signed in and is not in it yet. `again`: Google no longer
  *  accepts their sign-in. */
 export interface SigninPerson { user: string; signedIn: boolean; again?: boolean; since: string | null; link: string; status?: string | null }
-/** `returnAddress`: what the sign-in app must hold. `off` (only when asked to check): Google services nobody switched on for it. */
+/** `returnAddress`: what the sign-in app must hold. `off` (only when asked to check): Google services nobody switched on for it.
+ *  `people` names who has not signed in too; `everybody` false: Google does not say who else has an account there. */
 export interface Signins { adminless: boolean; domain?: string; returnAddress?: string; link?: string; people?: SigninPerson[];
-  signedIn?: number; localOnly?: boolean; running?: boolean; off?: string[] }
+  signedIn?: number; everybody?: boolean; localOnly?: boolean; running?: boolean; off?: string[] }
 export const fetchSignins = (accountId: number, check = false) =>
   call<Signins>(`/api/v2/signins?account_id=${accountId}${check ? '&check=true' : ''}`)
 export const uploadSigninClient = (accountId: number, client: unknown, domain = '') =>

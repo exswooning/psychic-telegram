@@ -2622,7 +2622,7 @@ export interface UserProfileCheck {
   targetName?: { givenName?: string; familyName?: string; displayName?: string }
 }
 export const fetchUserProfiles = (accountId: number) =>
-  cpFetch<{ profiles: UserProfileCheck[] }>(`/api/v2/user-profiles?account_id=${accountId}`)
+  cpFetch<{ profiles: UserProfileCheck[]; adminless?: boolean }>(`/api/v2/user-profiles?account_id=${accountId}`)
 export const startUserProfileSync = (reason: string, accountId: number, dryRun = true) =>
   cpFetch<ActionResult>('/api/v2/user-profiles/start', {
     method: 'POST', body: JSON.stringify({ reason, account_id: accountId, dry_run: dryRun }),

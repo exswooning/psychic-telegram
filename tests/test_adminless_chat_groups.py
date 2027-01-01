@@ -91,3 +91,24 @@ def test_the_targets_chat_app_is_set_up_only_when_google_says_it_is_missing(monk
     assert main._ensure_target_chat_app(s).startswith("no change") and calls == []
     monkeypatch.setattr(ensure_apis, "chat_app_configured", lambda st, t: (False, "Chat app not found"))
     assert main._ensure_target_chat_app(s) == "configured the Chat app in tgt-1" and calls == ["tgt-1"]
+
+
+def test_a_group_shared_with_is_compared_as_somebody_who_is_in_it(db, settings, monkeypatch):
+    """The repair of a file's shares asked the administrator who is in the old group, and named the missing setting (lesson 287)."""
+    import finding_repairs
+    from db import bulk_seed_identities
+    settings.source_auth, settings.user_token_dir = "user", "/x"
+    src, tgt = settings.source_domain, settings.target_domain
+    bulk_seed_identities(db, [(f"ann@{src}", f"ann@{tgt}")])
+    monkeypatch.setattr(oauth_store, "signed_in", lambda d: [f"ann@{src}"])
+    mine = {"groupKey": {"id": f"sales@{src}"}, "displayName": "Sales", "group": "groups/1"}
+    monkeypatch.setattr(groups_engine.GroupMigrator, "_ci", lambda self, person: _CI(person, [mine], {
+        "groups/1": [{"preferredMemberKey": {"id": f"ann@{src}"}, "roles": [{"name": "OWNER"}], "type": "USER"}]}))
+    there = types.SimpleNamespace(
+        groups=lambda: types.SimpleNamespace(get=lambda groupKey: _Call({"email": groupKey})),
+        members=lambda: types.SimpleNamespace(list=lambda groupKey, maxResults, pageToken: _Call(
+            {"members": [{"email": f"ann@{tgt}", "role": "OWNER"}]})))
+    auth = types.SimpleNamespace(directory=lambda tenant, groups=False: there)
+    left = lambda who: finding_repairs._find_groups(auth, db, settings, [{"type": "group", "emailAddress": f"{who}@{src}"}])      # noqa: E731
+    assert left("sales") == "" and db.target_for_source_id(f"sales@{src}", ("group",)) == f"sales@{tgt}"
+    assert "nobody who signed in is in it" in left("board")

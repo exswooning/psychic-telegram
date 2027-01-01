@@ -5,15 +5,23 @@ import ReasonCodeDialog from './ReasonCodeDialog'
 
 export default function UserProfilesPanel({ accountId, busy }: { accountId: number; busy: boolean }) {
   const [rows, setRows] = useState<UserProfileCheck[]>([])
+  const [adminless, setAdminless] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
   const [dialog, setDialog] = useState<'preview' | 'apply' | null>(null)
   const [starting, setStarting] = useState(false)
   const refresh = useCallback(() => {
-    fetchUserProfiles(accountId).then(r => { setRows(r.profiles); setError(null) })
+    fetchUserProfiles(accountId).then(r => { setRows(r.profiles); setAdminless(!!r.adminless); setError(null) })
       .catch(e => setError(String(e.message ?? e)))
   }, [accountId])
   useEffect(refresh, [refresh])
+  if (adminless) return <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
+    <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>User profiles</Typography>
+    <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+      Each new account gets the name its owner has in the old Workspace. Job titles, phone numbers and photos are not migrated:
+      only an administrator of the old Workspace could show them to Bitport.
+    </Typography>
+  </Paper>
   return <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
     <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
       <Typography variant="subtitle1" sx={{ fontWeight: 700, flexGrow: 1 }}>User profiles</Typography>

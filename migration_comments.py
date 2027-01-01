@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import html
 import failpoints
+import logging
 import re
 import threading
 from account_in_use import keeps
@@ -12,6 +13,7 @@ from link_rewrite import rewrite_text
 from db import utc_now
 from pagination import every_permission
 
+log = logging.getLogger(__name__)
 FIELDS = ("id,content,anchor,quotedFileContent,createdTime,resolved,author(displayName,me),"
           "replies(id,content,createdTime,action,author(displayName,me))")
 
@@ -411,28 +413,46 @@ _NAMES: dict = {}
 _NAMES_LOCK = threading.Lock()
 
 
+def _everybody(migrator, domain: str):
+    """(address, full name) of the old Workspace's people. Without an administrator there: as somebody who signed in sees its
+    directory, or, where it keeps that from apps, of those who signed in, each by the name their own Drive gives them."""
+    if getattr(migrator.settings, "source_auth", "admin") == "user":
+        import oauth_store
+        import user_signin
+        if known := user_signin.colleagues(migrator.settings, migrator.auth):
+            yield from known.items()
+            return
+        for who in oauth_store.signed_in(migrator.settings.user_token_dir):
+            try:
+                yield who, migrator.auth.source_drive(who).about().get(fields="user(displayName)").execute(
+                    num_retries=3)["user"].get("displayName")
+            except Exception as exc:      # noqa: BLE001 - one person's sign-in ended: the others' comments keep their authors
+                log.warning("the name of %s could not be read: %s", who, str(exc)[:200])
+        return
+    svc, token = migrator.auth.source_directory(), None
+    while True:
+        r = migrator._retry(lambda t=token: svc.users().list(
+            domain=domain, maxResults=500, pageToken=t,
+            fields="nextPageToken,users(primaryEmail,name(fullName))").execute(), write=False, tenant="source")
+        yield from ((u["primaryEmail"], (u.get("name") or {}).get("fullName")) for u in r.get("users", []))
+        token = r.get("nextPageToken")
+        if not token:
+            return
+
+
 def _source_names(migrator) -> dict:
-    """Full name -> source addresses, from the source directory, once per process. A comment names its author
-    only by display name: Drive returns no address, no permission id (requested, never sent), and a photo link
-    that differs from the sharing list's (measured on b., 21 Nov 2026). A listing that fails is not kept."""
+    """Full name -> source addresses, once per process. A comment names its author only by display name: Drive returns
+    no address, no permission id (requested, never sent), and a photo link that differs from the sharing list's
+    (measured on b., 21 Nov 2026). A listing that fails is not kept."""
     domain = (getattr(migrator.settings, "source_domain", "") or "").lower()
     with _NAMES_LOCK:
         if domain in _NAMES:
             return _NAMES[domain]
         names: dict = {}
         try:
-            svc, token = migrator.auth.source_directory(), None
-            while True:
-                r = migrator._retry(lambda t=token: svc.users().list(
-                    domain=domain, maxResults=500, pageToken=t,
-                    fields="nextPageToken,users(primaryEmail,name(fullName))").execute(), write=False, tenant="source")
-                for u in r.get("users", []):
-                    full = ((u.get("name") or {}).get("fullName") or "").strip().lower()
-                    if full:
-                        names.setdefault(full, []).append(u["primaryEmail"].lower())
-                token = r.get("nextPageToken")
-                if not token:
-                    break
+            for address, full in _everybody(migrator, domain):
+                if full and full.strip():
+                    names.setdefault(full.strip().lower(), []).append(address.lower())
         except Exception:      # noqa: BLE001 - unknown authors are posted by the owner, named in the text
             return {}
         _NAMES[domain] = names
@@ -441,7 +461,7 @@ def _source_names(migrator) -> dict:
 
 class _Writers:
     """Who wrote each source comment, as a target account Bitport can act as (domain-wide delegation: no password).
-    Matched by full name in the source directory, and only when exactly one person has it: two people of one name,
+    Matched by full name among the source's people, and only when exactly one person has it: two people of one name,
     an outsider or a deleted account are posted by the owner, naming the author -- never guessed."""
 
     def __init__(self, migrator, sid):

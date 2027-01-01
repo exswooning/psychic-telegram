@@ -3,9 +3,11 @@ import base64
 import importlib
 import json
 import os
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from fakes import FakePeople
 from google.auth.exceptions import RefreshError
 
 import oauth_store
@@ -197,3 +199,50 @@ def test_user_mode_never_splits_mail(tmp_path, monkeypatch):
     """No source admin, no DMS: the engine moves all of it."""
     st = _settings(tmp_path, monkeypatch, MAIL_ONLY_WITH_LINKS="true")
     assert st.mail_only_with_links is False
+
+
+# ------------------------------------------------------------------------------ who else works there (lesson 287)
+
+@pytest.fixture
+def office(tmp_path, monkeypatch):
+    """Ann's sign-in has ended, Ben and Cy allowed the directory, Dee did not. `asked`: as whom Google was asked."""
+    st, asked = _settings(tmp_path, monkeypatch, MIGRATION_DB=str(tmp_path / "m.db")), []
+    people = {f"{n}@src.example": FakePeople(f"{n}@src.example", "source") for n in ("ben", "cy", "dee")}
+    for n in ("ann", "ben", "cy", "dee"):
+        oauth_store.save_user(st.user_token_dir, f"{n}@src.example", {
+            "refresh_token": n, "scopes": USER_SIGNIN_SCOPES + ([] if n == "dee" else [user_signin.DIRECTORY])})
+
+    def source_people(who):
+        asked.append(who)
+        if who not in people:
+            raise RefreshError("invalid_grant")
+        return people[who]
+    monkeypatch.setattr("auth.AuthManager", lambda settings: SimpleNamespace(source_people=source_people))
+    return SimpleNamespace(st=st, asked=asked, ben=people["ben@src.example"], cy=people["cy@src.example"])
+
+
+def test_who_else_works_there_is_read_as_somebody_who_allowed_it(office):
+    for n in ("ann", "ben", "cy"):      # the page is open before anybody but Dee signed in
+        oauth_store.set_aside(office.st.user_token_dir, f"{n}@src.example", True)
+    assert user_signin.colleagues(office.st) == {} and office.asked == []
+    for n in ("ann", "ben", "cy"):
+        oauth_store.set_aside(office.st.user_token_dir, f"{n}@src.example", False)
+    office.ben.directory = {f"p{n}@src.example": f"P {n}" for n in range(1200)} | {"x@second.example": "X"}
+    got = user_signin.colleagues(office.st)
+    assert len(got) == 1200 and got["p1199@src.example"] == "P 1199"      # every page, by main address, of this domain only
+    assert office.asked == ["ann@src.example", "ben@src.example", "ben@src.example"]      # never Dee, and Cy need not be
+    office.ben.directory = {"new@src.example": "New"}
+    assert user_signin.colleagues(office.st) == got      # a page that is open asks every 15 seconds: not Google
+    rows, known = user_signin.everybody(office.st, fresh=True)
+    assert known and [(r["user"], r["signedIn"]) for r in rows] == [
+        (f"{n}@src.example", n != "new") for n in ("ann", "ben", "cy", "dee", "new")]
+
+
+def test_an_empty_or_half_read_directory_is_not_known_rather_than_nobody(office):
+    """Google answers with an empty list, without an error, where a Workspace keeps its directory from apps."""
+    rows, known = user_signin.everybody(office.st)
+    assert not known and len(rows) == 4 and office.asked[-1] == "cy@src.example"      # everybody who may look was asked
+    office.ben.directory = {f"p{n}@src.example": "Ram Sharma" for n in range(1001)}
+    office.ben.fail_after("people.listDirectoryPeople", 1, 403, "forbidden")      # his second page
+    office.cy.directory = {"cy@src.example": "Cy"}
+    assert user_signin.colleagues(office.st, fresh=True) == {"cy@src.example": "Cy"}

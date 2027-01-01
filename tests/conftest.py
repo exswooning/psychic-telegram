@@ -40,6 +40,7 @@ _test_cpdb.apply_migrations(os.environ["MIGRATION_DB"])
 import calendar_engine  # noqa: E402
 import drive_engine  # noqa: E402
 import gmail_engine  # noqa: E402
+import main  # noqa: E402, F401 - before any test puts a stand-in into auth: who imports main first would leave it there for good
 import verify_sample  # noqa: E402
 from config import Settings  # noqa: E402
 from db import MigrationDB  # noqa: E402

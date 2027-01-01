@@ -84,11 +84,9 @@ OPTIONAL_PASS_ERRORS = (PermanentAPIError, RuntimeError, RefreshError)
 
 def person_email(auth, as_user: str, uid: str) -> str:
     """No admin: a Chat user id's address from the directory as `as_user` sees it (directory.readonly)."""
-    person = auth.source_people(as_user).people().get(resourceName=f"people/{uid}",
-                                                      personFields="emailAddresses").execute()
-    emails = person.get("emailAddresses") or [{}]
-    return next((e.get("value") or "" for e in emails if (e.get("metadata") or {}).get("primary")),
-                emails[0].get("value") or "").lower()
+    from user_signin import address_of
+    return address_of(auth.source_people(as_user).people().get(resourceName=f"people/{uid}",
+                                                               personFields="emailAddresses").execute())
 
 
 class ChatMigrator:

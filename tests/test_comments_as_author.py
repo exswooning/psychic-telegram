@@ -2,7 +2,12 @@
 naming the author, only when Google refuses that (operator, 21 Nov 2026)."""
 from types import SimpleNamespace
 
+import pytest
+from fakes import FakePeople
+
 import migration_comments as mc
+import oauth_store
+import user_signin
 
 
 class _Exec(SimpleNamespace):
@@ -128,3 +133,27 @@ def test_a_thread_left_failed_is_marked_fixed_when_a_later_pass_reconciles_it(db
     row = db.conn.execute("SELECT status FROM audit_log WHERE item_id='S1' AND item_type='comment'").fetchone()
     assert row[0] == "SUCCESS"
     assert db.conn.execute("SELECT new_status FROM item_retries WHERE item_id='S1'").fetchone()[0] == "SUCCESS"
+
+
+@pytest.mark.parametrize("shown", [True, False])      # does the old Workspace show its directory to apps
+def test_without_an_administrator_the_author_is_still_found(db, settings, tmp_path, shown):
+    """Nobody can list the old Workspace as its administrator there, and every colleague's comment was posted by the file's owner
+    (lesson 287). Whoever signed in sees the directory; where it is kept from apps, each sign-in says its own name."""
+    src = [_comment("a", "Mine.", {"displayName": "Carol"}), _comment("b", "Ours.", {"displayName": "Ram Sharma"})]
+    m, target = _migrator(db, settings, src, allowed=("carol@b.test", "ram1@b.test"))
+    db.conn.execute("INSERT INTO identity_map (source_email, target_email) VALUES ('ram1@a.test', 'ram1@b.test')")
+    settings.source_auth, settings.user_token_dir = "user", str(tmp_path)
+    for who in ("carol", "dave", "gone", "ram1"):
+        oauth_store.save_user(str(tmp_path), f"{who}@a.test", {"refresh_token": who, "scopes": [user_signin.DIRECTORY]})
+    names = {"carol": "Carol", "dave": "Dave", "ram1": "Ram Sharma"}
+    people = FakePeople("carol@a.test", "source")
+    people.directory = {f"{n}@a.test": name for n, name in (names | {"ram2": "Ram Sharma"}).items()} if shown else {}
+
+    def drive_of(who):
+        said = lambda num_retries: {"user": {"displayName": names[who.split("@")[0]]}}      # noqa: E731 - "gone": an ended sign-in
+        return SimpleNamespace(about=lambda: SimpleNamespace(get=lambda fields: SimpleNamespace(execute=said)))
+    m.auth = SimpleNamespace(target_drive=m.auth.target_drive, source_people=lambda who: people, source_drive=drive_of)
+    mc.reconcile(m, "S1", "T1")
+    # With the whole directory there are two of that name, and it is not guessed which one wrote it.
+    assert [(c["author"]["displayName"], c["content"]) for c in target] == [
+        ("carol@b.test", "Mine."), ("Dave B", "[Ram Sharma, 2026-11-17] Ours.") if shown else ("ram1@b.test", "Ours.")]

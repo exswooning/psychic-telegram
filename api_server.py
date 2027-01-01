@@ -2476,11 +2476,21 @@ def _follow_users(kind: str) -> list[str] | None:
 VERIFY_AFTER_DMS_SERVICES = "drive,gmail,calendar,contacts,tasks,directory"
 
 
+def _paused_by_a_person(account_id: int | None) -> bool:
+    """A person switched this migration's automatic repairs off and nobody has switched them on since: they stay off until
+    somebody does. Every other pause is Bitport's own (a run or a check was stopped), and the next full check ends it."""
+    with cpdb.ro() as c:
+        last = c.execute("SELECT action FROM operator_actions_log WHERE target=? AND outcome='OK' AND action IN "
+                         "('repair-policy.pause', 'repair-policy.resume') ORDER BY id DESC LIMIT 1",
+                         (f"account {account_id}",)).fetchone()
+    return bool(last) and last[0] == "repair-policy.pause"
+
+
 def _start_verify_after_dms(account_id: int | None, users: list[str] | None = None) -> tuple[bool, str]:
     """After the DMS reports zero failed emails: a verify of every item of every user, each user repaired
     as it is checked (operator, 13 Nov 2026: report AND repair, with its progress shown). Its own admitted
     job, named verify, so the Jobs page shows it and its [n/total] progress; repairs are switched on for
-    the account first, by the operator's standing choice -- a later pause from the UI still holds.
+    the account first, by the operator's standing choice -- unless a person paused them (lesson 288).
     Without an administrator nothing is imported: it follows the run itself, for the run's `users` when it had some."""
     from db import MigrationDB
     import verification_repairs
@@ -2508,7 +2518,8 @@ def _start_verify_after_dms(account_id: int | None, users: list[str] | None = No
             log.info("verify after the DMS (account %s) waits: %d link email(s) still to be delivered or rewritten",
                      account_id, owed)
             return False, f"waits: {owed} link email(s) still to be delivered or rewritten; a rerun of mail clears them"
-        verification_repairs.enable(d, operator=True)
+        if not _paused_by_a_person(account_id):
+            verification_repairs.enable(d, operator=True)
     finally:
         d.close()
     argv = [PY, "verify_sample.py"] + _account_argv(account_id) + [
@@ -2542,6 +2553,9 @@ def _follow_on(kind: str, account_id: int | None) -> None:
         finally:
             d.close()
     elif kind == "repair":
+        if _paused_by_a_person(account_id):
+            _note_phase(account_id, "repair", "DONE", "not run: automatic repairs are paused")
+            return
         _start_repair(account_id, why="started automatically: the migration finished cleanly, so any "
                                       "failures it left (a rate-limit burst, a grantee not yet on Google "
                                       "when it was tried, ...) are checked against the target and fixed now, "
@@ -2831,6 +2845,9 @@ def _mirror_busy(account_id: int | None) -> bool:
 
 def _start_mirror(account_id: int | None, decide: str | None = None) -> tuple[bool, str]:
     import background_delta
+    if _adminless(account_id):
+        from mirror_scheduler import NEEDS_ADMIN
+        return False, NEEDS_ADMIN
     if background_delta.config(account_id).get("background") and not decide:
         why = background_delta.waiting_reason(account_id)
         if why:

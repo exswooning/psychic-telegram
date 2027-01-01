@@ -35,6 +35,17 @@ it('lists who signed in, and asks Google by itself whether each still works and 
   expect(cp.get).toHaveBeenCalledWith(7, true)
 })
 
+it('says when Google does not show who else works there, and only then', async () => {
+  cp.get.mockResolvedValue(says([person('ann')], { everybody: false }))
+  const { unmount } = render(<SigninsPanel accountId={7} />)
+  expect(await screen.findByText(/compare this list with the client's own: people, and mailboxes such as info@/)).toBeInTheDocument()
+  unmount()
+  cp.get.mockResolvedValue(says([person('ann'), person('info', { signedIn: false, since: null })], { everybody: true }))
+  render(<SigninsPanel accountId={7} />)
+  expect(await screen.findByText('Sign-ins: 1 of 2 people have signed in')).toBeInTheDocument()
+  expect(screen.queryByText(/does not show Bitport/)).toBeNull()
+})
+
 it('gives a message for the client\'s people, in plain words', async () => {
   const writeText = vi.fn().mockResolvedValue(undefined)
   Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })

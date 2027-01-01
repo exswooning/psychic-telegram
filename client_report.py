@@ -125,21 +125,21 @@ def collect(conn, target_domain: str = "") -> dict:
         not_copied.append([T(u), name_of.get(sid) or name or _first_line(err), st, _first_line(why), todo, link(sid)])
 
     incoming, by_owner = [], collections.defaultdict(lambda: [0, set()])
+    nobodys = "(an outside organisation's shared drive: ask whoever shared it)"      # Google names no owner for what lies in one
     for u, sid, typ, st, err in audit("item_type='incoming_share' AND status='SKIPPED_RESHARE_BY_OWNER'"):
         try:
             d = json.loads(err or "{}")
         except ValueError:
             d = {}
-        owner = d.get("owner") or "(unknown owner)"
+        owner = d.get("owner") or nobodys
         incoming.append([owner, d.get("name") or name_of.get(sid, sid), "folder" if d.get("folder") else "file",
                          T(u), d.get("role") or "reader", d.get("link") or OPEN_URL + sid])
         by_owner[owner][0] += 1
         by_owner[owner][1].add(T(u))
     for u, sid, typ, st, err in audit("status='SKIPPED_OTHER_ORG_SHARED_DRIVE'"):
-        owner = "(an outside organisation's shared drive: ask whoever shared it)"
-        incoming.append([owner, _first_line(err), "file", T(u), "", OPEN_URL + sid])
-        by_owner[owner][0] += 1
-        by_owner[owner][1].add(T(u))
+        incoming.append([nobodys, _first_line(err), "file", T(u), "", OPEN_URL + sid])
+        by_owner[nobodys][0] += 1
+        by_owner[nobodys][1].add(T(u))
     messages = [[o, n, ", ".join(sorted(us)),
                  f"Hello, we have moved to a new Google Workspace. Files you shared with our team were shared with our "
                  f"old accounts. Could you please share the {n} item(s) listed again with: {', '.join(sorted(us))} "

@@ -475,3 +475,21 @@ def test_the_last_catch_up_of_a_small_workspace_was_over_before_anybody_looked()
     _switch(9417)
     run_watch.record_finished(9417, "delta", 0, 41, "2026-12-17T15:48:00.000Z", argv=["main.py", "delta", "--account-id", "9417"])
     assert _item(cutover.view(9417), "finalDelta")["status"] == "ok"
+
+
+def test_who_has_not_signed_in_is_on_the_list_before_the_switch(monkeypatch):
+    """Without an administrator only who signs in is migrated, and info@ is forgotten first (lesson 287)."""
+    import user_signin
+    one = lambda who, **kw: {"user": who, "signedIn": True, "again": False, "since": "x", "status": "DONE", **kw}      # noqa: E731
+
+    def item(known, *people):
+        monkeypatch.setattr(user_signin, "everybody", lambda st, fresh: (list(people), known))
+        return cutover.not_signed_in(None)
+    everybody = item(True, one("ann"), one("ben"))
+    assert (everybody["status"], everybody["rows"]) == ("ok", []) and "switched off there do not show" in everybody["detail"]
+    left = item(True, one("ann"), one("info", signedIn=False, status=None), one("cat", signedIn=False, again=True), one("dan", status=None))
+    assert left["status"] == "action" and "Google does not show" not in left["detail"]
+    assert {r["label"]: r["detail"].split(",")[0] for r in left["rows"]} == {
+        "info": "Has an account in the old Workspace and never signed in.", "cat": "Google no longer accepts their sign-in", "dan": "Signed in"}
+    unknown = item(False, one("ann"))
+    assert unknown["status"] == "unknown" and "mailboxes such as info@" in unknown["detail"] and unknown["rows"] == []

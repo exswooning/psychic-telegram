@@ -253,6 +253,7 @@ class World:
         self.accounts, self.licences, self.groups, self.old_groups = {}, {}, {}, {}
         self.names, self.withdrawn, self.seats, self.odd, self.outside = {}, set(), 50, [], []
         self.domains, self.today, self.holds, self.subs = {NEW}, {"source": {}, "target": {}}, {}, {}
+        self.shy = False      # the old Workspace keeps its directory from apps
         self.waited = {"usable": 0, "mail": 0}      # seconds a run stood still for a new account, and for its mailbox
         self.signing_in = None
         self.ids = itertools.count(1)
@@ -357,6 +358,8 @@ class World:
         if api not in ("drive", "gmail", "calendar", "people", "tasks", "chat"):
             return Nobody(self, f"{tenant} {api} as {who}")
         svc = self.held._get(tenant, api, who)
+        if (tenant, api) == ("source", "people"):
+            svc.directory = {} if self.shy else {self.today["source"].get(a, a): name for a, name in self.names.items()}
         if "_creds" not in svc.__dict__:
             plain = svc._maybe_fail
             svc._maybe_fail = lambda name: (self.may(tenant, api, svc.owner, svc._creds), plain(name))
@@ -699,6 +702,7 @@ def company(bitport):
     budget = d.add_binary("Budget.pdf", plans, b"numbers")
     notes = d.add_native("Notes", plans, export_bytes=b"what we said")
     d.add_permission(budget, "user", "writer", email=ben)
+    d.add_comment(budget, "Too high?", author="Ben")
     d.add_permission(budget, "user", "reader", email=dan)
     sales = shared_drive(w, "Sales", {ann: "organizer", ben: "writer", dan: "writer"}, "Offer.pdf", by=ben)
     shared_drive(w, "Partner prices", {"boss@partner.example": "organizer", ann: "reader"}, "Prices.pdf", by="boss@partner.example")
@@ -760,6 +764,11 @@ def letters(w, name):
     return {base64.urlsafe_b64decode(m["raw"] + "===").decode().split("Subject: ")[1].splitlines()[0]: m for m in g.messages.values()}
 
 
+def said(w, name, fid):
+    """The comments on a file in somebody's new Drive: (who wrote it, what)."""
+    return [(c["author"]["displayName"], c["content"]) for c in w.new("drive", name).comment_store[fid]]
+
+
 def begin(b):
     """As Get started does it: the sign-in file, everybody's link, the list of people, Start."""
     r = b.client.put(f"/api/v2/signins/client?account_id={b.aid}&domain={OLD}", json=CLIENT)
@@ -797,6 +806,7 @@ def test_everything_of_everybody_who_signed_in_arrives(started):
     got, g = letters(w, "ann"), w.new("gmail", "ann")
     assert set(got) == {"Budget", "Hello", "Bye"} and set(letters(w, "ben")) == {"Bye"}
     there = next(i for i, f in w.new("drive", "ann").store.items() if f["name"] == "Budget.pdf")
+    assert said(w, "ann", there) == [(at("ann", NEW), "[Ben, 2024-03-04] Too high?")]      # written before anybody else may open it
     body = base64.urlsafe_b64decode(got["Budget"]["raw"] + "===").decode()
     assert there in body and started.budget not in body
     assert {x["name"] for x in g.labels if x["id"] in got["Budget"]["labelIds"]} == {"INBOX", "Work"}
@@ -805,6 +815,9 @@ def test_everything_of_everybody_who_signed_in_arrives(started):
     assert "partner@partner.com" in str(w.new("people", "ann").contacts)
     assert [t["title"] for ts in w.new("tasks", "ann").task_store.values() for t in ts] == ["Call the bank"]
     assert w.outside == [] and not [o for o in w.odd if o.startswith("source")]
+    said_at_the_end = transcript(started.b, "migrate", 10 ** 7)
+    assert "INCOMPLETE" not in said_at_the_end      # nobody's profile is looked at: only an administrator could show it
+    assert "keep: 0 items" not in said_at_the_end and started.b.get("user-profiles")["adminless"]      # lesson 289
 
 
 def test_the_check_and_the_verdict_say_what_is_left_and_nothing_else(started):
@@ -831,17 +844,25 @@ def test_who_signs_in_later_is_taken_in_and_their_shared_drive_with_them(started
     b, w = started.b, started.w
     assert b.get("status")["headline"]["text"] == LEFT
     b.every_half_hour()
+    there = b.get("signins")      # who works there, whoever signed in may look up: Cat and Dan are still missing (lesson 287)
+    assert there["everybody"] and {p["user"].split("@")[0]: p["signedIn"] for p in there["people"]} == {
+        "ann": True, "ben": True, "cat": False, "dan": False}
     b.sign_in("dan")
     b.post("identities/auto-map", include_missing=True)      # "Migrate them too", on the Sign-ins card
     b.settle()
     b.post("migrate/start", services=["all"], users=[at("dan", OLD)], dry_run=False)
     b.settle()
     assert drive(w, "dan") == {"Dan.pdf": {}} and w.licences[at("dan", NEW)] == STARTER
+    for who in ("Ben", "Cat Thapa"):      # she has not signed in, nor an account there
+        w.old("drive", "ann").comment_on(started.budget, "Still too high", "2026-12-31T20:00:00Z", who)
     b.catch_up()
     assert jobs()[-2:] == [("delta", 0), ("verify_sample", 0)]      # no import by Google: the check follows the catch-up (275)
     assert shared(w) == {"Archive": {"admin": "organizer", "dan": "organizer", "ben": "reader"},
                          "Sales": {"admin": "organizer", "ann": "organizer", "ben": "writer", "dan": "writer"}}
     assert drive(w, "ann")["Budget.pdf"] == {"ben": "writer", "dan": "reader"}
+    # What Ben adds is posted as him, now that he can open it: whose name that is, whoever signed in may look up (lesson 287).
+    there = next(i for i, f in w.new("drive", "ann").store.items() if f["name"] == "Budget.pdf")
+    assert said(w, "ann", there)[1:] == [(at("ben", NEW), "Still too high"), (at("ann", NEW), "[Cat Thapa, 2024-03-04] Still too high")]
     assert b.get("parity-gate")["verdict"] == "PARITY" and b.incidents() == [] and b.needs_you() == {}
     assert b.get("status")["headline"]["text"] == (
         "Everything is migrated and matches on both sides. Next: the domain switch, then your approval.")
@@ -980,6 +1001,7 @@ def test_the_switch_is_prepared_followed_and_finished_by_the_sign_ins_alone(star
     assert steps[1].startswith(f"Ask whoever runs the old Workspace, usually the company it was bought from, to let go of {OLD}.")
     assert not [x for x in steps if "sign in to admin.google.com as the admin" in x]
     assert todo["apps"]["message"]["to"] == [at("ann", OLD), at("ben", OLD)] and "myaccount.google.com/linkedapps" in todo["apps"]["message"]["text"]
+    assert [x["label"] for x in todo["signins"]["rows"]] == [at("cat", OLD), at("dan", OLD)] and todo["signins"]["status"] == "action"
     assert todo["addresses"]["detail"].startswith("Bitport knows of 3 people and 1 group.")      # the new administrator's too
     assert [x["label"] for x in todo["addresses"]["rows"]] == ["Any other address"]
 

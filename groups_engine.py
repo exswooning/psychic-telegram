@@ -119,6 +119,8 @@ class GroupMigrator:
         """A group's members, read as the signed-in member who found it; shaped like the Directory's members."""
         if not hasattr(self, "_readers"):
             self._adminless_groups()
+        if group_email.lower() not in self._readers:
+            raise RuntimeError("nobody who signed in is in it, so who is cannot be read")
         person, name = self._readers[group_email.lower()]
         out, token, seen = [], None, set()
         while True:

@@ -107,6 +107,8 @@ export const SigninsPanel: React.FC<{ accountId: number; onLoad?: (s: Signins) =
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
         Send the message yourself (Bitport never emails anyone). Each person opens the link, chooses their {s.domain} account and
         allows it; nothing else is needed from them. Only people who signed in are migrated.
+        {signed > 0 && s.everybody === false && ` Google does not show Bitport who else has an account there, so compare this list
+          with the client's own: people, and mailboxes such as info@.`}
       </Typography>
       {s.localOnly && (
         <Alert severity="warning" sx={{ mb: 1 }}>

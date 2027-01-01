@@ -531,6 +531,8 @@ async def mirror_settings(body: core.MirrorSettingsBody, op: core.Operator = cor
     account_id = core._resolve_account(body, op)
 
     def go() -> tuple[bool, str]:
+        if body.enabled and core._adminless(account_id):
+            return False, ms.NEEDS_ADMIN
         try:
             import background_delta as bg
             prior = bg.config(account_id)

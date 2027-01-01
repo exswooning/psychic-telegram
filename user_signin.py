@@ -23,6 +23,7 @@ import os
 import secrets
 import sys
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -33,6 +34,10 @@ CALLBACK = "/oauth/user-callback"
 API_CALLBACK = "/api/v2/signin/callback"
 CLIENT_FILE = "user-oauth-client.json"
 NEVER, AGAIN = "has not signed in yet", "has to open their sign-in link again"
+DIRECTORY = "https://www.googleapis.com/auth/directory.readonly"
+LISTED_SEC = 600
+_LISTED: dict[tuple, tuple[float, dict[str, str]]] = {}
+_LISTING = threading.Lock()
 log = logging.getLogger(__name__)
 
 
@@ -87,6 +92,63 @@ def people(settings) -> list[dict]:
         out.append({"user": who, "signedIn": bool(data), "again": who in refused - done, "since": (data or {}).get("obtained"),
                     "status": known.get(who)})
     return out
+
+
+def address_of(person: dict) -> str:
+    """The main address of somebody the People API tells of, "" when it gives none."""
+    mails = person.get("emailAddresses") or [{}]
+    return (next((m.get("value") or "" for m in mails if (m.get("metadata") or {}).get("primary")), "")
+            or mails[0].get("value") or "").lower()
+
+
+def colleagues(settings, auth=None, fresh: bool = False) -> dict[str, str]:
+    """{address: full name} of everybody with an account in the old Workspace, as somebody who signed in and allowed it sees its
+    directory. Without an administrator nothing else says who is still missing, or which Ram Sharma wrote a comment.
+
+    {} is "not known", never "nobody": where a Workspace keeps its directory from apps, Google answers with an empty list, not
+    with an error (measured 1 Jan 2027). Accounts switched off or hidden there are not in it. Read again after ten minutes."""
+    import oauth_store
+    from pagination import next_page_token
+    where, ours = settings.user_token_dir, "@" + settings.source_domain.lower()
+    with _LISTING:
+        kept = _LISTED.get((where, ours))
+        if kept and not fresh and time.monotonic() - kept[0] < LISTED_SEC:
+            return kept[1]
+        allowed = [who for who in oauth_store.signed_in(where)
+                   if DIRECTORY in ((oauth_store.load_user(where, who) or {}).get("scopes") or [])]
+        if not allowed:
+            return {}      # nobody to ask, and nothing to remember: the next to sign in may be the one
+        if auth is None:
+            from auth import AuthManager
+            auth = AuthManager(settings)
+        out: dict[str, str] = {}
+        for who in allowed[:5]:      # one is enough; the next only where this one's sign-in ended, or sees nothing
+            token, seen = None, set()
+            try:
+                while True:
+                    page = auth.source_people(who).people().listDirectoryPeople(
+                        readMask="names,emailAddresses", sources=["DIRECTORY_SOURCE_TYPE_DOMAIN_PROFILE"], pageSize=1000,
+                        pageToken=token).execute(num_retries=3)
+                    out.update({a: ((p.get("names") or [{}])[0].get("displayName") or "").strip()
+                                for p in page.get("people", []) if (a := address_of(p)).endswith(ours)})
+                    token = next_page_token(page, token, seen, "Old Workspace's directory")
+                    if not token:
+                        break
+            except Exception as exc:      # noqa: BLE001 - half a list would call the other half's namesakes unique
+                log.warning("who works at %s could not be read as %s: %s", ours[1:], who, str(exc)[:200])
+                out = {}
+            if out:
+                break
+        _LISTED[where, ours] = (time.monotonic(), out)
+        return out
+
+
+def everybody(settings, fresh: bool = False) -> tuple[list[dict], bool]:
+    """(people(), with who has an account there and never opened the link; whether Google says who those are)."""
+    there, rows = colleagues(settings, fresh=fresh), people(settings)
+    rows += [{"user": who, "signedIn": False, "again": False, "since": None, "status": None}
+             for who in set(there) - {r["user"] for r in rows}]
+    return sorted(rows, key=lambda r: r["user"]), bool(there)
 
 
 def tried(settings) -> dict[str, tuple[str | None, str]]:

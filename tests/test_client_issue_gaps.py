@@ -138,11 +138,13 @@ def test_the_client_report_lists_what_the_client_must_do(db, identity, tmp_path)
     db.log_audit(SRC_USER, "f2", "file", "FAILED", 'HTTP 403 (cannotCopyFile): "This file cannot be copied by the user."')
     db.log_audit(SRC_USER, "x1", "incoming_share", "SKIPPED_RESHARE_BY_OWNER",
                  json.dumps({"owner": "lp@acodev.be", "name": "NGOs to import", "role": "reader", "link": "https://x"}))
+    db.log_audit(SRC_USER, "x2", "incoming_share", "SKIPPED_RESHARE_BY_OWNER", json.dumps({"owner": None, "name": "Price list"}))
     db.log_audit(SRC_USER, f"sendas:{SRC_USER}", "signature", "SKIPPED_SIGNATURE_IMAGE_TOO_LARGE", "text set; 1 image")
     db.log_audit(SRC_USER, "f1:someone@nowhere.org", "acl", "SKIPPED_GRANTEE_NOT_ON_GOOGLE", "no account")
     data = client_report.collect(db.conn)
     assert data["not_copied"][0][4].startswith("Before the old account goes")
     assert data["messages"][0][0] == "lp@acodev.be" and TGT_USER in data["messages"][0][3]
+    assert data["incoming"][1][:2] == ["(an outside organisation's shared drive: ask whoever shared it)", "Price list"]
     assert data["gmail"][0][3].startswith("The signature's text is there")
     assert data["outsiders"][0][1] == "Budget.xlsx"
     path = client_report.write(data, str(tmp_path), "t", client_report.admin_todo("", dns=False))

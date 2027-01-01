@@ -766,7 +766,8 @@ with a handler if one can be automatic. What the live kinds taught:
   in shared_drives.migrators(...): for d in m.list_source_drives(True)`, each drive once, on both routes. Whether a sign-in
   works is asked through `user_signin.tried`; one Google refuses for good is set aside as `<address>.refused`, so
   `oauth_store.signed_in` leaves its owner out everywhere at once; Google not answering is no refusal. Who has to sign in
-  again is said by `oversight.watch_signins`, an account that is gone by `people_left`. What the verdict covers there is
+  again is said by `oversight.watch_signins`, an account that is gone by `people_left`. Who else works there is asked of
+  `user_signin.everybody`: no answer means not known, never nobody (lesson 287). What the verdict covers there is
   `parity_gate.judged`. No import by Google ends a run there, so the run brings the full check and its verdict itself: the
   follow-on `tally-check` after a run of everything, `verify-after-dms` after a catch-up (lesson 275), and nothing may wait for
   an import or offer one (`api_server._adminless`). Before the first client on this route, and after any change to it: `pytest
@@ -777,6 +778,10 @@ with a handler if one can be automatic. What the live kinds taught:
   monitor's. `status_view`'s headline is also on the client's own page, so it never holds a name, an address or a domain. What
   the verdict finds by itself is named in `known_issues.GATE`. A run refused by `readiness.gate` never began: it is no crash,
   and what would have followed it is not owed (`run_watch.not_ready`, lesson 279).
+- **A person's pause of automatic repairs ends with a person's word only** (`api_server._paused_by_a_person`, lesson 288). Every
+  other pause is Bitport's own, after a stopped run or check, and the next full check ends it.
+- **A comment is written before its file is shared**, or Google would email everybody who can see the file about it: so on a first
+  run a colleague's comment is the owner's, naming its author, and only a catch-up posts one as its author.
 - **What people outside share is gone through at every run** (`drive_engine._external_access`, lesson 281), for access can be
   given and copies have to follow their owner's edits; what Google refused is asked for once a day, not every half hour.
 - **Every run looks who has left before it writes anything** (`people_left.look`, lessons 226 and 227): somebody whose
