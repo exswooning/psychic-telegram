@@ -1015,8 +1015,9 @@ export interface MigrationDetail {
   /** Items the tool deliberately did not migrate, by reason. Distinct from
    *  failures: a skip is a decision, not an error. */
   skipped?: { status: string; count: number }[]
-  /** Files Bitport could not move: no Google API copies them (Sites, My Maps, Jamboards, a
-   *  native past the export ceiling whose files.copy also failed), or one is bigger than an
+  /** Files Bitport could not move: no Google API copies them (Sites, My Maps, Google Earth
+   *  projects, Jamboards, a native past the export ceiling whose files.copy also failed),
+   *  nobody may download them (SKIPPED_NO_DOWNLOAD), or one is bigger than an
    *  account's 750 GB a day and could not go today (OVER_DAILY_CAP). Named, for a person. */
   uncopyable?: { user: string; sourceId: string; name: string; status: string; reason: string }[]
   uncopyableCount?: number
@@ -1025,8 +1026,8 @@ export interface MigrationDetail {
   moves?: { moved: number; waiting: number; movedBack: number } | null
   /** From each user's latest source scan: what only a person can move, by type. */
   handWork?: { scanned: number
-               totals: { site: number; map: number; jam: number; form: number; oversized: number }
-               users: { user: string; site: number; map: number; jam: number; form: number; oversized: number }[] } | null
+               totals: { site: number; map: number; earth?: number; jam: number; form: number; oversized: number }
+               users: { user: string; site: number; map: number; earth?: number; jam: number; form: number; oversized: number }[] } | null
   /** Each copied Form and the copy of its responses Sheet, to relink by hand. */
   relink?: { user: string; formName: string; formTargetId: string; sheetName: string; sheetTargetId: string }[]
   failedUsers: Array<{

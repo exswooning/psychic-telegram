@@ -27,7 +27,8 @@ from tests.fakes import FOLDER_MIME, LIMITED
 
 BOB, BOB_NEW, CLIENT, CAROL = "bob@tenanta.com", "bob@tenantb.com", "client@partner.com", "carol@tenantb.com"
 ALICE, ALICE_NEW = "alice@tenanta.com", "alice@tenantb.com"
-LOOKS = {"starred": False, "description": "", "folderColorRgb": None, "copyRequiresWriterPermission": False, "writersCanShare": True}
+LOOKS = {"starred": False, "description": "", "folderColorRgb": None, "copyRequiresWriterPermission": False, "editorsBanned": False,
+         "writersCanShare": True}
 SEEDS = [int(os.environ["HISTORY"])] if os.getenv("HISTORY") else range(int(os.getenv("HISTORIES", "16")))
 TIME = "%Y-%m-%dT%H:%M:%SZ"
 ROLES = ["reader", "commenter", "writer", "fileOrganizer", "organizer"]
@@ -165,9 +166,15 @@ class Side:
         if fid := self.pick():
             of = kind(self.s.store[fid])
             what = self.r.choice([k for k in LOOKS if k in seen(self.s, fid) and (
-                k in ("starred", "description") or of != "shortcut" and (k != "folderColorRgb" or of == "folder"))])
+                k in ("starred", "description") or of != "shortcut" and (k != "folderColorRgb" or of == "folder")
+                and (k not in ("copyRequiresWriterPermission", "editorsBanned") or of != "folder"))])      # a folder has no such ban
             new = {"description": self.name("about"), "folderColorRgb": self.r.choice(["#ac725e", "#d06b64"])}
-            return self.put(fid, what == "description", **{what: new.get(what, not self.s.store[fid].get(what, LOOKS[what]))})
+            new = {what: new.get(what, not self.s.store[fid].get(what, LOOKS[what]))}
+            if what == "editorsBanned":      # one for editors is one for viewers, and ends with it
+                new["copyRequiresWriterPermission"] = True
+            if new.get("copyRequiresWriterPermission") is False:
+                new["editorsBanned"] = False
+            return self.put(fid, what == "description", **new)
 
     def limit(self):
         if fid := self.pick("folder"):

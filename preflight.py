@@ -30,18 +30,10 @@ import argparse
 import sys
 from collections import Counter
 
+from config import NO_EXPORT
+
 FOLDER = "application/vnd.google-apps.folder"
 SHORTCUT = "application/vnd.google-apps.shortcut"
-
-# Native types Google offers no export for at all. files.copy carries them;
-# nothing else can. config.py's transfer-mode notes name the same three.
-NO_EXPORT = {
-    "application/vnd.google-apps.form",
-    "application/vnd.google-apps.site",
-    "application/vnd.google-apps.jam",
-    "application/vnd.google-apps.map",
-    "application/vnd.google-apps.fusiontable",
-}
 
 # Verdicts, worst first.
 NEEDS_COPY = "needs files.copy"

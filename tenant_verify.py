@@ -161,7 +161,7 @@ class TenantCheck:
             q="trashed = false", corpora="drive", driveId=drive_id,
             includeItemsFromAllDrives=True, supportsAllDrives=True, pageSize=1000, pageToken=t,
             fields="nextPageToken,files(id,name,mimeType,md5Checksum,parents,shortcutDetails,inheritedPermissionsDisabled,"
-                   "description,copyRequiresWriterPermission,contentRestrictions)"),      # a star and a colour are each reader's own
+                   "description,copyRequiresWriterPermission,downloadRestrictions(itemDownloadRestriction),contentRestrictions)"),      # a star and a colour are each reader's own
             "files"))
         return {f["id"]: f for f in rows}
 

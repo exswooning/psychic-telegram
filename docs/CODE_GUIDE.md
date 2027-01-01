@@ -673,6 +673,13 @@ with a handler if one can be automatic. What the live kinds taught:
   use, the same one for what lies in no shared drive. It raises where nobody can be asked; that is unknown, never "gone".
   The check does it in `Verifier._inside`, which also names once, on the drive, what the two drives' members differ in
   (every file in a drive lists its members too). `useDomainAdminAccess` opens a drive's own record and members, never an item.
+- **A file closed to downloads, and what Google gives to nobody** (lesson 270). The sharing dialog can forbid downloading,
+  printing and copying to viewers, and since 2025 to editors too. `drive_engine.closed_to` reads the file's OWN ban
+  (`downloadRestrictions.itemDownloadRestriction`): in a shared drive with a ban `copyRequiresWriterPermission` is true of
+  every file in it. The ban for editors can only be set on a file that exists, so `_finish_item` puts it on with the
+  modified time, in one of its two forms and never in both (`_as_written`). A file that reads canDownload=false is
+  recorded by name with what to do (`config.no_copy`) and comes with the next catch-up once it is allowed; a Site, a My Map
+  or a Google Earth project reads so to its own owner. `config.BY_HAND` is the only list of those types.
 - **A star and a folder's colour are one person's own** (`drive_engine.PERSONAL`, lesson 269), never the item's: Google says
   of the colour that "it only applies to your version of Drive". On what somebody owns they come with the item. A colleague's
   item, or one in a shared drive, is migrated in somebody else's name, so `repair.carry_marks` puts each person's on as that

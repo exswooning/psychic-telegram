@@ -280,12 +280,13 @@ describe('MigrationDetail reports what was skipped', () => {
 
   it('says before a run what only a person can move, and after it which forms to relink', async () => {
     fetchMigrationDetail.mockResolvedValue(detail({
-      handWork: { scanned: 2, totals: { site: 1, map: 2, jam: 0, form: 1, oversized: 0 },
+      handWork: { scanned: 2, totals: { site: 1, map: 2, earth: 18, jam: 0, form: 1, oversized: 0 },
                   users: [{ user: 'u@a.com', site: 1, map: 2, jam: 0, form: 1, oversized: 0 }] },
       relink: [{ user: 'u@a.com', formName: 'Signup', formTargetId: 'TF', sheetName: 'Signup (Responses)', sheetTargetId: 'TS' }],
     }))
     render(<MigrationDetail />)
     expect(await screen.findByTestId('hand-map')).toHaveTextContent('My Maps: 2 — no API at all')
+    expect(screen.getByTestId('hand-earth')).toHaveTextContent('Google Earth projects: 18 — Google offers no way to migrate one')
     expect(screen.queryByTestId('hand-jam')).toBeNull()
     // Bitport has linked the new form itself since October when it can sign in as the new Workspace's admin.
     expect(screen.getByTestId('hand-form')).toHaveTextContent('Bitport links the new form to it when it keeps an admin sign-in')

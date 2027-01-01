@@ -3266,7 +3266,8 @@ from api_routes_cap_batches import (
 # The two sign-in routes are the only public ones here: they carry no session, start Google's own sign-in, and keep a
 # token only for an address of the account's source domain that allowed every permission (user_signin.finish).
 import urllib.parse
-from config import Settings  # noqa: F401 -- used by its split-out modules (core.X) and by tests
+import client_report
+from config import BY_HAND, FORM_MIME, Settings  # noqa: F401 -- used by its split-out modules (core.X) and by tests
 
 _SIGNIN_PENDING: dict[str, tuple[int, str]] = {}   # ponytail: in-process; a sign-in begun before an API restart is opened again
 
@@ -4815,12 +4816,13 @@ def _migration_progress(account_id: int | None) -> dict:
         return empty
 
 
-UNCOPYABLE = ("SKIPPED_UNEXPORTABLE", "SKIPPED_EXPORT_TOO_LARGE", "OVER_DAILY_CAP", "KEPT_NEW_EDIT", "COMMENTS_HELD")
+UNCOPYABLE = ("SKIPPED_UNEXPORTABLE", "SKIPPED_EXPORT_TOO_LARGE", "SKIPPED_NO_DOWNLOAD", "OVER_DAILY_CAP", "KEPT_NEW_EDIT",
+              "COMMENTS_HELD")
 
 
 def _uncopyable(conn, limit: int = 200) -> tuple[int, list[dict]]:
-    """Files Bitport could not move: no Google API could copy them (Sites, My Maps,
-    Jamboards; a native over the export ceiling whose files.copy also failed), or one
+    """Files Bitport could not move: no Google API could copy them (config.BY_HAND; a
+    native over the export ceiling whose files.copy also failed), or nobody may, or one
     is bigger than an account's whole daily allowance and Google refused it, or nobody
     fresh was left today (OVER_DAILY_CAP). They need a person, so they are named, not
     only counted. Corpus-scoped like the skipped panel. The name is the record's first
@@ -4834,9 +4836,7 @@ def _uncopyable(conn, limit: int = 200) -> tuple[int, list[dict]]:
                         f"ORDER BY source_user, item_id LIMIT ?", (*UNCOPYABLE, limit)).fetchall()
     out = []
     for r in rows:
-        msg = r["error_message"] or ""
-        name, reason = (msg[len("file: "):].split("\n", 1) + [""])[:2] if msg.startswith("file: ") \
-            else ("", msg)
+        name, reason = client_report.name_and_reason(conn, r["item_id"], r["error_message"])
         out.append({"user": r["source_user"], "sourceId": r["item_id"], "name": name,
                     "status": r["status"], "reason": reason[:300]})
     return n, out
@@ -4845,16 +4845,11 @@ def _uncopyable(conn, limit: int = 200) -> tuple[int, list[dict]]:
 # What only a person can move, by Google type, with what to do -- the scan counts them
 # before a run (discovery's mime_histogram), so nobody meets them for the first time
 # after one.
-HAND_TYPES = {
-    "application/vnd.google-apps.site": "site",
-    "application/vnd.google-apps.map": "map",
-    "application/vnd.google-apps.jam": "jam",
-    "application/vnd.google-apps.form": "form",
-}
+HAND_TYPES = {**{mime: what[0] for mime, what in BY_HAND.items()}, FORM_MIME: "form"}
 
 
 def _hand_work(conn) -> dict:
-    """From each mapped user's latest source scan: Sites, My Maps and Jamboards (no
+    """From each mapped user's latest source scan: Sites, My Maps and the like (no
     API can copy them), Forms (copied, but their responses Sheet has to be relinked by
     hand) and Docs past the export ceiling (copied server-side; only download/upload
     cannot). Totals plus the users who have any."""

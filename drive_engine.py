@@ -42,7 +42,7 @@ from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload, MediaUplo
 
 DOC_RTF_FOR = "application/vnd.google-apps.document"
 from account_in_use import content_written, copy_edited, keeps, settled, versions
-from config import (EXPORT_MIME_MAP, FOLDER_MIME, MOVE_PENDING, OVER_DAILY_CAP, OWED_GRANT, PLACE_PENDING,
+from config import (EXPORT_MIME_MAP, FOLDER_MIME, MOVE_PENDING, OVER_DAILY_CAP, OWED_GRANT, PLACE_PENDING, no_copy,
                     SHORTCUT_MIME, STAGING_MODES, Settings)
 from sample_budget import Budget
 from pagination import every_permission, next_page_token
@@ -94,7 +94,7 @@ LIST_PAGE_SIZE = 1000
 # a lock simply did not exist on the target.
 ITEM_FIELDS = ("id,name,mimeType,parents,modifiedTime,createdTime,size,md5Checksum,"
                "shared,capabilities(canDownload,canListChildren),shortcutDetails,description,starred,"
-               "folderColorRgb,properties,copyRequiresWriterPermission,writersCanShare,"
+               "folderColorRgb,properties,copyRequiresWriterPermission,downloadRestrictions(itemDownloadRestriction),writersCanShare,"
                "contentRestrictions,hasAugmentedPermissions,inheritedPermissionsDisabled")
 # What an outsider's share into a user needs for the client's report: the user's role and a link.
 SHARED_FIELDS = (ITEM_FIELDS.replace("canListChildren)", "canListChildren,canEdit,canComment)")
@@ -106,11 +106,21 @@ _CARRIED_DEFAULTS = {"starred": False, "copyRequiresWriterPermission": False,
                      "writersCanShare": True}
 
 
+def closed_to(f: dict) -> tuple[bool, bool]:
+    """(its viewers, its editors too) may not download, print or copy a file, by the file's own setting. In a shared drive
+    with such a ban `copyRequiresWriterPermission` says so of every file in it, and each copy got a ban of its own (270)."""
+    own = (f.get("downloadRestrictions") or {}).get("itemDownloadRestriction")
+    if own is None:
+        return bool(f.get("copyRequiresWriterPermission")), False
+    editors = bool(own.get("restrictedForWriters"))
+    return editors or bool(own.get("restrictedForReaders")), editors
+
+
 def carried_metadata(item: dict) -> dict:
     """The item's own writable metadata, to set as the TARGET user. starred is
     per user, so it can never ride on the source user's copy call."""
     out = {k: item[k] for k, default in _CARRIED_DEFAULTS.items()
-           if k in item and item[k] != default}
+           if k in item and item[k] != default and (k != "copyRequiresWriterPermission" or closed_to(item)[0])}
     if item.get("description"):      # here for every way a copy is made: an imported Doc, a rebuilt Form and a folder lost it
         out["description"] = item["description"]
     if item.get("properties"):
@@ -125,16 +135,26 @@ def carried_metadata(item: dict) -> dict:
 # What a person sees of an item besides its name, place and content, each with Drive's own default: compared by a
 # catch-up, which used to leave them as they were on the day of the first copy (lesson 230). A folder nobody gave a colour
 # reads grey (infinexcreation.com, 1 Jan 2027).
-_LOOKS = {**_CARRIED_DEFAULTS, "description": "", "folderColorRgb": "#8f8f8f"}
+_LOOKS = {**_CARRIED_DEFAULTS, "downloadRestrictions": False, "description": "", "folderColorRgb": "#8f8f8f"}
 # Two of them Drive keeps for each person, not for the item: "If you change any colors, it only applies to your version of
 # Drive" (support.google.com/drive/answer/2375091). Their own items bring them along; the rest is repair.carry_marks' (269).
 PERSONAL = ("starred", "folderColorRgb")
 
 
 def _looks(f: dict) -> dict:
+    f = {**f, **dict(zip(("copyRequiresWriterPermission", "downloadRestrictions"), closed_to(f)))}
     return {k: f.get(k, default) or default if k != "writersCanShare" else f.get(k) is not False for k, default in _LOOKS.items()
             if (k != "folderColorRgb" or f.get("mimeType") == FOLDER_MIME and f.get(k))
             and (f.get("mimeType") != SHORTCUT_MIME or k in ("starred", "description"))}      # the rest is what it points at
+
+
+def _as_written(looks: dict, item: dict) -> dict:
+    """These settings as an update takes them: Google wants the download ban in one of its two forms, never in both."""
+    if "downloadRestrictions" not in looks:
+        return looks
+    viewers, editors = closed_to(item)
+    return {**{k: v for k, v in looks.items() if k != "copyRequiresWriterPermission"}, "downloadRestrictions": {
+        "itemDownloadRestriction": {"restrictedForReaders": viewers, "restrictedForWriters": editors}}}
 
 
 def marks(f: dict) -> dict:
@@ -145,6 +165,7 @@ def marks(f: dict) -> dict:
 # The same settings as the one-to-one check names them when the old item has one and its copy has not.
 SETTING_TEXT = {"starred": "the star", "description": "the description", "folderColorRgb": "the folder colour",
                 "copyRequiresWriterPermission": "viewers may not download, print or copy it",
+                "downloadRestrictions": "editors may not download, print or copy it",
                 "writersCanShare": "editors may not share it", "lock": "locked against changes",
                 "inheritedPermissionsDisabled": "only chosen people may open it"}
 CLOSED_THERE = "whoever its folder lets in may open it"
@@ -170,7 +191,7 @@ def setting_diffs(src: dict, tgt: dict) -> list[str]:
             for k, v in lost_settings(src, tgt).items()]
 
 
-CARRIED_KEYS = tuple(_CARRIED_DEFAULTS) + ("properties", "folderColorRgb", "createdTime", "appProperties")
+CARRIED_KEYS = tuple(_CARRIED_DEFAULTS) + ("downloadRestrictions", "properties", "folderColorRgb", "createdTime", "appProperties")
 
 
 # The item a Drive worker thread is on, so a dropped setting is recorded against it (each thread has
@@ -200,7 +221,7 @@ def with_carried_fallback(send, body: dict):
         return send(body)
     except PermanentAPIError as exc:
         extra = [k for k in CARRIED_KEYS if k in body]
-        if not extra or not (re.search(r"(?:HTTP|HttpError)\s+400\b", str(exc))
+        if not extra or not (re.search(r"(?:HTTP|HttpError)\s+400\b", str(exc)) or "downloadRestrictions" in extra
                              or "teamDrivesSharingRestrictionNotAllowed" in str(exc)):
             raise
         log.warning("Drive refused a write carrying %s (%s); retrying without them",
@@ -1984,15 +2005,8 @@ class DriveMigrator:
             return
 
         if not item.get("capabilities", {}).get("canDownload", True):
-            # Google reads canDownload=false on a Site, a My Maps or a Jamboard to its own owner: no bytes exist.
-            # That is "no API can copy it" (named, listed for a person), not a download ban (c09, a. -> b.).
-            from inventory import UNEXPORTABLE
-            if item.get("mimeType") in UNEXPORTABLE - {"application/vnd.google-apps.form"}:
-                self.db.log_audit(self.source_user, item["id"], "file", "SKIPPED_UNEXPORTABLE",
-                                  _named(item, f"no API can copy a {item['mimeType']}"))
-            else:
-                self.db.log_audit(self.source_user, item["id"], "file",
-                                  "SKIPPED_NO_DOWNLOAD", "capabilities.canDownload=false")
+            status, why = no_copy(item.get("mimeType") or "")
+            self.db.log_audit(self.source_user, item["id"], "file", status, _named(item, why))
             self._bump("skipped")
             return
 
@@ -4371,7 +4385,9 @@ class DriveMigrator:
         # restore that stuck when made (9 Nov 2026: rebuilt Forms read their last edit time while the
         # restore had reported success) -- checked again after it settles, like a commented file.
         late = bool(commented) or item.get("mimeType") == "application/vnd.google-apps.form"
-        self._restore_modified_time(target_id, item, writes_applied, late_bump=late)
+        editors = closed_to(item)[1]      # Google takes this ban only for a file that exists (270)
+        self._restore_modified_time(target_id, item, writes_applied or editors, late_bump=late,
+                                    also={"downloadRestrictions": True} if editors else None)
         self._apply_lock(target_id, item)
         if shareable and sharing_ran:
             self.db.clear_acl_pending(self.source_user, item["id"])
@@ -4565,7 +4581,7 @@ class DriveMigrator:
         try:
             done = with_carried_fallback(lambda b: self._retry(lambda: self.tgt.files().update(
                 fileId=target_id, body=b, supportsAllDrives=True, fields="id,modifiedTime",
-            ).execute(), label="drive.files.update.mtime"), {"modifiedTime": mtime, **(also or {})})
+            ).execute(), label="drive.files.update.mtime"), {"modifiedTime": mtime, **_as_written(also or {}, item)})
             got = (done or {}).get("modifiedTime")
             # The reply names what Drive stored, so this costs no extra call.
             if got and got[:19] != mtime[:19]:

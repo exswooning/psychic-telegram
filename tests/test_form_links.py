@@ -56,7 +56,7 @@ def test_the_scan_counts_what_only_a_person_can_move_and_the_pairs_resolve(db):
                      "VALUES ('u@tenanta.com', 'u@tenantb.com', 'user', 'DONE')")
         for at, hist in (("2026-10-01", {"application/vnd.google-apps.site": 9}),     # older scan
                          ("2026-10-04", {"application/vnd.google-apps.site": 1,
-                                         "application/vnd.google-apps.map": 2,
+                                         "application/vnd.google-apps.map": 2, "application/vnd.google-apps.earth": 4,
                                          "application/vnd.google-apps.form": 3,
                                          "application/pdf": 50})):
             conn.execute("INSERT INTO discovery(source_user, scanned_at, mime_histogram, oversized_native) "
@@ -65,8 +65,8 @@ def test_the_scan_counts_what_only_a_person_can_move_and_the_pairs_resolve(db):
     db.record_mapping("u@tenanta.com", "SHEET1", "TSHEET1", "file", source_name="Signup (Responses)")
     db.log_audit("u@tenanta.com", "FORM1", "form_link", "RELINK_BY_HAND", "sheet: SHEET1")
     hw = api_server._hand_work(db.conn)
-    assert hw["totals"] == {"site": 1, "map": 2, "jam": 0, "form": 3, "oversized": 1}
-    assert hw["users"] == [{"user": "u@tenanta.com", "site": 1, "map": 2, "jam": 0, "form": 3, "oversized": 1}]
+    assert hw["totals"] == {"site": 1, "map": 2, "earth": 4, "jam": 0, "form": 3, "oversized": 1}
+    assert hw["users"] == [{"user": "u@tenanta.com", **hw["totals"]}]
     assert api_server._relinks(db.conn) == [{
         "user": "u@tenanta.com", "formName": "Signup", "formTargetId": "TFORM1",
         "sheetName": "Signup (Responses)", "sheetTargetId": "TSHEET1"}]

@@ -74,14 +74,14 @@ def waiting_for_catch_up(result: dict, account_id) -> bool:
 
 # Audit statuses that are a decision with a reason, not a failure.
 REMAINDER = {
-    "SKIPPED_UNEXPORTABLE": "no API can copy it (Sites, My Maps, Jamboards); listed for a person",
+    "SKIPPED_UNEXPORTABLE": "Google gives it to nobody, its owner included (a Site, a Google Earth project ...); listed for a person",
     "SKIPPED_UNMAPPED_IDENTITY": "a sharing grant to a deleted account (no email to map)",
     "SKIPPED_GRANTEE_NOT_ON_GOOGLE": "a share with someone who has no Google account",
     "SKIPPED_NOT_A_USER": "a group that is in a shared drive and has no group in the new Workspace",
     "SKIPPED_RESHARE_BY_OWNER": "an outsider's file: the user has a copy; only its owner can share the original again",
     "SKIPPED_NO_PERMISSION": "an outsider's file whose sharing this person may not read",
     "SKIPPED_OTHER_ORG_SHARED_DRIVE": "in another organisation's shared drive; stays there",
-    "SKIPPED_NO_DOWNLOAD": "its owner does not allow a copy",
+    "SKIPPED_NO_DOWNLOAD": "its owner or a rule of the old Workspace lets nobody download or copy it; listed for a person",
     "SKIPPED_LIMITED": "a folder only chosen people may open, and this person is not one of them",
     "SKIPPED_EXPORT_TOO_LARGE": "over Google's export limit and not copyable; download it by hand",
     "SKIPPED_UNRESOLVED_TARGET": "a shortcut to a file that has no copy",

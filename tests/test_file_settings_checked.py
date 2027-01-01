@@ -7,7 +7,7 @@ import known_issues
 import verification_coverage
 from drive_engine import _LOOKS, CLOSED_THERE, SETTING_TEXT, setting_diffs
 from tests.conftest import SRC_USER, TGT_USER
-from tests.fakes import LIMITED
+from tests.fakes import LIMITED, http_error
 from tests.test_catch_up_both_sides import BOB_NEW, THEIRS, d  # noqa: F401
 from verify_sample import DRIVE_META_FIELDS, Verifier, compare_drive_file
 
@@ -100,6 +100,48 @@ def test_a_star_in_a_shared_drive_is_one_persons_own():
     assert compare_drive_file(box, {**box, **grey}, "/", "/") == ["setting not carried: the folder colour"]
 
 
+def test_a_file_closed_to_its_editors_arrives_closed_and_opens_again(w):
+    """Its owner may switch off downloading, printing and copying for editors too. It arrived closed for viewers only, and
+    nothing said so (lesson 270)."""
+    old, new = w.src.store[w.fid], w.there
+    both = lambda m: (bool(m.get("copyRequiresWriterPermission")), bool(m.get("editorsBanned")))      # noqa: E731
+    doc = w.src.add_native("Plan")
+    w.src.store[doc].update(editorsBanned=True)
+    old.update(editorsBanned=True, modifiedTime="2031-01-01T00:00:00Z")
+    w.go()
+    there = w.tgt.store[w.copy(doc)]
+    assert both(new) == both(there) == (True, True) and there["modifiedTime"] == w.src.store[doc]["modifiedTime"]
+    assert w.check()["differences"] == []
+    there.update(editorsBanned=False, copyRequiresWriterPermission=False)
+    (found,) = w.check()["differences"]
+    assert found["diffs"] == [f"setting not carried: {SETTING_TEXT[k]}" for k in ("copyRequiresWriterPermission", "downloadRestrictions")]
+    assert known_issues.classify("drive", found) == "drive.settings"
+    assert w.repair({"differences": [found]})["errors"] == [] and both(there) == (True, True) and w.check()["differences"] == []
+    w.src.store[doc].update(editorsBanned=False, copyRequiresWriterPermission=True)      # its viewers still may not
+    w.go()
+    assert both(there) == (True, False)
+    w.src.store[doc].update(copyRequiresWriterPermission=False)
+    w.go()
+    assert both(there) == (False, False) and w.check()["differences"] == []
+
+
+def test_a_ban_google_refuses_is_on_record_and_costs_nothing_else(w, monkeypatch):
+    real = type(w.tgt.files())._update
+
+    def refuse(self, body=None, **kw):
+        if "downloadRestrictions" in (body or {}):
+            raise http_error(403, "insufficientFilePermissions", "not for this file")
+        return real(self, body=body, **kw)
+    monkeypatch.setattr(type(w.tgt.files()), "_update", refuse)
+    fid = w.src.add_binary("x.pdf", data=b"x", mtime="2020-02-02T00:00:00Z")
+    w.src.store[fid].update(editorsBanned=True)
+    w.go()
+    there = w.tgt.store[w.copy(fid)]
+    assert there["modifiedTime"] == "2020-02-02T00:00:00Z" and there["copyRequiresWriterPermission"]
+    assert w.db.get_audit(SRC_USER, fid, "carried")["error_message"].startswith("downloadRestrictions: ")
+    assert [x["diffs"] for x in w.check()["differences"]] == [["setting not carried: editors may not download, print or copy it"]]
+
+
 def test_a_shortcut_has_no_sharing_rule_of_its_own():
     """Google says no to all of them for a shortcut (read live, 1 Jan 2027)."""
     link = {"mimeType": "application/vnd.google-apps.shortcut", "writersCanShare": False, "copyRequiresWriterPermission": True}
@@ -108,6 +150,6 @@ def test_a_shortcut_has_no_sharing_rule_of_its_own():
 
 def test_the_check_asks_google_for_every_setting_it_compares():
     """And before the people: a file whose list of people cannot be read is asked for again up to there."""
-    asked = DRIVE_META_FIELDS.split(",permissions(", 1)[0].split(",")
-    assert {*_LOOKS, LIMITED, "driveId"} <= set(asked) and any(f.startswith("contentRestrictions") for f in asked)
+    asked = {f.split("(")[0] for f in DRIVE_META_FIELDS.split(",permissions(", 1)[0].split(",")}
+    assert {*_LOOKS, LIMITED, "driveId", "contentRestrictions"} <= asked
     assert set(SETTING_TEXT) == {*_LOOKS, LIMITED, "lock"}

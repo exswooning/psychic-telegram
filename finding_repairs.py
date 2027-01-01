@@ -169,7 +169,8 @@ def _meta(svc, fid):
         fileId=fid,
         supportsAllDrives=True,
         fields="id,name,mimeType,parents,owners(emailAddress),ownedByMe,createdTime,modifiedTime,version,md5Checksum,size,trashed,appProperties,"
-               "starred,description,folderColorRgb,copyRequiresWriterPermission,writersCanShare,contentRestrictions,driveId,"
+               "starred,description,folderColorRgb,copyRequiresWriterPermission,downloadRestrictions(itemDownloadRestriction),"
+               "writersCanShare,contentRestrictions,driveId,"
                "inheritedPermissionsDisabled",
     )
     captured = {}

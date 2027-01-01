@@ -22,7 +22,7 @@ import os
 import sys
 from datetime import datetime, timezone
 
-from config import OVER_DAILY_CAP, OWED_GRANT
+from config import OVER_DAILY_CAP, OWED_GRANT, no_copy
 
 OPEN_URL = "https://drive.google.com/open?id="
 
@@ -67,6 +67,21 @@ def _first_line(text: str | None) -> str:
     return (text or "").split("\n", 1)[0][:200]
 
 
+def name_and_reason(conn, sid: str, err: str | None) -> tuple[str, str]:
+    """A file that stayed behind: its name and why (drive_engine._named). Records from before lesson 270 have no name; the
+    list of the old Drive that a run keeps has it."""
+    err = err or ""
+    if err.startswith("file: "):
+        name, _, reason = err[len("file: "):].partition("\n")
+        return name, reason
+    kept = _rows(conn, "SELECT source_snapshot FROM migration_source_manifest WHERE source_id=? LIMIT 1", (sid,))
+    try:
+        item = json.loads(kept[0][0] or "{}") if kept else {}
+    except ValueError:
+        item = {}
+    return item.get("name") or "", no_copy(item.get("mimeType") or "")[1] if err == "capabilities.canDownload=false" else err
+
+
 def collect(conn, target_domain: str = "") -> dict:
     """Every section as plain rows: (title, explanation, header, rows)."""
     import known_issues
@@ -96,14 +111,18 @@ def collect(conn, target_domain: str = "") -> dict:
 
     not_copied = []
     for u, sid, typ, st, err in audit("item_type IN ('file','folder') AND (status LIKE 'FAILED%' OR status IN (?, "
-                                      "'SKIPPED_UNEXPORTABLE'))", (OVER_DAILY_CAP,)):
+                                      "'SKIPPED_UNEXPORTABLE', 'SKIPPED_NO_DOWNLOAD'))", (OVER_DAILY_CAP,)):
         kind = known_issues.classify_failure(typ, err or "") if st.startswith("FAILED") else st
         k = next((r for r in known_issues.RUN_KINDS if r[0] == kind), None)
-        todo = (k[5] if k else {"SKIPPED_UNEXPORTABLE": "No API copies it (Site, My Map, Jamboard): rebuild it, or "
-                                "export it by hand from the old account.",
-                                OVER_DAILY_CAP: "Over Google's daily copy allowance: the next run copies it."}.get(
-                    st, "The next run retries it; if it stays, open it from the old account."))
-        not_copied.append([T(u), name_of.get(sid) or _first_line(err), st, _first_line(err), todo, link(sid)])
+        name, why = name_and_reason(conn, sid, err)
+        why, _, how = why.partition(": ") if st.startswith("SKIPPED") else (why, "", "")
+        todo = k[5] if k else how[:1].upper() + how[1:] or {
+            "SKIPPED_UNEXPORTABLE": "No API copies it: rebuild it, or export it by hand from the old account.",
+            OVER_DAILY_CAP: "Over Google's daily copy allowance: the next run copies it."}.get(
+            st, "The next run retries it; if it stays, open it from the old account.")
+        if st == "SKIPPED_NO_DOWNLOAD":
+            todo += ". Somebody else's file: its owner allows it, or shares it with the new address"
+        not_copied.append([T(u), name_of.get(sid) or name or _first_line(err), st, _first_line(why), todo, link(sid)])
 
     incoming, by_owner = [], collections.defaultdict(lambda: [0, set()])
     for u, sid, typ, st, err in audit("item_type='incoming_share' AND status='SKIPPED_RESHARE_BY_OWNER'"):

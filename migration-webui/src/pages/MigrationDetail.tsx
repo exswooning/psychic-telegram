@@ -766,11 +766,12 @@ export const MigrationDetail: React.FC = () => {
           <Part on={tab === 'checks'}>
           {(() => {
             const t = d.handWork?.totals
-            const found = !!t && (t.site + t.map + t.jam + t.form + t.oversized) > 0
+            const found = !!t && (t.site + t.map + (t.earth ?? 0) + t.jam + t.form + t.oversized) > 0
             if (!found && !d.relink?.length) return null
             const how: [keyof NonNullable<typeof t>, string, string][] = [
               ['site', 'Google Sites', 'no API can copy or export a Site (Drive gives its text only). Rebuild it on the target, or have the source admin share it with the target user so they can use Duplicate site.'],
               ['map', 'My Maps', 'no API at all. On the source: ⋮ → Export to KML/KMZ; on the target: My Maps → Create map → Import.'],
+              ['earth', 'Google Earth projects', 'Google offers no way to migrate one. In the old account, on Google Earth\'s home screen: ⋮ → Export as KML file. In the new account: New → Import file.'],
               ['jam', 'Jamboards', 'Jamboard is discontinued: export each to PDF while it still opens.'],
               ['form', 'Forms', 'migrated with their questions; the answers are in the linked Sheet. Bitport links the new form to it when it keeps an admin sign-in for the new Workspace. Otherwise link it by hand: it is listed below once migrated.'],
               ['oversized', 'Docs past the 10 MB export limit', 'migrated as they are. Nothing to do unless one is listed as failed.'],
@@ -783,9 +784,9 @@ export const MigrationDetail: React.FC = () => {
                     <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
                       Found by the source scan of {d.handWork!.scanned.toLocaleString()} user(s), before migrating:
                     </Typography>
-                    {how.filter(([k]) => t[k] > 0).map(([k, label, what]) => (
+                    {how.filter(([k]) => (t[k] ?? 0) > 0).map(([k, label, what]) => (
                       <Typography key={k} variant="body2" sx={{ ml: 1, mb: 0.5 }} data-testid={`hand-${k}`}>
-                        <strong>{label}: {t[k].toLocaleString()}</strong> — {what}
+                        <strong>{label}: {t[k]!.toLocaleString()}</strong> — {what}
                       </Typography>
                     ))}
                   </>
@@ -822,8 +823,10 @@ export const MigrationDetail: React.FC = () => {
                 ({(d.uncopyableCount ?? d.uncopyable.length).toLocaleString()})
               </Typography>
               <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                Google offers no way to migrate a Site, a My Map or a Jamboard, so someone rebuilds it in the new
-                Workspace. Also listed: a file too big for Google to hand over today, which the next run tries again;
+                Google offers no way to migrate a Site, a My Map, a Google Earth project or a Jamboard, so someone brings
+                it to the new Workspace by hand. Also listed: a file that nobody may download or copy, by its
+                owner&apos;s choice or a rule of the old Workspace, which the next catch-up migrates once that is allowed;
+                a file too big for Google to hand over today, which the next run tries again;
                 a file edited in both Workspaces since it was migrated; and a file with new comments that Google might
                 send to somebody outside by email. Each link opens it in the old Workspace.
               </Typography>

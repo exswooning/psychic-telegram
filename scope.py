@@ -171,10 +171,13 @@ DRIVE_SCOPE = [
     ScopeItem("drive", "Trashed items", NONE,
               "Excluded by the trashed=false query filter"),
     ScopeItem("drive", "DLP / copy-protected files", NONE,
-              "capabilities.canDownload=false. Logged SKIPPED_NO_DOWNLOAD"),
+              "Google gives them to nobody (capabilities.canDownload=false). Named on the migration page and in the "
+              "client's report, and migrated by the next catch-up once their owner allows it (SKIPPED_NO_DOWNLOAD). "
+              "So is what no API copies, with how its owner brings it over: Sites, My Maps, Google Earth projects "
+              "(config.BY_HAND)"),
     ScopeItem("drive", "Drive labels", NONE,
               "Drive Labels API not implemented. Custom properties, the star, "
-              "folder colour, creation date, 'viewers cannot download', "
+              "folder colour, creation date, 'viewers (or editors too) cannot download', "
               "'writers can share' and a file's lock ARE carried"),
     ScopeItem("drive", "Activity log / audit trail", NONE,
               "Source-tenant history is not transferable"),

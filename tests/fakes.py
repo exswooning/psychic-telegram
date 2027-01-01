@@ -534,6 +534,12 @@ class FakeDrive(FakeService):
     def shown(self, meta: dict) -> dict:
         """An item as files.list and files.get give it."""
         f, drive = copy.deepcopy(meta), self.drive_of(meta["id"])
+        if f.get("mimeType") != FOLDER_MIME:      # a ban for editors is one for viewers too, and Google always says both
+            f["downloadRestrictions"] = {"itemDownloadRestriction": {
+                "restrictedForReaders": bool(f.get("copyRequiresWriterPermission") or f.get("editorsBanned")),
+                "restrictedForWriters": bool(f.pop("editorsBanned", False))}}
+            if f["downloadRestrictions"]["itemDownloadRestriction"]["restrictedForReaders"]:
+                f["copyRequiresWriterPermission"] = True
         if not drive:
             f["shared"] = self._shared_flag(f["id"])
             if f.get("owners"):      # one a test stored itself stands
@@ -728,6 +734,7 @@ class _DriveFiles:
     def _create(self, body: dict, media_body=None, fields: str = "",
                 **_):
         assert LIMITED not in body, "Google documents limited access for files.update only"
+        assert "downloadRestrictions" not in body, "Google documents a ban for editors for files.update only"
         fid = self.s._new_id("new")
         # "root" is a real-API alias for the impersonated user's My Drive;
         # resolve it to the concrete id so parent-scoped queries still match.
@@ -800,6 +807,7 @@ class _DriveFiles:
         """
         body = body or {}
         assert LIMITED not in body, "Google documents limited access for files.update only"
+        assert "downloadRestrictions" not in body, "Google documents a ban for editors for files.update only"
         src = self.s
         if fileId not in src.store:
             raise http_error(404, "notFound", fileId)
@@ -927,6 +935,16 @@ class _DriveFiles:
             if p not in seen:
                 seen.add(p)
                 up += (self.s.store.get(p) or {}).get("parents") or []
+        if (ban := (body or {}).get("downloadRestrictions")) or "copyRequiresWriterPermission" in (body or {}):
+            assert not (ban and "copyRequiresWriterPermission" in body), "Google: the two forms of the ban might conflict"
+            ban = (ban or {"itemDownloadRestriction": {"restrictedForReaders": body.get("copyRequiresWriterPermission"),
+                                                       "restrictedForWriters": bool(meta.get("editorsBanned")) and body.get(
+                                                           "copyRequiresWriterPermission")}})["itemDownloadRestriction"]
+            if meta.get("mimeType") == FOLDER_MIME:
+                raise http_error(403, "insufficientFilePermissions", "a folder has no download ban of its own")
+            meta["editorsBanned"] = bool(ban["restrictedForWriters"])
+            meta["copyRequiresWriterPermission"] = bool(ban["restrictedForReaders"] or ban["restrictedForWriters"])
+            body = {k: v for k, v in body.items() if k not in ("downloadRestrictions", "copyRequiresWriterPermission")}
         if (body or {}).get(LIMITED) and meta.get("mimeType") != FOLDER_MIME:
             raise http_error(403, "cannotDisableInheritedPermissions", "limited access isn't available for files")
         if _locked(meta) and (media_body is not None or "name" in (body or {})):

@@ -156,7 +156,7 @@ def _drive_file_workers() -> int:
         return 6
 DRIVE_META_FIELDS = ("id,name,mimeType,parents,size,md5Checksum,modifiedTime,trashed,ownedByMe,version,"
                      "inheritedPermissionsDisabled,starred,description,folderColorRgb,copyRequiresWriterPermission,"
-                     "writersCanShare,contentRestrictions(readOnly,reason),driveId,"
+                     "downloadRestrictions(itemDownloadRestriction),writersCanShare,contentRestrictions(readOnly,reason),driveId,"
                      "permissions(id,type,role,emailAddress,domain,deleted,expirationTime,view)")
 # Files larger than this are compared by size and MD5 only. Both sides are read into
 # memory to hash, and a sample is small; a 2 GB video is not what it is for.

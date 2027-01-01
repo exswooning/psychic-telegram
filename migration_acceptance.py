@@ -11,10 +11,10 @@ import uuid
 
 from db import utc_now
 
-# What no API can copy (a Site, a My Map, a Jamboard): recorded once with its name and listed for a person
+# What no API can copy (config.BY_HAND) or nobody may: recorded once with its name and listed for a person
 # (api_server.UNCOPYABLE, Migration detail). Not a mapping gap: counting it failed c09 on a. -> b. five times over one
 # My Map (7 Dec 2026). Owed statuses (OVER_DAILY_CAP, OWED_*) stay gaps -- those still move.
-HAND_WORK = ("SKIPPED_UNEXPORTABLE",)
+HAND_WORK = ("SKIPPED_UNEXPORTABLE", "SKIPPED_NO_DOWNLOAD")
 
 
 def _hand_work(db, source: str, sid: str, kind: str) -> bool:

@@ -87,6 +87,22 @@ OWED_GRANT = "OWED_GRANTEE_NO_ACCOUNT"
 OVER_DAILY_CAP = "OVER_DAILY_CAP"
 SHORTCUT_MIME = "application/vnd.google-apps.shortcut"
 
+# What only a person can move, because Google hands it to nobody: {type: (short name, what people call it, one of it, what to
+# do)}. The only such list: a Google Earth project was on none of the five there used to be, and 18 of dharan.gov.np's stayed
+# behind with a count and no name (lesson 270).
+BY_HAND: dict[str, tuple[str, str, str, str]] = {
+    "application/vnd.google-apps.site": ("site", "Google Sites", "a Google Site",
+        "its owner rebuilds it in the new account, or shares it with the new account and uses Duplicate site there"),
+    "application/vnd.google-apps.map": ("map", "My Maps", "a My Map",
+        "its owner exports it to KML in the old account and imports that file into a new map in the new one"),
+    "application/vnd.google-apps.earth": ("earth", "Google Earth projects", "a Google Earth project",
+        "its owner exports it as a KML file on Google Earth's home screen in the old account and imports that file in the new one"),
+    "application/vnd.google-apps.jam": ("jam", "Jamboard files", "a Jamboard file",
+        "Jamboard closed on 31 Dec 2024: save it as a PDF while it still opens"),
+}
+FORM_MIME = "application/vnd.google-apps.form"
+NO_EXPORT = {*BY_HAND, FORM_MIME, "application/vnd.google-apps.fusiontable"}      # a Form is rebuilt instead
+
 # Native Google types this engine knows how to round-trip through an OOXML
 # export/import, mapped to (export mimeType, file extension). Anything not in
 # this map (Forms, Sites, Jamboard, Maps, Fusion Tables, ...) has no export
@@ -107,6 +123,17 @@ EXPORT_MIME_MAP: dict[str, tuple[str, str]] = {
     "application/vnd.google-apps.drawing": ("image/png", ".png"),
     "application/vnd.google-apps.script": ("application/vnd.google-apps.script+json", ".json"),
 }
+
+
+def no_copy(mime: str) -> tuple[str, str]:
+    """(audit status, why and what a person does, in the one sentence the page shows) for a file Google lets nobody download.
+    It says so of a Site or an Earth project to its own owner too: there is nothing to download, and nobody forbade it."""
+    if mime in BY_HAND:
+        return "SKIPPED_UNEXPORTABLE", "no API can copy {2}: {3}".format(*BY_HAND[mime])
+    if mime.startswith("application/vnd.google-apps.") and mime not in (*EXPORT_MIME_MAP, FORM_MIME, "application/vnd.google-apps.vid"):
+        return "SKIPPED_UNEXPORTABLE", f"no API can copy a file of this kind ({mime.rsplit('.', 1)[-1]}): its owner makes it again in the new account"
+    return "SKIPPED_NO_DOWNLOAD", ("its owner, or a rule of the old Workspace, lets nobody download or copy it: once that is allowed "
+                                   "(in the old account, Share and then Settings) the next catch-up migrates it")
 
 # Fields requested on every files.list/files.get call. Keep this the single
 # definition so discovery, drive_engine and verify all see the same shape.

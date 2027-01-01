@@ -14,10 +14,14 @@ production and invisible in a code review:
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
+import client_report
+import migration_acceptance
 from config import FOLDER_MIME
-from drive_engine import STRAY_GRANTS_LIMIT
+from drive_engine import STRAY_GRANTS_LIMIT, DriveMigrator
 from resilience import PermanentAPIError, QuotaExhausted
 from tests.conftest import SRC_USER, TGT_USER
 from tests.fakes import http_error
@@ -163,21 +167,43 @@ def test_oversized_native_stays_skipped_when_the_copy_also_fails(
     assert auth.target_drive(TGT_USER).count() == 0
 
 
-def test_undownloadable_file_is_skipped(migrator, auth, db):
+def test_a_file_nobody_may_copy_is_named_and_comes_once_it_may_be(migrator, auth, db, settings, quota):
+    """dharan.gov.np left 5 behind with a count and no name (lesson 270)."""
     src = auth.source_drive(SRC_USER)
     fid = src.add_binary("dlp.pdf", can_download=False)
     migrator.run()
-    assert db.get_audit(SRC_USER, fid, "file")["status"] == "SKIPPED_NO_DOWNLOAD"
+    row = db.get_audit(SRC_USER, fid, "file")
+    assert row["status"] == "SKIPPED_NO_DOWNLOAD" and row["error_message"].startswith("file: dlp.pdf\nits owner, or a rule of")
+    (line,) = client_report.collect(db.conn)["not_copied"]
+    assert line[1] == "dlp.pdf" and line[3].startswith("its owner") and line[4].startswith("Once that is allowed") and "somebody else" in line[4].lower()
+    src.store[fid]["capabilities"]["canDownload"] = True
+    DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota).run(delta=True)
+    assert db.get_target_id(SRC_USER, fid, "file") and db.get_audit(SRC_USER, fid, "file")["status"] == "SUCCESS"
 
 
-def test_a_my_maps_that_reads_undownloadable_is_named_as_uncopyable(migrator, auth, db):
-    """Google reads canDownload=false on its owner's My Maps (c09's Ward Boundary Map, a. -> b., 18 Nov 2026)."""
+@pytest.mark.parametrize("kind,says", [("map", "a My Map: its owner exports it to KML"), ("earth", "a Google Earth project: its owner exports it as a KML"),
+                                       ("site", "a Google Site: its owner rebuilds it"), ("newthing", "a file of this kind (newthing): its owner")])
+def test_what_google_gives_to_nobody_is_named_with_what_to_do(migrator, auth, db, kind, says):
+    """Google reads canDownload=false on a My Map to its own owner (c09's Ward Boundary Map, a. -> b., 18 Nov 2026), and on a
+    Google Earth project: 18 of dharan.gov.np's read as files their owners had closed (lesson 270)."""
     src = auth.source_drive(SRC_USER)
-    fid = src.add_native("Ward Boundary Map", kind="map")
+    fid = src.add_native("Ward Boundary Map", kind=kind)
     src.store[fid]["capabilities"]["canDownload"] = False
     migrator.run()
     row = db.get_audit(SRC_USER, fid, "file")
-    assert row["status"] == "SKIPPED_UNEXPORTABLE" and "Ward Boundary Map" in (row["error_message"] or "")
+    assert row["status"] == "SKIPPED_UNEXPORTABLE" and row["error_message"].startswith(f"file: Ward Boundary Map\nno API can copy {says}")
+    assert "." not in row["error_message"].split("\n", 1)[1]      # the page shows its first sentence
+
+
+def test_a_record_from_before_gets_its_name_from_the_list_of_the_old_drive(db):
+    migration_acceptance.ensure(db)
+    with db.write() as c:
+        for sid, name, kind in (("e1", "Wards", "vnd.google-apps.earth"), ("p1", "Plan.pdf", "pdf")):
+            c.execute("INSERT INTO migration_source_manifest VALUES('r','drive','file',?,?,'PENDING',NULL,NULL)",
+                      (sid, json.dumps({"name": name, "mimeType": "application/" + kind})))
+    earth, pdf, gone = (client_report.name_and_reason(db.conn, sid, "capabilities.canDownload=false") for sid in ("e1", "p1", "gone"))
+    assert earth[0] == "Wards" and earth[1].startswith("no API can copy a Google Earth project")
+    assert pdf[0] == "Plan.pdf" and pdf[1].startswith("its owner") and gone == ("", pdf[1])
 
 
 def test_unexportable_native_types_fall_back_to_a_copy(migrator, auth, db):

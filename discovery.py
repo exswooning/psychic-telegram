@@ -29,7 +29,7 @@ import logging
 from collections import Counter, defaultdict
 from typing import Iterator
 
-from config import DRIVE_FILE_FIELDS, FOLDER_MIME, SHORTCUT_MIME, Settings
+from config import BY_HAND, DRIVE_FILE_FIELDS, FOLDER_MIME, FORM_MIME, SHORTCUT_MIME, Settings
 from db import MigrationDB
 from pagination import next_page_token
 from resilience import RateLimiter, retry_on_google_error
@@ -125,9 +125,7 @@ def _compute_depths(items: dict[str, dict], root_id: str) -> dict[str, int]:
 
 # Types only a person can move (or that need a hand step) are always kept, however rare: the top-40 cut dropped a
 # mailbox's one Site or My Map from the histogram, and the scan report's "only a person can move" read 0 (28 Nov 2026).
-ALWAYS_COUNTED = ("application/vnd.google-apps.site", "application/vnd.google-apps.map",
-                  "application/vnd.google-apps.jam", "application/vnd.google-apps.form",
-                  "application/vnd.google-apps.script")
+ALWAYS_COUNTED = (*BY_HAND, FORM_MIME, "application/vnd.google-apps.script")
 
 
 def _histogram(mimes) -> dict:

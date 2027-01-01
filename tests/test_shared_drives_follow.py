@@ -487,6 +487,22 @@ def test_without_an_administrator_another_member_who_signed_in_can_read_it(d, tm
     assert (found["checked"], found["identical"], found["errors"]) == (1, 1, []), other
 
 
+def test_a_drives_own_ban_is_not_each_files(d):
+    """Google reads each file in a drive that forbids downloads as closed, and every copy got a ban of its own, which would
+    have outlived the drive's (lesson 270)."""
+    d.src.shared_drives["old"]["restrictions"] = {"copyRequiresWriterPermission": True, "downloadRestriction": {
+        "restrictedForReaders": True, "restrictedForWriters": False}}
+    plain, shut = (d.src.add_binary(n, "old", data=b"x") for n in ("plain.pdf", "shut.pdf"))
+    d.src.store[shut]["copyRequiresWriterPermission"] = True
+    d.go(False)
+    own = lambda fid: bool(d.tgt.store[d.copy(fid)].get("copyRequiresWriterPermission"))      # noqa: E731
+    assert (own(plain), own(shut)) == (False, True) and d.rules()["copyRequiresWriterPermission"] and d.whole() == []
+    d.src.shared_drives["old"]["restrictions"] = {}
+    d.src.store[shut]["copyRequiresWriterPermission"] = False
+    d.go()
+    assert (own(plain), own(shut)) == (False, False) and not d.rules()["copyRequiresWriterPermission"] and d.whole() == []
+
+
 def test_each_members_stars_and_colours_arrive(d):
     """What lies in a shared drive is nobody's own, and everybody in it has their own stars there, and their own colours for
     its folders: all of them were lost. One member's colours were given to Bitport's own account instead (lesson 269)."""

@@ -43,7 +43,7 @@ from collections import Counter
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from auth import AuthManager                      # noqa: E402
-from config import FOLDER_MIME, SHORTCUT_MIME, Settings  # noqa: E402
+from config import FOLDER_MIME, NO_EXPORT, SHORTCUT_MIME, Settings  # noqa: E402
 from db import MigrationDB                        # noqa: E402
 from pagination import next_page_token            # noqa: E402
 
@@ -65,13 +65,7 @@ NATIVE_KINDS = {
 
 # Types with no export representation. Counted here so the report can say
 # "these will not migrate" up front rather than after the fact.
-UNEXPORTABLE = {
-    "application/vnd.google-apps.form",
-    "application/vnd.google-apps.site",
-    "application/vnd.google-apps.jam",
-    "application/vnd.google-apps.map",
-    "application/vnd.google-apps.fusiontable",
-}
+UNEXPORTABLE = NO_EXPORT
 
 FILE_FIELDS = (
     "nextPageToken,files(id,name,mimeType,size,owners(emailAddress),"

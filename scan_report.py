@@ -9,7 +9,7 @@ nothing is written to either tenant.
     python scan_report.py --account-id 7                # writes logs/<account>/scan-report.html and .json
     python scan_report.py --account-id 7 --out /tmp/x   # another directory
 
-What only a person can move is named by type (Sites, My Maps, Jamboard files -- no API copies them), with Forms (copied,
+What only a person can move is named by type (config.BY_HAND: Sites, My Maps and the like), with Forms (copied,
 but their responses Sheet is relinked by hand) and Google Photos (Google closed the library to apps on 31 Mar 2025).
 """
 from __future__ import annotations
@@ -21,12 +21,10 @@ import os
 import sqlite3
 from collections import Counter
 
-HAND_WORK = {
-    "application/vnd.google-apps.site": ("Google Sites", "no API reads or writes a site; the owner republishes it"),
-    "application/vnd.google-apps.map": ("My Maps", "no API copies a map; the owner exports KML and imports it"),
-    "application/vnd.google-apps.jam": ("Jamboard files", "Jamboard closed on 31 Dec 2024; remaining Jams became PDFs"),
-    "application/vnd.google-apps.form": ("Google Forms", "rebuilt automatically; the responses Sheet is relinked by hand"),
-}
+from config import BY_HAND, FORM_MIME
+
+HAND_WORK = {**{mime: (label, todo) for mime, (_key, label, _one, todo) in BY_HAND.items()},
+             FORM_MIME: ("Google Forms", "rebuilt automatically; the responses Sheet is relinked by hand")}
 FRIENDLY = {
     "application/vnd.google-apps.document": "Google Docs", "application/vnd.google-apps.spreadsheet": "Google Sheets",
     "application/vnd.google-apps.presentation": "Google Slides", "application/vnd.google-apps.form": "Google Forms",
