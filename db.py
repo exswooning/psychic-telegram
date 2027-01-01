@@ -731,7 +731,17 @@ class MigrationDB:
             # power cut, never a corrupt database. A lost tail is what the
             # id_mapping resume path already exists to handle -- the item is
             # simply re-migrated -- whereas a corrupt ledger is unrecoverable.
-            c.execute("PRAGMA journal_mode=WAL;")
+            # Of several that open a new ledger at once, one was refused on the spot: turning a file to WAL is the one
+            # statement that does not wait its turn (lesson 264).
+            until = time.monotonic() + BUSY_MS / 1000
+            while True:
+                try:
+                    c.execute("PRAGMA journal_mode=WAL;")
+                    break
+                except sqlite3.OperationalError as exc:
+                    if "locked" not in str(exc) or time.monotonic() > until:
+                        raise
+                    time.sleep(0.02)
             c.execute("PRAGMA synchronous=NORMAL;")
             c.execute("PRAGMA foreign_keys=ON;")
             c.execute(f"PRAGMA busy_timeout={BUSY_MS};")
