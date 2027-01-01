@@ -153,7 +153,8 @@ def test_shared_drives_have_their_own_members_and_files_copied_from_the_pool(wor
     admin = world.drives[POOL_USER]
     assert out["drives"] == len(sh["drives"]) == 2 and len(admin.shared_drives) == 2
     for n, ((did, _), idx) in enumerate(zip(admin.shared_drives.items(), sh["drives"]), 1):
-        assert sorted(p["emailAddress"] for p in admin.perms[did] if p["type"] == "user") == sorted(who[i] for i in idx)
+        # Google makes whoever creates a shared drive its manager.
+        assert sorted(p["emailAddress"] for p in admin.perms[did] if p["type"] == "user") == sorted({POOL_USER, *(who[i] for i in idx)})
         files = [f for f in admin.store.values() if f["name"].startswith(f"sd{n}-")]
         assert len(files) == 8 and all(f["id"] in out["per_user"][who[i]]["shared_drive"] for f in files for i in idx)
     members = {i for idx in sh["drives"] for i in idx}

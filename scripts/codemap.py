@@ -143,8 +143,8 @@ def build() -> str:
             out.append(f"| `{f}` | {lines(p):,} | {doc.replace('|', '/') or '*(no description)*'} |")
         out.append("")
     tests = [f for f in os.listdir(os.path.join(ROOT, "tests")) if f.startswith("test_") and f.endswith(".py")]
-    out += ["## Tests", "", f"{len(tests)} files under `tests/` (run: `.venv/bin/python -m pytest tests/ -q`), plus the "
-            "seeder's own under `data-generator/` (separate conftest). A test file is usually named after the "
+    out += ["## Tests", "", f"{len(tests)} files under `tests/`, plus the seeder's own under "
+            "`data-generator/`; `.venv/bin/python -m pytest -q` runs both. A test file is usually named after the "
             "behaviour it pins, not the module; `grep -l <module> tests/` finds a module's tests.", ""]
     out += history_sections()
     missing = [f for rows in groups.values() for f, _, _, doc in rows if not doc]

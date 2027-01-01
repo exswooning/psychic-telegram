@@ -124,10 +124,9 @@ Both backends serve the same origin in production, split by path (see
 
 **Python** (from repo root, `.venv` already created):
 ```bash
-.venv/bin/python -m pytest tests/ -q -n auto --dist worksteal   # full suite, on every core (2-3 minutes; one core: 5+)
+.venv/bin/python -m pytest -q -n auto --dist worksteal   # everything, the seeder's own tests too, on every core (under 2 minutes; one core: 5+)
 .venv/bin/python -m pytest tests/test_foo.py -q                    # one file
 .venv/bin/python -m pytest tests/test_foo.py::TestClass::test_x -q # one test
-.venv/bin/python -m pytest data-generator/ -q  # the seeder's own tests (separate conftest.py)
 ```
 No linter is configured for the Python side. The suite needs `requirements-control-plane.txt`
 installed too (`httpx` for Starlette's TestClient): without it 17 API modules `importorskip`
@@ -215,7 +214,7 @@ anything it names; `grep -n '<words of the title>' docs/CODE_GUIDE.md` finds one
 - Worker count is re-probed once per pass, not just once per process
 - The seeder's own Drive write pacing got the same fix the migration side already had — proactive and cross-run, not just reactive
 - What a live `server_side` run showed, and what changed because of it
-- `data-generator/conftest.py`'s `settings` must track `tests/conftest.py`'s
+- The seeder's tests share one set-up with the rest
 - A pass skips a user only on ledger evidence, never on an assumption
 - The DMS runs unattended end to end
 - Full scope, except Chat

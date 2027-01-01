@@ -12,7 +12,7 @@ import pytest
 
 import corpus
 import seed_sandbox as seed
-from fakes import FakeGmail
+from tests.fakes import FakeGmail
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)

@@ -974,12 +974,11 @@ rather than reasoned about:
 `HARD_CAP` (48) was checked and left alone: this box had ~1.6 GB available,
 ~40 workers at `server_side`'s 40 MB each — RAM binds below the cap already.
 
-**`data-generator/conftest.py`'s `settings` must track `tests/conftest.py`'s.**
-It had fallen behind by two lines (`drive_write_qps = 10_000`,
-`mtime_settle_sec = 0`), so its one real-`DriveMigrator` test paced faked
-writes at 3/sec and then sat in a real 240s `_verify_modified_times` sleep —
-minutes at ~0% CPU that read as a hang. `pytest -o faulthandler_timeout=45`
-is what found it; reach for that before guessing at a "stuck" test.
+**The seeder's tests share one set-up with the rest.** `data-generator/conftest.py` takes its
+fixtures from `tests/conftest.py`. As a copy it fell behind twice, and one test then sat in real waits
+for minutes at ~0% CPU; run apart, its tests stayed broken for a day unseen (lesson 262). So a plain
+`pytest` runs both folders. A test that seems stuck: `pytest -o faulthandler_timeout=45` shows where it
+waits; reach for that before guessing.
 
 **A pass skips a user only on ledger evidence, never on an assumption**
 (`main._services_already_done`). A DONE user with an empty `services_done`
