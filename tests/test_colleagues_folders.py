@@ -94,6 +94,20 @@ def test_an_item_moved_there_later_is_moved_here(c, way, kind, used):
         assert c.place(sid, kind) == [here[to]]
 
 
+@pytest.mark.parametrize("used", [False, True])
+def test_a_folder_moved_there_takes_in_the_one_it_was_in(c, used):
+    """The catch-up tried to put the outer folder into its own inner one, which was still in it."""
+    outer = c.src.add_folder("outer")
+    inner = c.src.add_folder("inner", parent=outer)
+    c.go(False)
+    if used:
+        _signs_in(c.auth)
+    c.src.move(inner, "carols")
+    c.src.move(outer, inner)
+    c.go()
+    assert c.place(inner, "folder") == ["carols-copy"] and c.place(outer, "folder") == [c.copy(inner, "folder")]
+
+
 @pytest.mark.parametrize("to", ["carols", "other", None])
 def test_a_copy_they_moved_in_the_new_workspace_stays_there(c, to):
     fid = c.add("file", "carols")

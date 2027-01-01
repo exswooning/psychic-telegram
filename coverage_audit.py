@@ -117,7 +117,7 @@ def _deep_drive(auth: AuthManager, user: str) -> dict:
     svc = auth.source_drive(user)
     files = list(_pages(lambda t: svc.files().list(
         q="'me' in owners and trashed=false", pageSize=1000, pageToken=t, spaces="drive",
-        fields="nextPageToken,files(id,mimeType,description,starred,modifiedTime,quotaBytesUsed,parents,"
+        fields="nextPageToken,files(id,mimeType,description,starred,modifiedTime,quotaBytesUsed,parents,inheritedPermissionsDisabled,"
                "permissions(id,role,expirationTime))").execute(), "files"))
     perms = {f["id"]: {p["id"] for p in f.get("permissions") or [] if p.get("role") != "owner"} for f in files}
     out = {
@@ -126,6 +126,7 @@ def _deep_drive(auth: AuthManager, user: str) -> dict:
         "owned": len(files),
         "native_big": _too_large_to_export(svc, files),
         "timed_shares": sum(1 for f in files for p in f.get("permissions") or [] if p.get("expirationTime")),
+        "limited": sum(1 for f in files if f.get("inheritedPermissionsDisabled")),
         # A listing says of no grant whether it is inherited (permissions.list does): one the folder also holds came from it.
         "inherited": sum(1 for f in files if perms[f["id"]] & set().union(
             *(perms.get(p, set()) for p in f.get("parents") or []))),
@@ -300,6 +301,8 @@ PROBES = {
         _d("drive", "drive_links_in_files"),
     "Inherited (folder-derived) permissions":
         _d("drive", "inherited"),
+    "Folders only chosen people may open (limited access)":
+        _d("drive", "limited"),
     "File ownership":
         _d("drive", "owned"),
     "All headers (Received chain, DKIM, Message-ID)":

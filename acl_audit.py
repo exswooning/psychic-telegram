@@ -54,7 +54,7 @@ from people_left import ended_there  # noqa: E402
 log = logging.getLogger("acl_audit")
 
 FIELDS = ("nextPageToken,files(id,name,mimeType,shared,"
-          "permissions(id,type,role,emailAddress,domain,deleted,expirationTime))")
+          "permissions(id,type,role,emailAddress,domain,deleted,expirationTime,view))")
 
 
 def _grant_key(perm: dict, translate, source_domain: str = "",
@@ -65,10 +65,11 @@ def _grant_key(perm: dict, translate, source_domain: str = "",
     `id` is tenant-local and meaningless across a migration; `permissionDetails`
     describes how the grant arrived, not what it confers. What remains is who
     and what role -- which is the thing a user would notice changing -- and
-    until when: access that ends is not access for good (lesson 230).
+    until when: access that ends is not access for good (lesson 230). Somebody
+    who only sees that a closed folder is there has no access to it (lesson 256).
     """
     role = perm.get("role")
-    if role == "owner":
+    if role == "owner" or perm.get("view") == "metadata":
         return None
     ptype = perm.get("type")
     email = (perm.get("emailAddress") or "").lower()

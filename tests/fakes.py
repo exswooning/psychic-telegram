@@ -491,6 +491,7 @@ class FakeDrive(FakeService):
         """permissions.list as Google answers it: whom the item was shared with and whom its folders and its shared drive
         let in, one entry a person, with the best role and where each comes from. `perms` holds what was given where."""
         out: dict[tuple, dict] = {}
+        closed = False
         for place in [fid, *(self.above(fid) if self.inherits else ())]:
             for p in self.perms.get(place, []):
                 if place != fid and p.get("role") == "owner":
@@ -499,6 +500,10 @@ class FakeDrive(FakeService):
                 p.setdefault("permissionDetails", [{
                     "permissionType": "member" if place in self.shared_drives else "file", "role": p.get("role"),
                     "inherited": place != fid, **({"inheritedFrom": place} if place != fid and self.drive_of(fid) else {})}])
+                if closed and p.get("role") != "organizer":      # sees that it is there and cannot open it; what is in it, not even that
+                    if not (self.store.get(fid) or {}).get(LIMITED) or _who(p) in out:
+                        continue
+                    p.update(role="reader", view="metadata")
                 first = out.setdefault(_who(p), p)
                 if first is not p:
                     first["permissionDetails"] += p["permissionDetails"]
@@ -506,6 +511,7 @@ class FakeDrive(FakeService):
                     if better(p) > better(first):
                         first["role"] = p.get("role")
                         first.update({k: p.get(k) for k in ("expirationTime",) if k in first or k in p})
+            closed = closed or bool((self.store.get(place) or {}).get(LIMITED))
         return list(out.values())
 
     def shown(self, meta: dict) -> dict:
@@ -554,6 +560,7 @@ class FakeDrive(FakeService):
 
 
 _SETTINGS = ("folderColorRgb", "contentRestrictions", "copyRequiresWriterPermission", "writersCanShare")
+LIMITED = "inheritedPermissionsDisabled"      # only whom a folder was shared with itself may open it, and what is in it
 
 
 def _locked(meta: Optional[dict]) -> bool:
@@ -696,6 +703,7 @@ class _DriveFiles:
 
     def _create(self, body: dict, media_body=None, fields: str = "",
                 **_):
+        assert LIMITED not in body, "Google documents limited access for files.update only"
         fid = self.s._new_id("new")
         # "root" is a real-API alias for the impersonated user's My Drive;
         # resolve it to the concrete id so parent-scoped queries still match.
@@ -706,7 +714,7 @@ class _DriveFiles:
             "name": body.get("name", "Untitled"),
             "mimeType": body.get("mimeType"),
             "parents": parents,
-            "modifiedTime": body.get("modifiedTime"),
+            "modifiedTime": body.get("modifiedTime") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "createdTime": body.get("createdTime"),       # Drive keeps a createdTime it is given
             "description": body.get("description"),
             "starred": body.get("starred", False),
@@ -767,6 +775,7 @@ class _DriveFiles:
         destination through `peer` when the parent isn't local.
         """
         body = body or {}
+        assert LIMITED not in body, "Google documents limited access for files.update only"
         src = self.s
         if fileId not in src.store:
             raise http_error(404, "notFound", fileId)
@@ -894,12 +903,14 @@ class _DriveFiles:
             if p not in seen:
                 seen.add(p)
                 up += (self.s.store.get(p) or {}).get("parents") or []
+        if (body or {}).get(LIMITED) and meta.get("mimeType") != FOLDER_MIME:
+            raise http_error(403, "cannotDisableInheritedPermissions", "limited access isn't available for files")
         if _locked(meta) and (media_body is not None or "name" in (body or {})):
             raise http_error(403, "fileLockedError", "a locked file takes no new content and no new title")
         # The move out of staging does not take a native file's modifiedTime
         # either (live); a plain update afterwards does.
         moving_native = bool(removeParents) and fileId in self.s.exports
-        for k in ("name", "modifiedTime", "description", "starred", "trashed", *_SETTINGS):
+        for k in ("name", "modifiedTime", "description", "starred", "trashed", LIMITED, *_SETTINGS):
             if body and k in body and not (k == "modifiedTime" and moving_native):
                 meta[k] = body[k]
         if body and body.get("appProperties"):
@@ -1048,7 +1059,7 @@ class _DrivePermissions:
             raise http_error(400, "alreadyHasAccess", "a second permissions.create for somebody who has access")
         there = next((p for p in self.s.access(fileId) if _who(p) == _who(body)), None)
         lasts = lambda p: p.get("expirationTime") or "9"
-        if there and not self.s.drive_of(fileId) and _ROLES.index(there["role"]) >= _ROLES.index(body["role"]) and lasts(there) >= lasts(body):
+        if there and there.get("view") != "metadata" and not self.s.drive_of(fileId) and _ROLES.index(there["role"]) >= _ROLES.index(body["role"]) and lasts(there) >= lasts(body):
             # What the folder gives already is folded into the folder's (60 of 60 files and 28 of 28 folders, infinex,
             # 31 Dec 2026). In a shared drive "you can grant permissions on individual files or folders ... even if the
             # user or group is already a member" (guides/manage-sharing).

@@ -15,6 +15,7 @@ import sqlite3
 
 from account_in_use import content_written
 from db import utc_now
+from pagination import every_permission
 from verification_reads import error_detail
 
 log = logging.getLogger("finding_repairs")
@@ -177,16 +178,7 @@ def _meta(svc, fid):
 
 
 def _pages(collection, **kw):
-    token, seen, rows = None, set(), []
-    while True:
-        page = collection.list(pageToken=token, **kw).execute()
-        rows.extend(page.get("permissions", []))
-        token = page.get("nextPageToken")
-        if not token:
-            return rows
-        if token in seen:
-            raise RuntimeError("Repeated permissions page token")
-        seen.add(token)
+    return every_permission(lambda token: collection.list(pageToken=token, **kw).execute())
 
 
 def _backup(auth, target, db, user, sid, tid, metadata):
@@ -642,7 +634,7 @@ def _repair_grants(auth, db, settings, user, target, sid, tid):
 
     src, tgt = auth.source_drive(user), auth.target_drive(target)
     from drive_engine import _expiry_is_settable, _grantee, _share_key, put_share
-    fields = "nextPageToken,permissions(id,type,role,emailAddress,domain,allowFileDiscovery,deleted,expirationTime)"
+    fields = "nextPageToken,permissions(id,type,role,emailAddress,domain,allowFileDiscovery,deleted,expirationTime,view)"
     source = _pages(
         src.permissions(), fileId=sid, supportsAllDrives=True, fields=fields
     )
@@ -1120,7 +1112,7 @@ QUARANTINE_POLICY = ("rename-only", "same-parent", "sharing-unchanged", "origina
 def _access(tgt, fid) -> list:
     """Who can open the file, as a comparable list: the policy's proof that access did not change."""
     rows = _pages(tgt.permissions(), fileId=fid, supportsAllDrives=True, pageSize=100,
-                  fields="nextPageToken,permissions(id,type,role,emailAddress,domain,deleted)")
+                  fields="nextPageToken,permissions(id,type,role,emailAddress,domain,deleted,view)")
     return sorted((r.get("id"), r.get("type"), r.get("role"), r.get("emailAddress") or r.get("domain") or "")
                   for r in rows if not r.get("deleted"))
 

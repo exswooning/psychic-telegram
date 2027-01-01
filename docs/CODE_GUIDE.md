@@ -683,8 +683,17 @@ with a handler if one can be automatic. What the live kinds taught:
   as taken away by the person. So whatever compares shares compares *own* roles on both sides (`drive_engine._own_role`,
   from `permissionDetails`: only `permissions.list` fills it, the `permissions` of a listing never). Only a copy that waits
   outside its colleague's folder (`placement`) or an outsider's item has the folder's people itself, `STRAY_GRANTS_LIMIT`
-  at most. A record says something only while its share is there: one that both sides ended, or that Google folded, is
+  at most. A record says something only while its share is there: one that the old side ended, or that Google folded, is
   forgotten (`db.forget_grants`), and one that both sides made is on record as `MADE_THERE`, never Bitport's to end.
+- **A folder that only chosen people may open is closed before anybody or anything goes into its copy** (lesson 256; Google
+  calls it limited access, the field is `inheritedPermissionsDisabled`). Google takes that by `files.update` alone and for
+  folders alone: `_make_folder` makes, closes, and deletes again what Google would not close. `_limit` follows a later
+  change by the mark `limited:<copy>`, which says that the old one was seen closed and who closed the copy; what somebody in
+  the new Workspace opened or closed stays. Nothing more goes into a copy Google would not close (`_left_open`). A single
+  *file* only Google itself closes, so its copy lies in a closed folder "Limited access" (`closed_file`, `_closed_folder`;
+  mapping type `limited_folder`, under the id of the *new* folder it is in): whatever compares where a copy lies must allow
+  for that. `permissions.list` names who merely *sees* a closed folder as a reader with `view: metadata`. They have no
+  access, so ask for `view` and leave them out, as `pagination.every_permission` does.
 - **What a person keeps in a colleague's folder is theirs, and no walk from their own My Drive reaches it** (lesson 254). So
   every Drive pass, a catch-up's too, also asks for all they own and takes what lies in no folder of theirs
   (`_sweep_owned_unreached`). Its copy lands at the top of their Drive and is noted once for the folder it belongs in (audit

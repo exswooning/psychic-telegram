@@ -205,7 +205,7 @@ def outsider_can_open(db, svc, call, tid, home) -> bool:
     a comment and publishes no rule for one written by a program, and nobody outside is ever to be notified."""
     ours = {(r["target_email"] or "").lower() for r in db.all_identities()}
     rows = every_permission(lambda t: call(lambda: svc.permissions().list(
-        fileId=tid, supportsAllDrives=True, pageToken=t, fields="nextPageToken,permissions(type,emailAddress)").execute(),
+        fileId=tid, supportsAllDrives=True, pageToken=t, fields="nextPageToken,permissions(type,emailAddress,view)").execute(),
         write=False))
     named = {(p.get("emailAddress") or "").lower() for p in rows if p.get("type") in ("user", "group")} - ours - {""}
     return any(not who.endswith("@" + (home or "").lower()) for who in named)

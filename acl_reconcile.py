@@ -71,6 +71,8 @@ def _grantees(perms: list) -> dict:
     """Who has access, and with which role."""
     out = {}
     for p in perms or []:
+        if p.get("view") == "metadata":      # sees that a closed folder is there, no more (lesson 256)
+            continue
         addr = (p.get("emailAddress") or "").lower()
         if addr:
             out[addr] = p.get("role")
@@ -110,7 +112,7 @@ def reconcile(auth, db, settings, dry_run: bool = False,
         try:
             perms = auth.target_drive(tgt_user).files().get(
                 fileId=row["target_id"],
-                fields="permissions(emailAddress,type,role)",
+                fields="permissions(emailAddress,type,role,view)",
                 supportsAllDrives=True).execute().get("permissions") or []
         except Exception as exc:      # noqa: BLE001 - report, never abort
             log.debug("could not read target permissions for %s: %s",

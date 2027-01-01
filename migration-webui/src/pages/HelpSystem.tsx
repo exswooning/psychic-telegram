@@ -30,6 +30,10 @@ const HOW: Topic[] = [
     a: 'Find them under People. Their page says what is migrated and what is not. Press Look at everything again, then start the next run from the migration\'s page.' },
   { q: 'People still work in the old Workspace. How do I bring over what is new?', go: ['Open Migrations', '/migrations'],
     a: 'Open the migration, then Migrate. Under Keep the new Workspace up to date, choose how often Bitport brings over what is new, from every half hour to once a day, or press Catch up once and pick a time, or start it now. Changes to what was already migrated come along too: files, shared drives and who is in them, email labels and filters, calendars and who they are shared with, contacts and to-do lists, and once a day new groups and who was added to one. What someone deletes in the old Workspace stays in the new one, and once someone has started using their new account, what they change or remove there stays as they made it. A file edited in both Workspaces keeps the new one\'s version, and is listed under Checks and problems for a person to look at.' },
+  { q: 'Can the same people open the same files afterwards?',
+    a: 'Yes, colleagues from their new accounts and people outside from the ones they have. Everyone keeps the rights they had: to read, comment or edit. '
+      + 'A folder that only chosen people may open stays closed to everyone else, and a shared drive keeps its members and its rules. Nobody gets an email about it. '
+      + 'Somebody who has no account in the new Workspace yet gets their access once they have one.' },
   { q: 'Somebody leaves the client while the migration goes on. What now?', go: ['Open People', '/users'],
     a: 'Nothing stops. When an account is switched off or deleted, Bitport leaves that person out, goes on for everyone else, and tells you once. What was already migrated for them stays. '
       + 'If it was a mistake, have the account switched on again: Bitport goes on with them by itself. Somebody who only gets another address is followed.' },

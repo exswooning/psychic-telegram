@@ -656,8 +656,8 @@ class SharedDriveMigrator:
                     self.tgt, lambda fn: self._retry(fn, "drive.members.write"), tgt_id, body, now)):
                 self._bump("members_changed" if now else "members", 1)
                 there[who] = {**(now or {}), **body}
-        # Neither drive has them any more: let in again on the old side, they are new.
-        gone = [f"{src_id}:{who}" for who in given if self.delta and who not in wanted and who not in there]
+        # The old drive has them no more, and who stays in this one is in it by somebody here: let in again there, they are new.
+        gone = [f"{src_id}:{who}" for who in given if self.delta and who not in wanted and (there.get(who) or {}).get("role") != given[who]]
         for who, p in list(there.items()) if self.delta else ():
             role = p.get("role")
             if (who not in wanted and who != mine and given.get(who) == role and not only_manager(who)

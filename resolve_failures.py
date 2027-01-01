@@ -32,7 +32,7 @@ import argparse
 from auth import AuthManager
 from config import Settings
 from db import MigrationDB
-from drive_engine import DriveMigrator
+from drive_engine import ITEM_FIELDS, DriveMigrator
 from resilience import DailyQuotaGuard, PermanentAPIError, retry_on_google_error
 
 
@@ -41,8 +41,7 @@ def _source_meta(src, file_id: str, settings: Settings):
     def _get():
         return src.files().get(
             fileId=file_id,
-            fields="id,name,mimeType,parents,modifiedTime,size,md5Checksum,"
-                   "description,capabilities(canDownload)",
+            fields=ITEM_FIELDS,      # with fewer, the copy went without the file's settings (lesson 256)
             supportsAllDrives=True,
         ).execute()
 
@@ -95,7 +94,7 @@ def resolve_for_user(auth: AuthManager, db: MigrationDB, settings: Settings,
                     def _root():
                         return tgt.files().get(fileId="root", fields="id").execute()
 
-                    parent_target = _root()["id"]
+                    parent_target = migrator._tgt_root = _root()["id"]
 
                 if dry_run:
                     print(f"    would re-copy {meta.get('name')!r} "
@@ -107,10 +106,7 @@ def resolve_for_user(auth: AuthManager, db: MigrationDB, settings: Settings,
                 # Clear the mapping first: a FAILED file may still hold a
                 # stale id_mapping row from a partial attempt, which would
                 # make the copy skip itself.
-                with db.write() as conn:
-                    conn.execute(
-                        "DELETE FROM id_mapping WHERE source_user=? AND "
-                        "source_id=? AND type='file'", (source_user, item_id))
+                db.forget_mapping(source_user, item_id, "file")
                 migrator._sync_file(meta, parent_target)
                 if migrator.stats["files"] > before:
                     print(f"    re-copied {meta.get('name')!r}")

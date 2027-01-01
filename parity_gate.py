@@ -82,6 +82,7 @@ REMAINDER = {
     "SKIPPED_NO_PERMISSION": "an outsider's file whose sharing this person may not read",
     "SKIPPED_OTHER_ORG_SHARED_DRIVE": "in another organisation's shared drive; stays there",
     "SKIPPED_NO_DOWNLOAD": "its owner does not allow a copy",
+    "SKIPPED_LIMITED": "a folder only chosen people may open, and this person is not one of them",
     "SKIPPED_EXPORT_TOO_LARGE": "over Google's export limit and not copyable; download it by hand",
     "SKIPPED_UNRESOLVED_TARGET": "a shortcut to a file that has no copy",
     "SKIPPED_PARENT_NOT_MIGRATED": "copied, but its folder was not: it sits at the top of the Drive",
@@ -203,9 +204,11 @@ def assess(conn, accepted: list[dict] | None = None, dms_failed: int | None = No
         differs.append({"user": f["source_user"], "service": f["item_type"], "kind": "run.failed", "how": "auto",
                         "detail": f["error"] or f["status"]})
 
-    # No person's own check covers a shared drive nobody could read: it was in no verdict at all (lesson 167).
+    # No person's own check covers a shared drive nobody could read, or a folder in one: it was in no verdict at all
+    # (lessons 167, 256).
     for r in _rows(conn, "SELECT source_user, item_id, status, error_message FROM audit_log "
-                         "WHERE item_type='shared_drive' AND status LIKE 'SKIPPED%'") or []:
+                         "WHERE item_type='shared_drive' AND status LIKE 'SKIPPED%' "
+                         "OR status='SKIPPED_LIMITED' AND error_message LIKE '%in a shared drive:%'") or []:
         differs.append({"user": r["source_user"], "service": "drive", "kind": "shared_drive.not_copied", "how": "person",
                         "item": r["item_id"], "detail": f"{r['status']}: {r['error_message'] or ''}"[:300]})
     verdict = ("UNVERIFIED" if unverified or not users else "NOT_PARITY" if differs else "PARITY")

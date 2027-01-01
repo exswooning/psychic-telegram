@@ -105,6 +105,20 @@ def test_who_was_taken_out_on_both_sides_is_let_in_again(d):
     assert d.members()[GUEST] == "reader"
 
 
+def test_who_stayed_by_somebody_here_is_let_in_again_from_there(d):
+    """Given another role here, they stayed when the old drive let them go. The record of the first time kept the next out."""
+    d.go(False)
+    d.signs_in("alice")
+    d.role(d.tgt, d.new(), GUEST, "writer")
+    d.src.remove_permission("old", GUEST)
+    d.go()
+    assert d.members()[GUEST] == "writer"
+    d.tgt.remove_permission(d.new(), GUEST)
+    d.src.add_permission("old", "user", "reader", email=GUEST)
+    d.go()
+    assert d.members()[GUEST] == "reader"
+
+
 def test_who_was_let_in_on_both_sides_is_the_new_ones_to_keep_or_take_out(d):
     d.go(False)
     d.signs_in("alice")

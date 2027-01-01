@@ -153,7 +153,8 @@ def _drive_file_workers() -> int:
     except ValueError:
         return 6
 DRIVE_META_FIELDS = ("id,name,mimeType,parents,size,md5Checksum,modifiedTime,trashed,ownedByMe,version,"
-                     "permissions(id,type,role,emailAddress,domain,deleted,expirationTime)")
+                     "inheritedPermissionsDisabled,"
+                     "permissions(id,type,role,emailAddress,domain,deleted,expirationTime,view)")
 # Files larger than this are compared by size and MD5 only. Both sides are read into
 # memory to hash, and a sample is small; a 2 GB video is not what it is for.
 MAX_COMPARE_BYTES = 25 * 1024 * 1024
@@ -908,7 +909,8 @@ class Verifier:
         # of this user. Avoid repeated parent and permission calls for that out-of-scope metadata.
         out["sp"] = sp = "" if carried_in else w._drive_path(src, sid, sc, top=self._top)
         out["tp"] = tp = w._drive_path(tgt, tid, tc)
-        out["diffs"] = compare_drive_file(sm, tm, sp, tp)
+        from drive_engine import closed_file      # its copy lies one folder deeper: verification_coverage.structure looks there
+        out["diffs"] = compare_drive_file(sm, tm, tp if closed_file(sm) else sp, tp)
         out["ev"] = ev = {"kind": kind, "name": sm.get("name"), "path": sp, "opened": False, "source": sid}
         w._publish_stats(currentDocument=sid, currentMime=sm.get("mimeType"), currentSince=time.time(),
                          phase="compare")
@@ -1450,7 +1452,7 @@ class Verifier:
         while True:
             r = self._x(lambda t=token: svc.permissions().list(
                 fileId=fid, supportsAllDrives=True, pageToken=t, pageSize=100,
-                fields="nextPageToken,permissions(id,type,role,emailAddress,domain,deleted,expirationTime)").execute())
+                fields="nextPageToken,permissions(id,type,role,emailAddress,domain,deleted,expirationTime,view)").execute())
             out.extend(r.get("permissions", []))
             token = r.get("nextPageToken")
             if not token:

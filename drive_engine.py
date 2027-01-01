@@ -21,6 +21,7 @@ fixup pass that runs after the rest of the tree has been mirrored.
 from __future__ import annotations
 
 import concurrent.futures as futures
+import contextlib
 import contextvars
 import errno
 import shutil
@@ -91,11 +92,11 @@ LIST_PAGE_SIZE = 1000
 # read at all, so a star, a folder colour, a custom property, a download ban or
 # a lock simply did not exist on the target.
 ITEM_FIELDS = ("id,name,mimeType,parents,modifiedTime,createdTime,size,md5Checksum,"
-               "shared,capabilities(canDownload),shortcutDetails,description,starred,"
+               "shared,capabilities(canDownload,canListChildren),shortcutDetails,description,starred,"
                "folderColorRgb,properties,copyRequiresWriterPermission,writersCanShare,"
-               "contentRestrictions,hasAugmentedPermissions")
+               "contentRestrictions,hasAugmentedPermissions,inheritedPermissionsDisabled")
 # What an outsider's share into a user needs for the client's report: the user's role and a link.
-SHARED_FIELDS = (ITEM_FIELDS.replace("capabilities(canDownload)", "capabilities(canDownload,canEdit,canComment)")
+SHARED_FIELDS = (ITEM_FIELDS.replace("canListChildren)", "canListChildren,canEdit,canComment)")
                  + ",webViewLink")
 
 # Writable metadata carried only when it differs from Drive's own default, so a
@@ -482,7 +483,13 @@ def put_share(svc, call, file_id: str, want: dict, now: dict | None = None):
 # expirationTime was read below and never asked for: Google sends only what a request names, so a share with an end date
 # became one without (lesson 230).
 PERM_FIELDS = ("nextPageToken,permissions(id,type,role,emailAddress,domain,allowFileDiscovery,permissionDetails,"
-               "expirationTime)")
+               "expirationTime,view)")
+
+
+def closed_file(item: dict) -> bool:
+    """A single file that opens only to whom it was shared with itself. Google has closed some on its own and lets nobody
+    else do it, so its copy lies in a closed folder (DriveMigrator._closed_folder)."""
+    return bool(item.get("inheritedPermissionsDisabled")) and item.get("mimeType") not in (FOLDER_MIME, SHORTCUT_MIME)
 
 
 # Files at least this big go source -> target by byte range, never through scratch on disk.
@@ -608,7 +615,11 @@ class DriveMigrator:
         # AttributeError (VM re-runs, 29 Nov 2026).
         self._mtime_checks: list = []
         self._src_root: str | None = None
+        self._tgt_root: str | None = None
         self._waits: dict[str, str | None] = {}      # run() reads them: _placements
+        self._closed: set[str] = set()      # copies of folders with limited access, and of the folders in them
+        self._closed_lock = threading.Lock()
+        self._left_open = False      # Google would not close one: what this run has not brought yet waits
         # NOT captured here -- see the `src`/`tgt` properties below.
         self._src_override = None
         self._tgt_override = None
@@ -1520,13 +1531,25 @@ class DriveMigrator:
         parent = (item.get("parents") or [None])[0]
         if (mine := parent and self.db.get_target_id(self.source_user, parent, "folder")):
             return mine
+        if closed_file(item):      # in the colleague's folder, its people could open it
+            self._lies_in_their_own(item["id"])
+            return tgt_root
         row = self.db.conn.execute("SELECT parent_target_id FROM id_mapping WHERE source_user=? AND source_id=? AND type=?",
                                    (self.source_user, item["id"], kind)).fetchone()
         lies = (row and row[0]) or tgt_root
         if (parent not in (None, self._src_root) and self._waits.get(item["id"]) != parent
                 and lies not in self.db.targets_for_source_id(parent, ("folder",))):
             self._place_later(item["id"], parent)
+            if self.db.conn.execute("SELECT 1 FROM id_mapping WHERE source_user=? AND target_id=? AND type='folder'",
+                                    (self.source_user, lies)).fetchone():
+                return tgt_root      # out of the folder of their own it was in, which may be on its way into this one
         return lies
+
+    def _lies_in_their_own(self, source_id: str) -> None:
+        """Not for a colleague's folder any more: what was noted of one goes."""
+        if source_id in self._waits and not self.settings.dry_run:
+            del self._waits[source_id]
+            self.db.forget_grants(self.source_user, [source_id], "placement")
 
     def _own_items(self, only: str, what: str):
         """Every item this user owns, a page at a time."""
@@ -1566,7 +1589,7 @@ class DriveMigrator:
                     if stray(f):
                         self._defer_shortcut(f, self._place_of_stray(f, "shortcut", tgt_root))
                 # And what the first run never attempted: a file the walk copied, failed or decided to skip has a record.
-                elif f.get("mimeType") != FOLDER_MIME and (stray(f) or not self.delta
+                elif f.get("mimeType") != FOLDER_MIME and (stray(f) or not self.delta and not self._left_open
                         and not self.db.get_target_id(self.source_user, f["id"], "file") and not self.db.conn.execute(
                             "SELECT 1 FROM audit_log WHERE source_user=? AND item_id=? LIMIT 1", (self.source_user, f["id"])).fetchone()):
                     by_parent.setdefault(self._place_of_stray(f, "file", tgt_root), []).append(f)
@@ -1600,9 +1623,7 @@ class DriveMigrator:
             # folders nothing will be put in.
             if self.budget.exhausted:
                 break
-            if item["id"] in self._waits and not self.settings.dry_run:      # it lies in a folder of their own by now
-                del self._waits[item["id"]]
-                self.db.forget_grants(self.source_user, [item["id"]], "placement")
+            self._lies_in_their_own(item["id"])
             mime = item.get("mimeType")
             if mime == FOLDER_MIME:
                 tgt_id = self._sync_folder(item, tgt_parent)
@@ -1771,12 +1792,25 @@ class DriveMigrator:
         item = {**item, "_bitport_source_user": self.source_user}
         _CURRENT_ITEM.set((self, item))
         existing = self.db.get_target_id(self.source_user, item["id"], "folder")
+        limited = bool(item.get("inheritedPermissionsDisabled"))
         if existing:
+            if limited or tgt_parent in self._closed:
+                self._closed.add(existing)
+            now = self._copies().get(existing) if (self.delta or limited) and not self.settings.dry_run else None
+            if now is not None and not self._limit(item, existing, bool(now.get("limited"))):
+                return None
             if self.db.acl_pending(self.source_user, item["id"]) and not self.settings.dry_run:
                 self._finish_item(item, existing, comments=False, resume=True)
             if self.delta:
                 self._catch_up(item, existing, tgt_parent, "folder")
             return existing
+
+        if (item.get("capabilities") or {}).get("canListChildren") is False:
+            self.db.log_audit(self.source_user, item["id"], "folder", "SKIPPED_LIMITED", _named(
+                item, "only chosen people may open it, and this person is not one of them" if not self.shared_drive else
+                "in a shared drive: only chosen people may open it, and nobody Bitport can work as is one of them"))
+            self._bump("skipped")
+            return None
 
         if self.settings.dry_run:
             log.info("[DRY RUN] would create folder %s", item["name"])
@@ -1784,48 +1818,113 @@ class DriveMigrator:
             return f"dryrun:{item['id']}"
 
         tgt_parent = self._parent_in_use(tgt_parent)
+        # The folder an earlier run made here, its mapping since lost, is adopted, so the files
+        # under it find their own copies instead of a new, empty folder beside it.
         placed = self._take_placed(item, tgt_parent)
-        if placed is not None:
-            # The folder an earlier run made here, its mapping since lost: adopted, so the files
-            # under it find their own copies instead of a new, empty folder beside it.
-            self.db.record_mapping(self.source_user, item["id"], placed["id"], "folder",
-                                   parent_target_id=tgt_parent, source_name=item["name"])
-            self.db.log_audit(self.source_user, item["id"], "folder", "SUCCESS",
-                              modified_time=item.get("modifiedTime"))
-            self._bump("folders")
-            return placed["id"]
+        if placed is None:
+            body = {"name": item["name"], "mimeType": FOLDER_MIME, "parents": [tgt_parent]}
+            if item.get("modifiedTime"):
+                body["modifiedTime"] = item["modifiedTime"]
+            if item.get("createdTime"):
+                body["createdTime"] = item["createdTime"]
+            body.update(carried_metadata(item))
+            try:
+                tgt_id = failpoints.hit("drive.folder.created", {"id": self._make_folder(body, limited)},
+                                        user=self.source_user)["id"]
+            except (PermanentAPIError, RuntimeError) as exc:
+                self.db.log_audit(self.source_user, item["id"], "folder", "FAILED", str(exc))
+                self._bump("failed")
+                return None
+            if limited:
+                self.db.setting_carried(self.source_user, f"limited:{tgt_id}", True)
+        else:
+            tgt_id = placed["id"]
+            if not self._limit(item, tgt_id):
+                return None
 
-        body = {"name": item["name"], "mimeType": FOLDER_MIME, "parents": [tgt_parent]}
-        if item.get("modifiedTime"):
-            body["modifiedTime"] = item["modifiedTime"]
-        if item.get("createdTime"):
-            body["createdTime"] = item["createdTime"]
-        body.update(carried_metadata(item))
-        try:
-            result = with_carried_fallback(lambda b: self._retry(lambda: self.tgt.files().create(
-                body=b, fields="id", supportsAllDrives=True,
-            ).execute()), body)
-            result = failpoints.hit("drive.folder.created", result,
-                                    user=self.source_user)
-        except (PermanentAPIError, RuntimeError) as exc:
-            self.db.log_audit(self.source_user, item["id"], "folder", "FAILED", str(exc))
-            self._bump("failed")
-            return None
-
-        tgt_id = result["id"]
+        if limited or tgt_parent in self._closed:
+            self._closed.add(tgt_id)
         self.db.record_mapping(self.source_user, item["id"], tgt_id, "folder",
                                parent_target_id=tgt_parent, source_name=item["name"])
         self.db.log_audit(self.source_user, item["id"], "folder", "SUCCESS",
                           modified_time=item.get("modifiedTime"))
         self._bump("folders")
-        self._finish_item(item, tgt_id, comments=False)
+        self._finish_item(item, tgt_id, comments=False, resume=placed is not None, force_mtime_restore=limited)
         return tgt_id
+
+    def _make_folder(self, body: dict, closed: bool) -> str:
+        """A new folder on the target. One to be closed is closed before anybody and anything can go in (Google takes that
+        as an update only), and taken away again when Google would not."""
+        made = with_carried_fallback(lambda b: self._retry(lambda: self.tgt.files().create(
+            body=b, fields="id", supportsAllDrives=True).execute()), body)["id"]
+        if closed:
+            try:
+                self._close(made)
+            except (PermanentAPIError, RuntimeError):
+                with contextlib.suppress(PermanentAPIError, RuntimeError):
+                    self._retry(lambda: self.tgt.files().delete(fileId=made, supportsAllDrives=True).execute())
+                raise
+        return made
+
+    def _close(self, target_id: str, closed: bool = True) -> None:
+        self._retry(lambda: self.tgt.files().update(
+            fileId=target_id, body={"inheritedPermissionsDisabled": closed}, fields="id",
+            supportsAllDrives=True).execute(), label="drive.files.limit")
+
+    def _limit(self, item: dict, target_id: str, closed: bool = False) -> bool:
+        """A folder with limited access opens only to whom it was shared with itself, and its copy follows it in that
+        (lesson 256). One that somebody in the new Workspace opened again, or closed, stays so. `closed`: as the copy is
+        now. False when Google would not: then nothing more is put in it."""
+        want, key = bool(item.get("inheritedPermissionsDisabled")), f"limited:{target_id}"
+        seen = self.db.mirror_fingerprint(self.source_user, f"setting:{key}") is not None      # closed in the old one before this run
+        ours = seen and not self.db.setting_due(self.source_user, key, True)      # and Bitport closed the copy, nobody else
+        if want != closed and not (seen and keeps(self.settings) if want else not ours):
+            try:
+                self._close(target_id, want)
+            except (PermanentAPIError, RuntimeError) as exc:
+                self.db.log_audit(self.source_user, item["id"], "folder", "FAILED", f"limited access could not be set: {exc}")
+                self._bump("failed")
+                self._left_open = self._left_open or want
+                return False
+            self._restore_modified_time(target_id, item, 1)
+            self.db.log_audit(self.source_user, item["id"], "folder", "SUCCESS", modified_time=item.get("modifiedTime"))
+            if want:
+                self.db.setting_carried(self.source_user, key, True)
+        elif want and not seen:
+            self.db.setting_carried(self.source_user, key, not keeps(self.settings) or "by somebody there")
+        if not want and seen:
+            self.db.setting_forgotten(self.source_user, key)      # closed again one day, it is to be closed here again
+        return True
+
+    def _closed_folder(self, tgt_parent: str) -> str:
+        """Where the copy of a single file with limited access goes. Google has closed some files itself and takes the order
+        from nobody else, so its copy lies in a closed folder inside the one it belongs in. The top of a My Drive lets
+        nobody in."""
+        if self.settings.dry_run:
+            return tgt_parent
+        place = self._parent_in_use(tgt_parent)
+        if place == self._tgt_root and not self.shared_drive or place not in (tgt_parent, self._tgt_root):
+            return place      # a closed folder already, where theirs is in the bin
+        tgt_parent = place
+        with self._closed_lock:
+            made = self.db.get_target_id(self.source_user, tgt_parent, "limited_folder")
+            if not made or self._gone(made):
+                made = self._make_folder({"name": "Limited access", "mimeType": FOLDER_MIME, "parents": [tgt_parent]}, True)
+                self.db.record_mapping(self.source_user, tgt_parent, made, "limited_folder", parent_target_id=tgt_parent)
+            return made
 
     # -- files -------------------------------------------------------------------
     def _sync_file(self, item: dict, tgt_parent: str) -> None:
         item = {**item, "_bitport_source_user": self.source_user}
         is_native = str(item.get("mimeType", "")).startswith("application/vnd.google-apps.")
         existing = self.db.get_target_id(self.source_user, item["id"], "file")
+        if closed_file(item) and (not existing or self.delta and (not keeps(self.settings) or existing in self._copies())):
+            try:
+                tgt_parent = self._closed_folder(tgt_parent)
+            except (PermanentAPIError, RuntimeError) as exc:
+                self.db.log_audit(self.source_user, item["id"], "file", "FAILED", f"no closed folder for it: {exc}")
+                self._bump("failed")
+                return
         if existing:
             if (self.settings.rewrite_drive_links and item.get("mimeType") in _NATIVE_KIND
                     and not self.settings.dry_run
@@ -3244,13 +3343,16 @@ class DriveMigrator:
                     r = self._retry(lambda t=token: self.tgt.files().list(
                         pageSize=1000, pageToken=t, **self._where_copies(),
                         fields="nextPageToken,files(id,mimeType,shared,hasAugmentedPermissions,modifiedTime,contentRestrictions,"
-                               f"{','.join(_LOOKS)}{',name,parents' if keep else ''})").execute(), write=False)
+                               f"inheritedPermissionsDisabled,{','.join(_LOOKS)}{',name,parents' if keep else ''})").execute(),
+                        write=False)
                     for f in map(self._as_in_a_drive, r.get("files", [])):
                         row = {k: v for k, v in _looks(f).items() if v != _LOOKS[k]}
                         if f.get("shared"):
                             row["shared"] = True
                         if read_only_lock(f):
                             row["lock"] = read_only_lock(f)
+                        if f.get("inheritedPermissionsDisabled"):
+                            row["limited"] = True
                         if f.get("mimeType") in (FOLDER_MIME, SHORTCUT_MIME):
                             row["modifiedTime"] = f.get("modifiedTime")
                         if keep:
@@ -3398,10 +3500,11 @@ class DriveMigrator:
                                   f"role={role}: the source no longer shares it")
                 self._bump("shares_removed")
                 writes += 1
-        # Neither side has it any more, or the folder gives as much by now and Google folded it into the folder's: what the
-        # old side shares later, or what is left once the folder's share ends, is given anew.
-        live = {_share_key(sid, p).lower() for p in (*held.values(), *(
-            b for who, (b, _k) in wanted.items() if self.shared_drive or not _covers(there.get(who), b)))}
+        # The old side has it no more (one that stays here is theirs alone by now), or the folder gives as much and Google
+        # folded it into the folder's: what the old side shares later, or what is left once the folder's share ends, is given anew.
+        live = {_share_key(sid, p).lower() for p in (
+            *(p for who, p in held.items() if who in wanted or gave(p)[0] == p.get("role")),
+            *(b for who, (b, _k) in wanted.items() if self.shared_drive or not _covers(there.get(who), b)))}
         self.db.forget_grants(self.source_user, [row for who, (_role, row) in given.items() if who not in live])
         if new:
             self._their_edit(item, target_id)
@@ -3467,17 +3570,22 @@ class DriveMigrator:
 
     def _parent_in_use(self, tgt_parent: str) -> str:
         """Where something new goes: its folder, or the top of the Drive when somebody binned or deleted that folder --
-        inside it, Google would delete the new item with it after 30 days (lesson 210)."""
-        if not (self.delta and keeps(self.settings)) or self.settings.dry_run:
+        inside it, Google would delete the new item with it after 30 days (lesson 210). What lay in a closed folder goes into
+        a closed one there."""
+        if not (self.delta and keeps(self.settings)) or self.settings.dry_run or not self._gone(tgt_parent):
             return tgt_parent
+        return self._closed_folder(self._tgt_root) if tgt_parent in self._closed else self._tgt_root
+
+    def _gone(self, folder: str) -> bool:
+        """Somebody binned or deleted this folder in the new Workspace. Asked once a run."""
         cache = self.__dict__.setdefault("_folder_gone", {})
-        if tgt_parent not in cache:
+        if folder not in cache:
             try:
-                cache[tgt_parent] = bool((self._retry(lambda: self.tgt.files().get(
-                    fileId=tgt_parent, fields="trashed", supportsAllDrives=True).execute()) or {}).get("trashed"))
+                cache[folder] = bool((self._retry(lambda: self.tgt.files().get(
+                    fileId=folder, fields="trashed", supportsAllDrives=True).execute()) or {}).get("trashed"))
             except (PermanentAPIError, RuntimeError) as exc:
-                cache[tgt_parent] = "404" in str(exc)
-        return self._tgt_root if cache[tgt_parent] else tgt_parent
+                cache[folder] = "404" in str(exc)
+        return cache[folder]
 
     def _content_unchanged(self, item: dict, target_id: str, is_native: bool, last_synced: str | None,
                            theirs: str | None = None) -> bool:

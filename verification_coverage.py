@@ -171,7 +171,8 @@ def drive(v, result):
                 pageToken=token,
                 includeItemsFromAllDrives=True,
                 supportsAllDrives=True,
-                fields="nextPageToken,files(id,name,mimeType,parents,shortcutDetails,ownedByMe,owners(emailAddress),driveId,capabilities(canShare))",
+                fields="nextPageToken,files(id,name,mimeType,parents,shortcutDetails,ownedByMe,owners(emailAddress),driveId,"
+                       "inheritedPermissionsDisabled,capabilities(canShare))",
             ),
             "files",
         )
@@ -278,6 +279,7 @@ def drive(v, result):
                 for kind in ("file", "folder", "shortcut")
                 for a, b, _ in v._pairs(kind)
             }
+            from drive_engine import closed_file
             at_top = v.at_top()
             matched = 0
             # An item the ledger decided not to copy, with a reason (a My Maps, a Site) has no target to compare;
@@ -301,6 +303,9 @@ def drive(v, result):
                         else mapping.get(parent) or v.db.target_for_source_id(parent)
                         for parent in item.get("parents", [])
                     } or {target_root}      # it lay in no folder at all
+                    if closed_file(item):      # in its owner's closed folder there, or at the top (drive_engine._closed_folder)
+                        mine = [mapping[p] for p in item.get("parents", []) if p in mapping]
+                        wanted = {v.db.get_target_id(v.src_user, m, "limited_folder") or m for m in mine} or {target_root}
                     if None in wanted and sid in at_top or at_top.get(sid, "").startswith("SKIPPED"):
                         wanted = {target_root}
                     if None in wanted or wanted != set(target.get("parents", [])):

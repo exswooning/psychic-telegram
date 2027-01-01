@@ -756,7 +756,7 @@ def reapply_owed_grants(auth, db, settings, apply: bool = False) -> dict:
             dm = migrators[user]
             perms = every_permission(lambda p, t=target_id: dm._retry(lambda: dm.tgt.permissions().list(
                 fileId=t, supportsAllDrives=True, pageToken=p,
-                fields="nextPageToken,permissions(emailAddress)").execute()))
+                fields="nextPageToken,permissions(emailAddress,view)").execute()))
         except Exception as exc:      # noqa: BLE001
             out["errors"].append(f"{user} {sid}: {str(exc)[:160]}")
             continue

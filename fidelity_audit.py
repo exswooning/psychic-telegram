@@ -21,7 +21,9 @@ import sys
 import threading
 import time
 
-FIELDS = "id,modifiedTime,copyRequiresWriterPermission,writersCanShare,parents"
+from drive_engine import closed_file
+
+FIELDS = "id,mimeType,modifiedTime,copyRequiresWriterPermission,writersCanShare,parents,inheritedPermissionsDisabled"
 PERM_FIELDS = "permissions(type,role,emailAddress,domain,allowFileDiscovery,permissionDetails(inherited))"
 SKIP_ROLES = {"owner", "organizer", "fileOrganizer"}
 SETTINGS = ("copyRequiresWriterPermission", "writersCanShare")
@@ -63,7 +65,7 @@ def compare(src_meta: dict, tgt_meta: dict, src_perms: list, tgt_perms: list, re
     copy -- My Drive's root, an outsider's folder -- is not judged."""
     out = []
     want_in = [t for p in (src_meta.get("parents") or []) for t in (folders(p) if folders else [])]
-    if want_in and not set(want_in) & set(tgt_meta.get("parents") or []):
+    if want_in and not closed_file(src_meta) and not set(want_in) & set(tgt_meta.get("parents") or []):
         out.append(("place", f"not in its source folder's copy ({want_in[0]})"))
     by_key = {_key(p): p for p in tgt_perms}
     for p in src_perms:

@@ -141,6 +141,23 @@ def test_a_share_folded_into_the_folders_is_given_again_once_that_ends(d):
     assert d.shares(d.copy(folder, "folder")) == {} and d.shares(d.copy(fid)) == {CLIENT: "reader"}
 
 
+def test_a_share_that_outlived_the_old_one_is_theirs_alone(d):
+    """They had given it another role, so it stayed when the old one ended; made anew there after they had ended theirs too,
+    the first one's record said it had been given and taken away."""
+    fid = d.src.add_binary("plan.pdf", data=b"x")
+    d.src.add_permission(fid, "user", "reader", email=CLIENT)
+    d.go(False)
+    _signs_in(d.auth)
+    next(p for p in d.tgt.perms[d.copy(fid)] if p.get("emailAddress") == CLIENT)["role"] = "writer"
+    d.src.remove_permission(fid, CLIENT)
+    d.go()
+    assert d.shares(d.copy(fid)) == {CLIENT: "writer"}
+    d.tgt.remove_permission(d.copy(fid), CLIENT)
+    d.src.add_permission(fid, "user", "commenter", email=CLIENT)
+    d.go()
+    assert d.shares(d.copy(fid)) == {CLIENT: "commenter"}
+
+
 def test_a_share_both_sides_made_and_this_one_ended_stays_ended(d):
     """No record of Bitport's named it, so it was given once more."""
     fid = d.src.add_binary("plan.pdf", data=b"x")

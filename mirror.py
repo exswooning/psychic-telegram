@@ -63,8 +63,8 @@ FOLDER_MIME = "application/vnd.google-apps.folder"
 SHORTCUT_MIME = "application/vnd.google-apps.shortcut"
 NATIVE_PREFIX = "application/vnd.google-apps."
 PERM_FIELDS = ("nextPageToken,permissions(id,type,role,emailAddress,domain,allowFileDiscovery,"
-               "permissionDetails,expirationTime)")
-TARGET_FIELDS = "id,name,parents,mimeType,md5Checksum,trashed,version,modifiedTime"
+               "permissionDetails,expirationTime,view)")
+TARGET_FIELDS = "id,name,parents,mimeType,md5Checksum,trashed,version,modifiedTime,inheritedPermissionsDisabled"
 
 # Told plainly on the Mirror page, and in every cycle's record.
 CANNOT_MIRROR = [
@@ -187,11 +187,12 @@ def share_hash(perms: Optional[list[dict]]) -> Optional[str]:
 
 def fingerprint_of(file: dict, *, revision: Optional[str] = None,
                    share: Optional[str] = None) -> dict:
+    from drive_engine import closed_file      # one with limited access lies elsewhere than its folder says (_target_parents)
     mime = file.get("mimeType")
     return {
         "mime": mime,
         "name": file.get("name"),
-        "parents": json.dumps(sorted(file.get("parents") or [])),
+        "parents": json.dumps(sorted(file.get("parents") or []) + ["limited"] * closed_file(file)),
         "checksum": file.get("md5Checksum"),
         "revision": revision if is_native(mime) else (
             file.get("headRevisionId") or file.get("md5Checksum")),
@@ -1210,7 +1211,7 @@ class DriveSync:
             kinds = (kinds - {"comment"}) | {"edited"}
         if fp.get("share_hash") is None and share is not None and "sharing" not in kinds:
             kinds.add("sharing?")       # never compared yet: check, and write only a difference
-        return kinds
+        return kinds | self._limit_due(f, tid)
 
     def _recheck(self, f: dict, tid: str, latest: Optional[dict], share: Optional[str]) -> set[str]:
         """Compare against the target copy itself -- for a mapped item with no
@@ -1234,7 +1235,13 @@ class DriveSync:
                 kinds.add("edited")
         if share is not None:
             kinds.add("sharing?")
-        return kinds
+        return kinds | self._limit_due(f, tid)
+
+    def _limit_due(self, f: dict, tid: str) -> set[str]:
+        """{"limited"} for a folder closed on the source whose copy Bitport has not closed yet, or opened again whose copy
+        it did close (drive_engine._limit, lesson 256)."""
+        due = self.db.setting_due(self.dm.source_user, f"limited:{tid}", True)
+        return {"limited"} if f.get("mimeType") == FOLDER_MIME and bool(f.get("inheritedPermissionsDisabled")) == due else set()
 
     def _write(self, f: dict, fp: Optional[dict], tid: str, kinds: set[str],
                force_record: bool = False) -> None:
@@ -1262,6 +1269,8 @@ class DriveSync:
             self._recreate(f, tid, "the source item changed type")
             return
         wrote = 0
+        if "limited" in kinds and not dm._limit(f, tid, bool(tv.get("inheritedPermissionsDisabled"))):
+            raise RuntimeError("limited access could not be set on the target's folder")      # tried again next cycle
         body: dict = {}
         if "renamed" in kinds:
             body["name"] = f.get("name")
@@ -1345,6 +1354,7 @@ class DriveSync:
                 s = _call(lambda: self.dm.src.files().get(fileId="root", fields="id").execute())["id"]
                 t = _call(lambda: self.dm.tgt.files().get(fileId="root", fields="id").execute())["id"]
                 self._roots = (s, t)
+                self.dm._tgt_root = t
         return self._roots
 
     def _target_parent_of(self, src_parent: str) -> Optional[str]:
@@ -1379,11 +1389,12 @@ class DriveSync:
             if t is None:
                 return None
             out.append(t)
-        return out
+        from drive_engine import closed_file
+        return [self.dm._closed_folder(t) for t in out] if closed_file(f) else out
 
     def _create(self, f: dict) -> bool:
         dm = self.dm
-        parents = self._target_parents(f)
+        parents = self._target_parents({"parents": f.get("parents")})      # the engine itself looks for a closed folder
         if not parents:
             # Its folder is not one this user's tree reaches (someone else's).
             self.c.count("drive", "outside_tree")

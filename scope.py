@@ -121,6 +121,11 @@ DRIVE_SCOPE = [
     ScopeItem("drive", "Inherited (folder-derived) permissions", FULL,
               "Not given to each file again: the migrated folder lets the same people in. A copy that waits "
               "outside its colleague's folder has them as its own shares meanwhile"),
+    ScopeItem("drive", "Folders only chosen people may open (limited access)", FULL,
+              "The copy is closed before anybody is let in and anything goes in, and follows when the old one is closed or "
+              "opened later. One Google would not close is not made, and nothing of it is left open. A single file that "
+              "Google itself closed (nobody else can close one) lies in a closed folder \"Limited access\" beside its "
+              "neighbours. A folder nobody Bitport works as may open is named (SKIPPED_LIMITED)"),
     ScopeItem("drive", "File ownership", PARTIAL,
               "The target user genuinely owns everything that lands, in both "
               "modes. What is NOT possible is transferring the *original* "

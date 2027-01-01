@@ -160,11 +160,13 @@ class TenantCheck:
         rows = self._x(lambda: _pages(lambda t: svc.files().list(
             q="trashed = false", corpora="drive", driveId=drive_id,
             includeItemsFromAllDrives=True, supportsAllDrives=True, pageSize=1000, pageToken=t,
-            fields="nextPageToken,files(id,name,mimeType,md5Checksum,parents,shortcutDetails)"), "files"))
+            fields="nextPageToken,files(id,name,mimeType,md5Checksum,parents,shortcutDetails,inheritedPermissionsDisabled)"),
+            "files"))
         return {f["id"]: f for f in rows}
 
     def shared_drives(self) -> dict:
         import shared_drives
+        from drive_engine import closed_file
         s = self.settings
         sd = shared_drives.SharedDriveMigrator(self.auth, self.db, s, s.source_admin, s.target_admin)
         tsvc = self.auth.target_drive(s.target_admin)
@@ -221,7 +223,8 @@ class TenantCheck:
                 src_items = self._drive_items(self.auth.source_drive(reader), sid)
                 tgt_items = self._drive_items(tsvc, tid)
                 items += len(src_items)
-                placed = set()
+                closed = self.db.mapped_ids(key, ("limited_folder",))      # Bitport's own, for single files with limited access
+                placed = set(closed.values())
                 for fid, f in src_items.items():
                     if fid in skipped:
                         continue
@@ -237,6 +240,8 @@ class TenantCheck:
                             d.append(f"{f.get('name')}: renamed {g.get('name')!r}")
                         expected_parents = {tid if parent == sid else mapping.get(parent)
                                             for parent in f.get("parents", [])}
+                        if closed_file(f):
+                            expected_parents = {closed.get(p, p) for p in expected_parents}
                         if None in expected_parents or expected_parents != set(g.get("parents", [])):
                             d.append(f"{f.get('name')}: mapped parent folders differ")
                         if f.get("mimeType") != g.get("mimeType"):

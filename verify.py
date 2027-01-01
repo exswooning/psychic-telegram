@@ -172,7 +172,7 @@ def verify_user(auth: AuthManager, db: MigrationDB, settings: Settings,
         @retry_on_google_error(max_retries=settings.max_retries)
         def _sp(fid=f["id"]):
             return src_drive.permissions().list(
-                fileId=fid, fields="permissions(type,role,emailAddress,domain)",
+                fileId=fid, fields="permissions(type,role,emailAddress,domain,view)",
                 supportsAllDrives=True,
             ).execute()
 
@@ -185,7 +185,7 @@ def verify_user(auth: AuthManager, db: MigrationDB, settings: Settings,
 
         want = set()
         for p in _sp().get("permissions", []):
-            if p.get("role") == "owner":
+            if p.get("role") == "owner" or p.get("view") == "metadata":
                 continue
             if p.get("type") in ("user", "group"):
                 mapped = db.resolve_identity(p.get("emailAddress"))
