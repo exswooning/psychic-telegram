@@ -1,5 +1,6 @@
 """The parity gate: PARITY only when every user's every service is identical or accepted."""
 import sqlite3
+from types import SimpleNamespace
 
 import parity_gate as G
 
@@ -31,6 +32,20 @@ def _all(user, verdict="IDENTICAL", **override):
 def test_every_service_identical_is_parity():
     r = G.assess(_ledger(_all(U1) + _all(U2)))
     assert r["verdict"] == "PARITY" and r["usersAtParity"] == 2
+
+
+def test_without_an_administrator_nobodys_directory_entry_is_waited_for(monkeypatch):
+    """Nobody can read a profile in the old Workspace then, so none is checked: the verdict could never be PARITY (lesson 273)."""
+    monkeypatch.setattr("domain_guard.ledger_account", lambda path: 9)
+    monkeypatch.setattr("config.Settings", lambda account_id: SimpleNamespace(source_auth=how))
+    checked = [v for v in _all(U1) if v[1] != "directory"]
+    how = "user"
+    assert G.assess(_ledger(checked))["verdict"] == "PARITY"
+    assert G.assess(_ledger([v for v in checked if v[1] != "tasks"]))["verdict"] == "UNVERIFIED"
+    how = "admin"
+    assert [u["service"] for u in G.assess(_ledger(checked))["unverified"]] == ["directory"]
+    monkeypatch.setattr("config.Settings", lambda account_id: 1 / 0)
+    assert G.assess(_ledger(checked))["verdict"] == "UNVERIFIED"      # cannot tell: everything has to be checked
 
 
 def test_a_service_never_checked_is_unverified_never_a_pass():

@@ -495,6 +495,7 @@ WATCHER_OPENS_IN = {
     "watch_repair_loop": "ledger", "watch_slow_file": "failure:F-rate", "watch_verdict_flip": "ledger",
     "watch_unclassified": "ledger", "watch_source_changed": "failure:F-source-edit",
     "watch_box_busy": "failure:F-api", "watch_tenant_ready": "failure:F-scope", "watch_google_status": "ledger",
+    "watch_signins": "ledger",
     "watch_isolation": "ledger", "watch_limiter_low": "failure:F-rate", "watch_fallbacks": "ledger",
     "watch_recurring": "ledger",
     "crashed": "failure:F-kill", "stalled": "failure:F-memory", "failing": "failure:F-suspend",

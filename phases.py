@@ -297,22 +297,20 @@ def tally_tenant(auth: AuthManager, settings: Settings, phase: str,
     import shared_drives
 
     admin = settings.source_admin if side == "source" else settings.target_admin
-    mig = shared_drives.SharedDriveMigrator(
-        auth, MigrationDB(settings.db_path), settings,
-        settings.source_admin, settings.target_admin)
-    svc = mig.src if side == "source" else mig.tgt
+    migs = shared_drives.migrators(auth, MigrationDB(settings.db_path), settings)
+    svc = None if side == "source" else auth.target_drive(settings.target_admin)
     total = {"_counted": 0, "_failed": 0, "_notes": [],
              "drives": 0, "files": 0, "bytes": 0}
     try:
-        drives = mig.list_source_drives(True) if side == "source" else \
-            _list_target_drives(svc)
+        drives = [(mig, d) for mig in migs for d in mig.list_source_drives(True)] if side == "source" else \
+            [(None, d) for d in _list_target_drives(svc)]
     except Exception as exc:  # noqa: BLE001
         total["_failed"] += 1
         total["_notes"].append(f"{admin}: {str(exc)[:110]}")
         return total
     total["_counted"] = 1
     total["drives"] = len(drives)
-    for d in drives:
+    for mig, d in drives:
         try:
             if side == "source":      # as one of its people: the admin is not in every drive
                 got = mig.count_drive(d["id"], next(iter(mig.readers(mig._members(d["id"]))), None))

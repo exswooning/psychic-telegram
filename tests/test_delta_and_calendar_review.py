@@ -1,5 +1,8 @@
 """Bugs the 27 Dec 2026 code review found in the Delta and the calendar copy (lessons 161-164)."""
 import copy
+from types import SimpleNamespace
+
+import pytest
 
 import main
 import user_claims
@@ -12,9 +15,9 @@ def _state(db):
     return tuple(db.conn.execute("SELECT status, services_done FROM identity_map WHERE source_email=?", (SRC_USER,)).fetchone())
 
 
-def test_a_delta_never_marks_an_unfinished_mailbox_done(auth, db, settings, identity, monkeypatch):
-    """Lesson 161: a two-day Delta on an interrupted person read one email of four and marked mail done, so the full
-    run after it skipped them and three emails never came."""
+@pytest.fixture
+def unfinished(auth, db, settings, identity, monkeypatch):
+    """Somebody whose first migration was cut short, with four emails of which a Delta's last two days hold one."""
     settings.user_workers = 1
     src = auth.source_gmail(SRC_USER)
     for n in range(4):
@@ -23,11 +26,34 @@ def test_a_delta_never_marks_an_unfinished_mailbox_done(auth, db, settings, iden
     monkeypatch.setattr(GmailMigrator, "_iter_messages", lambda self, q: (
         r for i, r in enumerate(listing(self, "")) if i == 0 or "newer_than" not in q))
     db.set_identity_status(SRC_USER, "INTERRUPTED")
+
+
+def test_a_delta_never_marks_an_unfinished_mailbox_done(auth, db, settings, unfinished):
+    """Lesson 161: a two-day Delta on an interrupted person read one email of four and marked mail done, so the full
+    run after it skipped them and three emails never came."""
+    settings.mail_only_with_links = True      # Google's import brings the rest, by days of its own
     out = main.run_batch(auth, db, settings, {"gmail"}, True, 2)
     assert out[0]["status"] == "INTERRUPTED" and _state(db) == ("INTERRUPTED", "")
+    settings.mail_only_with_links = False
     main.run_batch(auth, db, settings, {"gmail"}, False, 0)
     assert len(auth.target_gmail(TGT_USER).messages) == 4 and _state(db) == ("DONE", "gmail")
     assert main.run_batch(auth, db, settings, {"gmail"}, True, 2)[0]["status"] == "DONE"      # a finished one stays so
+
+
+@pytest.mark.parametrize("service", ["gmail", "calendar"])
+def test_a_catch_up_finishes_whom_the_first_run_did_not_where_bitport_migrates_all_mail(auth, db, settings, unfinished, service, monkeypatch):
+    """Lesson 274: without an administrator nobody comes to start a full run for whoever signed in late, or again. Until they
+    did, every catch-up brought two days of their mail and calendar and the rest stayed behind."""
+    read = []
+    monkeypatch.setattr(main, "CalendarMigrator", lambda *a: SimpleNamespace(
+        run=lambda delta, updated_min: read.append((delta, bool(updated_min))) or {"events": 1}))
+    for _ in range(2):
+        assert main.run_batch(auth, db, settings, {service}, True, 2)[0]["status"] == "DONE"
+        assert _state(db) == ("DONE", service)
+    if service == "gmail":
+        assert len(auth.target_gmail(TGT_USER).messages) == 4
+    else:
+        assert read == [(False, False), (True, True)]      # once whole, then the last days only
 
 
 def _calendar(auth, db, settings):

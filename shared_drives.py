@@ -73,6 +73,7 @@ import failpoints
 import argparse
 import logging
 import os
+import sqlite3
 import sys
 import threading
 import time
@@ -107,16 +108,13 @@ def closes(restriction) -> bool:
 
 class SharedDriveMigrator:
     def __init__(self, auth: AuthManager, db: MigrationDB, settings: Settings,
-                 admin_user: str, target_admin: str, delta: bool = False, done: set | None = None):
+                 admin_user: str, target_admin: str, delta: bool = False):
         self.auth = auth
         self.db = db
         self.settings = settings
         self.admin_user = admin_user
         self.target_admin = target_admin
         self.delta = delta      # a catch-up
-        # The drives this run has been through: without an administrator each signed-in person lists theirs, and two of them
-        # can be in the same one.
-        self.done = set() if done is None else done
         self._signed_in: dict[str, str] = {}      # when each person last signed in to the new account, asked once a run
         self.stats = {"drives": 0, "members": 0, "files": 0, "folders": 0,
                       "skipped": 0, "failed": 0, "unmapped_members": 0,
@@ -179,13 +177,20 @@ class SharedDriveMigrator:
 
     # -- reading -------------------------------------------------------------
     def list_source_drives(self, all_drives: bool) -> list[dict]:
-        out, token = [], None
+        """Without an administrator, those this person is asked about (`ours`)."""
+        if not self._adminless():
+            return self._listed(all_drives)
+        own = {d for d, who in ours(self.auth, self.db, self.settings).items() if who == self.admin_user}
+        return [d for d in self._listed() if d["id"] in own] if own else []
+
+    def _listed(self, all_drives: bool = True, svc=None) -> list[dict]:
+        out, token = [], None      # `svc`: the new side, which always has an administrator
         while True:
             kw = {"pageSize": 100, "pageToken": token,
                   "fields": "nextPageToken,drives(id,name,createdTime,restrictions)"}
-            if all_drives and not self._adminless():
+            if all_drives and (svc is not None or not self._adminless()):
                 kw["useDomainAdminAccess"] = True
-            resp = self._retry(lambda kw=kw: self.src.drives().list(**kw).execute(), "drive.drives.list")
+            resp = self._retry(lambda kw=kw: (svc or self.src).drives().list(**kw).execute(), "drive.drives.list")
             out.extend(resp.get("drives", []))
             token = resp.get("nextPageToken")
             if not token:
@@ -295,6 +300,11 @@ class SharedDriveMigrator:
             log.warning("cannot list members of %r: %s", name or drive_id,
                         str(exc)[:120])
             # On the record: one refused listing skipped a whole drive with a log line only (lesson 165).
+            if self._adminless() and status_of(exc) == 403:      # who only views or comments in a drive is not told
+                self.db.log_audit(self._key(drive_id), drive_id, "shared_drive", "SKIPPED_NO_READABLE_MEMBER",
+                                  f"{name}: nobody who signed in may see who is in it, so it was not migrated. Have one of its "
+                                  "managers sign in: the next catch-up migrates it")
+                return None
             self.db.log_audit(self._key(drive_id), drive_id, "shared_drive", "FAILED",
                               f"{name}: its members could not be listed, so nothing was copied: {str(exc)[:200]}")
             return None
@@ -367,7 +377,7 @@ class SharedDriveMigrator:
         one without turning a small VPS into the swap stall resources.py
         exists to prevent.
         """
-        drives = [d for d in self.list_source_drives(all_drives) if d["id"] not in self.done]
+        drives = self.list_source_drives(all_drives)
         n = max(1, int(workers if workers is not None
                        else getattr(self.settings, "shared_drive_workers", 2)))
         # [done/total] per drive, for the Jobs page's Progress and ETA.
@@ -430,7 +440,6 @@ class SharedDriveMigrator:
                 if not self.delta:
                     raise RuntimeError(f"{name} was deleted in the new Workspace, so nothing can be migrated into it")
                 log.info("[%s] was deleted in the new Workspace and stays so", name)
-                self.done.add(src_id)
                 return
             if self.delta and self._worked_in(key, src_id, tgt_id):
                 settings = careful(settings)      # what somebody did there stays (lesson 210)
@@ -463,7 +472,6 @@ class SharedDriveMigrator:
         # nobody on the target can administer.
         self._sync_members(src_id, tgt_id, name, settings)
         self._copy_contents(src_id, tgt_id, name, reader, settings)
-        self.done.add(src_id)
 
     def _there(self, tgt_id: str) -> dict | None:
         """The new drive as it is now; None once somebody there deleted it."""
@@ -765,6 +773,86 @@ class SharedDriveMigrator:
                           f"{result.get('files', 0)} file(s) {'new or changed ' if self.delta else ''}in {name}")
 
 
+def migrators(auth: AuthManager, db: MigrationDB, settings: Settings, delta: bool = False) -> list[SharedDriveMigrator]:
+    """As whom the old Workspace's shared drives are listed, each drive by one of them: its administrator is told of every one;
+    without one, everybody who signed in is told of those they are in."""
+    people = [settings.source_admin]
+    if getattr(settings, "source_auth", "admin") == "user":
+        import oauth_store
+        people = oauth_store.signed_in(settings.user_token_dir)
+    return [SharedDriveMigrator(auth, db, settings, who, settings.target_admin, delta) for who in people]
+
+
+def ours(auth: AuthManager, db: MigrationDB, settings: Settings) -> dict[str, str]:
+    """{shared drive of the old Workspace itself: whom to ask about it}, looked up once a run.
+
+    People can be in another organisation's drives too, or hold single files of one. Those stay where they are, and what
+    somebody may open there is seen to like any outsider's share (drive_engine._external_access). The last scan's list was
+    asked instead: a drive made since counted as an outsider's, and without an administrator, where there was no such list,
+    every drive did, while this pass migrated a partner company's whole drive as the client's own (lesson 272)."""
+    own = db.__dict__.get("_our_drives")
+    if own is None:
+        seen: dict[str, list[SharedDriveMigrator]] = {}
+        new: set[str] = set()
+        for mig in migrators(auth, db, settings):
+            try:
+                for d in mig._listed():
+                    seen.setdefault(d["id"], []).append(mig)
+            except Exception as exc:      # noqa: BLE001 - a sign-in that ended, an administrator without a Drive of their own
+                log.warning("the shared drives %s is told of could not be listed: %s", mig.admin_user, str(exc)[:200])
+                if not mig._adminless():
+                    seen = {d: [mig] for d in _scanned(db)}
+        if seen and getattr(settings, "source_auth", "admin") == "user":
+            # Bitport's own drives in the new Workspace, which copies pass through, have the old accounts as managers too.
+            mig = _for_repair(auth, db, settings, "")
+            try:
+                new = {d["id"] for d in mig._listed(svc=mig.tgt)}
+            except Exception as exc:      # noqa: BLE001 - an edition without shared drives
+                log.warning("the new Workspace's own shared drives could not be listed: %s", str(exc)[:200])
+        found = {d: _asked_about(d, people) for d, people in seen.items() if d not in new}
+        own = db.__dict__["_our_drives"] = {d: who for d, who in found.items() if who}
+    return own
+
+
+def _scanned(db: MigrationDB) -> list[str]:
+    """The old Workspace's shared drives as of the last scan."""
+    try:
+        return [r[0] for r in db.conn.execute("SELECT drive_id FROM discovery_shared_drives")]
+    except sqlite3.OperationalError:      # none yet
+        return []
+
+
+def _asked_about(drive_id: str, people: list[SharedDriveMigrator]) -> str | None:
+    """Which of these, who were all told of a shared drive, to ask about it; None where it is another organisation's.
+
+    An administrator is told of their own Workspace's alone. To anybody else no field says whose a drive is, but its managers
+    do: another organisation's are its own people. Who only views or comments may not see them
+    (https://developers.google.com/workspace/drive/api/guides/ref-roles); then those who last changed something in it say so.
+    Where nothing does, it is taken for ours and named, for it cannot be migrated. One migrated already stays ours."""
+    first = people[0]
+    if not first._adminless():
+        return first.admin_user
+    migrated = bool(first.db.target_for_source_id(drive_id, ("shared_drive",)))
+    for mig in people:
+        try:
+            managers = [p.get("emailAddress") or "" for p in mig._members(drive_id) if p.get("role") == ROLE_ORDER[0]]
+        except Exception:      # noqa: BLE001 - not for this one to see
+            log.debug("%s may not see who is in %s", mig.admin_user, drive_id, exc_info=True)
+            continue
+        return mig.admin_user if migrated or any(map(mig._own, managers)) or not any(managers) else None
+    if migrated:
+        return first.admin_user
+    try:
+        files = first._retry(lambda: first.src.files().list(
+            corpora="drive", driveId=drive_id, includeItemsFromAllDrives=True, supportsAllDrives=True, pageSize=100,
+            orderBy="modifiedTime desc", fields="files(lastModifyingUser(emailAddress))").execute(), "drive.files.list")["files"]
+    except Exception:      # noqa: BLE001
+        log.warning("cannot tell whose shared drive %s is", drive_id, exc_info=True)
+        files = []
+    by = [(f.get("lastModifyingUser") or {}).get("emailAddress") or "" for f in files]
+    return first.admin_user if any(map(first._own, by)) or not by else None
+
+
 def _for_repair(auth: AuthManager, db: MigrationDB, settings: Settings, person: str) -> SharedDriveMigrator:
     """Without an administrator, as `person`, whose sign-in brought the drive."""
     adminless = getattr(settings, "source_auth", "admin") == "user"
@@ -785,18 +873,20 @@ def repairable(auth: AuthManager, db: MigrationDB, settings: Settings, person: s
     return inside and (asked or not mig._worked_in(row[0], row[1], tgt_id))
 
 
-def follow(auth: AuthManager, db: MigrationDB, settings: Settings, person: str, drives: set[str]) -> dict:
+def follow(auth: AuthManager, db: MigrationDB, settings: Settings, drives: set[str]) -> dict:
     """A catch-up of these old shared drives alone."""
-    mig = _for_repair(auth, db, settings, person)
-    for drive in mig.list_source_drives(True):
-        if drive["id"] in drives:
-            mig._safe_migrate_one(drive)
-    return mig.stats
+    stats: dict = {}
+    for mig in migrators(auth, db, settings, True):
+        for drive in mig.list_source_drives(True):
+            if drive["id"] in drives:
+                mig._safe_migrate_one(drive)
+        stats = {k: stats.get(k, 0) + n for k, n in mig.stats.items()}
+    return stats
 
 
 def let_in(auth: AuthManager, db: MigrationDB, settings: Settings, person: str, drive: str) -> int:
     """Put back who is in this old shared drive and not in the new one, or has another role there. Takes nobody out."""
-    mig = _for_repair(auth, db, settings, person)
+    mig = _for_repair(auth, db, settings, ours(auth, db, settings).get(drive, person))
     mig.delta = False      # as a full run does
     tgt_id, name = db.conn.execute("SELECT target_id, source_name FROM id_mapping WHERE type='shared_drive' AND source_id=?",
                                    (drive,)).fetchone()
@@ -856,13 +946,13 @@ class Inside:
             if getattr(self.settings, "source_auth", "admin") == "user":      # whoever brought it may have left it since
                 import oauth_store
                 people += [u for u in oauth_store.signed_in(self.settings.user_token_dir) if u != self.person]
+            refused = None
             for who in people:
                 mig = _for_repair(self.auth, self.db, self.settings, who)
                 try:
                     members = mig._members(drive)
                 except Exception as exc:      # noqa: BLE001 - only Google's own "there is no such drive" is taken for one
-                    if status_of(exc) != 404:
-                        raise
+                    refused = refused or (None if status_of(exc) == 404 else exc)      # another of them may see it
                     continue
                 readers = mig.readers(members)
                 if not readers:
@@ -870,6 +960,8 @@ class Inside:
                 self._old[drive] = members, readers[0]
                 break
             else:
+                if refused:
+                    raise refused
                 self._old[drive] = None, self.person
         return self._old[drive]
 
@@ -988,21 +1080,20 @@ def release_copying_admin(auth: AuthManager, db: MigrationDB, settings: Settings
     role is put back instead. Nothing changes where no other organizer would be left or the members cannot be read.
     rejoin_copying_admin reverses it when the approval is taken back. One line per drive changed or kept."""
     admin = (getattr(settings, "target_admin", "") or "").lower()
-    drives = db.conn.execute("SELECT source_id, target_id, source_name FROM id_mapping "
+    drives = db.conn.execute("SELECT source_user, source_id, target_id, source_name FROM id_mapping "
                              "WHERE type='shared_drive'").fetchall()
     if not (admin and drives):
         return []
-    if getattr(settings, "source_auth", "admin") == "user":
-        # ponytail: an adminless source's members are read as a signed-in member, not wired here; add it when an
-        # adminless migration wants its drives released.
-        return [f"{len(drives)} shared drive(s) keep {admin}: an adminless migration"]
     mig = SharedDriveMigrator(auth, db, settings, settings.source_admin, settings.target_admin)
     out = []
-    for src_id, tgt_id, name in drives:
+    for key, src_id, tgt_id, name in drives:
         name = name or tgt_id
         try:
+            members = Inside(auth, db, settings, key).old(src_id)[0]
+            if members is None:
+                raise LookupError("the old drive is not there any more")
             source = {(db.resolve_identity(p["emailAddress"]) or p["emailAddress"]).lower(): p.get("role")
-                      for p in mig._members(src_id) if p.get("type") == "user" and p.get("emailAddress")}
+                      for p in members if p.get("type") == "user" and p.get("emailAddress")}
             target = mig._members(tgt_id, mig.tgt)
         except Exception as exc:      # noqa: BLE001 - one drive must not cost the rest
             out.append(f"{name}: kept {admin} (its members could not be read: {str(exc)[:80]})")
@@ -1032,7 +1123,7 @@ def rejoin_copying_admin(auth: AuthManager, db: MigrationDB, settings: Settings)
     """An approval taken back: the target admin is organizer of each migrated shared drive again, because a re-run
     grants and copies into them as the admin. Undoes release_copying_admin; where it still is, nothing changes."""
     admin = getattr(settings, "target_admin", "") or ""
-    if not admin or getattr(settings, "source_auth", "admin") == "user":
+    if not admin:
         return []
     mig = SharedDriveMigrator(auth, db, settings, settings.source_admin, admin)
     out = []
@@ -1088,12 +1179,10 @@ def main(argv: list[str] | None = None) -> int:
     settings = Settings()
     db = MigrationDB(settings.db_path)
     auth = AuthManager(settings)
-    if not settings.source_admin or not settings.target_admin:
-        print("SOURCE_ADMIN and TARGET_ADMIN must both be set.")
+    migs = migrators(auth, db, settings) if settings.target_admin else []
+    if not any(m.admin_user for m in migs):
+        print("Nobody to read the old shared drives as, or the new Workspace is not connected.")
         return 1
-
-    mig = SharedDriveMigrator(auth, db, settings, settings.source_admin,
-                              settings.target_admin)
 
     if args.cleanup_staging:
         r = cleanup_staging_drives(auth, settings, settings.target_admin,
@@ -1105,10 +1194,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if r["failed"] else 0
 
     if args.inventory or not args.migrate:
-        drives = mig.list_source_drives(args.all_drives)
+        drives = [(mig, d) for mig in migs for d in mig.list_source_drives(args.all_drives)]
         grand = {"files": 0, "folders": 0, "bytes": 0}
         print(f"{len(drives)} shared drive(s)\n")
-        for i, d in enumerate(drives, 1):
+        for i, (mig, d) in enumerate(drives, 1):
             name = d.get("name") or "?"
             print(f"  [{i}/{len(drives)}]", end="", flush=True)
             reader = mig.reader_for(d["id"], name)
@@ -1134,7 +1223,9 @@ def main(argv: list[str] | None = None) -> int:
                   "--all-drives for the whole tenant.")
         return 0
 
-    stats = mig.migrate_all(args.all_drives)
+    stats = {}
+    for mig in migs:
+        stats = {k: stats.get(k, 0) + n for k, n in mig.migrate_all(args.all_drives).items()}
     print(f"\ndrives={stats['drives']} members={stats['members']} "
           f"files={stats['files']} folders={stats['folders']} "
           f"skipped={stats['skipped']} failed={stats['failed']} "

@@ -21,12 +21,15 @@ const says = (people: object[], more = {}) => ({ adminless: true, link: 'https:/
 
 it('lists who signed in, and asks Google by itself whether each still works and what is switched off', async () => {
   const people = [person('ann'), person('bob', { signedIn: false, since: null })]
-  cp.get.mockImplementation((_id: number, check?: boolean) => Promise.resolve(check
-    ? says([{ ...people[0], token: 'refused: invalid_grant' }, people[1]], { off: ['Google Drive is switched off. Open https://g.example/drive and press Enable'] })
-    : says(people)))
+  let asked = false      // Google no longer accepts ann's: from then on the list says so too
+  cp.get.mockImplementation((_id: number, check?: boolean) => {
+    asked ||= !!check
+    return Promise.resolve(says(asked ? [person('ann', { signedIn: false, again: true, since: null }), people[1]] : people,
+      check ? { off: ['Google Drive is switched off. Open https://g.example/drive and press Enable'] } : {}))
+  })
   render(<SigninsPanel accountId={7} />)
-  expect(await screen.findByText('Sign-ins: 1 of 2 people have signed in')).toBeInTheDocument()
-  expect(await screen.findByText('Withdrawn: send the link again')).toBeInTheDocument()
+  expect(await screen.findByText('No longer works: send the link again')).toBeInTheDocument()
+  expect(screen.getByText('Sign-ins: 0 of 2 people have signed in')).toBeInTheDocument()
   expect(screen.getByText('Not yet')).toBeInTheDocument()
   expect(screen.getByRole('link', { name: 'this page' })).toHaveAttribute('href', 'https://g.example/drive')
   expect(cp.get).toHaveBeenCalledWith(7, true)

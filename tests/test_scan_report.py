@@ -46,38 +46,20 @@ def test_a_rare_type_only_a_person_can_move_is_never_cut_from_the_histogram():
     assert h["application/vnd.google-apps.site"] == 1 and len(h) == 41
 
 
-def test_shared_drives_are_counted_and_an_unreadable_one_is_named_not_zeroed():
-    import sqlite3
+def test_shared_drives_are_counted_and_an_unreadable_one_is_named_not_zeroed(auth, db, settings):
     import discovery
-
-    class Ex:
-        def __init__(self, v): self.v = v
-        def execute(self): return self.v
-
-    class Admin:
-        def drives(self):
-            class D:
-                def list(self, **k): return Ex({"drives": [{"id": "d1", "name": "Finance"}, {"id": "d2", "name": "Ext"}]})
-            return D()
-        def permissions(self):
-            class P:
-                def list(self, fileId, **k):
-                    return Ex({"permissions": [{"type": "user", "role": "organizer", "emailAddress":
-                                                "boss@src.test" if fileId == "d1" else "x@other.test"}]})
-            return P()
-
-    class Member:
-        def files(self):
-            class F:
-                def list(self, **k): return Ex({"files": [{"mimeType": "application/pdf", "size": "1000"},
-                                                          {"mimeType": "application/vnd.google-apps.folder"}]})
-            return F()
-
-    conn = sqlite3.connect(":memory:")
-    rows = discovery.scan_shared_drives(Admin(), lambda e: Member(), conn, "src.test")
-    assert rows[0]["file_count"] == 1 and rows[0]["folder_count"] == 1 and rows[0]["read_as"] == "boss@src.test"
+    settings.source_admin, src = "boss@tenanta.com", auth.source_drive("boss@tenanta.com", writable=True)
+    for did, name, who in (("d1", "Finance", "boss@tenanta.com"), ("d2", "Ext", "x@other.test"), ("d3", "Deleted since", "")):
+        src.shared_drives[did] = {"id": did, "name": name}
+        src.add_permission(did, "user", "organizer", email=who)
+    src.add_binary("plan.pdf", "d1", b"x" * 1000)
+    src.add_folder("Old", "d1")
+    assert len(discovery.scan_shared_drives(auth, db, settings)) == 3
+    del src.shared_drives["d3"]
+    rows = discovery.scan_shared_drives(auth, db, settings)
+    assert (rows[0]["file_count"], rows[0]["folder_count"], rows[0]["total_bytes"], rows[0]["read_as"]) == (1, 1, 1000, "boss@tenanta.com")
     assert rows[1]["error"] and "no member of this domain" in rows[1]["error"]
-    s = R.summarise(R.latest_scans(_conn()), R.shared_drives(conn))
+    s = R.summarise(R.latest_scans(_conn()), R.shared_drives(db.conn))
     assert s["sharedDriveFiles"] == 1 and s["files"] == 9 and len(s["sharedDrives"]) == 2
     assert "Finance" in R.render_html(s, "src.test", "tgt.test")
 

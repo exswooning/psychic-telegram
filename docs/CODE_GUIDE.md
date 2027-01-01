@@ -760,6 +760,15 @@ with a handler if one can be automatic. What the live kinds taught:
   top (126 of 126 pairs on dharan), and only `position` says where one stands. A listing leaves out a task assigned from a
   Doc or a Chat space unless `tasks_engine.SHOWN` asks. The old account's own first list (`@default`) goes into the new
   account's own (`_into_main_list`, lesson 237).
+- **Without an administrator of the old Workspace (`source_auth == "user"`) nothing may ask that administrator anything, and
+  nothing may take one signed-in person's view for the whole** (lessons 271 to 274). Whose a shared drive is, is asked of
+  `shared_drives.ours(auth, db, settings)`, never of the last count's table, and the old drives are gone through with `for m
+  in shared_drives.migrators(...): for d in m.list_source_drives(True)`, each drive once, on both routes. Whether a sign-in
+  works is asked through `user_signin.tried`; one Google refuses for good is set aside as `<address>.refused`, so
+  `oauth_store.signed_in` leaves its owner out everywhere at once; Google not answering is no refusal. Who has to sign in
+  again is said by `oversight.watch_signins`, an account that is gone by `people_left`. What the verdict covers there is
+  `parity_gate.judged`. Before the first client on this route, and after any change to it: `pytest
+  tests/test_adminless_rehearsal.py` plays a whole migration through Bitport's own API, jobs and follow-ups.
 - **Every run looks who has left before it writes anything** (`people_left.look`, lessons 226 and 227): somebody whose
   account is switched off, archived or deleted, on either side, gets `identity_map.entity_type` 'left' instead of 'user',
   so every loop over a migration's people skips them; `notes` say why, one problem is opened, and the next whole run after

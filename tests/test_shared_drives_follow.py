@@ -46,7 +46,8 @@ def d(auth, db, settings, monkeypatch):
         src.add_permission("old", "user", role, email=who)
 
     def go(delta=True):
-        db.__dict__.pop("_not_ended", None)      # asked once a run
+        for asked_once_a_run in ("_not_ended", "_our_drives"):
+            db.__dict__.pop(asked_once_a_run, None)
         tgt.reset_calls()
         main._migrate_shared_drives(db, auth, settings, delta)
 

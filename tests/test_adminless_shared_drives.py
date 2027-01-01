@@ -1,37 +1,147 @@
-"""Adminless shared drives: listed without admin access, read and copied only as people who signed in."""
-import json
-from types import SimpleNamespace as NS
+"""Shared drives without an administrator of the old Workspace (lesson 272). Nobody there is told of every drive, and people are in
+other organisations' drives too: whose a drive is, and as whom it is read, migrated, counted and left again."""
+import types
 
+import pytest
+
+import discovery
+import drive_engine
+import main
+import parity_gate
 import shared_drives
+from db import bulk_seed_identities
+
+OLD, NEW = "{}@tenanta.com".format, "{}@tenantb.com".format
+ANN, BEN, DAN, THEM, ADMIN = OLD("ann"), OLD("ben"), OLD("dan"), "boss@partner.example", NEW("admin")
 
 
-def _migrator(tmp_path, seen):
-    (tmp_path / "ann@src.example.json").write_text(json.dumps({}))
-    settings = NS(max_retries=0, base_backoff=0, max_backoff=0, source_auth="user", user_token_dir=str(tmp_path), shared_drive_workers=1)
-    m = shared_drives.SharedDriveMigrator.__new__(shared_drives.SharedDriveMigrator)
-    m.settings, m.admin_user = settings, "ann@src.example"
-    perms = [{"type": "user", "role": "organizer", "emailAddress": "bob@src.example"},
-             {"type": "user", "role": "writer", "emailAddress": "ann@src.example"}]
+@pytest.fixture
+def w(auth, db, settings, tmp_path, monkeypatch):
+    """Ann and Ben signed in, Dan never did. One stand-in holds every drive; who is not in one does not see it."""
+    monkeypatch.setattr(drive_engine, "MTIME_RECHECK_ROUNDS", 1)
+    monkeypatch.setattr(drive_engine, "STAGING_SETTLE_SEC", 0)
+    monkeypatch.setattr(shared_drives, "time", types.SimpleNamespace(sleep=lambda s: None))
+    bulk_seed_identities(db, [(OLD(n), NEW(n)) for n in ("ann", "ben")])
+    signed = tmp_path / "signed-in"
+    signed.mkdir()
+    settings.source_auth, settings.source_admin, settings.target_admin = "user", "", ADMIN
+    settings.user_token_dir, settings.max_retries = str(signed), 0
+    src, tgt = auth.source_drive(ANN, writable=True), auth.target_drive(ADMIN)
+    for n in ("ben", "dan"):
+        auth._svcs[("source", "drive", OLD(n))] = src
+    for n in ("ann", "ben", "dan"):
+        auth._svcs[("target", "drive", NEW(n))] = tgt
 
-    def lst(**kw):
-        seen.append(kw)
-        return NS(execute=lambda: {"permissions": perms} if "fileId" in kw else {"drives": [{"id": "d1", "name": "SD"}]})
-    m.__dict__["src"] = NS(drives=lambda: NS(list=lst), permissions=lambda: NS(list=lst))
-    m.db = NS(resolve_identity=lambda e: e.replace("src", "tgt"), log_audit=lambda *a: None)
-    return m
+    def sign_in(*who):
+        for u in who:
+            (signed / f"{u}.json").write_text("{}")
+        db.__dict__.pop("_our_drives", None)      # asked once a run
+
+    def drive(did, members, changed_by=()):
+        src.shared_drives[did] = {"id": did, "name": did.title()}
+        for who, role in members.items():
+            src.add_permission(did, "user", role, email=who)
+        for i, who in enumerate(changed_by):
+            src.store[src.add_binary(f"{did}{i}.pdf", did, b"x" * 10)]["lastModifyingUser"] = {"emailAddress": who}
+
+    def ours():
+        db.__dict__.pop("_our_drives", None)
+        return shared_drives.ours(auth, db, settings)
+
+    sign_in(ANN, BEN)
+    return types.SimpleNamespace(src=src, tgt=tgt, drive=drive, ours=ours, sign_in=sign_in, signed=signed, args=(auth, db, settings),
+                                 db=db, auth=auth, settings=settings, new=lambda: sorted(d["name"] for d in tgt.shared_drives.values()
+                                                                                         if not d["name"].startswith("MIGRATION")))
 
 
-def test_adminless_lists_and_acts_only_as_people_who_signed_in(tmp_path, monkeypatch):
-    seen = []
-    monkeypatch.setattr(shared_drives.SharedDriveMigrator, "src", property(lambda self: self.__dict__["src"]))
-    m = _migrator(tmp_path, seen)
-    assert m.list_source_drives(all_drives=True) == [{"id": "d1", "name": "SD"}]
-    assert "useDomainAdminAccess" not in seen[0]
-    assert m.reader_for("d1", "SD") == "ann@src.example"            # Bob is the organiser but never signed in
-    assert m.copiers_for("d1") == ["ann@src.example"]
-    assert all(kw.get("useDomainAdminAccess") is False for kw in seen[1:])
+@pytest.mark.parametrize("members, changed_by, asked", [
+    ({ANN: "organizer", THEM: "writer"}, [], ANN),
+    ({DAN: "organizer", BEN: "writer"}, [THEM], BEN),                 # its manager never signed in
+    ({"": "organizer", ANN: "writer"}, [], ANN),                      # a deleted account's leftover manages it: nothing to go by
+    ({THEM: "organizer", ANN: "writer"}, [ANN], None),                # a partner's, in which Ann works
+    ({THEM: "organizer", BEN: "fileOrganizer", ANN: "reader"}, [BEN], None),
+    ({THEM: "organizer", ANN: "reader"}, [THEM], None),               # nobody who signed in may see who is in it
+    ({DAN: "organizer", BEN: "commenter"}, [THEM, DAN], BEN),         # the same, and one of ours worked in it
+    ({DAN: "organizer", BEN: "reader"}, [], BEN),                     # the same, and nothing says whose: named, never left out
+    ({ANN: "writer", BEN: "organizer"}, [], ANN),                     # both are in it: asked of one
+])
+def test_whose_a_drive_is(w, members, changed_by, asked):
+    w.drive("sales", members, changed_by)
+    assert w.ours() == ({"sales": asked} if asked else {})
+    got = {m.admin_user: [d["id"] for d in m.list_source_drives(True)] for m in shared_drives.migrators(*w.args)}
+    assert got == {who: ["sales"] if who == asked else [] for who in (ANN, BEN)}
 
 
-def test_adminless_reads_a_drive_its_person_is_in_only_through_a_group(tmp_path):
-    m = _migrator(tmp_path, [])
-    assert m.readers([{"type": "group", "role": "writer", "emailAddress": "team@src.example"}]) == ["ann@src.example"]
+def test_one_already_migrated_stays_ours(w):
+    """Its manager of ours left it and a partner's people took over: what changes in it still has to follow."""
+    w.drive("sales", {THEM: "organizer", ANN: "writer"}, [THEM])
+    w.drive("plans", {THEM: "organizer", BEN: "reader"}, [THEM])
+    assert w.ours() == {}
+    for d in ("sales", "plans"):
+        w.db.record_mapping(ANN, d, f"new-{d}", "shared_drive")
+    assert w.ours() == {"sales": ANN, "plans": BEN}
+
+
+def test_bitports_own_drives_over_there_are_not_the_old_workspaces(w):
+    """Copies pass through a drive of the new Workspace in which the old account is a manager."""
+    w.drive("passing", {ANN: "organizer"}, [ANN])
+    w.tgt.shared_drives["passing"] = w.src.shared_drives["passing"]
+    assert w.ours() == {}
+
+
+def test_a_sign_in_that_ended_leaves_the_others_drives(w):
+    w.drive("sales", {ANN: "organizer"})
+    w.drive("plans", {BEN: "organizer"})
+    w.auth.source_drive = lambda user, writable=False, real=w.auth.source_drive: real(user, writable) if user == BEN else 1 / 0
+    assert w.ours() == {"plans": BEN}
+
+
+def test_an_administrator_is_told_of_every_drive_of_their_own(w, caplog):
+    """One made since the last scan counted as an outsider's: what lies in it was shared again one by one, or copied again."""
+    w.settings.source_auth, w.settings.source_admin = "admin", ANN
+    w.drive("sales", {DAN: "organizer"})
+    assert w.ours() == {"sales": ANN}
+    w.db.conn.execute(discovery.SHARED_DRIVE_TABLE)
+    w.db.conn.execute("INSERT INTO discovery_shared_drives (drive_id) VALUES ('scanned')")
+    w.auth.source_drive = lambda *a, **k: 1 / 0      # the administrator has no Drive of their own: the last scan answers
+    assert w.ours() == {"scanned": ANN} and "could not be listed" in caplog.text
+
+
+def test_only_the_old_workspaces_own_are_counted_and_migrated(w):
+    w.drive("sales", {ANN: "organizer", BEN: "writer"}, [BEN])
+    w.drive("partner", {THEM: "organizer", ANN: "writer"}, [ANN])
+    w.drive("archive", {DAN: "organizer", BEN: "reader"}, [DAN])
+    rows = {r["drive_id"]: r for r in discovery.scan_shared_drives(*w.args)}
+    assert set(rows) == {"sales", "archive"} and rows["sales"]["file_count"] == 1 and rows["sales"]["read_as"] == ANN
+    assert rows["archive"]["error"]
+    main._migrate_shared_drives(w.db, w.auth, w.settings)
+    assert w.new() == ["Sales"] and len(w.tgt.by_name("sales0.pdf")) == 1
+    left = [d for d in parity_gate.assess(w.db.conn)["differences"]]
+    assert [(d["kind"], d["how"], d["item"]) for d in left] == [("shared_drive.not_copied", "person", "archive")]
+    assert "Have one of its managers sign in" in left[0]["detail"] and "403" not in left[0]["detail"]
+
+    w.sign_in(DAN)      # who manages it: the next catch-up migrates it, and nothing is said of it any more
+    main._migrate_shared_drives(w.db, w.auth, w.settings, True)
+    assert w.new() == ["Archive", "Sales"] and len(w.tgt.by_name("archive0.pdf")) == 1
+    assert not parity_gate.assess(w.db.conn)["differences"]
+
+
+def test_the_new_administrator_leaves_at_the_approval_and_comes_back(w):
+    """They stayed a manager of every drive, for good."""
+    w.drive("sales", {ANN: "organizer", BEN: "writer"}, [BEN])
+    w.drive("gone", {ANN: "organizer"}, [ANN])
+    main._migrate_shared_drives(w.db, w.auth, w.settings)
+    del w.src.shared_drives["gone"], w.src.perms["gone"]      # deleted since: who was in it cannot be asked
+    there = {w.tgt.shared_drives[d]["name"]: d for d in w.tgt.shared_drives}
+    members = lambda name: {p["emailAddress"]: p["role"] for p in w.tgt.perms[there[name]]}      # noqa: E731
+    assert members("Sales") == {ADMIN: "organizer", NEW("ann"): "organizer", NEW("ben"): "writer"}
+    said = shared_drives.release_copying_admin(w.auth, w.db, w.settings)
+    assert members("Sales") == {NEW("ann"): "organizer", NEW("ben"): "writer"} and members("Gone")[ADMIN] == "organizer"
+    assert sorted(s.split(":")[0] for s in said) == ["Gone", "Sales"]
+    shared_drives.rejoin_copying_admin(w.auth, w.db, w.settings)
+    assert members("Sales")[ADMIN] == "organizer"
+
+
+def test_who_is_in_a_drive_only_through_a_group_reads_it(w):
+    mig = shared_drives.migrators(*w.args)[0]
+    assert mig.admin_user == ANN and mig.readers([{"type": "group", "role": "writer", "emailAddress": OLD("team")}]) == [ANN]

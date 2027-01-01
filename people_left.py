@@ -1,6 +1,6 @@
 """
 people_left.py -- somebody whose account was switched off, deleted or given another address, on either side, while the
-migration goes on.
+migration goes on. And, where the old Workspace has no administrator, somebody whose own sign-in is not there or ended.
 
 Every run looks before it writes anything. Who is gone is left out and said once, everyone else goes on, and when the account
 is back the next run goes on with them by itself, from the day it stopped reading them. Another address is followed: it is the
@@ -10,6 +10,9 @@ Until 31 Dec 2026 every catch-up tried them again and ended FAILED, naming too f
 in the new Workspace was made again, empty and with a licence; one such person held Google's mail import, and with no other
 new mail no check followed for the whole client; and the check could not read them, so the client's verdict stayed "not
 verified" for good (lessons 226 and 227).
+
+Without an administrator nobody can be asked about the old accounts: each person's sign-in is all there is, and the new side is
+looked at as everywhere (lesson 274). Who has to sign in, and their link, is the sign-in watch's to say (oversight.watch_signins).
 
 In the ledger they are identity_map.entity_type 'left' instead of 'user', which every loop over a migration's people asks for:
 notes say why, status_at when the last run that read everyone began. The old Workspace is only ever read.
@@ -27,17 +30,19 @@ import domain_rename
 import groups_engine
 import run_watch
 import switch_addresses
+import user_signin
 
 log = logging.getLogger(__name__)
 LONGEST = 90      # days a catch-up can look back
 DELETED = "was deleted"
+ACCOUNT = " Workspace"      # in every reason that is about an account; a sign-in's has none
 
 
 def look(auth, db, settings, only=None, services=frozenset(), delta=False) -> tuple:
     """(the days this run must look back for whoever is back, 0 when nobody is; `only`, the people it was started for, by
     their present addresses). What cannot be read, or said, leaves everybody where they were."""
     try:
-        if settings.dry_run or getattr(settings, "source_auth", "admin") == "user":      # no admin there to ask
+        if settings.dry_run:
             return 0, only
         return _look(auth, db, settings, only, set(services), delta)
     except Exception as exc:      # noqa: BLE001 - never stops a run
@@ -50,9 +55,10 @@ def _look(auth, db, settings, only, services: set, delta: bool) -> tuple:
         c.execute("DELETE FROM account_ids WHERE side='target' AND email IN (SELECT lower(target_email) FROM identity_map i "
                   "WHERE NOT EXISTS (SELECT 1 FROM id_mapping m WHERE m.source_user=i.source_email))")
     known = {(side, email): i for side, email, i in db.conn.execute("SELECT side, email, google_id FROM account_ids")}
-    old = _Side("source", auth.source_directory(), settings.source_admin, known)
+    alone = getattr(settings, "source_auth", "admin") == "user"
+    old = _SignIns(settings) if alone else _Side("source", auth.source_directory(), settings.source_admin, known)
     new = _Side("target", auth.directory("target"), settings.target_admin, known)
-    now_called = _follow(db, old)
+    now_called = {} if alone else _follow(db, old)
     _follow(db, new)
     only = [now_called.get(u.lower(), u) for u in only or ()] or only
     chosen = {u.lower() for u in only or ()}
@@ -61,18 +67,18 @@ def _look(auth, db, settings, only, services: set, delta: bool) -> tuple:
     gone, back, news = {}, [], False
     for r in everyone:
         source, target, out = r["source_email"], r["target_email"].lower(), r["entity_type"] == "left"
-        # A full run tries whoever nothing arrived for: this may be their first.
-        if chosen and source not in chosen or not (delta or out or source in arrived):
+        # A full run tries whoever nothing arrived for: this may be their first. Not without their sign-in.
+        if chosen and source not in chosen or not (delta or out or source in arrived or alone):
             continue
         here = old.what(source)
         there = new.what(target, source in arrived, domain_guard.former_address(target, settings.account_id))
         if None in (here, there):      # Google did not say: as they were
             continue
-        why = " and ".join(f"{who} {what} in the {side} Workspace" for who, what, side in
-                           ((source, here, "old"), (target, there, "new")) if what)
-        if why and not (out and why == r["notes"]):
+        was, why = (r["notes"] or "") if out else "", " and ".join(filter(None, (
+            here and f"{source} {here}{old.where}", there and f"{target} {there}{new.where}")))
+        if why and not (out and why == was):
             gone[source] = why
-            news = news or not out or DELETED in there and f"{target} {there}" not in (r["notes"] or "")
+            news = news or ACCOUNT in why and ACCOUNT not in was or DELETED in there and f"{target} {there}" not in was
         elif not why and out and (not delta or db.services_done(source) & run_watch.WINDOWED <= services):
             back.append(r)      # not by a catch-up of Drive alone: it would not read the days they were away
     still = {r["source_email"]: r["notes"] for r in everyone if r["entity_type"] == "left" and r not in back} | gone
@@ -83,7 +89,7 @@ def _look(auth, db, settings, only, services: set, delta: bool) -> tuple:
     since = run_watch.last_full_run(settings.account_id) if gone else None
     if gone and news:      # said before it is written down: nobody is left out without a word
         domain_rename._incident(settings.account_id, "left", "Someone's account was switched off or deleted",
-                                _say(list(still.values()), since))
+                                _say([why for why in still.values() if ACCOUNT in (why or "")], since))
     with db.write() as c:
         c.executemany("UPDATE identity_map SET status_at=CASE entity_type WHEN 'left' THEN status_at ELSE ? END, "
                       "entity_type='left', notes=? WHERE source_email=?",
@@ -99,11 +105,22 @@ def _look(auth, db, settings, only, services: set, delta: bool) -> tuple:
     out = [r["notes"] for r in db.all_identities() if r["entity_type"] == "left"]
     for why in out:
         log.info("left out: %s", why)
-    if not out:
+    if not any(ACCOUNT in (why or "") for why in out):
         domain_rename._close(settings.account_id, ("left",), "every account is there again, and the run goes on with it")
     now = datetime.now(timezone.utc)
     return max((min(LONGEST, (now - datetime.fromisoformat(r["status_at"])).days + 2) if r["status_at"] else LONGEST
                 for r in back), default=0), only
+
+
+class _SignIns:
+    """The old Workspace without an administrator: whose sign-in is there and works."""
+    name, where = "source", ""
+
+    def __init__(self, settings):
+        self.seen, self.got = {}, user_signin.tried(settings)
+
+    def what(self, address: str) -> str | None:
+        return self.got.get(address, (user_signin.NEVER,))[0]
 
 
 class _Side:
@@ -111,6 +128,7 @@ class _Side:
 
     def __init__(self, name: str, directory, admin: str, known: dict):
         self.name, self.directory, self.known, self.seen = name, directory, known, {}
+        self.where = f" in the {'old' if name == 'source' else 'new'}{ACCOUNT}"
         holders = switch_addresses._holders(directory, "users")
         self.ids = {h["id"]: h for h in holders}
         self.by = {a: h for h in holders for a in h["addresses"]}

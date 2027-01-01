@@ -6,6 +6,7 @@ import pytest
 
 pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
+from google.auth.exceptions import RefreshError  # noqa: E402
 
 import api_server  # noqa: E402
 import user_signin  # noqa: E402
@@ -84,18 +85,47 @@ def test_a_source_its_administrator_connected_keeps_its_domain(api, monkeypatch)
     assert r.status_code == 409 and "already connected" in r.json()["detail"] and not saved
 
 
-def test_the_check_names_the_google_services_that_are_off(api, monkeypatch):
+def test_the_check_asks_google_about_each_sign_in_and_names_the_services_that_are_off(api, monkeypatch, tmp_path):
+    import oauth_store
     import readiness
     client, _, keys = api
     monkeypatch.setenv("SOURCE_DOMAIN", "old.example")
+    monkeypatch.setenv("MIGRATION_DB", str(tmp_path / "none.db"))
     (keys / "user-oauth-client.json").write_text(json.dumps(CLIENT))
-    monkeypatch.setattr(user_signin, "people", lambda s: [{"user": "ann@old.example", "signedIn": True, "since": None, "status": None}])
-    monkeypatch.setattr(user_signin, "status", lambda s: [{"user": "ann@old.example", "since": None, "token": "works"}])
+    for who in ("ann@old.example", "ben@old.example"):
+        oauth_store.save_user(str(keys / "user-tokens"), who, {"refresh_token": who, "obtained": "2027-01-01"})
+
+    def refresh(self, request):
+        if self.refresh_token == "ben@old.example":
+            raise RefreshError("invalid_grant")
+    monkeypatch.setattr("google.oauth2.credentials.Credentials.refresh", refresh)
     monkeypatch.setattr(readiness, "app_services", lambda s, who: [
-        {"name": "service: Drive", "ok": False, "detail": "Google Drive is switched off"}, {"name": "service: Gmail", "ok": True, "detail": ""}])
+        {"name": "service: Drive", "ok": False, "detail": f"Google Drive is switched off, {who}"}, {"name": "service: Gmail", "ok": True, "detail": ""}])
+    assert client.get("/api/v2/signins?account_id=7").json()["signedIn"] == 2      # nobody asked Google
     out = client.get("/api/v2/signins?account_id=7&check=true").json()
-    assert out["off"] == ["Google Drive is switched off"] and out["people"][0]["token"] == "works" and out["localOnly"] is False
-    assert out["people"][0]["link"] == "https://bitport.example/api/v2/signin?account=7&u=ann%40old.example"
+    assert out["off"] == ["Google Drive is switched off, ['ann@old.example']"] and out["localOnly"] is False
+    ann, ben = out["people"]
+    assert ann == {"user": "ann@old.example", "signedIn": True, "again": False, "since": "2027-01-01", "status": None,
+                   "link": "https://bitport.example/api/v2/signin?account=7&u=ann%40old.example"}
+    assert (ben["signedIn"], ben["again"], out["signedIn"]) == (False, True, 1)
+    assert client.get("/api/v2/signins?account_id=7").json()["people"][1]["again"] is True      # it stays said
+
+
+def test_a_finished_migrations_link_is_not_active(api, monkeypatch):
+    """Approved: nothing more is read there, and a sign-in opened later would only be kept (lesson 274)."""
+    client, _, keys = api
+    monkeypatch.setenv("SOURCE_DOMAIN", "old.example")
+    (keys / "user-oauth-client.json").write_text(json.dumps(CLIENT))
+    opened = lambda: client.get("/api/v2/signin?account=7&u=ann@old.example", follow_redirects=False).status_code  # noqa: E731
+    assert opened() == 302
+    monkeypatch.setattr("domain_guard.finished", lambda domain="", account_id=None: "approved" if account_id == 7 else "")
+    assert opened() == 404
+
+
+def test_a_sign_in_file_nobody_can_use_is_an_error_and_not_the_end_of_the_server(api):
+    """It was SystemExit, which ends whatever it is raised in: the public link could have stopped Bitport."""
+    with pytest.raises(ValueError, match="no redirect URI"):
+        user_signin._redirect({"web": {"client_id": "a", "client_secret": "b", "redirect_uris": ["https://elsewhere.example/"]}})
 
 
 def test_an_uploaded_sign_in_app_makes_the_account_adminless(tmp_path, monkeypatch):

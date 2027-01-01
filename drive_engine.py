@@ -1379,6 +1379,7 @@ class DriveMigrator:
         level item is one `outsider_access` ledger line: GRANTED / COPIED / OWED_STORAGE (or FAILED)."""
         import domain_guard
         import outsider_access
+        import shared_drives
         fields = SHARED_FIELDS.replace("canComment)", "canComment,canShare)")
         items, token, seen = {}, None, set()
         while not shutdown_requested():
@@ -1391,10 +1392,7 @@ class DriveMigrator:
             token = next_page_token(resp, token, seen, "Drive shared-with-me inventory")
             if not token:
                 break
-        try:
-            org_drives = {r[0] for r in self.db.conn.execute("SELECT drive_id FROM discovery_shared_drives")}
-        except Exception:      # noqa: BLE001 - no scan yet: every shared drive reads as another org's
-            org_drives = set()
+        org_drives = set(shared_drives.ours(self.auth, self.db, self.settings))
         # Bitport's own staging drive holds this user's copies in transit, and the source user is its organizer:
         # they read as another org's shares (infinexcreation.com, 26 Dec 2026, incident 961, lesson 114).
         # ponytail: only THIS engine's staging drive; another engine's seen mid-copy would still read as outside.

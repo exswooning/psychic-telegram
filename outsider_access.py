@@ -148,12 +148,12 @@ def redundant_copies(items: dict, top_ids, reachable, mapped: dict, protected=fr
 
 
 def grant_user(auth, db, settings, source_user: str, target_user: str, apply: bool) -> collections.Counter:
+    import shared_drives
     tally = collections.Counter()
     done = {r[0] for r in db.conn.execute("SELECT item_id FROM audit_log WHERE source_user=? AND item_type="
                                           "'outsider_access' AND status='GRANTED'", (source_user,))}
     drive = auth.source_drive(source_user)
-    org_drives = {r[0] for r in db.conn.execute("SELECT drive_id FROM discovery_shared_drives")}
-    for f in outsider_items(drive, settings.source_domain, settings.target_domain, org_drives):
+    for f in outsider_items(drive, settings.source_domain, settings.target_domain, shared_drives.ours(auth, db, settings)):
         if f["id"] in done:
             tally["already granted"] += 1
             continue

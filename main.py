@@ -506,6 +506,13 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
             (source_user,)).fetchone()
         prior_status = (row["status"] if row else "") or ""
         db.set_identity_status(source_user, "RUNNING")
+    # A Delta reads only the last days of mail and calendar. For a person whose full copy of one never finished it
+    # finishes nothing: marked done, the next full run skipped them and their older mail never came (lesson 161). Where
+    # Bitport migrates all the mail itself it reads that one whole instead: whoever signed in late, or again, would wait
+    # for a person to start a full run for them (lesson 274). Google's import has its own days, so elsewhere it is said.
+    unread = ({"gmail", "calendar"} & services) - db.services_done(source_user) if delta and \
+        prior_status not in ("DONE", "AWAITING_DMS", "") else set()
+    whole = set() if getattr(settings, "mail_only_with_links", False) else unread
     if delta:
         import account_in_use
         if account_in_use.in_use(auth, db, source_user, target_user):
@@ -569,7 +576,7 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
     def _gmail():
         _held("mail")
         stats = GmailMigrator(auth, db, settings, source_user, mail_user).run(
-            delta=delta, since_epoch_days=delta_days,
+            delta=delta and "gmail" not in whole, since_epoch_days=delta_days,
             drive_in_scope="drive" in services)
         # A narrow delta intentionally leaves older mail outside its scope;
         # a full migration must cover every live source ID before completion.
@@ -601,12 +608,12 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
     def _calendar():
         _held("calendar")
         updated_min = None
-        if delta:
+        if delta and "calendar" not in whole:
             updated_min = (
                 datetime.now(timezone.utc) - timedelta(days=delta_days)
             ).strftime("%Y-%m-%dT%H:%M:%SZ")
         return CalendarMigrator(auth, db, settings, source_user,
-                                target_user).run(delta=delta,
+                                target_user).run(delta=bool(updated_min),
                                                  updated_min=updated_min)
 
     # Order matters twice over. Drive first, because Gmail rewrites Drive
@@ -766,10 +773,7 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
         # A service this run can never move (Keep without an admin) cannot hold the user at FAILED forever.
         never = {"keep"} if getattr(settings, "source_auth", "admin") == "user" else set()
         standing = _standing_failures(db, source_user, set(result["services"]) | never) if track_status else {}
-        # A Delta reads only the last days of mail and calendar. For a person whose full copy of one never finished it
-        # finishes nothing: marked done, the next full run skipped them and their older mail never came (lesson 161).
-        unread = ({"gmail", "calendar"} & set(result["services"])) - db.services_done(source_user) if delta and \
-            prior_status not in ("DONE", "AWAITING_DMS", "") else set()
+        unread = (unread - whole) & set(result["services"])
         if status == "DONE" and standing:
             status = "FAILED"
         elif status in ("DONE", "AWAITING_DMS") and unread:
@@ -1990,14 +1994,19 @@ def _ensure_target_accounts(auth: AuthManager, settings: Settings,
     except Exception as exc:      # noqa: BLE001
         log.warning("profile photos not copied: %s", exc)
     created = [e for e, _ in result["created"]]
+    # A minute first, in which Google's automatic licensing gets there before Bitport. Who is still refused then may be
+    # refused for want of a licence (provision.mailbox_is_provisioned), so the long wait comes after giving them one.
+    late = []
     if created:
-        log.info("auto-provisioned %d source-backed target profiles", len(created))
-        _wait_until_usable(auth, created)
+        log.info("made %d account(s) in the new Workspace", len(created))
+        late = _wait_until_usable(auth, created, timeout_s=60)
     failures = {email for email, _ in result["failed"]}
     # Whose mail came over had a licence: if there is none now, somebody took it away.
     targets = [t for s, t in pairs if t.strip().lower() not in failures
                and not (catch_up and "gmail" in db.services_done(s))]
     licensed = _license_run_accounts(settings, targets)
+    if late:
+        _wait_until_usable(auth, late)
     if licensed:
         _wait_until_mail(auth, licensed)
     return {source for source, target in pairs if target.strip().lower() in failures}
@@ -2086,7 +2095,7 @@ def _wait_until_usable(auth, emails: list[str], timeout_s: float = 600, every_s:
                  len(waiting), ", ".join(waiting[:5]))
         sleep(every_s)
     if waiting:
-        log.warning("%d new target account(s) still refused after %ds; migrating them anyway: %s",
+        log.warning("%d new target account(s) still refused after %ds: %s",
                     len(waiting), int(timeout_s), ", ".join(waiting[:10]))
     return waiting
 
@@ -2189,31 +2198,16 @@ def _migrate_shared_drives(db, auth, settings, delta: bool = False) -> None:
     only creates what is still missing, and a catch-up (`delta`) follows what changed in it. Never fatal: what fails here is left
     FAILED for repair's `shared_drives` family to retry.
     """
-    if getattr(settings, "source_auth", "admin") == "user" and getattr(settings, "target_admin", ""):
-        # Adminless: no admin lists the tenant's drives, so each person who signed in lists the drives they belong to
-        # and a signed-in member reads and copies each one, once however many of them are in it (t03/t04, 15 Dec 2026).
-        import oauth_store
-        import shared_drives
-        done: set[str] = set()
-        for person in oauth_store.signed_in(settings.user_token_dir):
-            try:
-                stats = shared_drives.SharedDriveMigrator(auth, db, settings, person, settings.target_admin, delta, done
-                                                          ).migrate_all(all_drives=False)
-                log.info("shared drives seen by %s: %s", person, stats)
-            except Exception as exc:      # noqa: BLE001 - one withdrawn sign-in must not cost the others' drives
-                log.warning("shared drives as %s failed: %s", person, str(exc)[:200])
-        return
-    if not (getattr(settings, "source_admin", "") and getattr(settings, "target_admin", "")):
+    import shared_drives
+    if not getattr(settings, "target_admin", "") or not (
+            getattr(settings, "source_admin", "") or getattr(settings, "source_auth", "admin") == "user"):
         log.warning("shared drives skipped: SOURCE_ADMIN/TARGET_ADMIN not set")
         return
-    try:
-        import shared_drives
-        stats = shared_drives.SharedDriveMigrator(
-            auth, db, settings, settings.source_admin, settings.target_admin, delta,
-        ).migrate_all(all_drives=True)
-        log.info("shared drives: %s", stats)
-    except Exception as exc:      # noqa: BLE001 - the per-user work is done; keep it
-        log.warning("shared drives failed: %s -- repair retries them", exc)
+    for mig in shared_drives.migrators(auth, db, settings, delta):
+        try:
+            log.info("shared drives, as %s: %s", mig.admin_user, mig.migrate_all(all_drives=True))
+        except Exception as exc:      # noqa: BLE001 - the per-user work is done, and one sign-in that ended is not the others'
+            log.warning("shared drives, as %s, failed: %s -- repair retries them", mig.admin_user, str(exc)[:200])
 
 
 def _auto_processes() -> int:
@@ -2853,11 +2847,8 @@ def cmd_discover(args, settings: Settings, db: MigrationDB, auth: AuthManager):
 
     if not args.user:      # a whole-tenant scan also counts the shared drives (read-only, as the admin and members)
         from discovery import scan_shared_drives
-        from shared_drives import SharedDriveMigrator
         try:
-            drives = scan_shared_drives(auth.source_drive(settings.source_admin), auth.source_drive, db.conn,
-                                        settings.source_domain, SharedDriveMigrator(
-                                            auth, db, settings, settings.source_admin, settings.target_admin).readers)
+            drives = scan_shared_drives(auth, db, settings)
             print(f"\n=== Shared drives: {len(drives)}, "
                   f"{sum(d['file_count'] for d in drives):,} files, {sum(d['total_bytes'] for d in drives) / 1e9:.1f} GB ===")
         except Exception as exc:      # noqa: BLE001

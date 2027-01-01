@@ -259,6 +259,85 @@ def latest(db):
     ]
 
 
+def _no_second_account(settings, directory, target) -> None:
+    """Refuses while their account in the new Workspace still has the address from before a domain switch."""
+    import provision
+    from domain_guard import former_address, require_not_source
+
+    require_not_source(settings.target_domain, settings.source_domain)
+    before = former_address(target, getattr(settings, "account_id", None))
+    if before and provision.user_exists(directory, before):
+        raise ValueError(f"Their account there is still {before}: give it the address {target}. "
+                         "No second account was made")
+
+
+def _create(writer, target, wanted) -> list:
+    import provision
+
+    made = provision.ensure_users(writer, [target], profiles={target: wanted}, require_profiles=True)
+    if made["failed"]:
+        raise RuntimeError(made["failed"][0][1])
+    return made["created"]
+
+
+def _own_names(auth, source) -> list[dict]:
+    """What a person's own account calls them, for their new one, the best first. Google wants a first and a last name of at
+    most 60 characters, and no page of its says whether a lone "." is a last name."""
+    from provision import _split_name
+
+    about = auth.source_drive(source).about().get(fields="user(displayName)").execute(num_retries=3)
+    words = ((about.get("user") or {}).get("displayName") or "").split()
+    names = ([(" ".join(words[:-1]), words[-1])] if len(words) > 1 else
+             [(words[0], "."), (words[0], "User")] if words and "@" not in words[0] else [_split_name(source)])
+    return [{"givenName": given[:60], "familyName": family[:60]} for given, family in names]
+
+
+def _accounts_alone(auth, db, settings, pairs, out, apply, create_missing, progress) -> dict:
+    """Without an administrator of the old Workspace there is no directory to carry a profile from. Who has no account in the
+    new one yet gets it, under the name their own sign-in says; an account that is there stays as it is. Until 1 Jan 2027
+    this route asked for that administrator here, so nobody got an account and nothing of theirs was migrated (lesson 271)."""
+    writer, there, unread = None, {}, None
+    try:
+        directory = auth.directory("target")
+        there = read_users(directory, settings.target_domain)
+    except Exception as exc:      # noqa: BLE001 - said for each of them below
+        unread = exc
+    for source, target in pairs:
+        have = there.get(target)
+        row = {"source": source, "target": target, "status": "EXISTS", "changedFields": [], "remainingFields": [],
+               "separateReview": [], "error": None, "targetName": copy.deepcopy((have or {}).get("name") or {})}
+        try:
+            if unread:
+                raise unread
+            if have:
+                out["existing"].append(target)
+            elif not create_missing:
+                raise ValueError("Target account does not exist; the next run of the migration makes it")
+            else:
+                names = _own_names(auth, source)      # refuses who has not signed in: an account takes a licence
+                row.update(status="WOULD_CREATE", sourceName=names[0])
+                if apply:
+                    _no_second_account(settings, directory, target)
+                    writer = writer or auth.directory("target", writable=True)
+                    for name in names:
+                        try:
+                            out["created"].extend(_create(writer, target, {"name": name}))
+                            break
+                        except RuntimeError:
+                            if name is names[-1]:
+                                raise
+                    row.update(status="CREATED", targetName=name)
+                else:
+                    out["created"].append((target, "(dry run — not created)"))
+        except Exception as exc:      # noqa: BLE001 - one person's account; the others get theirs
+            row.update(status="ERROR", error=str(exc)[:350])
+            out["failed"].append((target, row["error"]))
+        progress(f"account: {source} -> {target}: {row['status']}" + (f": {row['error']}" if row["error"] else ""))
+        _save(db, source, target, row)
+        out["profiles"].append(row)
+    return out
+
+
 def sync_profiles(
     auth, db, settings, pairs, *, apply=False, create_missing=False, catch_up=False, progress=print
 ):
@@ -280,6 +359,8 @@ def sync_profiles(
         "checkedAt": _now(),
         "scope": "supported Directory profile fields; separate tenant/security fields are not certified",
     }
+    if getattr(settings, "source_auth", "admin") == "user":
+        return _accounts_alone(auth, db, settings, pairs, out, apply, create_missing, progress)
     try:
         source_directory = auth.directory("source")  # Always read-only.
         target_directory = auth.directory("target")
@@ -330,24 +411,9 @@ def sync_profiles(
                     row["status"] = "WOULD_CREATE"
                     out["created"].append((target, "(dry run — not created)"))
                 else:
-                    from domain_guard import former_address, require_not_source
-                    import provision
-
-                    require_not_source(settings.target_domain, settings.source_domain)
-                    before = former_address(target, getattr(settings, "account_id", None))
-                    if before and provision.user_exists(target_directory, before):
-                        raise ValueError(f"Their account there is still {before}: give it the address {target}. "
-                                         "No second account was made")
+                    _no_second_account(settings, target_directory, target)
                     writer = writer or auth.directory("target", writable=True)
-                    created = provision.ensure_users(
-                        writer,
-                        [target],
-                        profiles={target: wanted},
-                        require_profiles=True,
-                    )
-                    if created["failed"]:
-                        raise RuntimeError(created["failed"][0][1])
-                    out["created"].extend(created["created"])
+                    out["created"].extend(_create(writer, target, wanted))
                     # A just-created account answers 404 for a moment (infinexcreation.com, 26 Dec 2026:
                     # both new accounts, read 0.8 s after the create). Counted as a profile failure, it also kept
                     # them out of the run's licensing (lesson 113): wait and ask again, as for a 412.
@@ -572,6 +638,8 @@ def sync_photos(auth, db, settings, pairs, *, apply=False, catch_up=False, progr
     import domain_guard
     domain_guard.require_not_source(settings.target_domain, settings.source_domain)
     out = {"copied": 0, "same": 0, "none": 0, "failed": []}
+    if getattr(settings, "source_auth", "admin") == "user":      # only an administrator may read them there
+        return out
     src = auth.directory("source")
     tgt = auth.directory("target", writable=True) if apply else auth.directory("target")
     for source, target in pairs:

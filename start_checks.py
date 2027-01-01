@@ -211,41 +211,24 @@ def check_target_accounts(settings, listed=None) -> dict:
                                           f"may not create them (AUTO_PROVISION_USERS is off): {names}")
 
 
-def _signin_works(settings, email: str) -> None:
-    import oauth_store
-    from google.auth.transport.requests import Request
-    oauth_store.credentials_from_dict(oauth_store.load_user(settings.user_token_dir, email)).refresh(Request())
-
-
-def check_signins(settings, works=_signin_works) -> dict | None:
+def check_signins(settings) -> dict | None:
     """Adminless source (each person signs in): who is mapped with no sign-in, or one that no longer works -- withdrawn,
     a changed password, a Testing app's 7 days (lesson 45). They are left out by name; nobody working refuses."""
     if getattr(settings, "source_auth", "admin") != "user":
         return None
-    import oauth_store
-    from concurrent.futures import ThreadPoolExecutor
+    import user_signin
     mapped = _mapped(settings, "source_email")
     if mapped is None:
         return _row("sign-ins", None, "could not read the user map")
-    have = set(oauth_store.signed_in(getattr(settings, "user_token_dir", "") or ""))
-    absent = sorted(mapped - have)
-
-    def ok(email):
-        try:
-            works(settings, email)
-            return None
-        except Exception:      # noqa: BLE001 - this person's sign-in is the result
-            return email
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        broken = sorted(filter(None, pool.map(ok, sorted(mapped & have))))
-    working = len(mapped & have) - len(broken)
+    got = {who: bad for who, (bad, _) in user_signin.tried(settings).items()}
+    how = {who: got.get(who, user_signin.NEVER) for who in sorted(mapped)}
+    working = sum(bad == "" for bad in how.values())
     said = [f"{working} of {len(mapped)} signed in and working"]
-    if absent:
-        said.append(f"no sign-in yet: {', '.join(absent[:6])}" + (" ..." if len(absent) > 6 else ""))
-    if broken:
-        said.append(f"signed in, no longer works (send their link again): {', '.join(broken[:6])}"
-                    + (" ..." if len(broken) > 6 else ""))
-    return _row("sign-ins", working > 0 if mapped else None, "; ".join(said))
+    for what, one in (("no sign-in yet", user_signin.NEVER), ("no longer works (send their link again)", user_signin.AGAIN),
+                      ("Google did not say whether it still works", None)):
+        if them := [who for who, bad in how.items() if bad == one]:
+            said.append(f"{what}: {', '.join(them[:6])}{' ...' if len(them) > 6 else ''}")
+    return _row("sign-ins", working > 0 or (None if None in how.values() or not mapped else False), "; ".join(said))
 
 
 def check_box(probe=None, version=None) -> list[dict]:

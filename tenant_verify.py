@@ -63,9 +63,15 @@ class TenantCheck:
     def _x(self, fn):
         return self.retry(fn)()
 
+    def _adminless(self) -> bool:
+        return getattr(self.settings, "source_auth", "admin") == "user"
+
     # -- users ----------------------------------------------------------------
     def _users(self, tenant: str) -> dict[str, dict]:
         import user_profiles
+        if tenant == "source" and self._adminless():      # everybody it can be asked about, each by their own sign-in
+            import oauth_store
+            return {who: {"primaryEmail": who} for who in oauth_store.signed_in(self.settings.user_token_dir)}
         d = self.auth.directory(tenant)
         rows = self._x(lambda: _pages(lambda t: d.users().list(
             customer="my_customer", maxResults=500, pageToken=t,
@@ -93,10 +99,11 @@ class TenantCheck:
             d = []
             if r["status"] != "DONE":
                 d.append(f"not migrated yet ({r['status']})")
-            import user_profiles
-            wanted = user_profiles.profile_body(u, t["primaryEmail"], mapping)
-            theirs = user_profiles.changed_there(self.db, email, t)      # changed in the new Workspace: it stays
-            d += [f"Directory profile differs: {field}" for field in user_profiles.differences(wanted, t) if field not in theirs]
+            if not self._adminless():
+                import user_profiles
+                wanted = user_profiles.profile_body(u, t["primaryEmail"], mapping)
+                theirs = user_profiles.changed_there(self.db, email, t)      # changed in the new Workspace: it stays
+                d += [f"Directory profile differs: {field}" for field in user_profiles.differences(wanted, t) if field not in theirs]
             if bool(u.get("suspended")) != bool(t.get("suspended")):
                 d.append(f"suspended {bool(u.get('suspended'))} -> {bool(t.get('suspended'))}")
             if d:
@@ -104,7 +111,9 @@ class TenantCheck:
         mine = {(r["target_email"] or "").lower() for r in pairs.values()}
         only = sorted(set(tgt) - mine)
         notes = [f"{len(only)} account(s) only on the target: " + ", ".join(only[:10])] if only else []
-        notes.append("Profile scope covers supported writable metadata. Photos, aliases, custom schemas, OU/security controls require separate checks; this is not a complete account-fidelity certificate.")
+        notes.append("The old Workspace has no administrator to ask: only who signed in is counted, no profile is compared, and "
+                     "meeting rooms are neither migrated nor compared." if self._adminless() else
+                     "Profile scope covers supported writable metadata. Photos, aliases, custom schemas, OU/security controls require separate checks; this is not a complete account-fidelity certificate.")
         return _section(len(src), diffs, notes)
 
     # -- groups ---------------------------------------------------------------
@@ -169,11 +178,11 @@ class TenantCheck:
         import shared_drives
         from drive_engine import closed_file, setting_diffs
         s = self.settings
-        sd = shared_drives.SharedDriveMigrator(self.auth, self.db, s, s.source_admin, s.target_admin)
         tsvc = self.auth.target_drive(s.target_admin)
-        drives = self._x(lambda: sd.list_source_drives(all_drives=True))
+        drives = self._x(lambda: [(sd, d) for sd in shared_drives.migrators(self.auth, self.db, s)
+                                  for d in sd.list_source_drives(all_drives=True)])
         diffs, notes, items, ledgers = [], [], 0, {}
-        for drv in drives:
+        for sd, drv in drives:
             sid, name = drv["id"], drv.get("name") or drv["id"]
             label, key = f"{name} ({sid})", sd._key(sid)
             tid = self.db.get_target_id(key, sid, "shared_drive")
@@ -319,6 +328,8 @@ class TenantCheck:
         for key, fn in (("users", self.users), ("groups", self.groups),
                         ("sharedDrives", self.shared_drives), ("rooms", self.rooms),
                         ("perUser", self.per_user)):
+            if key == "rooms" and self._adminless():
+                continue
             progress(f"tenant check: {key}...")
             try:
                 sections[key] = fn()

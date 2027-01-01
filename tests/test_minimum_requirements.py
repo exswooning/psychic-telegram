@@ -7,6 +7,7 @@ import re
 from types import SimpleNamespace
 
 import pytest
+from google.auth.exceptions import RefreshError
 
 import config
 import oauth_store
@@ -128,21 +129,28 @@ def test_a_mapped_person_without_an_account_on_the_new_side_is_named(tmp_path):
     assert P.check_target_accounts(st, listed=refused)["ok"] is None
 
 
-def test_adminless_names_who_has_not_signed_in_and_whose_sign_in_no_longer_works(tmp_path):
+def test_adminless_names_who_has_not_signed_in_and_whose_sign_in_no_longer_works(tmp_path, monkeypatch):
     tokens = str(tmp_path / "tokens")
     for who in ("a@old.example", "b@old.example"):
-        oauth_store.save_user(tokens, who, {"refresh_token": "r"})
+        oauth_store.save_user(tokens, who, {"refresh_token": who})
     st = SimpleNamespace(source_auth="user", user_token_dir=tokens, db_path=_ledger(tmp_path, [
         ("a@old.example", "a@new.example"), ("b@old.example", "b@new.example"), ("c@old.example", "c@new.example")]))
 
-    def works(settings, email):
-        if email == "b@old.example":
-            raise RuntimeError("invalid_grant: Token has been expired or revoked.")
-    assert P.check_signins(st, works) == P._row("sign-ins", True, (
+    ended, google = RefreshError("invalid_grant: Token has been expired or revoked."), {}
+
+    def refresh(self, request):
+        if self.refresh_token in google:
+            raise google[self.refresh_token]
+    monkeypatch.setattr("google.oauth2.credentials.Credentials.refresh", refresh)
+    google["b@old.example"] = ended
+    assert P.check_signins(st) == P._row("sign-ins", True, (
         "1 of 3 signed in and working; no sign-in yet: c@old.example; "
-        "signed in, no longer works (send their link again): b@old.example"))
-    assert P.check_signins(st, lambda s, e: (_ for _ in ()).throw(RuntimeError("expired")))["ok"] is False
-    assert P.check_signins(SimpleNamespace(source_auth="admin"), works) is None
+        "no longer works (send their link again): b@old.example"))
+    google["a@old.example"] = OSError("no network")
+    assert P.check_signins(st)["ok"] is None      # unknown is no refusal
+    google["a@old.example"] = ended
+    assert P.check_signins(st)["ok"] is False
+    assert P.check_signins(SimpleNamespace(source_auth="admin")) is None
 
 
 def test_the_box_needs_python_3_12_and_memory_for_one_job():

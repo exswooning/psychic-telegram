@@ -2,18 +2,44 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+from google.auth.exceptions import RefreshError
+
 import readiness
 
 
-def test_adminless_source_is_ready_on_a_sign_in(tmp_path, monkeypatch):
-    monkeypatch.setattr(readiness, "app_services", lambda s, people: [])
+@pytest.fixture
+def google(monkeypatch):
+    """What Google answers when a kept sign-in is used: nothing while it works."""
+    answers = {}
+
+    def refresh(self, request):
+        if self.refresh_token in answers:
+            raise answers[self.refresh_token]
+    monkeypatch.setattr("google.oauth2.credentials.Credentials.refresh", refresh)
+    return answers
+
+
+def test_adminless_source_is_ready_on_a_sign_in_that_works(tmp_path, monkeypatch, google):
+    asked = []
+    monkeypatch.setattr(readiness, "app_services", lambda s, people: asked.append(people) or [])
     s = SimpleNamespace(source_domain="src.example", source_admin="", source_auth="user", user_token_dir=str(tmp_path))
-    out = readiness.check(s, "source", "migrate", gate=True)
-    assert out["ready"] is False and "nobody has signed in" in out["checks"][-1]["detail"]
-    (tmp_path / "ann@src.example.json").write_text(json.dumps({}))
-    (tmp_path / "x@other.example.json").write_text(json.dumps({}))
-    out = readiness.check(s, "source", "migrate", gate=True)
-    assert out["ready"] is True and out["checks"][-1]["detail"] == "1 signed in"
+
+    def says():
+        row = readiness.check(s, "source", "migrate", gate=True)["checks"][-1]
+        return row["ok"], row["detail"]
+    assert says() == (False, "nobody has signed in yet: send each person their link")
+    for who in ("ann@src.example", "ben@src.example", "x@other.example"):
+        (tmp_path / f"{who}.json").write_text(json.dumps({"refresh_token": who}))
+    assert says() == (True, "2 of 2 signed in and working")
+    google["ben@src.example"] = RefreshError("invalid_grant")      # one person's stops nobody else's
+    gone = "Google no longer accepts the sign-in of "
+    assert says() == (True, f"1 of 2 signed in and working. {gone}ben@src.example: send their link again")
+    assert asked[-1] == ["ann@src.example"]
+    google["ann@src.example"] = OSError("no network")
+    assert says()[0] is None                                       # not known: the run goes on (readiness.gate)
+    google["ann@src.example"] = RefreshError("invalid_client")     # the app itself is gone (lesson 274)
+    assert says() == (False, f"0 of 2 signed in and working. {gone}ben@src.example, ann@src.example: send their link again")
 
 
 OFF = ('<HttpError 403 when requesting https://gmail.googleapis.com/gmail/v1/users/me/profile?alt=json returned "Gmail API has not been '
@@ -56,7 +82,7 @@ def test_a_google_service_nobody_switched_on_is_named_before_the_start():
     assert {n for n, (ok, _) in got.items() if ok} == {"Drive", "Calendar", "Contacts", "Tasks", "Docs", "Sheets", "Slides", "Forms", "Groups"}
 
 
-def test_groups_switched_off_are_said_and_stop_nothing(tmp_path, monkeypatch):
+def test_groups_switched_off_are_said_and_stop_nothing(tmp_path, monkeypatch, google):
     (tmp_path / "ann@src.example.json").write_text(json.dumps({}))
     s = SimpleNamespace(source_domain="src.example", source_admin="", source_auth="user", user_token_dir=str(tmp_path))
     for off, ok in (("Groups", None), ("Gmail", False)):

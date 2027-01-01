@@ -9,8 +9,9 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T
 }
 
-/** `status`: how far this person's migration is; null for who signed in and is not in it yet. */
-export interface SigninPerson { user: string; signedIn: boolean; since: string | null; link: string; status?: string | null; token?: string | null }
+/** `status`: how far this person's migration is; null for who signed in and is not in it yet. `again`: Google no longer
+ *  accepts their sign-in. */
+export interface SigninPerson { user: string; signedIn: boolean; again?: boolean; since: string | null; link: string; status?: string | null }
 /** `returnAddress`: what the sign-in app must hold. `off` (only when asked to check): Google services nobody switched on for it. */
 export interface Signins { adminless: boolean; domain?: string; returnAddress?: string; link?: string; people?: SigninPerson[];
   signedIn?: number; localOnly?: boolean; running?: boolean; off?: string[] }

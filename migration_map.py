@@ -10,6 +10,9 @@ from __future__ import annotations
 import collections
 import os
 
+import people_left
+import user_signin
+
 # What one person's sign-in cannot reach, whatever is built (config.USER_AUTH_OFF says which passes are off).
 CANNOT_MOVE = {
     "migrate_keep": "Keep notes (Google lets only an admin read them; each person can export them with Takeout)",
@@ -57,13 +60,14 @@ def build(conn, source_domain: str, adminless: bool, token_dir: str = "") -> dic
 
     def status(email: str) -> str:
         u = users.get(email)
-        if adminless and u and "invalid_grant" in u[2]:
-            return "sign-in withdrawn"
-        if adminless:
-            return "signed in" if email in signed else ("colleague, not signed in" if email in colleagues
-                                                        or email.endswith("@" + src) else "outside")
-        if u and u[3] == "left":
+        if u and u[3] == "left" and people_left.ACCOUNT in u[2]:
             return "left out: their account is gone or switched off"
+        if adminless:
+            if email in signed:
+                return "signed in"
+            if u and ("invalid_grant" in u[2] or user_signin.AGAIN in u[2]):
+                return "sign-in withdrawn"
+            return "colleague, not signed in" if email in colleagues or email.endswith("@" + src) else "outside"
         return "in the migration" if u else ("outside" if src and not email.endswith("@" + src) else "not in the migration")
 
     people = []

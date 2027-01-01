@@ -233,7 +233,7 @@ def test_the_links_command_gives_the_address_bitport_serves(monkeypatch, capsys)
     import config
     import db as ledger
     import user_signin as U
-    monkeypatch.setattr(config, "Settings", lambda **k: types.SimpleNamespace(source_auth="user", db_path="x"))
+    monkeypatch.setattr(config, "Settings", lambda **k: types.SimpleNamespace(source_auth="user", db_path="x", **k))
     monkeypatch.setattr(U, "_client", lambda s: {"web": {"redirect_uris": ["https://box.example/api/v2/signin/callback"]}})
     monkeypatch.setattr(ledger, "MigrationDB", lambda p: types.SimpleNamespace(
         all_identities=lambda: [{"source_email": "a@x.example", "entity_type": "user"}]))

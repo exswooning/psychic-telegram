@@ -39,7 +39,7 @@ Only the people who do this are migrated.`
 export const SigninsPanel: React.FC<{ accountId: number; onLoad?: (s: Signins) => void }> = ({ accountId, onLoad }) => {
   const full = useFullView()
   const [s, setS] = useState<Signins | null>(null)
-  const [asked, setAsked] = useState<Signins | null>(null)      // Google's own word on each sign-in and service
+  const [off, setOff] = useState<string[]>([])      // Google services nobody switched on for the sign-in app
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState<'' | 'checking' | 'adding'>('')
   const [newFile, setNewFile] = useState(false)
@@ -52,7 +52,7 @@ export const SigninsPanel: React.FC<{ accountId: number; onLoad?: (s: Signins) =
   }, [s?.adminless, load])
   const check = useCallback(() => {
     setBusy('checking')
-    fetchSignins(accountId, true).then(setAsked).catch((e) => setMsg(said(e))).finally(() => setBusy(''))
+    fetchSignins(accountId, true).then((v) => { setS(v); setOff(v.off ?? []) }).catch((e) => setMsg(said(e))).finally(() => setBusy(''))
   }, [accountId])
   const lately = (s?.people ?? []).map((p) => p.since ?? '').sort().pop()
   useEffect(() => { if (lately) check() }, [lately, check])
@@ -113,7 +113,7 @@ export const SigninsPanel: React.FC<{ accountId: number; onLoad?: (s: Signins) =
           These links work only on this computer: the sign-in file was made without Bitport&apos;s own address. Make a new one below.
         </Alert>
       )}
-      {(asked?.off ?? []).map((t) => <Alert key={t} severity="error" sx={{ mb: 1 }}>{withLinks(t)}</Alert>)}
+      {off.map((t) => <Alert key={t} severity="error" sx={{ mb: 1 }}>{withLinks(t)}</Alert>)}
       {late.length > 0 && (
         <Alert severity="info" sx={{ mb: 1, overflowWrap: 'anywhere' }} data-testid="signins-late">
           Signed in, but not in the migration yet: {late.join(', ')}. Anyone without an account in the new Workspace gets one when
@@ -127,20 +127,16 @@ export const SigninsPanel: React.FC<{ accountId: number; onLoad?: (s: Signins) =
         <Table size="small" aria-label="Sign-ins">
           <TableHead><TableRow><TableCell>Person</TableCell><TableCell>Signed in</TableCell><TableCell /></TableRow></TableHead>
           <TableBody>
-            {people.map((p) => {
-              const token = asked?.people?.find((q) => q.user === p.user)?.token
-              const broken = p.signedIn && token && token !== 'works'
-              return (
-                <TableRow key={p.user}>
-                  <TableCell>{p.user}</TableCell>
-                  <TableCell>
-                    <Chip size="small" color={broken ? 'error' : p.signedIn ? 'success' : 'default'}
-                          label={broken ? 'Withdrawn: send the link again' : p.signedIn ? 'Yes' : 'Not yet'} />
-                  </TableCell>
-                  <TableCell align="right"><Button size="small" onClick={() => copy(p.link)}>Copy link</Button></TableCell>
-                </TableRow>
-              )
-            })}
+            {people.map((p) => (
+              <TableRow key={p.user}>
+                <TableCell>{p.user}</TableCell>
+                <TableCell>
+                  <Chip size="small" color={p.again ? 'error' : p.signedIn ? 'success' : 'default'}
+                        label={p.again ? 'No longer works: send the link again' : p.signedIn ? 'Yes' : 'Not yet'} />
+                </TableCell>
+                <TableCell align="right"><Button size="small" onClick={() => copy(p.link)}>Copy link</Button></TableCell>
+              </TableRow>
+            ))}
           </TableBody>
         </Table>
       )}

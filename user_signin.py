@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import logging
 import os
 import secrets
 import sys
@@ -29,6 +30,8 @@ CALLBACK = "/oauth/user-callback"
 # Bitport's API serves the same sign-in (api_server: /api/v2/signin), so a public address that proxies only /api/v2/* works.
 API_CALLBACK = "/api/v2/signin/callback"
 CLIENT_FILE = "user-oauth-client.json"
+NEVER, AGAIN = "has not signed in yet", "has to open their sign-in link again"
+log = logging.getLogger(__name__)
 
 
 def _client(settings) -> dict:
@@ -46,7 +49,7 @@ def return_address() -> str:
 def _redirect(cfg: dict) -> str:
     uris = [u for u in _section(cfg).get("redirect_uris", []) if u.endswith((API_CALLBACK, CALLBACK))]
     if not uris:
-        raise SystemExit(f"the OAuth client has no redirect URI ending in {API_CALLBACK} or {CALLBACK}")
+        raise ValueError(f"the OAuth client has no redirect URI ending in {API_CALLBACK} or {CALLBACK}")
     return sorted(uris, key=lambda u: (u != return_address(), not u.endswith(API_CALLBACK)))[0]
 
 
@@ -66,21 +69,58 @@ def check_client(cfg: dict) -> str:
 
 
 def people(settings) -> list[dict]:
-    """Everyone who should sign in (the identity map) and everyone who has, with when, and how far each one's migration is:
-    None for who signed in and is not in it yet."""
+    """Everyone who should sign in (the identity map) and everyone who has, with when, whether Google still accepts it, and how
+    far each one's migration is: None for who signed in and is not in it yet."""
     import oauth_store
     from db import MigrationDB
-    done = set(oauth_store.signed_in(settings.user_token_dir))
+    done, refused = (set(oauth_store.signed_in(settings.user_token_dir, end)) for end in (".json", oauth_store.REFUSED))
     try:
         known = {r["source_email"].lower(): r["status"] for r in MigrationDB(settings.db_path).all_identities()
-                 if r["entity_type"] == "user"}
+                 if r["entity_type"] in ("user", "left")}
     except Exception:          # noqa: BLE001 - no ledger yet: only who signed in
         known = {}
     out = []
-    for who in sorted(done.union(known)):
+    for who in sorted(done | refused | set(known)):
         data = oauth_store.load_user(settings.user_token_dir, who) if who in done else None
-        out.append({"user": who, "signedIn": bool(data), "since": (data or {}).get("obtained"), "status": known.get(who)})
+        out.append({"user": who, "signedIn": bool(data), "again": who in refused - done, "since": (data or {}).get("obtained"),
+                    "status": known.get(who)})
     return out
+
+
+def tried(settings) -> dict[str, tuple[str | None, str]]:
+    """Every kept sign-in, asked of Google: {address: ("", "") while it works, (AGAIN, Google's words) once it does not,
+    (None, why) when Google did not say}. People end one in their Google account or with a new password; whoever runs the old
+    Workspace, for everybody at once. Who has to sign in again counts as not signed in from here on (oauth_store)."""
+    import oauth_store
+    from concurrent.futures import ThreadPoolExecutor
+    from google.auth.exceptions import RefreshError
+    from google.auth.transport.requests import Request
+    where = settings.user_token_dir
+
+    def one(who: str, ending: str) -> tuple[str | None, str]:
+        try:
+            data = oauth_store.load_user(where, who, ending) or {}
+            oauth_store.credentials_from_dict(data).refresh(Request())
+        except Exception as exc:      # noqa: BLE001 - Google's answer IS the result
+            if not isinstance(exc, RefreshError) or exc.retryable:
+                log.warning("whether the sign-in of %s still works could not be asked: %s", who, str(exc)[:200])
+                return None, str(exc)[:200]
+            if ending != oauth_store.REFUSED and data == oauth_store.load_user(where, who):      # not signed in again meanwhile
+                oauth_store.set_aside(where, who, True)
+                log.warning("%s %s: %s", who, AGAIN, str(exc)[:200])
+            return AGAIN, str(exc)[:200]
+        if ending == oauth_store.REFUSED:
+            oauth_store.set_aside(where, who, False)
+        return "", ""
+    asks = {who: end for end in (oauth_store.REFUSED, ".json") for who in oauth_store.signed_in(where, end)}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return dict(zip(asks, pool.map(one, asks, asks.values())))
+
+
+def link(settings, user: str = "") -> str:
+    """The page that takes this person to Google's sign-in."""
+    origin = os.getenv("BITPORT_SIGNIN_ORIGIN", "").rstrip("/") or _redirect(_client(settings)).split("/api/v2/", 1)[0].split("/oauth/", 1)[0]
+    return f"{origin}/api/v2/signin?account={settings.account_id}" + (f"&u={urllib.parse.quote(user)}" if user else "")
 
 
 def _section(cfg: dict) -> dict:
@@ -201,22 +241,6 @@ def make_handler(settings):
     return Handler
 
 
-def status(settings) -> list[dict]:
-    """Who has signed in, and whether each token still mints (a user can revoke it in their Google account)."""
-    import oauth_store
-    from google.auth.transport.requests import Request
-    out = []
-    for who in oauth_store.signed_in(settings.user_token_dir):
-        data = oauth_store.load_user(settings.user_token_dir, who) or {}
-        try:
-            oauth_store.credentials_from_dict(data).refresh(Request())
-            ok = "works"
-        except Exception as exc:      # noqa: BLE001 - named per user
-            ok = "refused: " + str(exc)[:100]
-        out.append({"user": who, "since": data.get("obtained"), "token": ok})
-    return out
-
-
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["serve", "links", "status"])
@@ -234,17 +258,16 @@ def main(argv=None) -> int:
                             make_handler(settings)).serve_forever()
     elif args.command == "links":
         redirect = _redirect(_client(settings))
-        if redirect.endswith(API_CALLBACK) and not args.base:      # Bitport's API serves it, per account
-            link = redirect[:-len("/callback")] + f"?account={args.account_id}&u="
-        else:
-            link = (args.base or redirect.rsplit(CALLBACK, 1)[0]) + "/signin?u="
+        ours = redirect.endswith(API_CALLBACK) and not args.base      # Bitport's API serves it, per account
+        base = (args.base or redirect.rsplit(CALLBACK, 1)[0]) + "/signin?u="
         from db import MigrationDB
-        users = [r["source_email"] for r in MigrationDB(settings.db_path).all_identities()
-                 if r["entity_type"] == "user"]
-        for u in users:
-            print(f"{u}\t{link}{urllib.parse.quote(u)}")
+        for r in MigrationDB(settings.db_path).all_identities():
+            if r["entity_type"] in ("user", "left"):
+                u = r["source_email"]
+                print(f"{u}\t{link(settings, u) if ours else base + urllib.parse.quote(u)}")
     else:
-        print(json.dumps(status(settings), indent=2))
+        print(json.dumps({who: bad if bad else "works" if bad == "" else "not known: " + why
+                          for who, (bad, why) in tried(settings).items()}, indent=2))
     return 0
 
 

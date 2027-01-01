@@ -471,3 +471,74 @@ def test_an_approved_account_is_not_asked_whether_it_is_ready(db, tmp_path):
     assert len(O.watch_tenant_ready(ctx(db, tmp_path, accounts=[{"id": 3, "source_domain": "s.example"}], **kw))) == 1
     assert O.watch_tenant_ready(ctx(db, tmp_path, accounts=[{"id": 3, "source_domain": "s.example",
                                                             "approved_at": "2026-12-25T00:00:00Z"}], **kw)) == []
+
+
+# -- people's own sign-ins, where the old Workspace has no administrator (lesson 274) -----------------------------------
+def _person(name, signed=True, again=False, status="DONE"):
+    return {"user": f"{name}@s.example", "signedIn": signed, "again": again, "status": status,
+            "link": f"https://b.example/api/v2/signin?account=3&u={name}", "why": "invalid_grant" if again else None}
+
+
+def _signins(db, tmp_path, people, **kw):
+    return O.watch_signins(ctx(db, tmp_path, signins=lambda aid, ask: {"people": people}, **kw))
+
+
+def test_whose_sign_in_ended_is_named_with_the_link_to_send(db, tmp_path):
+    """Lesson 45: the page said so to whoever looked at it, and nobody was told."""
+    [f] = _signins(db, tmp_path, [_person("ann", signed=False, again=True), _person("bob"), _person("cat", signed=False)])
+    assert f["title"] == "ann@s.example has to sign in again" and "signin?account=3&u=ann " in f["summary"]
+    assert "goes on with them by itself" in f["summary"]
+
+
+def test_everybodys_sign_in_ended_is_one_notice(db, tmp_path):
+    people = [_person(who, signed=False, again=True) for who in ("ann", "bob", "cat")]
+    [f] = _signins(db, tmp_path, people)
+    assert f["key"] == "nobody" and f["severity"] == "error" and "Google refuses all 3 (invalid_grant)" in f["summary"]
+
+
+def test_who_signs_in_after_the_start_is_said_and_waits_for_a_word(db, tmp_path):
+    late = [_person("cat", status=None), _person("dan", status=None)]
+    assert _signins(db, tmp_path, [_person("ann", status="PENDING"), *late]) == []      # before the start the page has them all
+    [f] = _signins(db, tmp_path, [_person("ann"), *late])
+    assert f["title"] == "2 signed in after the start and wait for your word"
+    assert "cat@s.example, dan@s.example" in f["summary"] and "takes a licence" in f["summary"]
+    assert _signins(db, tmp_path, [_person("ann"), *late[:1]])[0]["key"] != f["key"]     # another name is another notice
+
+
+def test_google_is_asked_about_the_sign_ins_once_an_hour(db, tmp_path):
+    asked, state = [], {}
+    signins = lambda aid, ask: asked.append(ask) or {"people": [_person("ann")]}  # noqa: E731
+    for minutes in (0, 10, 50, 61, 70):
+        O.watch_signins(ctx(db, tmp_path, signins=signins, state=state, now=NOW + timedelta(minutes=minutes)))
+    assert asked == [True, False, False, True, False]
+
+
+def test_a_finished_migration_and_one_with_an_administrator_have_no_sign_ins_to_watch(db, tmp_path):
+    done = [{"id": 3, "source_domain": "s.example", "approved_at": "2026-12-25T00:00:00Z"}]
+    assert _signins(db, tmp_path, [_person("ann", signed=False, again=True)], accounts=done) == []
+    assert O.watch_signins(ctx(db, tmp_path, signins=lambda aid, ask: None)) == [] == O.watch_signins(ctx(db, tmp_path))
+
+
+def test_nobody_signed_in_yet_is_no_tenant_that_stopped_being_ready(db, tmp_path):
+    def readiness(aid, side):
+        return {"ready": False, "checks": [{"name": "sign-ins", "ok": False, "detail": "nobody has signed in yet"}]}
+    assert O.watch_tenant_ready(ctx(db, tmp_path, readiness=readiness, active_jobs=lambda: [{"account_id": 3}])) == []
+
+
+def test_who_signed_in_is_read_from_what_is_kept(db, tmp_path, monkeypatch):
+    """The live reading: an administrator's migration has none; the others' people come with their link and Google's words."""
+    import oauth_store
+    import user_signin
+    from types import SimpleNamespace
+    st = SimpleNamespace(source_auth="user", user_token_dir=str(tmp_path / "t"), db_path=str(tmp_path / "none.db"), account_id=3)
+    monkeypatch.setattr("config.Settings", lambda account_id: st)
+    monkeypatch.setenv("BITPORT_SIGNIN_ORIGIN", "https://b.example")
+    oauth_store.save_user(st.user_token_dir, "ann@s.example", {"refresh_token": "a", "obtained": "2026-11-01"})
+    monkeypatch.setattr(user_signin, "tried", lambda s: oauth_store.set_aside(s.user_token_dir, "ann@s.example", True) or {
+        "ann@s.example": (user_signin.AGAIN, "invalid_grant")})
+    assert [p["again"] for p in O.signins_of(3, False)["people"]] == [False]
+    [ann] = O.signins_of(3, True)["people"]
+    assert ann == {"user": "ann@s.example", "signedIn": False, "again": True, "since": None, "status": None,
+                   "link": "https://b.example/api/v2/signin?account=3&u=ann%40s.example", "why": "invalid_grant"}
+    st.source_auth = "admin"
+    assert O.signins_of(3, True) is None

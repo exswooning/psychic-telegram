@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
+from google.auth.exceptions import RefreshError
 
 import client_report
 import control_plane_db as cpdb
@@ -14,6 +15,7 @@ import domain_rename
 import main
 import migration_map
 import next_actions
+import oauth_store
 import parity_gate
 import people_left
 import source_guard
@@ -366,3 +368,98 @@ def test_without_an_administrator_only_their_own_sign_in_tells(run):
         return SimpleNamespace(about=lambda: about)
     run.day.auth.source_drive = signed_in
     assert _ended(run, ROHAN, BOSS) == [True, None]
+
+
+# -- without an administrator of the old Workspace (lesson 274) ---------------------------------------------------------
+ENDED = RefreshError("invalid_grant: Token has been expired or revoked.")
+AGAIN = f"{ROHAN} has to open their sign-in link again"
+
+
+@pytest.fixture
+def alone(run, monkeypatch, tmp_path):
+    """The same migration where each person's own sign-in is all there is. `google` holds what Google answers when one is
+    used, by the sign-in itself: nothing while it works."""
+    st = run.st
+    st.source_auth, st.source_admin, st.user_token_dir = "user", "", str(tmp_path / "user-tokens")
+    run.google = {}
+
+    def refresh(self, request):
+        if self.refresh_token in run.google:
+            raise run.google[self.refresh_token]
+    monkeypatch.setattr("google.oauth2.credentials.Credentials.refresh", refresh)
+    run.sign_in = lambda who, token=None: oauth_store.save_user(st.user_token_dir, who, {"refresh_token": token or who})
+    run.signed_in = lambda: oauth_store.signed_in(st.user_token_dir)
+    monkeypatch.setattr(run.day.auth, "source_directory", lambda: pytest.fail("there is nobody to ask"))
+    run.sign_in(BOSS)
+    run.sign_in(ROHAN)
+    return run
+
+
+@pytest.mark.parametrize("link", ["the same sign-in", "their link, opened again"])
+def test_whose_sign_in_ended_is_left_out_until_it_works_again(alone, link):
+    """It ended only their own part: until then the whole run failed on it at every catch-up, and they were tried anew."""
+    assert alone.go().people == [BOSS, ROHAN]
+    alone.google[ROHAN] = ENDED
+    got = alone.go()
+    assert got.people == got.accounts == got.subscribed == [BOSS] and got.days == 2
+    assert _row(alone, ROHAN)["notes"] == AGAIN and _said() == []                 # the sign-in watch says it, with the link
+    assert alone.signed_in() == [BOSS]                                            # nobody asks Google anything as them
+    assert alone.go(delta=False).people == []                                     # nor does a full run
+
+    if link == "the same sign-in":                                                # an app blocked by mistake, allowed again
+        alone.google.clear()
+    else:
+        alone.sign_in(ROHAN, "a new one")
+    got = alone.go()
+    assert got.people == [BOSS, ROHAN] and got.days == _days_since_the_full_run()
+    assert _row(alone, ROHAN)["notes"] == "" and alone.signed_in() == [BOSS, ROHAN] and alone.go().days == 2
+
+
+@pytest.mark.parametrize("answer", [RefreshError("internal_failure", retryable=True), OSError("no network")], ids=["busy", "no network"])
+def test_no_sign_in_is_given_up_on_a_guess(alone, answer):
+    alone.go()
+    alone.google[ROHAN] = answer
+    assert alone.go().people == [BOSS, ROHAN] and alone.signed_in() == [BOSS, ROHAN]
+
+
+def test_a_sign_in_given_again_at_that_moment_is_not_set_aside(alone, monkeypatch):
+    def refresh(self, request):
+        if self.refresh_token == ROHAN:
+            alone.sign_in(ROHAN, "a new one")
+            raise ENDED
+    monkeypatch.setattr("google.oauth2.credentials.Credentials.refresh", refresh)
+    assert alone.go().people == [BOSS] and alone.signed_in() == [BOSS, ROHAN]
+    assert alone.go().people == [BOSS, ROHAN]
+
+
+def test_who_never_signed_in_is_taken_in_once_they_do(alone):
+    with alone.db.write() as c:
+        c.execute("INSERT INTO identity_map(source_email, target_email) VALUES (?, 'nina@new.x.example')", (NINA,))
+    got = alone.go(delta=False, only=[NINA])
+    assert got.people == got.accounts == [] and _said() == []                     # nothing to read them with: no account either
+    assert _row(alone, NINA)["notes"] == f"{NINA} has not signed in yet"
+    alone.sign_in(NINA)
+    got = alone.go()
+    assert got.people == got.accounts == [BOSS, NINA, ROHAN]
+
+
+def test_without_an_administrator_an_account_deleted_in_the_new_workspace_is_not_made_again(alone):
+    """Nothing was looked at on this route, so every catch-up would have made it again, empty and with a licence."""
+    alone.go()
+    del alone.day.new.all[alone.day.new.find(NEW_ROHAN)[0]]
+    got = alone.go()
+    assert got.people == got.accounts == [BOSS]
+    (status, times, said), = _said()
+    assert status == "open" and said.startswith(f"{NEW_ROHAN} was deleted in the new Workspace.")
+    alone.google[ROHAN] = ENDED                                 # and their sign-in ends as well
+    alone.go()
+    assert _row(alone, ROHAN)["notes"] == f"{AGAIN} and {NEW_ROHAN} was deleted in the new Workspace"
+    assert [s[:2] for s in _said()] == [("open", 1)]                              # nothing new about the account
+
+
+def test_everyone_signed_out_at_once_marks_nobody(alone):
+    """An app removed or blocked: the check before a run stops it (readiness), and the watch says it once."""
+    alone.go()
+    alone.google.update(dict.fromkeys((BOSS, ROHAN), ENDED))
+    alone.go()
+    assert alone.signed_in() == [] and [_row(alone, w)["entity_type"] for w in (BOSS, ROHAN)] == ["user", "user"]

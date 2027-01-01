@@ -1292,15 +1292,14 @@ def retry_failed_shared_drives(auth, db, settings, apply: bool = False) -> int:
     if not failed or not apply:
         return len(failed)
     import shared_drives
-    mig = shared_drives.SharedDriveMigrator(auth, db, settings, settings.source_admin,
-                                            settings.target_admin)
     fixed = 0
-    for d in (d for d in mig.list_source_drives(True) if d["id"] in failed):
-        mig._safe_migrate_one(d)
-        if db.target_for_source_id(d["id"], ("shared_drive",)):
-            db.log_audit(settings.source_admin, d["id"], "shared_drive", "SUCCESS",
-                         "created on a repair retry")
-            fixed += 1
+    for mig in shared_drives.migrators(auth, db, settings):
+        for d in (d for d in mig.list_source_drives(True) if d["id"] in failed):
+            mig._safe_migrate_one(d)
+            if db.target_for_source_id(d["id"], ("shared_drive",)):
+                db.log_audit(mig._key(d["id"]), d["id"], "shared_drive", "SUCCESS",
+                             "created on a repair retry")
+                fixed += 1
     return fixed
 
 

@@ -19,6 +19,8 @@ Why each exists (the causes of the errors seen on account 3, 7 Nov 2026):
   watch_box_busy        the box had no idle gap for hours, so no deploy could land
   watch_tenant_ready    a tenant that WAS ready is not any more (delegation revoked, a scope or an
                         admin gone) -- asked of Google, at most hourly, only for recently active accounts
+  watch_signins         without an administrator of the old Workspace: whose own sign-in ended, everybody's at once, and
+                        who signed in after the start and waits for the operator's word (lessons 45, 274)
   watch_google_status   an open Google Workspace incident on a product Bitport uses
   watch_isolation       one account's ledger or logs naming another account's domain
 
@@ -93,13 +95,14 @@ class Context:
 
     def __init__(self, *, accounts, ledger_path, active_jobs=lambda: [], run_events=lambda since: [],
                  readiness=None, fetch_status=None, logs_root=os.path.join(HERE, "logs", "jobs"),
-                 state=None, now=None):
+                 state=None, now=None, signins=None):
         self.accounts = accounts            # [{"id", "source_domain", "target_domain"}]
         self.ledger_path = ledger_path      # aid -> path | None
         self.active_jobs = active_jobs      # () -> [{"account_id", "job_name", ...}]
         self.run_events = run_events        # since_iso -> [{"account_id","job_name","event","pid","at"}]
         self.readiness = readiness          # (aid, side) -> {"ready": bool|None, "checks": [...]}
         self.fetch_status = fetch_status    # () -> list of Google status incidents
+        self.signins = signins              # (aid, ask) -> who signed in; None where an administrator did (signins_of)
         self.logs_root = logs_root
         self.state = state if state is not None else {}
         self.now = now or _now()
@@ -407,7 +410,7 @@ def watch_tenant_ready(ctx: Context) -> list[dict]:
             else:
                 r = ctx.readiness(aid, side) or {}
                 failed = [f"{c.get('name')}: {c.get('detail', '')}"[:200] for c in r.get("checks", [])
-                          if c.get("ok") is False]
+                          if c.get("ok") is False and c.get("name") != "sign-ins"]      # watch_signins says those, by name
                 undecided = not r.get("ready") and not failed
                 if undecided and cached:
                     # Nothing definite came back (Google unreachable, a check that could not be made): keep the
@@ -423,6 +426,56 @@ def watch_tenant_ready(ctx: Context) -> list[dict]:
                                    "Asked of Google as that domain's admin: " + "; ".join(res["failed"][:6])
                                    + ". A run started now fails on this; one already running may be failing.",
                                    "error"))
+    return out
+
+
+def signins_of(account_id: int, ask: bool) -> dict | None:
+    """Who signed in to the old Workspace of a migration that has no administrator there; None where one has. `ask`: Google
+    is asked whether each sign-in still works, which sets aside one that does not (user_signin.tried)."""
+    import user_signin
+    from config import Settings
+    s = Settings(account_id=account_id)
+    if s.source_auth != "user":
+        return None
+    why = {who: said for who, (_, said) in user_signin.tried(s).items()} if ask else {}
+    return {"people": [dict(p, link=user_signin.link(s, p["user"]), why=why.get(p["user"])) for p in user_signin.people(s)]}
+
+
+def watch_signins(ctx: Context) -> list[dict]:
+    """A person ends their sign-in in their own Google account or with a new password, and nobody was told: the page said so to
+    whoever looked at it, and catch-ups went on without them (lesson 45). Who is there is read at every sweep, Google asked
+    once an hour."""
+    if ctx.signins is None:
+        return []
+    last, out = ctx.state.setdefault("signins", {}), []
+    for a in ctx.accounts:
+        aid, due = a["id"], ctx.now.timestamp() - last.get(str(a["id"]), 0) >= READY_EVERY_SEC
+        if a.get("approved_at") or not (got := ctx.signins(aid, due)):
+            continue
+        if due:
+            last[str(aid)] = ctx.now.timestamp()
+        people, domain = got["people"], a.get("source_domain") or "the old Workspace"
+        again = [p for p in people if p["again"]]
+        if again and not any(p["signedIn"] for p in people):
+            said = next((p["why"] for p in again if p["why"]), "")
+            out.append(finding("watch_signins", aid, "nobody", f"Nobody's sign-in to {domain} works any more",
+                               f"Google refuses all {len(again)}" + (f" ({said})" if said else "") + ", so nothing more is migrated. "
+                               "Somebody there removed or blocked the sign-in app, or its Google Cloud project is gone. Nothing was "
+                               "lost: once the app is back, everything goes on by itself. If it stays away, upload a new sign-in file "
+                               "(Get started, Sign-ins) and have everyone open their link again.", "error"))
+            again = []
+        for p in again:
+            out.append(finding("watch_signins", aid, f"again:{p['user']}", f"{p['user']} has to sign in again",
+                               "Google no longer accepts their sign-in: they took it back in their Google account, or have a new "
+                               f"password. Catch-ups leave them out and go on for everyone else. Send them their link: {p['link']} "
+                               "-- the next catch-up then goes on with them by itself, from where it stopped."))
+        begun = any(p["status"] and p["status"] != "PENDING" for p in people)
+        late = [p["user"] for p in people if p["signedIn"] and not p["status"]] if begun else []
+        if late:      # a new name makes a new incident, and so a new notice
+            out.append(finding("watch_signins", aid, "late:" + ",".join(late),
+                               f"{len(late)} signed in after the start and {'waits' if len(late) == 1 else 'wait'} for your word",
+                               f"{', '.join(late)}. Whoever has no account in the new Workspace gets one when they are migrated, which "
+                               "takes a licence, so nobody is taken in without you. Press Migrate them too (Get started, Sign-ins)."))
     return out
 
 
@@ -647,7 +700,7 @@ def watch_recurring(ctx: Context) -> list[dict]:
 
 
 CHECKS = (watch_repair_loop, watch_slow_file, watch_verdict_flip, watch_unclassified, watch_source_changed,
-          watch_box_busy, watch_tenant_ready, watch_google_status, watch_isolation, watch_limiter_low,
+          watch_box_busy, watch_tenant_ready, watch_signins, watch_google_status, watch_isolation, watch_limiter_low,
           watch_fallbacks, watch_recurring)
 
 
@@ -753,7 +806,7 @@ def box_context(state: dict) -> Context:
     accounts = [dict(a, approved_at=approved.get(a.get("id"))) for a in accounts_auth.list_accounts()]
     return Context(accounts=accounts, ledger_path=account_context.db_path,
                    active_jobs=job_admission.list_active, run_events=run_events, readiness=readiness,
-                   fetch_status=fetch_google_status, state=state)
+                   fetch_status=fetch_google_status, state=state, signins=signins_of)
 
 
 def run_once() -> dict:

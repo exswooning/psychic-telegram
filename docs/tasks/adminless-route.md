@@ -22,9 +22,13 @@ a. -> b. with p137@a (not an admin). Not deployed. Operator: work it only where 
 - **Google's services** (Gmail, Drive, Calendar, Contacts, Tasks, Docs, Sheets, Slides, Forms, Groups) must be on in the
   app's project. Bitport asks each one as somebody who signed in (`readiness.app_services`) and names what is off, with
   the page that switches it on: on the page when somebody new signs in, and before the start.
-- The Sign-ins card lists who signed in, and "Check they still work" names a withdrawn sign-in. Whoever signs in after
-  the list was made is offered there: added before the start, migrated with one click after it. Bitport never emails
-  the links; the page has the message to send.
+- The Sign-ins card lists who signed in, and "Check they still work" names a sign-in Google no longer accepts. Whoever
+  signs in after the list was made is offered there: added before the start, migrated with one click after it (an account
+  takes a licence). Bitport never emails the links; the page has the message to send.
+- **A sign-in that ends** (taken back, a new password, the app removed) is noticed before every run and once an hour
+  (`user_signin.tried`, `oversight.watch_signins`, lesson 274). A notice names the person, with their link. Catch-ups leave
+  them out and go on for everyone else, and go on with them by themselves once they signed in again. Everybody's at once is
+  one notice, and no run starts until somebody can be read.
 - The time a migration takes is shown once it runs: Google's import does not move this email, so its speed says nothing.
 - The link is `<origin>/api/v2/signin?account=N`, served by the API (public, like login).
 - Public address (15 Dec 2026, operator enabled Funnel): `https://l3novo.tail085751.ts.net/api/v2/signin`, Tailscale
@@ -38,6 +42,14 @@ a. -> b. with p137@a (not an admin). Not deployed. Operator: work it only where 
 - Each source user opens one link (`user_signin.py serve`), signs in, presses Allow. Bitport keeps that user's token
   (mode 0600 beside the account's keys) and reads only that user's data with it. The target is written by its admin's
   delegation, as always.
+- **Accounts** in the new Workspace are made for who signed in and has none, under the name their own sign-in says, with a
+  licence (lesson 271). Nobody else gets one. One that is deleted or switched off there is left alone and said.
+- **Shared drives** (lesson 272): the old Workspace's own, each once, read as a signed-in member. Whose a drive is, is asked
+  of its members (`shared_drives.ours`): a manager of the old domain makes it the client's. A partner's stays a partner's;
+  files of it that people were working with are handled like any outsider's. A drive nobody who signed in may look into is
+  named: once one of its managers signs in, the next catch-up migrates it. A drive nobody who signed in is in at all cannot
+  be seen: ask the client which shared drives there are.
+- **The verdict** covers everything but the directory entry, which nobody can read there (`parity_gate.judged`, 273).
 - The users are the ones who signed in (`list_domain_users`). Passes that need the source admin are off
   (`config.USER_AUTH_OFF`): SSO, rooms, shared contacts, Keep, form links. Groups and Chat are read as the people who
   signed in. The source delegation audit is skipped (`scope_guard.audit`).

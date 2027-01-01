@@ -354,58 +354,30 @@ SHARED_DRIVE_TABLE = ("CREATE TABLE IF NOT EXISTS discovery_shared_drives (drive
                       "read_as TEXT, error TEXT, scanned_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')))")
 
 
-def scan_shared_drives(admin_drive, drive_as, conn, domain: str, readers=None) -> list[dict]:
-    """Every shared drive of the tenant: files, folders, bytes, members. `drive_as(email)` is a Drive client for
-    that user; `readers(members)` names who else can read it (people in its groups). A drive no member of this domain
-    can read is recorded with its error, never left out."""
-    conn.execute(SHARED_DRIVE_TABLE)
-    out, token = [], None
-    while True:
-        page = admin_drive.drives().list(useDomainAdminAccess=True, pageSize=100, pageToken=token,
-                                         fields="nextPageToken,drives(id,name)").execute()
-        for d in page.get("drives", []):
+def scan_shared_drives(auth, db, settings) -> list[dict]:
+    """Every shared drive of the old Workspace: files, folders, bytes, members. One that none of its people can read is
+    recorded with its error, never left out."""
+    from shared_drives import migrators
+    db.conn.execute(SHARED_DRIVE_TABLE)
+    out = []
+    for mig in migrators(auth, db, settings):
+        for d in mig.list_source_drives(True):
             row = {"drive_id": d["id"], "name": d.get("name", ""), "file_count": 0, "folder_count": 0,
                    "total_bytes": 0, "member_count": 0, "read_as": None, "error": None}
             try:
-                perms, ptok = [], None
-                while True:
-                    pp = admin_drive.permissions().list(fileId=d["id"], useDomainAdminAccess=True,
-                                                        supportsAllDrives=True, pageToken=ptok,
-                                                        fields="nextPageToken,permissions(emailAddress,role,type)").execute()
-                    perms += pp.get("permissions", [])
-                    ptok = pp.get("nextPageToken")
-                    if not ptok:
-                        break
-                row["member_count"] = len(perms)
-                reader = next((p["emailAddress"] for p in perms if p.get("type") == "user"
-                               and str(p.get("emailAddress", "")).lower().endswith("@" + domain.lower())), None)
-                if not reader and readers:
-                    reader = next(iter(readers(perms)), None)
-                if not reader:
+                members = mig._members(d["id"])
+                reader = next(iter(mig.readers(members)), "")
+                row.update(member_count=len(members), read_as=reader or None)
+                if not reader or not mig._own(reader):
                     raise RuntimeError("no member of this domain can read it")
-                row["read_as"] = reader
-                svc, ftok = drive_as(reader), None
-                while True:
-                    fp = svc.files().list(corpora="drive", driveId=d["id"], includeItemsFromAllDrives=True,
-                                          supportsAllDrives=True, q="trashed = false", pageSize=1000,
-                                          pageToken=ftok, fields="nextPageToken,files(mimeType,size)").execute()
-                    for f in fp.get("files", []):
-                        if f.get("mimeType") == "application/vnd.google-apps.folder":
-                            row["folder_count"] += 1
-                        else:
-                            row["file_count"] += 1
-                            row["total_bytes"] += int(f.get("size") or 0)
-                    ftok = fp.get("nextPageToken")
-                    if not ftok:
-                        break
+                n = mig.count_drive(d["id"], reader)
+                row.update(file_count=n["files"], folder_count=n["folders"], total_bytes=n["bytes"])
             except Exception as exc:      # noqa: BLE001 - said in the report, never a silent zero
                 row["error"] = str(exc)[:200]
-            conn.execute("INSERT OR REPLACE INTO discovery_shared_drives (drive_id,name,file_count,folder_count,"
-                         "total_bytes,member_count,read_as,error) VALUES (?,?,?,?,?,?,?,?)",
-                         tuple(row[k] for k in ("drive_id", "name", "file_count", "folder_count", "total_bytes",
-                                                "member_count", "read_as", "error")))
             out.append(row)
-        token = page.get("nextPageToken")
-        if not token:
-            conn.commit()
-            return out
+    with db.write() as conn:      # one deleted since the last scan, or another organisation's, goes
+        conn.execute("DELETE FROM discovery_shared_drives")
+        conn.executemany("INSERT OR REPLACE INTO discovery_shared_drives (drive_id,name,file_count,folder_count,total_bytes,member_count,"
+                         "read_as,error) VALUES (:drive_id,:name,:file_count,:folder_count,:total_bytes,:member_count,:read_as,"
+                         ":error)", out)
+    return out

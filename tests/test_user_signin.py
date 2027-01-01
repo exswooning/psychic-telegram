@@ -37,6 +37,39 @@ def test_token_store_per_user_is_private_and_lists_who_signed_in(tmp_path):
         oauth_store.save_user(d, "../x", {})
 
 
+def test_a_sign_in_is_kept_whole_or_not_at_all(tmp_path, monkeypatch):
+    """A run can read it at the moment it is written: half a file was nobody's sign-in (lesson 274)."""
+    d = str(tmp_path / "tok")
+    oauth_store.save_user(d, "ann@src.example", {"refresh_token": "first"})
+
+    def half(data, fh, **kw):
+        fh.write('{"refresh')
+        assert oauth_store.load_user(d, "ann@src.example") == {"refresh_token": "first"}
+        raise OSError("no space left on device")
+    with monkeypatch.context() as m:
+        m.setattr(oauth_store.json, "dump", half)
+        with pytest.raises(OSError):
+            oauth_store.save_user(d, "ann@src.example", {"refresh_token": "second"})
+    assert oauth_store.load_user(d, "ann@src.example") == {"refresh_token": "first"}
+
+
+def test_one_google_refuses_is_set_aside_and_goes_with_the_others_at_the_end(tmp_path):
+    d, revoked = str(tmp_path / "tok"), []
+    for who in ("ann@src.example", "ben@src.example"):
+        oauth_store.save_user(d, who, {"refresh_token": who[:3]})
+    oauth_store.set_aside(d, "ben@src.example", True)
+    assert oauth_store.signed_in(d) == ["ann@src.example"] and oauth_store.load_user(d, "ben@src.example") is None
+    assert oauth_store.signed_in(d, oauth_store.REFUSED) == ["ben@src.example"]
+    oauth_store.set_aside(d, "ben@src.example", False)                 # the app was blocked by mistake
+    assert oauth_store.load_user(d, "ben@src.example") == {"refresh_token": "ben"}
+    oauth_store.set_aside(d, "ben@src.example", True)
+    oauth_store.save_user(d, "ben@src.example", {"refresh_token": "new"})
+    assert oauth_store.signed_in(d, oauth_store.REFUSED) == []         # signed in again: the old one is gone
+    oauth_store.set_aside(d, "ben@src.example", True)
+    assert oauth_store.forget_users(d, revoked.append) == ["ann@src.example", "ben@src.example"]
+    assert revoked == ["ann", "new"] and os.listdir(d) == []
+
+
 def test_a_user_who_has_not_signed_in_gets_no_source_credential(tmp_path, monkeypatch):
     from auth import AuthManager
     st = _settings(tmp_path, monkeypatch)

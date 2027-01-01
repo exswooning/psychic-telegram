@@ -158,6 +158,17 @@ def test_tenant_ready(cp, db, tmp_path):
     assert {i["status"] for i in of("watch_tenant_ready")} == {"resolved"}
 
 
+def test_signins(cp, db, tmp_path):
+    ann = {"user": "ann@s.example", "signedIn": False, "again": True, "status": "DONE", "link": "https://b.example/ann", "why": ""}
+    bob = {**ann, "user": "bob@s.example", "signedIn": True, "again": False}
+    c = octx(db.path, tmp_path, signins=lambda aid, ask: {"people": [ann, bob]})
+    sweep(O.watch_signins, c)
+    opens("watch_signins")
+    ann.update(signedIn=True, again=False)
+    sweep(O.watch_signins, c)
+    closes("watch_signins", "no longer finds it")
+
+
 def test_google_status(cp, db, tmp_path):
     feed = [{"id": "g1", "begin": "x", "affected_products": [{"title": "Google Drive"}]}]
     c = octx(db.path, tmp_path, fetch_status=lambda: feed)

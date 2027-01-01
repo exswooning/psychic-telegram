@@ -12,6 +12,10 @@ already existed to do it but nothing ever called it automatically.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+import pytest
+
 import provision
 import main
 
@@ -161,3 +165,79 @@ def test_a_profile_that_could_not_be_reconciled_still_migrates(monkeypatch):
         user_workers, account_id, dry_run = 2, 7, False
     main.run_batch(None, FakeDB(), S(), {"gmail"}, delta=False, delta_days=0)
     assert migrated == ["a@source.example"]
+
+
+LONG = "Maximilian " * 8
+
+
+@pytest.mark.parametrize("said, wanted", [
+    ("Ann Marie Shah", [("Ann Marie", "Shah")]),
+    ("Ben", [("Ben", "."), ("Ben", "User")]),                                  # no page of Google's says it takes the first
+    (LONG + "Shah", [(LONG[:60], "Shah")]),
+    ("ann.shah@old.example", [("Ann", "Shah")]), ("", [("Ann", "Shah")]), (None, [("Ann", "Shah")]),
+])
+def test_without_an_administrator_an_account_is_named_as_its_owner_is(said, wanted):
+    """Lesson 271: nobody can read the old directory on this route; their own sign-in says what they are called."""
+    import user_profiles
+    get = lambda fields: SimpleNamespace(execute=lambda num_retries: {"user": {"displayName": said}} if said is not None else {})  # noqa: E731
+    auth = SimpleNamespace(source_drive=lambda who: SimpleNamespace(about=lambda: SimpleNamespace(get=get)))
+    assert [(n["givenName"], n["familyName"]) for n in user_profiles._own_names(auth, "ann.shah@old.example")] == wanted
+
+
+def _alone(monkeypatch, db, refused=(), there=(), create=True, apply=True):
+    """Accounts for ann, ben and dan, where dan has not signed in. `refused`: last names Google turns down."""
+    import user_profiles
+    made = []
+
+    def ensure(directory, emails, profiles, require_profiles):
+        name = profiles[emails[0]]["name"]
+        if name["familyName"] in refused:
+            return {"created": [], "existing": [], "failed": [(emails[0], "Invalid Given/Family Name: FamilyName")]}
+        made.append((emails[0], name["givenName"], name["familyName"]))
+        return {"created": [(emails[0], "pw")], "existing": [], "failed": []}
+
+    def drive(who):
+        if who.startswith("dan"):
+            raise PermissionError("dan@old.example has not signed in yet")
+        said = {"ann": "Ann Shah", "ben": "Ben"}[who.split("@")[0]]
+        return SimpleNamespace(about=lambda: SimpleNamespace(get=lambda fields: SimpleNamespace(
+            execute=lambda num_retries: {"user": {"displayName": said}})))
+    monkeypatch.setattr(provision, "ensure_users", ensure)
+    monkeypatch.setattr(provision, "user_exists", lambda directory, email: False)
+    monkeypatch.setattr(user_profiles, "read_users", lambda directory, domain: {t: {"name": {"fullName": "x"}} for t in there})
+    settings = SimpleNamespace(source_auth="user", source_domain="old.example", target_domain="new.example", account_id=None)
+    auth = SimpleNamespace(source_drive=drive, directory=lambda tenant, writable=False: tenant == "target" or pytest.fail("no admin"))
+    pairs = [(f"{n}@old.example", f"{n}@new.example") for n in ("ann", "ben", "dan")]
+    return user_profiles.sync_profiles(auth, db, settings, pairs, apply=apply, create_missing=create, progress=lambda s: None), made
+
+
+def test_without_an_administrator_each_who_signed_in_gets_an_account_and_nobody_else(monkeypatch, db):
+    """It asked the missing administrator for everybody's profile first, so nobody got an account and nothing was migrated."""
+    out, made = _alone(monkeypatch, db, refused=["."])
+    assert made == [("ann@new.example", "Ann", "Shah"), ("ben@new.example", "Ben", "User")]
+    assert out["failed"] == [("dan@new.example", "dan@old.example has not signed in yet")]      # no licence for somebody unread
+    out, made = _alone(monkeypatch, db, there=["ann@new.example", "ben@new.example"])
+    assert made == [] and out["existing"] == ["ann@new.example", "ben@new.example"]             # one that is there stays as it is
+
+
+def test_without_an_administrator_nothing_is_made_by_a_look_or_when_the_names_cannot_go(monkeypatch, db):
+    out, made = _alone(monkeypatch, db, apply=False)
+    assert made == [] and [t for t, _ in out["created"]] == ["ann@new.example", "ben@new.example"]
+    out, made = _alone(monkeypatch, db, create=False)
+    assert made == [] and len(out["failed"]) == 3
+    out, made = _alone(monkeypatch, db, refused=[".", "User", "Shah"])
+    assert made == [] and [t for t, _ in out["failed"]] == ["ann@new.example", "ben@new.example", "dan@new.example"]
+
+
+def test_a_new_account_gets_its_licence_before_the_long_wait(monkeypatch):
+    """One without a licence answers Drive as if its session had ended: ten minutes were waited for what the licence after it
+    cured in one (lesson 271)."""
+    import user_profiles
+    did = []
+    monkeypatch.setattr(user_profiles, "sync_profiles", lambda *a, **k: {"created": [(t, "pw") for _, t in a[3]], "existing": [], "failed": []})
+    monkeypatch.setattr(user_profiles, "sync_photos", lambda *a, **k: None)
+    monkeypatch.setattr(main, "_wait_until_usable", lambda auth, emails, **k: did.append(("wait", list(emails), k)) or emails[1:])
+    monkeypatch.setattr(main, "_license_run_accounts", lambda settings, emails: did.append(("licences", emails)) or [])
+    main._ensure_target_accounts(_FakeAuth(), _Settings(), [("a@s.example", "a@t.example"), ("b@s.example", "b@t.example")], db=object())
+    both = ["a@t.example", "b@t.example"]
+    assert did == [("wait", both, {"timeout_s": 60}), ("licences", both), ("wait", both[1:], {})]

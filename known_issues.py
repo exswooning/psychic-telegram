@@ -597,8 +597,8 @@ RUN_KINDS = [
      "A migration without admin rights acts through each person's own sign-in. Google ends it when they remove "
      "Bitport's access in their Google account, when they change their password (it ends mail access), or after 7 days "
      "if the sign-in app is still in Testing (rclone's experience: publish it). Every call for that person then fails.",
-     "Send the person their sign-in link again; once they allow it, re-run them. Nothing was written with the old "
-     "sign-in after it ended.", False),
+     "Send the person their sign-in link again; once they allow it, the next catch-up goes on with them by itself. Nothing was "
+     "written with the old sign-in after it ended.", False),
     ("run.dns", None,
      lambda t: "Unable to find the server" in t or "Name or service not known" in t
      or "Temporary failure in name resolution" in t,
@@ -918,7 +918,7 @@ PLAIN = {
     "drive.sheet_too_large": ("A spreadsheet is too big to compare",
         f"Open both and look them over. If the new one is fine, {_LEAVE}."),
     "run.signin_withdrawn": ("A person took back their permission",
-        "Send them their sign-in link again (People tab). Once they allow it, migrate them again."),
+        "Send them their sign-in link again (Get started, Sign-ins). Once they allow it, the next catch-up goes on with them."),
     "run.malware_flag": ("Google blocks a file as harmful",
         "Google lets nobody migrate it. Tell its owner, who can remove it or replace it."),
     "run.api_disabled": ("A Google service is switched off for Bitport", f"{_ASK} to switch it on, then run it again."),

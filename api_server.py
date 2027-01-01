@@ -3284,12 +3284,6 @@ def _local_host(url_or_host: str) -> bool:
     return host in ("localhost", "127.0.0.1", "::1")
 
 
-def _signin_origin(s) -> str:
-    import user_signin
-    return os.getenv("BITPORT_SIGNIN_ORIGIN", "").rstrip("/") or user_signin._redirect(
-        user_signin._client(s)).split("/api/v2/", 1)[0].split("/oauth/", 1)[0]
-
-
 class ClientLinkAction(WriteAction):
     account_id: int | None = None
 

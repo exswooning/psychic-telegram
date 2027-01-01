@@ -35,6 +35,8 @@ WATCHERS = {
                        "a gap of 60 s between jobs inside the window"),
     "watch_tenant_ready": ("fail:F-scope", "test_tenant_ready", "readiness asked of Google answers a definite no",
                            "the next hourly answer is ready"),
+    "watch_signins": ("", "test_signins", "without an old administrator, Google no longer accepts a person's own sign-in",
+                      "they open their link again"),
     "watch_google_status": ("", "test_google_status", "an open Google incident on a product Bitport uses",
                             "its end time is set"),
     "watch_isolation": ("", "test_isolation", "a job log naming another account's domain",

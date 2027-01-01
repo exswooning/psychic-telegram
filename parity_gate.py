@@ -11,7 +11,7 @@ UNVERIFIED   a user/service was never checked, or its check could not finish. Ne
 Exit 0 / 1 / 2 in that order. Reads the ledger only; nothing is written anywhere.
 
 What was not migrated on purpose is listed with its reason (the explained remainder) and does not
-fail the gate: Google's own import refusals, files no API can copy, grants to deleted accounts.
+fail the gate: Google's own import refusals, files no API can copy, shares with nobody in the new Workspace.
 """
 from __future__ import annotations
 
@@ -75,7 +75,7 @@ def waiting_for_catch_up(result: dict, account_id) -> bool:
 # Audit statuses that are a decision with a reason, not a failure.
 REMAINDER = {
     "SKIPPED_UNEXPORTABLE": "Google gives it to nobody, its owner included (a Site, a Google Earth project ...); listed for a person",
-    "SKIPPED_UNMAPPED_IDENTITY": "a sharing grant to a deleted account (no email to map)",
+    "SKIPPED_UNMAPPED_IDENTITY": "a share with a deleted account, or with somebody who has no account in the new Workspace",
     "SKIPPED_GRANTEE_NOT_ON_GOOGLE": "a share with someone who has no Google account",
     "SKIPPED_NOT_A_USER": "a group that is in a shared drive and has no group in the new Workspace",
     "SKIPPED_RESHARE_BY_OWNER": "an outsider's file: the user has a copy; only its owner can share the original again",
@@ -116,6 +116,17 @@ def _accepted_by_operator(finding: dict, accepted: list[dict]) -> dict | None:
     return None
 
 
+def judged(account_id) -> tuple:
+    """Every service, without the directory where the old Workspace has no administrator: nobody can read a profile
+    there, so none is migrated or checked (verify_sample.run), and the verdict never left UNVERIFIED (lesson 273)."""
+    try:
+        from config import Settings
+        alone = account_id is not None and Settings(account_id=account_id).source_auth == "user"
+    except Exception:      # noqa: BLE001 - cannot tell: everything has to be checked
+        alone = False
+    return tuple(s for s in SERVICES if not (alone and s == "directory"))
+
+
 def assess(conn, accepted: list[dict] | None = None, dms_failed: int | None = None,
            services: tuple | None = None) -> dict:
     """`services`: only these (a Drive-only migration is judged on Drive -- dharan.gov.np, 24 Nov 2026)."""
@@ -127,6 +138,7 @@ def assess(conn, accepted: list[dict] | None = None, dms_failed: int | None = No
     users = [r[0] for r in (_rows(conn, "SELECT source_email FROM identity_map WHERE entity_type='user'") or [])]
     aid = domain_guard.ledger_account((_rows(conn, "PRAGMA database_list") or [(0, "", "")])[0][2])
     users = [u for u in users if not domain_guard.hidden(u, aid)]      # another account's protected users
+    services = services or judged(aid)
     checks = {(r["source_user"], r["service"]): r for r in
               (_rows(conn, "SELECT source_user, service, verdict, verified_at, payload FROM user_verification") or [])}
     # As of: a check older than the user's last write by the run or the DMS reconciliation describes a state
@@ -152,7 +164,7 @@ def assess(conn, accepted: list[dict] | None = None, dms_failed: int | None = No
     unverified, differs, accepted_out, per_user = [], [], [], {}
     for user in sorted(users):
         state = "PARITY"
-        for svc in (services or SERVICES):
+        for svc in services:
             row = checks.get((user, svc))
             verdict = row["verdict"] if row else "NOT_VERIFIED"
             changed = max(last_write.get((user, svc), ""), last_write.get((user, None), ""))

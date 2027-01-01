@@ -531,7 +531,7 @@ Routes with no menu entry (reached by a link, or a redirect): `/`, `/*`, `/admin
 | `BITPORT_PUBLIC_ORIGIN` | '' | api_routes_incidents.py, client_link.py, ui_check.py |
 | `BITPORT_READINESS_GATE` | '1' | readiness.py |
 | `BITPORT_SESSION` |  | ui_check.py |
-| `BITPORT_SIGNIN_ORIGIN` | '' | api_server.py, user_signin.py |
+| `BITPORT_SIGNIN_ORIGIN` | '' | user_signin.py |
 | `BITPORT_SIGNUP_OPEN` | '' | api_server.py |
 | `BITPORT_TEARDOWN_LOGINS` | '/etc/bitport/teardown' | admin_secrets.py |
 | `BITPORT_TUNING_FILE` | '/etc/bitport/tuning.env' | job_admission.py |

@@ -158,15 +158,19 @@ def check(settings, side: str, purpose: str, *, gate: bool = False) -> dict:
 
     if side == "source" and purpose == "migrate" and getattr(settings, "source_auth", "admin") == "user":
         # Adminless: no admin and no key on the source; each person's own sign-in is what reads it.
-        import oauth_store
+        import user_signin
         if not domain:
             rows.append(_row("configured", False, "no source domain set up"))
             return _done(side, purpose, domain, admin, rows)
         rows.append(_row("configured", True, f"{domain}, no admin: each person signs in"))
-        people = [u for u in oauth_store.signed_in(settings.user_token_dir) if u.rsplit("@", 1)[-1] == domain]
-        rows.append(_row("sign-ins", bool(people), f"{len(people)} signed in" if people
-                         else "nobody has signed in yet: send each person their link"))
-        for r in app_services(settings, people):
+        got = {who: bad for who, (bad, _) in user_signin.tried(settings).items() if who.rpartition("@")[2] == domain}
+        works = [who for who, bad in got.items() if bad == ""]
+        again = [who for who, bad in got.items() if bad]
+        said = f"{len(works)} of {len(got)} signed in and working" if got else "nobody has signed in yet: send each person their link"
+        if again:
+            said += f". Google no longer accepts the sign-in of {', '.join(again[:6])}{' ...' if len(again) > 6 else ''}: send their link again"
+        rows.append(_row("sign-ins", bool(works) or (None if None in got.values() else False), said))
+        for r in app_services(settings, works):
             # Groups are asked for as an extra at the sign-in too: without them they stay behind, the rest goes on.
             rows.append({**r, "ok": None} if r["name"] == "service: Groups" and r["ok"] is False else r)
         return _done(side, purpose, domain, admin, rows)

@@ -930,10 +930,14 @@ class Verifier:
         local = Verifier._blank()
         out = {"local": local, "reused": None, "content": [], "links": [], "linkError": None}
         carried_in = sm.get("ownedByMe") is False
+        # From another organisation's shared drive (shared_drives.ours): that drive's people are not the copy's.
+        theirs = bool(sm.get("driveId")) and self._shared.drive_of(sid) is None
+        if theirs:
+            w._not_owner, local["not_owner"] = True, 1
         # A file shared into this mailbox belongs to another source user. Its source-side ancestor path
         # is not readable or meaningful to the copy, and the ACL is deliberately not migrated on behalf
         # of this user. Avoid repeated parent and permission calls for that out-of-scope metadata.
-        out["sp"] = sp = "" if carried_in else w._drive_path(src, sid, sc, top=self._top)
+        out["sp"] = sp = "" if carried_in or theirs else w._drive_path(src, sid, sc, top=self._top)
         out["tp"] = tp = w._drive_path(tgt, tid, tc)
         from drive_engine import closed_file      # its copy lies one folder deeper: verification_coverage.structure looks there
         out["diffs"] = compare_drive_file(sm, tm, tp if closed_file(sm) else sp, tp)
@@ -954,7 +958,7 @@ class Verifier:
                 except Exception as exc:      # noqa: BLE001 - unread is INCOMPLETE, never a pass
                     out["linkError"] = f"file {sid}: the links inside could not be read: {error_detail(exc)}"
         out["carriedIn"] = carried_in
-        out["sharing"] = [] if carried_in else w._sharing(src, tgt, sid, tid, local)
+        out["sharing"] = [] if carried_in or theirs else w._sharing(src, tgt, sid, tid, local)
         out["notOwner"] = bool(getattr(w, "_not_owner", False))
         return out
 

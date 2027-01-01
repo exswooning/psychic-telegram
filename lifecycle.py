@@ -154,7 +154,8 @@ def _unfinished(account_id: int) -> dict:
 def plan(account_id: int) -> list[dict]:
     """What a teardown of this account would do, side by side -- shown before it runs."""
     out, unfinished = [], _unfinished(account_id)
-    signed_in = len(oauth_store.signed_in(os.path.join(HERE, "keys", str(account_id), "user-tokens")))
+    signed_in = len({who for ending in (".json", oauth_store.REFUSED)
+                     for who in oauth_store.signed_in(os.path.join(HERE, "keys", str(account_id), "user-tokens"), ending)})
     for r in _configs(account_id):
         key = _key(r["sa_key_path"])
         k = key or unfinished.get(r["side"]) or {}

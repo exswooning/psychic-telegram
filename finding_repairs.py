@@ -856,7 +856,7 @@ def recopy_missing_drive(auth, db, settings, user, result, apply=False) -> dict:
                     if (tid in lost or sid in astray and is_gone(tgt, tid)) and (ours := db.source_for_target(user, sid))], True)
         out["recopied"] = len(lost)
         if drives - {None}:
-            out["changed"] += _new_items(shared_drives.follow(auth, db, settings, user, drives - {None}))
+            out["changed"] += _new_items(shared_drives.follow(auth, db, settings, drives - {None}))
         if None in drives:
             quota = DailyQuotaGuard(db, target, settings.effective_upload_cap())
             out["changed"] += _new_items(DriveMigrator(auth, db, settings, user, target, quota).run(delta=True) or {})

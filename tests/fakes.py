@@ -261,11 +261,13 @@ class FakeDrive(FakeService):
         # Server-side copy crosses tenants, so the fake needs a way to reach
         # the other side's store. FakeAuth wires this up.
         self.peer: Optional["FakeDrive"] = None
+        self.peers: list["FakeDrive"] = []      # everybody's over there: a shared drive is held by whoever made it
         # Settable per test (e.g. seed_sandbox's storage top-up), rather than
         # the previous hardcoded 0 -- a fixed answer could never exercise
         # "already at target" or "licence cap below the requested target".
         self.storage_usage = 0
         self.storage_limit = 1099511627776   # 1 TiB, the previous constant
+        self.display_name = ""      # the person's own name, as their account says it
         # The tenant admin's "Distributing content outside of <org>" set to No one:
         # a move into another tenant's shared drive is refused (_move_across).
         self.distribution_blocked = False
@@ -814,11 +816,8 @@ class _DriveFiles:
         meta = src.store[fileId]
 
         parents = list(body.get("parents") or [])
-        dest = src
-        if parents and src.peer is not None:
-            # A staging-drive parent lives on the peer (target) side.
-            if parents[0] in src.peer.shared_drives:
-                dest = src.peer
+        # A staging-drive parent lives on the peer (target) side.
+        dest = next((p for p in (src.peer, *src.peers) if parents and p is not None and parents[0] in p.shared_drives), src)
 
         new_id = dest._new_id("copy")
         new_meta = {
@@ -1090,10 +1089,15 @@ class _DrivePermissions:
     def list(self, **kw):
         return _Call(self.s, "permissions.list", self._list, kw)
 
-    def _list(self, fileId: str, **_):
+    def _list(self, fileId: str, useDomainAdminAccess: bool = False, **_):
         if not any(fileId in known for known in (self.s.store, self.s.shared_drives, self.s.perms)):
             raise http_error(404, "notFound", f"File not found: {fileId}.")
-        return {"permissions": self.s.access(fileId)}
+        people = self.s.access(fileId)
+        if self.s.viewer and not useDomainAdminAccess and (fileId in self.s.shared_drives or self.s.drive_of(fileId)) and any(
+                _who(p) == ("user", self.s.viewer.lower()) and p.get("role") in ("reader", "commenter") for p in people):
+            # "Can access detailed file permissions": not a commenter, not a reader (Google's table of roles).
+            raise http_error(403, "insufficientFilePermissions", "The user does not have sufficient permissions for this file.")
+        return {"permissions": people}
 
     def create(self, **kw):
         return _Call(self.s, "permissions.create", self._create, kw)
@@ -1322,7 +1326,8 @@ class _DriveAbout:
         # absent key does.
         if self.s.storage_limit is not None:
             quota["limit"] = str(self.s.storage_limit)
-        return {"user": {"emailAddress": self.s.owner}, "storageQuota": quota}
+        return {"user": {"displayName": self.s.display_name or self.s.owner.split("@")[0], "emailAddress": self.s.owner},
+                "storageQuota": quota}
 
 
 # ======================================================================
@@ -2471,6 +2476,7 @@ class FakeAuth:
                 continue
             s.peer = t              # type: ignore[attr-defined]
             t.peer = s              # type: ignore[attr-defined]
+            s.peers, t.peers = targets, sources
 
     # Explicit accessors mirroring AuthManager's shorthands.
     def source_drive(self, user: str, writable: bool = False) -> FakeDrive:

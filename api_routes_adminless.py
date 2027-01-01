@@ -13,7 +13,6 @@ import re
 import sqlite3
 import subprocess
 import time
-import urllib.parse
 
 import api_server as core
 
@@ -27,8 +26,9 @@ async def user_signin_start(request: core.Request, account: int, u: str = ""):
     import user_signin
 
     def work():
+        import domain_guard
         s = core.Settings(account_id=account)
-        if s.source_auth != "user":
+        if s.source_auth != "user" or domain_guard.finished(account_id=account):      # finished: nothing more is read there
             return None
         cfg = user_signin._client(s)
         redirect = user_signin._redirect(cfg)
@@ -99,18 +99,12 @@ async def adminless_signins(account_id: int | None = None, check: bool = False, 
         about = {"adminless": s.source_auth == "user", "domain": s.source_domain, "returnAddress": user_signin.return_address()}
         if not about["adminless"]:
             return about
-        base = f"{core._signin_origin(s)}/api/v2/signin?account={aid}"
-        rows = user_signin.people(s)
         if check:
             import readiness
-            works = {r["user"]: r["token"] for r in user_signin.status(s)}
-            for r in rows:
-                r["token"] = works.get(r["user"])
-            about["off"] = [r["detail"] for r in readiness.app_services(s, [u for u, t in works.items() if t == "works"])
-                            if r["ok"] is False]
-        for r in rows:
-            r["link"] = f"{base}&u={urllib.parse.quote(r['user'])}"
-        return {**about, "link": base, "people": rows, "signedIn": sum(r["signedIn"] for r in rows),
+            works = [who for who, (bad, _) in user_signin.tried(s).items() if bad == ""]
+            about["off"] = [r["detail"] for r in readiness.app_services(s, works) if r["ok"] is False]
+        rows = [{**r, "link": user_signin.link(s, r["user"])} for r in user_signin.people(s)]
+        return {**about, "link": user_signin.link(s), "people": rows, "signedIn": sum(r["signedIn"] for r in rows),
                 "running": any(r.get("account_id") == aid for r in job_admission.list_active()),
                 # The sign-in app sends people back to localhost: only this computer can sign in, until a file made with
                 # the return address is uploaded.
@@ -153,7 +147,7 @@ async def adminless_client(body: dict, account_id: int | None = None, domain: st
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(body, fh)
-        return {"ok": True, "link": f"{core._signin_origin(core.Settings(account_id=aid))}/api/v2/signin?account={aid}"}
+        return {"ok": True, "link": user_signin.link(core.Settings(account_id=aid))}
     return await core._off_loop(work)
 
 

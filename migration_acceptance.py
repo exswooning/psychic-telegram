@@ -503,20 +503,22 @@ def dependency_preflight(auth, db, settings, source, target):
     import logging
     import user_profiles
 
-    result = user_profiles.sync_profiles(
-        auth,
-        db,
-        settings,
-        [(source, target)],
-        apply=not settings.dry_run,
-        create_missing=False,
-        progress=lambda _: None,
-    )
-    findings = [
-        "Profile not reconciled: " + str(r.get("error") or r.get("status"))
-        for r in result["profiles"]
-        if r.get("status") not in ("MATCHED", "UPDATED")
-    ]
+    findings = []
+    if getattr(settings, "source_auth", "admin") != "user":      # only an administrator can read a profile there
+        result = user_profiles.sync_profiles(
+            auth,
+            db,
+            settings,
+            [(source, target)],
+            apply=not settings.dry_run,
+            create_missing=False,
+            progress=lambda _: None,
+        )
+        findings += [
+            "Profile not reconciled: " + str(r.get("error") or r.get("status"))
+            for r in result["profiles"]
+            if r.get("status") not in ("MATCHED", "UPDATED")
+        ]
     if getattr(settings, "migrate_groups", False):
         from tenant_verify import TenantCheck
 
