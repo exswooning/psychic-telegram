@@ -506,6 +506,8 @@ export const GetStarted: React.FC = () => {
               <>
                 <Typography sx={{ mb: 1.5 }}>
                   Email, files, calendars, contacts and tasks. You can close this page; it keeps going.
+                  {signins?.adminless && oldReady && ` It starts with the ${signins.signedIn === 1 ? 'one person' : `${signins.signedIn} people`}
+                    who signed in. When somebody signs in later, Bitport tells you, and one click migrates them too.`}
                 </Typography>
                 <TextField select size="small" label="Then bring over what is new" value={every} onChange={(e) => setEvery(Number(e.target.value))}
                            helperText="People can keep using the old Workspace until the domain switch. This stops by itself then, or when you approve the migration."

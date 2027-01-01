@@ -20,7 +20,7 @@ Live at `/app/` since 28 December 2026. It was built beside the earlier one from
   in later; nobody is sent to another page for it. Without an administrator `SigninFile.tsx` gives the steps for the sign-in file in the
   words on Google's own buttons, and `SigninsPanel.tsx` (also on the migration's page) the message for the client's people, who signed in,
   who has not yet, who came late, what helps when Google stops somebody, and any Google service that is switched off. A step's text never names a button that is not on the page. Above
-  Start it asks how often what is new is brought over; the choices are `CATCH_UP_EVERY` in `formatters.ts`, as on Migrate.
+  Start it says with whom it begins where people sign in themselves, and asks how often what is new is brought over; the choices are `CATCH_UP_EVERY` in `formatters.ts`, as on Migrate.
 - **Migrations** (`Migrations.tsx`): current clients, then past ones (approved as finished, nothing running): when each ran and until
   when Bitport keeps its access. **History** (`History.tsx`): every client's runs; comparisons and counts only when asked.
 - **A migration's page** has five tabs: Overview, Migrate, People, Checks and problems, History and access. Its Overview and Home share

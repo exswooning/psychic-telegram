@@ -189,6 +189,8 @@ describe('GetStarted', () => {
     expect(await screen.findByText("No: each of the client's people will sign in once instead.")).toBeInTheDocument()
     expect(screen.getByTestId('needs')).toHaveTextContent('Each person on the old Workspace signs in once and clicks Allow')
     await waitFor(() => expect(screen.getByTestId('start')).toBeEnabled())
+    // The link is tried with one person first, and nothing beside Start said that it would begin with that one (lesson 294).
+    expect(screen.getByText(/It starts with the one person who signed in\. When somebody signs in later, Bitport tells you/)).toBeInTheDocument()
   })
 
   // Nothing on this page made the list: nobody was counted, and Start was refused with a button that is on another page (lesson 234).
@@ -197,6 +199,7 @@ describe('GetStarted', () => {
     show()
     await waitFor(() => expect(buildIdentityMap).toHaveBeenCalledWith(expect.any(String), true, 7))
     await waitFor(() => expect(screen.getByTestId('start')).toBeEnabled())
+    expect(screen.queryByText(/who signed in/)).toBeNull()      // with an administrator nobody signs in themselves
     expect(buildIdentityMap).toHaveBeenCalledTimes(1)
   })
 
