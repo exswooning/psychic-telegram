@@ -349,8 +349,8 @@ def test_a_share_arrives_where_google_takes_no_end_date(d, batched, monkeypatch)
     seen = d.tgt.store[d.copy(fid)]["version"]
     d.go()
     assert d.tgt.store[d.copy(fid)]["version"] == seen                         # and nothing is written over and over
-    with pytest.raises(RuntimeError, match="takes no end date.*by hand"):      # and it goes on being named
-        F._repair_grants(d.auth, d.db, d.settings, SRC_USER, TGT_USER, fid, d.copy(fid))
+    left = F._repair_grants(d.auth, d.db, d.settings, SRC_USER, TGT_USER, fid, d.copy(fid))      # and it goes on being named
+    assert left[0] == 0 and "takes no end date" in left[1] and "by hand" in left[1]
 
 
 def test_what_a_person_sees_of_an_item_follows(d):

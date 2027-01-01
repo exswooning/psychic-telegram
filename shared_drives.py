@@ -764,6 +764,35 @@ class SharedDriveMigrator:
                           f"{result.get('files', 0)} file(s) {'new or changed ' if self.delta else ''}in {name}")
 
 
+def _for_repair(auth: AuthManager, db: MigrationDB, settings: Settings, person: str) -> SharedDriveMigrator:
+    """Without an administrator, as `person`, whose sign-in brought the drive."""
+    adminless = getattr(settings, "source_auth", "admin") == "user"
+    return SharedDriveMigrator(auth, db, settings, person if adminless else settings.source_admin, settings.target_admin, True)
+
+
+def repairable(auth: AuthManager, db: MigrationDB, settings: Settings, person: str, tgt_id: str | None, asked: bool) -> bool:
+    """Whether a repair may put right what is in this new shared drive: Bitport migrated it, it is still there with Bitport's
+    account in it (to whom is not in a drive, everything in it reads as deleted), and a person ordered the repair or nobody is
+    at work in the drive yet (lesson 267)."""
+    row = db.conn.execute("SELECT source_user, source_id FROM id_mapping WHERE type='shared_drive' AND target_id=?", (tgt_id,)).fetchone()
+    mig = _for_repair(auth, db, settings, person)
+    try:
+        inside = bool(row) and mig.target_admin.lower() in {_grantee(p)[1] for p in mig._members(tgt_id, mig.tgt)}
+    except Exception as exc:      # noqa: BLE001 - deleted, or nobody can say who is in it
+        log.warning("cannot read who is in %s; nothing is repaired in it: %s", tgt_id, str(exc)[:200])
+        return False
+    return inside and (asked or not mig._worked_in(row[0], row[1], tgt_id))
+
+
+def follow(auth: AuthManager, db: MigrationDB, settings: Settings, person: str, drives: set[str]) -> dict:
+    """A catch-up of these old shared drives alone."""
+    mig = _for_repair(auth, db, settings, person)
+    for drive in mig.list_source_drives(True):
+        if drive["id"] in drives:
+            mig._safe_migrate_one(drive)
+    return mig.stats
+
+
 def cleanup_staging_drives(auth: AuthManager, settings: Settings,
                           target_admin: str, apply: bool = False) -> dict:
     """Reclaim MIGRATION-STAGING-* drives the engine could not tear down.

@@ -1,14 +1,17 @@
 """A shared drive after its migration (lessons 248 to 251): a catch-up brings what changed in the old drive, its members, name
 and restrictions as well as its files, and leaves what people did in the new one. test_drive_histories plays both sides of a
 drive at random; these name what was wrong."""
+import copy
 import json
 from types import SimpleNamespace
 
 import pytest
 
 import drive_engine
+import finding_repairs
 import main
 import shared_drives
+import verify_sample
 from db import bulk_seed_identities
 from known_issues import classify_failure
 
@@ -309,3 +312,59 @@ def test_a_later_name_and_restriction_follow_unless_changed_there(d, used):
     d.src.shared_drives["old"].update(name="Finance", restrictions={})
     d.go()
     assert there() == ("Accounts" if used else "Finance", False)
+
+
+# ------------------------------------------------------------------------------------------- the repair after a check (267)
+
+@pytest.fixture
+def r(d):
+    """Of the migrated drive, a share of the plan is lost, and the folder with the deed in it, which a shortcut points at."""
+    d.plan, d.box = d.src.add_binary("plan.pdf", parent="old"), d.src.add_folder("Deeds", parent="old")
+    d.deed = d.src.add_binary("deed.pdf", parent=d.box, data=b"signed")
+    d.link = d.src.add_shortcut("to the deed", d.deed, parent="old")
+    d.src.add_permission(d.plan, "user", "writer", email=OLD.format("dave"))
+    d.src.add_permission("old", "user", "organizer", email=BOSS)
+    d.go(False)
+    d.check = lambda: verify_sample.run(d.auth, d.db, d.settings, [BOSS], ("drive",), progress=lambda *_: None)["users"][BOSS]["drive"]
+    assert not d.check()["differences"] and not d.check()["missing"]
+    gone = d.copy(d.box, "folder")
+    d.tgt.remove_permission(d.copy(d.plan), NEW.format("dave"))
+    for fid in (gone, d.copy(d.deed)):
+        d.tgt.store.pop(fid)
+
+    def repair(asked):
+        d.settings.source_read_only, d.settings.unasked = True, not asked
+        st, d.tgt.calls = copy.copy(d.settings), []
+        st.transfer_mode = "download_upload"
+        return finding_repairs.repair_drive(d.auth, d.db, st, BOSS, d.check(), apply=True)
+    d.repair = repair
+    d.writes = lambda: [m for m, _ in d.tgt.calls if m.split(".")[-1] not in ("list", "get", "get_media")]
+    return d
+
+
+@pytest.mark.parametrize("used", [False, True])
+def test_the_repair_puts_right_what_is_in_a_drive_unless_people_work_there(r, used):
+    """It asked every file for its owner. Nobody owns what is in a shared drive, so nothing in one was ever put right. Whether
+    people work there was asked of the administrator, whose drive it is not."""
+    if used:
+        r.signs_in("alice")
+        out = r.repair(asked=False)
+        assert [x["reason"] for x in out["needsPerson"]] == [finding_repairs.IN_A_USED_DRIVE]
+        assert not r.writes() and len(r.check()["missing"]) == 2
+    out = r.repair(asked=used)
+    assert not out["needsPerson"] and not out["errors"] and not out["recopy_missing"]["errors"]
+    found = r.check()
+    assert not found["differences"] and not found["missing"] and not found["notCopied"]
+    (deed,) = r.tgt.by_name("deed.pdf")
+    assert r.tgt.content[deed["id"]] == b"signed" and deed["parents"] == [r.copy(r.box, "folder")]
+    (link,) = (x for x in r.tgt.by_name("to the deed") if not x.get("trashed"))      # Google lets nobody point one elsewhere
+    assert link["shortcutDetails"]["targetId"] == deed["id"]
+
+
+def test_a_drive_bitports_account_was_taken_out_of_is_not_migrated_twice(r):
+    """Everything in it reads as deleted then."""
+    r.tgt.remove_permission(r.new(), BOSS_NEW)
+    for fid in [r.copy(r.plan)]:
+        r.tgt.store.pop(fid)
+    out = r.repair(asked=True)
+    assert out["recopy_missing"]["recopied"] == 0 and not r.writes() and len(r.tgt.shared_drives) == 1

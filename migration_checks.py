@@ -11,8 +11,9 @@ import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
-from db import utc_now
+from db import DRIVE_ITEM_TYPES, utc_now
 from pagination import next_page_token
+from verification_reads import status_of
 
 LABEL_SETTLE_SEC = float(os.getenv("LABEL_SETTLE_SEC", "2"))      # wait before looking at labels again
 LABEL_SETTLE_TRIES = 2
@@ -234,6 +235,15 @@ def drive_completion(auth, db, settings, source_user, target_user, retry=lambda 
             "scope": "configured My Drive source IDs and destination presence/binary checksums; native fidelity and ACLs require separate checks"}
 
 
+def is_gone(target_drive, file_id: str, retry=lambda f: f) -> bool:
+    """Deleted or in the bin: Google's own 404 for that very item, or its word that it is in the bin. Unsure is not gone."""
+    try:
+        return bool(retry(lambda: target_drive.files().get(
+            fileId=file_id, fields="id,trashed", supportsAllDrives=True).execute())().get("trashed"))
+    except Exception as exc:      # noqa: BLE001 - never forget on a guess
+        return status_of(exc) == 404
+
+
 def reopen_missing_mappings(db, target_drive, source_user, missing_items, retry=lambda f: f) -> int:
     """Forget the mappings whose target copy is confirmed gone, so the next Drive walk copies them again.
 
@@ -241,22 +251,13 @@ def reopen_missing_mappings(db, target_drive, source_user, missing_items, retry=
     else on the target), so each one is asked for by id: only a 404, or an item in the trash, is
     gone. Live (account 3, 2026-11-02): an earlier benchmark emptied audit@t, the ledger still mapped
     all 106 of audit's files, and the run skipped every one as already migrated."""
-    from googleapiclient.errors import HttpError
-    reopened = 0
-    for item in missing_items:
-        tid = item.get("target")
-        try:
-            meta = retry(lambda: target_drive.files().get(fileId=tid, fields="id,trashed",
-                                                          supportsAllDrives=True).execute())()
-            gone = bool(meta.get("trashed"))
-        except HttpError as exc:
-            gone = getattr(getattr(exc, "resp", None), "status", None) == 404
-        except Exception:      # noqa: BLE001 - unsure is not gone: never forget on a guess
-            gone = False
-        if gone:
-            db.forget_mapping(source_user, item["source"], item.get("type") or "file")
-            reopened += 1
-    return reopened
+    gone = [m for m in missing_items if is_gone(target_drive, m.get("target"), retry)]
+    for item in gone:
+        # The check's own rows name no kind. A folder's record, looked for as a file's, stayed, and what belongs in the folder
+        # was migrated again into one that is no more (lesson 267).
+        db.forget_mapping(source_user, item["source"], item.get("type") or next(
+            (k for k in DRIVE_ITEM_TYPES if db.get_target_id(source_user, item["source"], k) == item["target"]), "file"))
+    return len(gone)
 
 
 def reopen_missing_messages(db, target_gmail, source_user, missing_items, retry=lambda f: f) -> int:

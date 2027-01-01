@@ -65,6 +65,7 @@ _ERRORS = {
         "drive.mtime": "touch a file on b.", "drive.edited_on_source": "edit a file on a.",
         "drive.content_changed": "rewrite a copy's bytes on b. (no later edit on a.)",
         "drive.missing_on_target": "delete a copy on b.", "drive.grant_missing": "remove a grant on b.",
+        "drive.grant_extra": "share a copy on b. with somebody the old file does not let in",
         "contacts.unmapped_source": "add a contact on a.", "contacts.missing_on_target": "delete a contact on b.",
         "tasks.list_missing": "delete a task list on b.",
         "calendar.cancelled_on_source": "delete an event on a. after the run (delta_mutate cal_delete)",
@@ -91,6 +92,7 @@ _ERRORS = {
                                              "reads it (VM #62, 29 Nov 2026)",
                     "gmail.reset_leftover": "needs a reset, then a rerun (P3.5 runs 2 and 3 read it on the gate)",
                     "drive.settings": "a copy whose star, colour, lock or rule is gone; the unit test takes each off",
+                    "drive.name_or_place": "a copy renamed or moved on b.; the unit test does both",
                     "calendar.event_differs": "a copy an earlier version left behind; the unit test makes one",
                     **dict.fromkeys(("gmail.draft_differs", "calendar.extra_grant", "calendar.grant_missing", "calendar.settings",
                                      "calendar.missing_on_target", "contacts.differs", "tasks.missing_on_target", "tasks.differs"),
@@ -228,6 +230,7 @@ UNIT_TESTS = {
                      "calendar.missing_on_target", "contacts.differs", "tasks.missing_on_target", "tasks.differs"),
                     "tests/test_other_histories.py"),      # the check names every change there is, by its kind
     "drive.ab_test_residue": "tests/test_known_issues.py",                # an A/B account's grant: named and accepted
+    "drive.name_or_place": "tests/test_drive_histories.py",               # the check names every change there is, by its kind
     "drive.parent_folder": "tests/test_parent_folder_repair.py",          # moved to the mapped folder and read back
     "drive.source_changed": "tests/test_drive_engine.py",                 # the Delta updates the changed file in place
     "run.db_rollback": "tests/test_resource_keys.py",                     # the real error is kept, not the rollback's
@@ -324,7 +327,7 @@ _ACT = {
 # change on a. or b. and read it with the normal check/repair path. Keep this list
 # explicit so an unimplemented change stays UNVERIFIED in the campaign.
 _CHANGED_AFTER_ACTS = {
-    "gmail.labels_missing", "drive.mtime", "drive.missing_on_target", "drive.grant_missing",
+    "gmail.labels_missing", "drive.mtime", "drive.missing_on_target", "drive.grant_missing", "drive.grant_extra",
     "contacts.missing_on_target", "tasks.list_missing", "gmail.unmapped_source",
     "drive.edited_on_source", "contacts.unmapped_source", "drive.content_changed",
 }

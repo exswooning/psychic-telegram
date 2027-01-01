@@ -127,6 +127,24 @@ def test_what_the_check_says_of_calendars_contacts_and_to_dos_has_a_name():
         assert (known_issues.classify(service, finding), auto[kind]) == (kind, alone), finding
 
 
+def test_what_the_check_says_of_files_has_a_name():
+    """test_drive_histories holds that every finding has one; here: which is whose (lesson 267)."""
+    auto = {i[0]: i[6] for i in [*known_issues.ISSUES, *known_issues.RUN_KINDS]}
+    for finding, kind, alone in [
+        ({"diffs": ["name differs: 'a' -> 'b'"]}, "drive.name_or_place", False),
+        ({"scope": "drive-structure", "diffs": ["Drive name differs", "lies in another folder there"]}, "drive.name_or_place", False),
+        ({"diffs": ["folder path differs: '/a' -> '/b/a'"]}, "drive.name_or_place", False),
+        ({"scope": "drive-structure", "diffs": ["mapped parent folder IDs differ"]}, "drive.parent_folder", True),
+        ({"diffs": ["extra grant on the target (nobody granted it): ['user', 'x@y', 'reader']"]}, "drive.grant_extra", False),
+        ({"diffs": ["grant missing on the target: ['user', 'x@y', 'writer']",
+                    "extra grant on the target (nobody granted it): ['user', 'x@y', 'reader']"]}, "drive.grant_missing", True),
+        ({"why": "in the target's trash"}, "drive.missing_on_target", False),
+        ({"why": "Mapped Drive item absent from destination inventory"}, "drive.missing_on_target", False),
+        ({"diffs": ["comment thread missing or ambiguous", "extra target comment threads"]}, "drive.comments", False),
+    ]:
+        assert (known_issues.classify("drive", finding), auto[kind]) == (kind, alone), finding
+
+
 def test_a_grant_to_a_throwaway_ab_test_account_is_its_accepted_kind():
     """drive.ab_test_residue (fableplan2 row 2: caused live only after an A/B arm run on a sandbox pair, and a./b.
     lapsed 16 Dec 2026): a grant to a benchmark's -ab<n>-<time>@ account is named and accepted, an ordinary one is not."""

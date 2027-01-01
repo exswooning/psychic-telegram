@@ -659,6 +659,13 @@ with a handler if one can be automatic. What the live kinds taught:
   `repair.fix_modified_times` leaves it (`editedOnSource`) for the delta.
 - **Google accepts a task with an empty title** (measured on the sandbox target): the
   engine keeps it empty; `finding_repairs.repair_tasks` puts back old "(untitled)" ones.
+- **The Drive repair gives back what was lost and leaves what a person chose** (lesson 267): a name, a place, content,
+  comments and access given there stay. `finding_repairs.recopy_missing_drive` forgets the record of what Google confirms
+  gone, of all that lay in it (`id_mapping.parent_target_id`) and of Bitport's shortcuts to it, then runs one delta: the
+  person's own, or `shared_drives.follow` for a shared drive. On an item that is there it opens or closes the folder first,
+  then gives the shares that are the item's own (`DriveMigrator._own_shares`, as a run does), then the settings, the lock
+  last. Nobody owns what is in a shared drive, so there `shared_drives.repairable` decides: a drive Bitport migrated and
+  still has its account in (to an outsider everything in it reads as deleted), and by itself only while nobody works there.
 - **Directory profiles are reported, never a block**: `run_batch` still migrates a user
   whose profile could not be synced (the operator's rule, 2026-10-23).
 - **A run leaves what somebody changed in the new Workspace's profiles** (lesson 225): `user_profiles` keeps a mark per

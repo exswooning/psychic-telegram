@@ -138,23 +138,27 @@ SETTING_TEXT = {"starred": "the star", "description": "the description", "folder
                 "copyRequiresWriterPermission": "viewers may not download, print or copy it",
                 "writersCanShare": "editors may not share it", "lock": "locked against changes",
                 "inheritedPermissionsDisabled": "only chosen people may open it"}
+CLOSED_THERE = "whoever its folder lets in may open it"
 
 
 def lost_settings(src: dict, tgt: dict) -> dict:
     """{setting: its value} for what the old item has and its copy has not (lesson 263). What only the copy has, somebody
-    in the new Workspace gave it. A star on an item of a shared drive is one person's own, not the drive's."""
+    in the new Workspace gave it; not so a folder closed there alone: that took the access of whom its folder lets in (267).
+    A star on an item of a shared drive is one person's own, not the drive's."""
     have = _looks(tgt)
     out = {k: v for k, v in _looks(src).items()
            if v not in (_LOOKS[k], have.get(k, _LOOKS[k])) and not (k == "starred" and src.get("driveId"))}
     if read_only_lock(src) and not read_only_lock(tgt):
         out["lock"] = read_only_lock(src)
-    if src.get("mimeType") == FOLDER_MIME and src.get("inheritedPermissionsDisabled") and not tgt.get("inheritedPermissionsDisabled"):
-        out["inheritedPermissionsDisabled"] = True
+    limited = bool(src.get("inheritedPermissionsDisabled"))
+    if src.get("mimeType") == FOLDER_MIME and limited != bool(tgt.get("inheritedPermissionsDisabled")):
+        out["inheritedPermissionsDisabled"] = limited
     return out
 
 
 def setting_diffs(src: dict, tgt: dict) -> list[str]:
-    return [f"setting not carried: {SETTING_TEXT[k]}" for k in lost_settings(src, tgt)]
+    return [f"setting not carried: {CLOSED_THERE if (k, v) == ('inheritedPermissionsDisabled', False) else SETTING_TEXT[k]}"
+            for k, v in lost_settings(src, tgt).items()]
 
 
 CARRIED_KEYS = tuple(_CARRIED_DEFAULTS) + ("properties", "folderColorRgb", "createdTime", "appProperties")
@@ -4000,23 +4004,20 @@ class DriveMigrator:
             self.db.log_audit(self.source_user, f"{fid}:{who}", "acl", SOURCE_GRANT_REPLACED,
                               f"{p.get('role')} for {who} dropped: the target account holds it")
 
-    def _translate_grants(self, source_id: str, perms: list[dict],
-                          resume: bool = False) -> list[tuple[dict, str | None]]:
-        """The target grants a source file's permissions become, with each one's audit
-        key. Shared with the mirror's sharing diff (mirror.py), so a migrated file and a
-        mirrored one can never translate the same source sharing differently."""
-        batch: list[tuple[dict, str | None]] = []
-        # An item gets what it was shared with itself: whom its folder or its shared drive lets in, the copied folder and
-        # drive let in too. Given to each file as well, Google folds it into the folder's (60 of 60 files of a client, read
-        # 31 Dec 2026), and in a shared drive it outlived the membership: who had left went on opening every file (lesson
-        # 249). Only a copy that lies outside its folder needs the folder's shares as its own: one that waits at the top of
-        # its owner's Drive for a colleague's folder (_place_later), and what an outsider shared.
+    def _own_shares(self, source_id: str, perms: list[dict]) -> list[dict]:
+        """Those of an item's shares that its copy is given itself, each with the role it gets there.
+
+        An item gets what it was shared with itself: whom its folder or its shared drive lets in, the copied folder and
+        drive let in too. Given to each file as well, Google folds it into the folder's (60 of 60 files of a client, read
+        31 Dec 2026), and in a shared drive it outlived the membership: who had left went on opening every file (lesson
+        249). Only a copy that lies outside its folder needs the folder's shares as its own: one that waits at the top of
+        its owner's Drive for a colleague's folder (_place_later), and what an outsider shared."""
         in_drive = bool(self.shared_drive) or any(d.get("inheritedFrom") for p in perms for d in p.get("permissionDetails") or [])
         placed = self.db.get_audit(self.source_user, source_id, "placement")
         keep_inherited = (not in_drive and _inherited_grants(perms) <= STRAY_GRANTS_LIMIT
                           and (placed is not None and placed["status"] != "SUCCESS"
                                or not self._owned_by_source_org({"owners": [p for p in perms if p.get("role") == "owner"]})))
-
+        out = []
         for p in perms:
             if p.get("role") == "owner":
                 continue
@@ -4040,7 +4041,17 @@ class DriveMigrator:
             # shared_drives._sync_members carries the membership itself; a folder in there can be given one directly.
             if role in ("organizer", "fileOrganizer") and not (in_drive and direct):
                 continue
-            body: dict = {"type": p["type"], "role": role}
+            out.append({**p, "role": role})
+        return out
+
+    def _translate_grants(self, source_id: str, perms: list[dict],
+                          resume: bool = False) -> list[tuple[dict, str | None]]:
+        """The target grants a source file's permissions become, with each one's audit
+        key. Shared with the mirror's sharing diff (mirror.py), so a migrated file and a
+        mirrored one can never translate the same source sharing differently."""
+        batch: list[tuple[dict, str | None]] = []
+        for p in self._own_shares(source_id, perms):
+            body: dict = {"type": p["type"], "role": p["role"]}
 
             if p["type"] in ("user", "group"):
                 email = p.get("emailAddress")

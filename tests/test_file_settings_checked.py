@@ -5,7 +5,7 @@ import pytest
 import finding_repairs as F
 import known_issues
 import verification_coverage
-from drive_engine import _LOOKS, SETTING_TEXT, setting_diffs
+from drive_engine import _LOOKS, CLOSED_THERE, SETTING_TEXT, setting_diffs
 from tests.conftest import SRC_USER, TGT_USER
 from tests.fakes import LIMITED
 from tests.test_catch_up_both_sides import BOB_NEW, THEIRS, d  # noqa: F401
@@ -58,9 +58,13 @@ def test_every_setting_a_copy_lost_is_named_and_put_back(w):
 
 
 def test_what_only_the_copy_has_is_theirs(w):
+    """But a folder closed there alone took the access of everybody its folder lets in: named, and opened by a repair."""
     w.src.store[w.fid].update(PLAIN)
     w.src.store[w.box].update({"folderColorRgb": None, LIMITED: False})
     w.src.store[w.link].update(starred=False, description=None)
+    found = w.check()
+    assert [(x["item"], x["diffs"]) for x in found["differences"]] == [("Box", [f"setting not carried: {CLOSED_THERE}"])]
+    assert w.repair(found)["errors"] == [] and not w.box_there[LIMITED] and w.box_there["folderColorRgb"]
     assert w.check()["differences"] == []
 
 

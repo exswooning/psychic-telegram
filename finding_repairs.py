@@ -6,6 +6,7 @@ no filename match, CSV equality or successful write alone certifies full fidelit
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import io
 import json
@@ -634,103 +635,63 @@ def _rewrite_once(auth, db, settings, user, target, sid, tid, sm, tm, etag, migr
                 record(db, user, "drive-rewrite", sid, "STILL_DIFFERS", {"target": tid, "seen": seen})
 
 
-def _repair_grants(auth, db, settings, user, target, sid, tid):
-    """Add only freshly missing grants. Never remove target grants or mutate source ACLs."""
-    from acl_audit import _grant_key
+def _repair_grants(auth, db, settings, user, target, sid, tid) -> tuple[int, str]:
+    """Give a copy the shares it lacks, those the engine gives one: whom its folder or its shared drive lets in, the copied
+    folder and drive let in too, and each file was given them again (lesson 267). Takes none away and writes nothing to the
+    old side. Returns how many it wrote, and what is left to say."""
     from domain_guard import require_not_source
+    from drive_engine import DriveMigrator, _covers, _grantee, _own_role, _until, put_share
 
+    require_not_source(target.rsplit("@", 1)[-1], settings.source_domain)
     src, tgt = auth.source_drive(user), auth.target_drive(target)
-    from drive_engine import _expiry_is_settable, _grantee, _share_key, put_share
-    fields = "nextPageToken,permissions(id,type,role,emailAddress,domain,allowFileDiscovery,deleted,expirationTime,view)"
-    source = _pages(
-        src.permissions(), fileId=sid, supportsAllDrives=True, fields=fields
-    )
-    current = _pages(
-        tgt.permissions(), fileId=tid, supportsAllDrives=True, fields=fields
-    )
-    translate = lambda address: (
-        db.resolve_identity(address)
-        or db.target_for_source_id(address.lower(), ("group",))
-        or address
-    )
-    have = {_grant_key(p, lambda v: v) for p in current if not p.get("deleted")}
-    held = {_grantee(p): p for p in current if not p.get("deleted")}
-    changed = 0
-    for p in source:
-        if p.get("deleted") or p.get("role") == "owner":
+    read = lambda svc, fid: [p for p in _pages(svc.permissions(), fileId=fid, supportsAllDrives=True, fields=(      # noqa: E731
+        "nextPageToken,permissions(id,type,role,emailAddress,domain,allowFileDiscovery,deleted,permissionDetails,"
+        "expirationTime,view)")) if not p.get("deleted")]
+    source, now = read(src, sid), read(tgt, tid)
+    engine = DriveMigrator(auth, db, settings, user, target, None)
+    left = _find_groups(auth, db, settings, engine._own_shares(sid, source))
+    there = {_grantee(p): p for p in now}
+    held = {_grantee(p): {**p, "role": role} for p in now if (role := _own_role(p))}
+    asked, changed = [], 0
+    for body, key in engine._translate_grants(sid, source):
+        who = _grantee(body)
+        mine = held.get(who)
+        if (mine["role"], _until(mine)) == (body["role"], _until(body)) if mine else _covers(there.get(who), body):
             continue
-        key = _grant_key(p, translate, settings.source_domain, settings.target_domain)
-        if not key or key in have:
-            continue
-        if p.get("role") in ("organizer", "fileOrganizer"):
-            raise RuntimeError(
-                "Shared Drive membership must be repaired at drive level"
-            )
-        body = {k: p[k] for k in ("type", "role", "allowFileDiscovery") if k in p}
-        if p.get("type") in ("user", "group"):
-            address = p.get("emailAddress", "")
-            mapped = translate(address)
-            if (
-                address.rsplit("@", 1)[-1].lower() == settings.source_domain.lower()
-                and mapped == address
-            ):
-                # Resolve only an explicitly existing target group. Guessing a
-                # localpart, creating an empty group, or granting the old group
-                # would misrepresent access after the source tenant is retired.
-                if p.get("type") == "group":
-                    desired = address.rsplit("@", 1)[0] + "@" + settings.target_domain
-                    existing = (
-                        auth.directory("target")
-                        .groups()
-                        .get(groupKey=desired)
-                        .execute()
-                    )
-                    source_members = _group_members(auth.directory("source"), address)
-                    target_members = _group_members(auth.directory("target"), desired)
-                    expected = {
-                        (translate(e).lower(), role) for e, role in source_members
-                    }
-                    if (
-                        expected != target_members
-                        or existing.get("email", "").lower() != desired.lower()
-                    ):
-                        raise RuntimeError(
-                            f"Group {address} needs complete member/role migration before its grant can be repaired"
-                        )
-                    db.record_mapping("groups", address.lower(), desired, "group")
-                    mapped = desired
-                else:
-                    raise RuntimeError(f"Grantee {address} has no target identity")
-            body["emailAddress"] = mapped
-        elif p.get("type") == "domain":
-            body["domain"] = (
-                settings.target_domain
-                if p.get("domain") == settings.source_domain
-                else p.get("domain")
-            )
-        require_not_source(target.rsplit("@", 1)[-1], settings.source_domain)
-        if body.get("emailAddress") and p.get("expirationTime") and _expiry_is_settable(p["expirationTime"]):
-            body["expirationTime"] = p["expirationTime"]
-        if not put_share(tgt, lambda fn: fn(), tid, body, held.get(_grantee(body))):
-            continue
-        # On record as Bitport's own, like every other grant: a catch-up changes and ends only those (lesson 229).
-        db.log_audit(user, _share_key(sid, body), "acl", "SUCCESS", f"role={body['role']}")
-        changed += 1
+        asked.append(body)
+        if put_share(tgt, lambda fn: fn(), tid, body, mine):
+            # On record as Bitport's own, like every other grant: a catch-up changes and ends only those (lesson 229).
+            db.log_audit(user, key, "acl", "SUCCESS", f"role={body['role']}")
+            changed += 1
     # Never assert that a create response alone proves sharing parity.
-    now = _pages(tgt.permissions(), fileId=tid, supportsAllDrives=True, fields=fields)
-    wanted = {
-        _grant_key(p, translate, settings.source_domain, settings.target_domain)
-        for p in source
-        if not p.get("deleted")
-    }
-    actual = {_grant_key(p, lambda v: v) for p in now if not p.get("deleted")}
-    left = wanted - actual
-    if left and {(kind, who, role.partition(" until ")[0]) for kind, who, role in left} <= actual:
-        raise RuntimeError("Google takes no end date for a share of this file in the new Workspace, so it was given without one: "
-                           "somebody has to end it by hand on that day")
-    if left:
-        raise RuntimeError("Sharing readback still has missing grants")
-    return changed
+    now = {_grantee(p): p for p in read(tgt, tid)} if asked else {}
+    if any(not _covers(now.get(_grantee(b)), b) for b in asked):
+        left = "Sharing readback still has missing grants"
+    elif any(_until(now[_grantee(b)]) != _until(b) for b in asked):
+        left = ("Google takes no end date for a share of this file in the new Workspace, so it was given without one: "
+                "somebody has to end it by hand on that day")
+    return changed, left
+
+
+def _find_groups(auth, db, settings, shares) -> str:
+    """A group nobody migrated may be in the new Workspace all the same: one of its name, with the same members, is taken for
+    it. Guessing one, creating an empty one or letting the old one in would misrepresent who has access after the switch.
+    Returns what is left to say."""
+    left = ""
+    for address in {(p.get("emailAddress") or "").lower() for p in shares if p.get("type") == "group"}:
+        name, _, domain = address.rpartition("@")
+        if domain != settings.source_domain.lower() or db.resolve_identity(address) or db.target_for_source_id(address, ("group",)):
+            continue
+        desired = name + "@" + settings.target_domain
+        try:
+            there = auth.directory("target").groups().get(groupKey=desired).execute().get("email", "")
+            members = {((db.resolve_identity(e) or e).lower(), role) for e, role in _group_members(auth.directory("source"), address)}
+            if there.lower() != desired.lower() or members != _group_members(auth.directory("target"), desired):
+                raise RuntimeError("its members there are not the same")
+            db.record_mapping("groups", address, desired, "group")
+        except Exception as exc:      # noqa: BLE001 - the other shares are given all the same
+            left = f"Group {address} needs complete member/role migration before its grant can be repaired ({error_detail(exc)})"
+    return left
 
 
 def _group_members(svc, address):
@@ -839,39 +800,80 @@ def repair_parent_folders(auth, db, settings, user, result, apply=False):
 
 
 def recopy_missing_drive(auth, db, settings, user, result, apply=False) -> dict:
-    """Re-copy mapped Drive files whose target was deleted or trashed (the check's "missing").
+    """Migrate again what was deleted or binned in the new Workspace (the check's "missing"), with what lay in a lost folder.
     Forget the stale mapping and run ONE delta: a delta reads only what the user owns and re-copies
     what is now unmapped -- it skips _walk_shared_with_me (`not self.delta`), so the owed shared-in
-    photos are never touched. What lay in a colleague's folder goes back into it, as after a run."""
+    photos are never touched. What lay in a colleague's folder goes back into it, as after a run, and a shared drive has a
+    delta of its own (lesson 267)."""
     out = {"candidates": 0, "changed": 0, "errors": [], "recopied": 0}
-    if not apply or settings.dry_run:
+    missing = [dict(m) for m in result.get("missing", []) if m.get("source") and m.get("target")]
+    # A shortcut cannot be pointed at something else: one whose item was made again is made again itself.
+    astray = {i.get("target") for i in result.get("differences", []) if "shortcut target differs" in i.get("diffs", [])}
+    out["candidates"] = len(missing) + len(astray)
+    if not apply or settings.dry_run or not out["candidates"]:
         return out
+    from drive_engine import DriveMigrator
+    from migration_acceptance import pages
+    from migration_checks import is_gone, reopen_missing_mappings
+    from resilience import DailyQuotaGuard
+    import repair
+    import shared_drives
     target = _target(db, settings, user)
-    tgt = auth.target_drive(target)
-    # Forget only mappings whose target copy is CONFIRMED gone (404 or trashed); a mapped item merely
-    # absent from a listing may be owned by someone else on the target and must not be forgotten.
-    from migration_checks import reopen_missing_mappings
-    candidates = [m for m in result.get("missing", []) if m.get("source") and m.get("target")
-                  and m.get("type") in (None, "file")]
-    out["candidates"] = len(candidates)
-    reopened = reopen_missing_mappings(db, tgt, user, candidates)
-    if not reopened:
-        return out
+    src, tgt = auth.source_drive(user), auth.target_drive(target)
+    may = functools.cache(lambda did: not did or shared_drives.repairable(      # None: in a My Drive
+        auth, db, settings, user, db.target_for_source_id(did, ("shared_drive",)), not getattr(settings, "unasked", False)))
+    lost, drives = set(), set()
+
+    def forget(items, bin_first=False):
+        """Only mappings whose target copy is CONFIRMED gone (404 or trashed); a mapped item merely absent from a listing may
+        be owned by someone else on the target and must not be forgotten."""
+        while items:
+            m = items.pop()
+            if "drive" not in m:
+                m["drive"] = src.files().get(fileId=m["source"], supportsAllDrives=True, fields="driveId").execute().get("driveId")
+            if not may(m["drive"]):
+                continue
+            if bin_first:
+                tgt.files().update(fileId=m["target"], supportsAllDrives=True, body={"trashed": True}, fields="id").execute()
+            if reopen_missing_mappings(db, tgt, user, [m]):
+                lost.add(m["target"])
+                drives.add(m["drive"])
+                items += [{"source": r[0], "target": r[1], "type": r[2], "drive": m["drive"]} for r in db.conn.execute(
+                    "SELECT source_id, target_id, type FROM id_mapping WHERE source_user=? AND parent_target_id=? "
+                    "AND type IN ('file','folder','shortcut')", (user, m["target"]))]
     try:
-        from drive_engine import DriveMigrator
-        from resilience import DailyQuotaGuard
-        quota = DailyQuotaGuard(db, target, settings.effective_upload_cap())
-        stats = DriveMigrator(auth, db, settings, user, target, quota).run(delta=True) or {}
-        out["changed"] = int(stats.get("copied", 0) or 0) + int(stats.get("files", 0) or 0)
-        out["recopied"] = reopened
-        import repair
-        out["errors"] += repair.place_unreached(auth, db, settings, apply=True)["errors"]
+        forget(missing)
+        if lost or astray:
+            shortcuts = pages(lambda token: tgt.files().list(
+                q="mimeType='application/vnd.google-apps.shortcut' and trashed=false", pageSize=1000, pageToken=token,
+                supportsAllDrives=True, includeItemsFromAllDrives=True,
+                fields="nextPageToken,files(id,shortcutDetails(targetId))"), "files")
+            to = {s["id"]: s["shortcutDetails"]["targetId"] for s in shortcuts}
+            forget([{"source": ours[0], "target": sid, "type": ours[1]} for sid, tid in to.items()
+                    if (tid in lost or sid in astray and is_gone(tgt, tid)) and (ours := db.source_for_target(user, sid))], True)
+        out["recopied"] = len(lost)
+        if drives - {None}:
+            out["changed"] += _new_items(shared_drives.follow(auth, db, settings, user, drives - {None}))
+        if None in drives:
+            quota = DailyQuotaGuard(db, target, settings.effective_upload_cap())
+            out["changed"] += _new_items(DriveMigrator(auth, db, settings, user, target, quota).run(delta=True) or {})
+            out["errors"] += repair.place_unreached(auth, db, settings, apply=True)["errors"]
     except Exception as exc:      # noqa: BLE001 - the forgotten rows stand; the next repair retries
         out["errors"].append(error_detail(exc))
     return out
 
 
+def _new_items(stats: dict) -> int:
+    return sum(int(stats.get(k, 0) or 0) for k in ("files", "folders"))
+
+
+IN_A_USED_DRIVE = ("People may already be working in this shared drive, so what differs may be their own change. Nothing was "
+                   "changed. A check on the One-to-one page with its repair box ticked puts it as it is in the old one.")
+
+
 def repair_drive(auth, db, settings, user, result, apply=False):
+    import shared_drives
+    from drive_engine import lost_settings
     from verify_sample import _stop_check
 
     target = _target(db, settings, user)
@@ -880,6 +882,8 @@ def repair_drive(auth, db, settings, user, result, apply=False):
     repaired_structures = set()
     unasked = getattr(settings, "unasked", False)      # the repair after a check, not one a person ordered
     still_theirs = ("grant missing on the target:", "setting not carried: ")      # put on a copy beside what somebody wrote in it
+    # Nobody owns what is in a shared drive: asked for an owner, the repair refused all of it (lesson 267).
+    in_drive = functools.cache(lambda did: shared_drives.repairable(auth, db, settings, user, did, not unasked))
     dm = None      # one Drive migrator for every comment repair, so the late modifiedTime check runs once at the end
 
     def migrator():
@@ -948,10 +952,14 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                 continue
             sm, _ = _meta(src, sid)
             tm, etag = _meta(tgt, tid)
-            if tm.get("trashed") or not tm.get("ownedByMe"):
+            if tm.get("trashed") or not (tm.get("ownedByMe") or tm.get("driveId")):
                 raise RuntimeError(
                     "Target file is unavailable or not owned by the mapped target user"
                 )
+            if tm.get("driveId") and not in_drive(tm["driveId"]):
+                out["needsPerson"].append({"source": sid, "reason": IN_A_USED_DRIVE})
+                record(db, user, "drive", sid, "NEEDS_ATTENTION", {"target": tid, "reason": IN_A_USED_DRIVE})
+                continue
             if sm.get("mimeType") != tm.get("mimeType"):
                 raise RuntimeError("Source and target types differ")
             content = form_title or doc_layout or sheet_structure or sheet_cells or any(
@@ -1018,10 +1026,16 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                 changes = _rewrite_once(auth, db, settings, user, target, sid, tid, sm, tm, etag, migrator)
                 out["changed"] += changes.get("changed", 0)
                 out["verified"] += changes.get("verified", 0)
+            lost, left = lost_settings(sm, tm) if any(d.startswith("setting not carried: ") for d in diffs) else {}, ""
+            out["changed"] += bool(lost)
+            rest, lock = {**sm, "_theirs": None if content else theirs}, lost.pop("lock", None)
+            limited = lost.pop("inheritedPermissionsDisabled", None)
+            if limited is not None:      # before the shares: whom the folder above it lets in needs none
+                if not limited:      # closed there: put back like one Bitport had closed
+                    db.setting_carried(user, f"limited:{tid}", True)
+                migrator()._limit(rest, tid, not limited)
             if any(d.startswith("grant missing on the target:") for d in diffs):
-                granted = _repair_grants(
-                    auth, db, settings, user, target, sid, tid
-                )
+                granted, left = _repair_grants(auth, db, settings, user, target, sid, tid)
                 out["changed"] += granted
                 if granted and sm.get("modifiedTime"):
                     # A grant moves the file's modifiedTime at once: put the source's back, as every other granting
@@ -1029,21 +1043,13 @@ def repair_drive(auth, db, settings, user, result, apply=False):
                     # next check (a. -> b., 8 Dec 2026: 6 files of the share_add tests).
                     tgt.files().update(fileId=tid, supportsAllDrives=True, fields="id", body={
                         "modifiedTime": theirs if theirs and not content else sm["modifiedTime"]}).execute()
-                out["verified"] += 1
-            if any(d.startswith("setting not carried: ") for d in diffs):
-                from drive_engine import lost_settings
-                lost = lost_settings(sm, tm)
-                if lost:
-                    rest = {**sm, "_theirs": None if content else theirs}
-                    lock = lost.pop("lock", None)
-                    if lost.pop("inheritedPermissionsDisabled", None):
-                        migrator()._limit(rest, tid)
-                    if lost:
-                        migrator()._restore_modified_time(tid, rest, 1, also=lost)
-                    if lock:      # last, as on a first copy
-                        migrator()._apply_lock(tid, rest, lock)
-                    out["changed"] += 1
-                out["verified"] += 1
+            if lost:
+                migrator()._restore_modified_time(tid, rest, 1, also=lost)
+            if lock:      # last, as on a first copy
+                migrator()._apply_lock(tid, rest, lock)
+            if left:
+                raise RuntimeError(left)
+            out["verified"] += sum(any(d.startswith(k) for d in diffs) for k in still_theirs)
             record(
                 db,
                 user,
@@ -1090,7 +1096,8 @@ def repair_drive(auth, db, settings, user, result, apply=False):
             sm, _ = _meta(src, sid)
             tm, _ = _meta(tgt, tid)
             if (sm.get("mimeType") != "application/vnd.google-apps.spreadsheet"
-                    or tm.get("mimeType") != sm.get("mimeType") or tm.get("trashed") or not tm.get("ownedByMe")):
+                    or tm.get("mimeType") != sm.get("mimeType") or tm.get("trashed")
+                    or not (in_drive(tm["driveId"]) if tm.get("driveId") else tm.get("ownedByMe"))):
                 raise RuntimeError("Mapped Sheet is unavailable or not target-owned")
             structure = _sheet_protection_editors(auth, db, settings, user, target, sid, tid)
             out["changed"] += structure["changed"]

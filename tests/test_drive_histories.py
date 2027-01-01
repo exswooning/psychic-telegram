@@ -6,15 +6,19 @@ import copy
 import json
 import os
 import random
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
 import account_in_use
 import drive_engine
+import known_issues
+import native_api
 import repair
 import shared_drives
 import tenant_verify
+import verification_repairs
 import verify_sample
 from db import bulk_seed_identities
 from resilience import DailyQuotaGuard
@@ -32,6 +36,8 @@ OLD_WORK = ("new_folder new_file new_doc new_shortcut new_form edit edit edit re
 OWNERS_WORK = "edit edit edit edit rename move share unshare change_role look comment reply edit_comment drop_comment bin delete new_file lock limit".split()
 COLLEAGUES_WORK = "edit edit edit edit comment reply unrecorded".split()
 IN_THE_DRIVE = "let_in let_in take_out re_role name_drive close_drive".split()
+# What a person chose in the new Workspace: a repair leaves it. What took something from somebody, it puts back.
+THEIRS = {"edit", "rename", "move", "share", "comment", "reply", "edit_comment", "drop_comment", "new_file", *IN_THE_DRIVE}
 CLOSES = ("driveMembersOnly", "domainUsersOnly")
 for work in (OLD_WORK, OWNERS_WORK):
     work += [op for op in os.getenv("FOCUS", "").split() if op in work] * 8
@@ -516,9 +522,10 @@ def test_history(who, seed, auth, db, settings, identity, monkeypatch):
 
 @pytest.mark.parametrize("seed", SEEDS)
 @pytest.mark.parametrize("drive", [False, True], ids=["own Drive", "shared drive"])
-def test_the_check_names_every_change(drive, seed, auth, db, settings, identity, monkeypatch):
+def test_the_check_names_every_change_and_the_repair_undoes_it(drive, seed, auth, db, settings, identity, monkeypatch):
     """Right after a migration the one-to-one check names nothing. Then the copies are changed in one thing at a time, and the
-    time that change left is hidden: the check names it, except a setting somebody there only added (lesson 263)."""
+    time that change left is hidden: the check names it, by a kind people can read, except a setting somebody there only added
+    (lesson 263). The repair puts back what was lost, in a shared drive too, and leaves what a person chose (lesson 267)."""
     src, tgt, _old, new, run = both_sides(seed, drive, auth, db, settings, monkeypatch)
     assert not run(False).get("failed")
     read = verify_sample.Verifier._content
@@ -530,8 +537,17 @@ def test_the_check_names_every_change(drive, seed, auth, db, settings, identity,
         return [] if src.exports[sid] == tgt.exports.get(tid) else ["content differs when exported"]
     monkeypatch.setattr(verify_sample.Verifier, "_content", content)
 
+    def form(_from, _to, sid, name, **_):      # the stand-in has no Forms API
+        made = tgt.files().create(body={"name": name, "mimeType": native_api.FORM}, fields="id").execute()["id"]
+        tgt.exports[made] = src.exports[sid]
+        return made, "rebuilt"
+    monkeypatch.setitem(native_api.REBUILDERS, native_api.FORM, form)
+    auth._svcs |= {("source", "forms", SRC_USER): None, ("target", "forms", TGT_USER): None}
+    only_read, found, ledger = copy.copy(settings), {}, sqlite3.connect(":memory:", check_same_thread=False)
+    only_read.source_read_only, only_read.transfer_mode = True, "download_upload"      # as every repair runs
+
     def check():
-        found = verify_sample.run(auth, db, settings, [SRC_USER], ("drive",), progress=lambda *_: None)["users"][SRC_USER]["drive"]
+        found.update(verify_sample.run(auth, db, settings, [SRC_USER], ("drive",), progress=lambda *_: None)["users"][SRC_USER]["drive"])
         out = [found[k] for k in ("differences", "missing", "extras", "duplicates", "notCopied", "errors")]
         out.append((found.get("sharing") or {}).get("external"))
         out.append(drive and tenant_verify.TenantCheck(auth, db, settings).shared_drives()["differences"])
@@ -539,6 +555,7 @@ def test_the_check_names_every_change(drive, seed, auth, db, settings, identity,
     assert check() == "[]"
     state = ("store", "content", "exports", "perms", "comment_store", "_revisions", "shared_drives")
     was = {f: seen(tgt, f) for f in new.items()}
+    db.conn.backup(ledger)
     for op in [*dict.fromkeys(OWNERS_WORK), "unlock", *(IN_THE_DRIVE if drive else ())]:
         before = copy.deepcopy({k: getattr(tgt, k) for k in state})
         new.work([op], 1)
@@ -548,15 +565,30 @@ def test_the_check_names_every_change(drive, seed, auth, db, settings, identity,
         now = {f: seen(tgt, f) for f in new.items()}
         changed = [(k, was.get(f, {}).get(k), now.get(f, {}).get(k)) for f in {*was, *now} for k in {*was.get(f, {}), *now.get(f, {})}
                    if was.get(f, {}).get(k) != now.get(f, {}).get(k)]
-        added = [k for k, a, _b in changed if k in LOOKS and a == LOOKS[k] or k in ("locked", "limited", *CLOSES) and not a]
-        found = check()
+        added = [k for k, a, _b in changed if k in LOOKS and a == LOOKS[k] or k in ("locked", *CLOSES) and not a]
+        said = check()
         if changed and len(added) == len(changed):
-            assert found == "[]" or "limited" in added, f"{op}: {changed} is theirs, and the check says {found}"
-        elif changed and not (drive and "limited" in added):      # a manager there closed a folder to the drive's members
+            assert said == "[]", f"{op}: {changed} is theirs, and the check says {said}"
+        elif changed:
             name = (before["store"].get(fid) or tgt.store.get(fid) or {"name": "Finance"})["name"]
-            assert fid in found or name in found, f"{op} of {fid} {name}: {changed} is not named in {found}"
+            assert fid in said or name in said, f"{op} of {fid} {name}: {changed} is not named in {said}"
+            for i in [*found["differences"], *found["missing"], *found["notCopied"]]:
+                assert known_issues.classify("drive", i) != "unclassified", f"{op}: {i} has no name"
+            fix = lambda: verification_repairs.scoped_repair(auth, db, only_read, SRC_USER, {"drive": copy.deepcopy(found)},      # noqa: E731
+                                                             progress=lambda *_: None)
+            out, touched = fix(), [before["store"].get(f) for f in was if was[f] != now.get(f)]
+            if op in THEIRS or drive and all(m and kind(m) == "shortcut" for m in touched):      # those the tenant check alone sees
+                made = lambda all_: {(f, k): v for f, x in all_.items() for k, v in x.items()      # noqa: E731
+                                     if op != "move" or not k.startswith("share:")}      # its own, which the folder it left had covered
+                assert made({f: seen(tgt, f) for f in new.items()}) == made(now), f"{op} of {fid} {name} was theirs: {out}"
+            else:
+                if (left := check()) != "[]" and op in ("change_role", "unshare"):      # a folder's share took the place of an item's own
+                    out, left = fix(), check()
+                assert left == "[]", f"{op} of {fid} {name}: {changed} is not put back, {left}: {out}"
         touched = {*tgt.store, *before["store"]}
         for k, v in before.items():
             setattr(tgt, k, v)
         for f in touched:      # Google never gives a version number twice, and says what was deleted
             tgt._mark(f)
+        ledger.backup(db.conn)
+        db._mapping_cache.clear()

@@ -282,6 +282,8 @@ def drive(v, result):
             from drive_engine import closed_file, setting_diffs
             at_top = v.at_top()
             matched = 0
+            named = {i.get("source") or i.get("id") for k in ("missing", "notCopied") for i in result.get(k, [])}
+            called = lambda ids: {(targets.get(i) or {}).get("name") for i in ids}      # noqa: E731
             # An item the ledger decided not to copy, with a reason (a My Maps, a Site) has no target to compare;
             # it is named in the report's remainder. c09's Ward Boundary Map read "absent from target" for ever
             # and held the parity gate at 40/41 (a. -> b., 18 Nov 2026).
@@ -291,6 +293,8 @@ def drive(v, result):
                 tid = mapping.get(sid)
                 target = targets.get(tid)
                 diffs = []
+                if not target and sid in named:
+                    continue      # the check has said that it is gone, or why it never came
                 if not target:
                     diffs.append("mapped Drive item is absent from target inventory")
                 else:
@@ -308,8 +312,10 @@ def drive(v, result):
                         wanted = {v.db.get_target_id(v.src_user, m, "limited_folder") or m for m in mine} or {target_root}
                     if None in wanted and sid in at_top or at_top.get(sid, "").startswith("SKIPPED"):
                         wanted = {target_root}
-                    if None in wanted or wanted != set(target.get("parents", [])):
-                        diffs.append("mapped parent folder IDs differ")
+                    lies = set(target.get("parents", []))
+                    if None in wanted or wanted != lies:      # in a folder of the same name, or in none: repair_parent_folders
+                        diffs.append("mapped parent folder IDs differ" if not lies or None in wanted or called(lies) == called(wanted)
+                                     else "lies in another folder there")
                     shortcut = item.get("shortcutDetails", {})
                     if shortcut:
                         source_link = shortcut.get("targetId")

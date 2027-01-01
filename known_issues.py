@@ -302,8 +302,9 @@ ISSUES = [
      "the extra copy is renamed in place -- same folder, sharing unchanged, the original untouched, reversible -- so "
      "the user keeps access and nothing is deleted. A copy whose content cannot be proven the same is left and "
      "listed for a person.", True),
-    ("drive.comments", "drive", lambda t: "comment resolution differs" in t or "comment anchor differs" in t
-                                         or "comment replies differ" in t,
+    ("drive.comments", "drive", lambda t: any(f"comment {w}" in t for w in (
+        "resolution differs", "anchor differs", "replies differ", "quotedFileContent differs", "thread missing or ambiguous"))
+        or "extra target comment threads" in t,
      "Comments differ",
      "Drive cannot write a comment as its author, mark one resolved on create, or anchor it "
      "to the same text in a rebuilt Office file.",
@@ -314,6 +315,16 @@ ISSUES = [
      "(already escaped), so each copy made before 15 Nov 2026 shows one more level.",
      "New copies send the quote un-escaped once (migration_comments.for_writing). Existing copies keep it: "
      "a quote cannot be edited, only the comment deleted and written again.", False),
+    ("drive.grant_extra", "drive", lambda t: "extra grant on the target" in t,
+     "Somebody has access to a copy whom the old file does not let in",
+     "Somebody in the new Workspace shared it, or the old file's share has ended and who ended it is not on record.",
+     "None automatic: Bitport ends only the access it gave itself (lesson 229). Its owner decides.", False),
+    ("drive.name_or_place", "drive", lambda t: any(w in t for w in (
+        "name differs", "folder path differs", "lies in another folder there", "moved, now named")),
+     "A copy has another name or lies in another folder",
+     "Somebody renamed or moved it, or a folder above it, in the new Workspace; or the old one was renamed or moved since "
+     "the last catch-up, which follows that.",
+     "None automatic: a name and a place somebody chose in the new Workspace stay.", False),
     # Taken from s.sarafgloabalexim.com -> t. (2026-11-01): findings the check reported as
     # "unclassified" until each was traced to its cause.
     ("gmail.link_scan_fixed", "gmail", lambda t: "Pre-delivery link scan: HTTP 404" in t
@@ -359,12 +370,14 @@ ISSUES = [
      "answers 403 or 404.",
      "Forms are compared by their body instead (since 2026-11-01). Anything else is listed "
      "for a person.", False),
-    ("drive.missing_on_target", "drive", lambda t: "not on the target" in t,
+    ("drive.missing_on_target", "drive", lambda t: any(w in t for w in (
+        "not on the target", "in the target's trash", "absent from destination inventory")),
      "A copied file is gone from the target",
-     "The ledger maps it, but the target copy was deleted after the run (a reset or a "
+     "The ledger maps it, but the target copy was deleted or binned after the run (a reset or a "
      "person), or the target account itself was replaced.",
-     "A repair of the person's Drive forgets the mapping of a file it confirms gone and copies it again "
-     "(finding_repairs.recopy_missing_drive); it never starts for this alone, since a person may have deleted it.", False),
+     "A repair of the person's Drive forgets the mapping of what it confirms gone and copies it again, a folder with all that "
+     "lay in it, in a shared drive too, and the shortcuts to it (finding_repairs.recopy_missing_drive, lesson 267); it never "
+     "starts for this alone, since a person may have deleted it.", False),
     ("contacts.unmapped_source", "contacts", lambda t: "have no ledger mapping" in t,
      "A source contact has no copy",
      "Added at the source after the run, or the run stopped before it.",
@@ -674,7 +687,7 @@ RUN_KINDS = [
      "The target already had two folders with the same name and creation time (16 Dec 2025, before "
      "this migration). The ledger maps the first; some files sit in the second.",
      "Automatic (repair_parent_folders): a file in a same-name duplicate is moved to the mapped folder "
-     "and read back; a file in a folder with another name is left and listed.", True),
+     "and read back; one that lies in a folder with another name was moved by somebody (drive.name_or_place).", True),
     ("drive.forms_response_sheet", "drive", lambda t: "native Sheet entered values, formatting, or structures differ" in t,
      "A Form's responses Sheet differs from the source",
      "A responses Sheet is filled by its Form. Google offers no way to copy a Form's past responses "
@@ -883,6 +896,10 @@ PLAIN = {
         f"Compare the comments in both files. If nothing that matters is missing, {_LEAVE}."),
     "drive.comment_quote_escaped": ("A comment's quoted text looks odd", "Nothing to do. The comment itself is right."),
     "drive.comments_unreadable": ("A file's comments could not be read", "Open both files and compare their comments."),
+    "drive.grant_extra": ("Someone can open a file who could not before",
+        "Ask its owner. If it should not be so, they take the access away where the file is shared."),
+    "drive.name_or_place": ("A file or folder has another name or place",
+        "Nothing to do if somebody changed it in the new account. Otherwise give it the name and the folder it has in the old one."),
     "drive.missing_on_target": ("A migrated file is gone from the new account",
         f"Someone deleted it there. If it should come back, {_ASK[0].lower()}{_ASK[1:]}. If not, {_LEAVE}."),
     "drive.forms_response_sheet": ("A form's answers differ",

@@ -278,4 +278,4 @@ def test_the_check_knows_what_lies_at_the_top_for_a_reason(c, where):
         return [x["diffs"] for x in res["differences"]]
     assert check() == []
     c.tgt.move(c.copy(part, "folder"), c.tgt.add_folder("elsewhere"))
-    assert ["mapped parent folder IDs differ"] in check()
+    assert ["lies in another folder there"] in check()

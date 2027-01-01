@@ -213,9 +213,9 @@ def test_the_repairs_give_no_access_to_who_only_sees_it(w):
     _limit(w.src, w.pay)
     w.go(False)
     there = w.copy(w.pay, "folder")
-    assert finding_repairs._repair_grants(w.auth, w.db, w.settings, SRC_USER, TGT_USER, w.pay, there) == 0
+    assert finding_repairs._repair_grants(w.auth, w.db, w.settings, SRC_USER, TGT_USER, w.pay, there) == (0, "")
     w.tgt.remove_permission(there, CLIENT)
-    assert finding_repairs._repair_grants(w.auth, w.db, w.settings, SRC_USER, TGT_USER, w.pay, there) == 1
+    assert finding_repairs._repair_grants(w.auth, w.db, w.settings, SRC_USER, TGT_USER, w.pay, there) == (1, "")
     assert w.opens(w.pay, "folder") == {CLIENT: "reader"}
     w.db.log_audit(SRC_USER, f"{w.pay}:{BOB_NEW}", "acl", "FAILED", "HTTP 500")
     assert acl_reconcile.reconcile(w.auth, w.db, w.settings)["still_failed"] == 1      # it is there, and no access
