@@ -29,6 +29,13 @@ a. -> b. with p137@a (not an admin). Not deployed. Operator: work it only where 
   read as somebody who allowed it at their sign-in (`user_signin.everybody`, lesson 287). Where it does not, Google answers with an
   empty list and no error (measured on our own test Workspace), so the card says to compare the list with the client's own: people, and
   mailboxes such as info@. The list before the switch says the same.
+- **When Google stops somebody at the sign-in** it says so on its own page and never sends them back, so Bitport cannot notice (lesson
+  292). The message for the people says what to try, and to send a picture. At the foot of Google's page stands a code, and the card says
+  for each what helps: `org_internal` another account was chosen; `disallowed_useragent` the link opened inside a chat app;
+  `admin_policy_enforced` or `access_not_configured` the old Workspace keeps the app out: a file made with an account of the client's
+  usually gets in (measured below), else only whoever runs that Workspace can let it in; `access_denied` the app is still in test mode;
+  `policy_enforced` Google's Advanced Protection; `rate_limit_exceeded` too many people for now
+  (https://support.google.com/accounts/answer/16668185, read 1 Jan 2027). So: try the link with one person first, best whoever made the file.
 - **A sign-in that ends** (taken back, a new password, the app removed) is noticed before every run and once an hour
   (`user_signin.tried`, `oversight.watch_signins`, lesson 274). A notice names the person, with their link. Catch-ups leave
   them out and go on for everyone else, and go on with them by themselves once they signed in again. Everybody's at once is

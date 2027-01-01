@@ -56,7 +56,22 @@ it('gives a message for the client\'s people, in plain words', async () => {
   expect(text).toContain('\nhttps://x/api/v2/signin?account=7\n')
   expect(text).toContain('Choose your src.example account')
   expect(text).toContain('Nothing in your account is changed or deleted')
+  expect(text).toMatch(/If Google says that access is blocked, open the link in Chrome or Safari and choose your src\.example account/)
+  expect(screen.getByText(/Try it with one person first/)).toBeInTheDocument()
   expect(cp.get).not.toHaveBeenCalledWith(7, true)      // nobody to ask about
+})
+
+// Nobody comes back from Google's own page when it stops them there, so Bitport never heard of it and nothing said what helps (lesson 292).
+it('says for each code on Google\'s page what helps somebody it stops', async () => {
+  cp.get.mockResolvedValue(says([person('ann')]))
+  render(<SigninsPanel accountId={7} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Google stops somebody at the sign-in?' }))
+  const about = (code: string) => screen.getByText(code, { selector: 'strong' }).parentElement
+  expect(about('org_internal')).toHaveTextContent('choose their src.example account')
+  expect(about('disallowed_useragent')).toHaveTextContent('Chrome or Safari')
+  expect(about('admin_policy_enforced or access_not_configured')).toHaveTextContent('Make one with a src.example account of the client')
+  expect(screen.getByRole('link', { name: 'this page' })).toHaveAttribute('href', 'https://console.developers.google.com/auth/audience')
+  expect(screen.queryByText(/Try it with one person first/)).toBeNull()      // somebody got in
 })
 
 it('who signed in after the start is migrated with one click', async () => {

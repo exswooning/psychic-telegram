@@ -41,6 +41,7 @@ it('made in the operator\'s own account it is External, published, and Google wa
   expect(screen.getByText(/Audience: External/)).toBeInTheDocument()
   expect(screen.getByText(/Publish app/)).toBeInTheDocument()
   expect(screen.getByText(/hasn't verified this app/)).toBeInTheDocument()
+  expect(screen.getByText(/Some Workspaces let no such app in/)).toBeInTheDocument()
 })
 
 it('the steps for the client carry the address and a page for each Google service', () => {
@@ -54,6 +55,8 @@ it('the steps for the client carry the address and a page for each Google servic
     expect(text).toContain(`apiid=${api}.googleapis.com`)
   }
   expect(text).toContain('Nothing in your email or files is changed')
+  expect(text).toContain('If Google does not let you do one of the steps, send us a picture')
+  expect(screen.getByText(/does not let that account make a project, try another one of theirs, or your own/)).toBeInTheDocument()
   expect(text).toContain('Open New project (https://console.cloud.google.com/projectcreate), name it Migration')
   expect(text).not.toMatch(/\]\(/)
 })

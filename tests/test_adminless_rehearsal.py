@@ -33,7 +33,8 @@ from tests.fakes import CALLED, FakeAuth, FakeService, _FakeNativeReader, http_e
 OLD, NEW = "old.example", "i.old.example"      # the new Workspace has a name under the domain it will take over
 ADMIN, CALLBACK = f"admin@{NEW}", "https://bitport.example/api/v2/signin/callback"
 CLIENT = {"web": {"client_id": "cid", "client_secret": "sec", "redirect_uris": [CALLBACK]}}
-STARTER = "1010020027"      # Business Starter
+NEW_KEY = {"project_id": "new-project", "client_id": "1", "client_email": "bitport@new-project.iam.gserviceaccount.com"}
+STARTER, PASSWORD = "1010020027", "the admin's own"      # Business Starter; the new Workspace's administrator
 at = "{}@{}".format
 
 
@@ -54,21 +55,28 @@ def asks(fn):
 
 
 class Key:
-    """The new Workspace's key, acting as one of its people."""
+    """The new Workspace's key, acting as one of its people, for the permissions its administrator gave it."""
 
-    def __init__(self, world, path, subject=""):
+    def __init__(self, world, path, subject="", scopes=()):
         with open(path):      # no file, no key
             pass
         self.world, self.path, self._subject, self.token, self.valid, self.expired = world, path, subject, "t", True, False
-        self.service_account_email = "bitport@new-project.iam.gserviceaccount.com"
+        self.scopes, self.service_account_email = set(scopes), "bitport@new-project.iam.gserviceaccount.com"
 
     def with_subject(self, subject):
-        return Key(self.world, self.path, subject)
+        return Key(self.world, self.path, subject, self.scopes)
 
-    def with_scopes(self, *_, **__):
-        return self
+    def with_scopes(self, scopes, *_, **__):
+        return Key(self.world, self.path, self._subject, scopes)
+
+    def given(self):
+        """One permission that was not given, and Google lets in nobody at all."""
+        if not self.scopes <= self.world.granted:
+            raise RefreshError("unauthorized_client: Client is unauthorized to retrieve access tokens using this method, or client "
+                               "not authorized for any of the scopes requested.", {"error": "unauthorized_client"})
 
     def refresh(self, _request):
+        self.given()
         self.world.account(self._subject)
 
     def before_request(self, *_):
@@ -254,6 +262,7 @@ class World:
         self.names, self.withdrawn, self.seats, self.odd, self.outside = {}, set(), 50, [], []
         self.domains, self.today, self.holds, self.subs = {NEW}, {"source": {}, "target": {}}, {}, {}
         self.shy = False      # the old Workspace keeps its directory from apps
+        self.granted = set()      # what the new Workspace's administrator lets Bitport do there
         self.waited = {"usable": 0, "mail": 0}      # seconds a run stood still for a new account, and for its mailbox
         self.signing_in = None
         self.ids = itertools.count(1)
@@ -336,9 +345,11 @@ class World:
         if tenant == "source":
             if creds.refresh_token in self.withdrawn:
                 raise invalid("Token has been expired or revoked.")
-        elif who not in self.accounts:
+            return
+        creds.given()
+        if who not in self.accounts:
             raise invalid("Invalid email or User ID")
-        elif not self.licences.get(who):
+        if not self.licences.get(who):
             refused = {"gmail": (400, "failedPrecondition", "Mail service not enabled"),
                        "drive": (401, "authError", "Active session is invalid. Error code: 4"),
                        "calendar": (403, "notACalendarUser", "The user must be signed up for Google Calendar.")}.get(api)
@@ -373,6 +384,8 @@ class World:
             creds = http.credentials
         tenant = "target" if isinstance(creds, Key) and os.path.basename(creds.path).startswith("target") else "source"
         who = getattr(creds, "_subject", "")
+        if tenant == "target":
+            creds.given()
         boss = tenant == "target" and self.account(who)["isAdmin"]
         if boss and name == "admin" and version == "directory_v1":
             return Directory(self)
@@ -401,9 +414,10 @@ class Job:
     """A job of Bitport's, played in this process: its command line, its environment, its own output file."""
     turn, all = threading.RLock(), []
 
-    def __init__(self, argv, env=None, stdout=None, **_):
+    def __init__(self, argv, env=None, stdout=None, stderr=None, **_):
         self.argv, self.env, self.pid, self.returncode, self.over = list(argv), env, os.getpid(), None, threading.Event()
         self.out = os.fdopen(os.dup(stdout.fileno()), "a", buffering=1) if hasattr(stdout, "fileno") else io.StringIO()
+        self.err = os.fdopen(os.dup(stderr.fileno()), "a", buffering=1) if hasattr(stderr, "fileno") else self.out
         self.name = os.path.basename(argv[1])[:-3]
         Job.all.append(self)
         # A job that another one starts (the final checks their Delta) runs inside it: the one that started it waits.
@@ -415,7 +429,7 @@ class Job:
         import main
         with self.turn:
             before, rc = dict(os.environ), 1
-            hear = logging.StreamHandler(self.out)
+            hear = logging.StreamHandler(self.err)
             hear.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s [%(threadName)-14s] %(name)s: %(message)s"))
             root, level = logging.getLogger(), logging.getLogger().level
             root.addHandler(hear)
@@ -425,13 +439,13 @@ class Job:
                 main.SHUTDOWN.clear()
                 main.MEMORY_PAUSE.clear()
                 domain_guard.forget_renames()      # a process of its own, which has looked at nothing yet
-                with contextlib.redirect_stdout(self.out), contextlib.redirect_stderr(self.out):
+                with contextlib.redirect_stdout(self.out), contextlib.redirect_stderr(self.err):
                     rc = importlib.import_module(self.name).main(self.argv[2:]) or 0
             except SystemExit as exc:
                 rc = exc.code if isinstance(exc.code, int) else 1 if exc.code else 0
-                print(exc.code, file=self.out)
+                print(exc.code, file=self.err)
             except BaseException:      # noqa: BLE001 - a job that breaks ends with its traceback in its log
-                traceback.print_exc(file=self.out)
+                traceback.print_exc(file=self.err)
             finally:
                 root.removeHandler(hear)
                 root.setLevel(level)
@@ -451,7 +465,8 @@ class Job:
         return self.returncode
 
 
-OURS = ("main.py", "verify_sample.py", "tenant_verify.py", "tally.py", "final_checks.py", "dms_pipeline.py", "user_profiles.py")
+OURS = ("main.py", "verify_sample.py", "tenant_verify.py", "tally.py", "final_checks.py", "dms_pipeline.py", "user_profiles.py",
+        "full_setup.py")
 
 
 class Bitport:
@@ -570,6 +585,7 @@ def bitport(tmp_path, monkeypatch, auth):
     import main
     import subprocess
     import urllib.request
+    import verify_scopes
     from config import Settings
     from db import MigrationDB
 
@@ -597,14 +613,16 @@ def bitport(tmp_path, monkeypatch, auth):
     accounts_auth.update_tenant_config(aid, "target", domain=NEW, admin_email=ADMIN)
     keys = os.path.dirname(Settings(account_id=aid).target_sa_key)
     with open(os.path.join(keys, "target-sa.json"), "w") as fh:
-        json.dump({"project_id": "new-project", "client_id": "1", "client_email": "bitport@new-project.iam.gserviceaccount.com"}, fh)
+        json.dump(NEW_KEY, fh)
+    world.granted = set(verify_scopes.grant_scopes(Settings(account_id=aid), "target"))
 
     # Google, as far as this goes: who may be asked for what, and nothing outside.
     monkeypatch.setattr(auth_module.AuthManager, "_service", lambda self, tenant, api, user, writable=False: world.service(
         tenant, api, user, self._credentials(tenant, user)))
     monkeypatch.setattr(auth_module, "build", world.build)
     monkeypatch.setattr("googleapiclient.discovery.build", world.build)
-    monkeypatch.setattr("google.oauth2.service_account.Credentials.from_service_account_file", lambda p, **_: Key(world, p))
+    monkeypatch.setattr("google.oauth2.service_account.Credentials.from_service_account_file",
+                        lambda p, scopes=(), subject="", **_: Key(world, p, subject, scopes))
 
     def refresh(creds, _request):
         if creds.refresh_token in world.withdrawn:
@@ -622,6 +640,7 @@ def bitport(tmp_path, monkeypatch, auth):
         world.outside.append(str(address))
         raise OSError(f"no network here: {address}")
     monkeypatch.setattr(socket.socket, "connect", only_here)
+    monkeypatch.setattr("gcloud_signout.busy", lambda: "")      # it reads the command lines of whatever else runs on this computer
     monkeypatch.setattr("start_checks.check_network", lambda *_: {"name": "network", "ok": True, "detail": "answers"})
     monkeypatch.setattr("start_checks.check_box", lambda *_: [])
     monkeypatch.setattr("start_checks.check_disk", lambda *_: {"name": "disk", "ok": True, "detail": "room"})
@@ -664,8 +683,9 @@ def bitport(tmp_path, monkeypatch, auth):
     client = TestClient(api_server.app, cookies={"bp_session": accounts_auth.create_session(aid)},
                         headers={"X-Bitport-Migration": str(aid)})
     yield Bitport(client, aid, world, TestClient(api_server.app, base_url="https://bitport.example"))
-    for d in ("data/accounts", "keys", "logs/jobs", "logs/reports", "logs/verify", "logs/dms"):
-        shutil.rmtree(os.path.join(accounts_auth.HERE, d, str(aid)), ignore_errors=True)
+    for d in ("data/accounts", "keys", "logs", "logs/jobs", "logs/reports", "logs/verify", "logs/dms"):
+        for n in (aid, aid + 1):      # the operator's own, and the one a story opens
+            shutil.rmtree(os.path.join(accounts_auth.HERE, d, str(n)), ignore_errors=True)
 
 
 def mail(frm, to, subject, body, n):
@@ -818,6 +838,75 @@ def test_everything_of_everybody_who_signed_in_arrives(started):
     said_at_the_end = transcript(started.b, "migrate", 10 ** 7)
     assert "INCOMPLETE" not in said_at_the_end      # nobody's profile is looked at: only an administrator could show it
     assert "keep: 0 items" not in said_at_the_end and started.b.get("user-profiles")["adminless"]      # lesson 289
+
+
+@pytest.fixture
+def setup_outside(bitport, tmp_path, monkeypatch):
+    """What a setup does outside Bitport: a browser signed in as the new Workspace's administrator, and Google Cloud."""
+    import admin_secrets
+    import dwd_helper
+    import full_setup  # noqa: F401 - its modules' own switches are put back after the story
+    import gcloud_browser_auth
+    import provision_gcp
+    import signin_challenge
+    w, asked = bitport.w, []
+    for module, names in ((signin_challenge, ("REPORTER", "HANDOFF_AFTER")), (dwd_helper, ("BILLING_NOTICE_REPORTER",)),
+                          (gcloud_browser_auth, ("HANDOFF", "CODE_FILE", "NOTICE_FILE"))):
+        for name in names:
+            monkeypatch.setattr(module, name, getattr(module, name))
+    for name in ("LOGIN_DIR", "ACCOUNT_LOGIN_DIR"):
+        monkeypatch.setattr(admin_secrets, name, str(tmp_path / name))
+    monkeypatch.setattr(provision_gcp, "gcloud_ready", lambda *_, **__: (False, "nobody is signed in"))
+    monkeypatch.setattr(provision_gcp, "detect_org", lambda **_: "1")
+    monkeypatch.setattr(gcloud_browser_auth, "login", lambda who, password, **_: (
+        (who, password) == (ADMIN, PASSWORD), "signed in" if password == PASSWORD else "Wrong password", str(tmp_path / "cloud")))
+    monkeypatch.setattr(gcloud_browser_auth, "cleanup", lambda *_: None)
+    monkeypatch.setattr(gcloud_browser_auth, "configure_chat_app", lambda *_, **__: (True, "configured"))
+
+    def project(side, name, org, key_path, *_, **__):
+        asked.append((side, org))
+        os.makedirs(os.path.dirname(key_path), exist_ok=True)
+        with open(key_path, "w") as fh:
+            json.dump(NEW_KEY, fh)
+        return {"ok": True, "steps": []}
+    monkeypatch.setattr(provision_gcp, "provision_side", project)
+
+    def console(client_id, scopes, *_, **__):
+        w.granted = set(scopes.split(","))
+        return 0
+    monkeypatch.setattr(dwd_helper, "run", console)
+    w.granted = set()
+    return asked
+
+
+def test_from_an_empty_migration_to_the_first_run(company, setup_outside):
+    """What is done first, in the page's order: a migration is opened, the new Workspace connected by its administrator's sign-in
+    with nothing known of the old one yet, then the file, the people, Start (lesson 291)."""
+    import accounts_auth
+    import control_plane_db as cpdb
+    w, aid = company.w, company.b.post("migrations", name="Old Example Ltd")["accountId"]
+    accounts = company.b.client
+    b = Bitport(TestClient(accounts.app, cookies=dict(accounts.cookies), headers={"X-Bitport-Migration": str(aid)}), aid, w,
+                company.b.public)
+    assert b.get("signins")["adminless"] is False
+
+    def connect(password):
+        b.post("full-setup/start", side="target", domain=NEW, admin_email=ADMIN, admin_password=password, dry_run=False)
+        b.settle()
+        return b.get("full-setup/status", side="target", account=aid)["result"]
+    refused = connect("a wrong one")
+    assert not refused["ok"] and [x["status"] for x in refused["phases"]] == ["failed", "failed"] and not setup_outside
+    made = connect(PASSWORD)
+    assert made["ok"] and not made["missingScopes"] and setup_outside == [("target", "1")], made
+    there = b.get("setup/tenant-config", side="target")
+    assert (there["domain"], there["hasKey"]) == (NEW, True) and not accounts_auth.get_tenant_config(aid, "source")["domain"]
+
+    begin(b)
+    assert [n for n, rc in jobs() if not rc][-5:] == ["init-db", "discover", "migrate", "tally", "verify_sample"]
+    assert drive(w, "ann")["Budget.pdf"] == {"ben": "writer"} and set(letters(w, "ann")) == {"Budget", "Hello", "Bye"}
+    assert b.get("parity-gate")["usersAtParity"] == 2 and w.outside == []
+    with cpdb.ro() as c:      # the password is kept for the clean-up, in a file of its own, and is written down nowhere else
+        assert PASSWORD not in str([tuple(r) for r in c.execute("SELECT params_json, detail, reason FROM operator_actions_log")])
 
 
 def test_the_check_and_the_verdict_say_what_is_left_and_nothing_else(started):

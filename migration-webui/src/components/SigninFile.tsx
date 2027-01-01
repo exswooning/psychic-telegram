@@ -41,7 +41,7 @@ To migrate your company's email and files we need one small file from Google. An
 ${steps(false, domain, address).map((s, i) => [`${i + 1}. ${asText(s.say)}`, ...(s.paste ? [s.paste] : []),
     ...(s.each ?? []).map(asText)].join('\n')).join('\n\n')}
 
-Then send us that file.`
+Then send us that file. If Google does not let you do one of the steps, send us a picture of what it says: there is another way.`
 
 const Copy: React.FC<{ text: string; label: string }> = ({ text, label }) => {
   const [done, setDone] = useState(false)
@@ -80,12 +80,12 @@ export const SigninFile: React.FC<{ accountId: number; address: string; domain?:
         <FormControlLabel value="client" control={<Radio size="small" />} label={`Make it with a ${old || 'work'} account of the client (best)`} />
         <FormControlLabel value="own" control={<Radio size="small" />} label="Make it with my own Google account" />
       </RadioGroup>
-      {own && (
-        <Typography variant="body2" color="text.secondary">
-          Nothing for the client to make. But Google tells each person that it hasn&apos;t verified this app: they press Advanced, then Go to
-          Migration. One project is good for 100 people in all.
-        </Typography>
-      )}
+      <Typography variant="body2" color="text.secondary">
+        {own ? `Nothing for the client to make. But Google tells each person that it hasn't verified this app: they press Advanced, then Go to
+          Migration. One project is good for 100 people in all. Some Workspaces let no such app in.`
+          : `Google shows nobody a warning, and it is good for any number of people. If Google does not let that account make a project, try
+          another one of theirs, or your own.`}
+      </Typography>
       <Box component="ol" sx={{ m: 0, pl: 2.5, '& li': { mb: 1.5 } }}>
         {steps(own, old, address).map((s) => (
           <li key={s.say}>

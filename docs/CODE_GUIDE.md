@@ -771,8 +771,8 @@ with a handler if one can be automatic. What the live kinds taught:
   `parity_gate.judged`. No import by Google ends a run there, so the run brings the full check and its verdict itself: the
   follow-on `tally-check` after a run of everything, `verify-after-dms` after a catch-up (lesson 275), and nothing may wait for
   an import or offer one (`api_server._adminless`). Before the first client on this route, and after any change to it: `pytest
-  tests/test_adminless_rehearsal.py` plays a whole migration through Bitport's own API, jobs, follow-ups and watchers, and the
-  weeks after it: somebody signs in late, ends their sign-in, loses their account, no licence is free, the end.
+  tests/test_adminless_rehearsal.py` plays a whole migration through Bitport's own API, jobs, follow-ups and watchers, from an empty one
+  and the new administrator's sign-in on, and the weeks after it: somebody signs in late, ends their sign-in, loses their account, no licence is free, the end.
 - **What waits for a person has one way to Home** (lesson 276): a problem written for whoever runs the migration is listed by
   `run_watch.waiting_for_a_person` and stands under "Needs you" there and on the Simple page; the others are the job
   monitor's. `status_view`'s headline is also on the client's own page, so it never holds a name, an address or a domain. What

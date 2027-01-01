@@ -24,6 +24,8 @@ it('answers what a person wants to do, and says how it works inside only when as
   expect(screen.getAllByRole('button', { name: /password/ })).toHaveLength(1)
   fireEvent.change(screen.getByLabelText('Search help'), { target: { value: 'chat' } })
   expect(screen.getByRole('button', { name: 'Are Google Chat conversations migrated?' })).toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText('Search help'), { target: { value: 'blocked' } })
+  expect(screen.getByRole('button', { name: /access is blocked when somebody opens their sign-in link/ })).toBeInTheDocument()
 })
 it('explains Simple and Full where they are chosen, and keeps the server out of Simple', () => {
   show(<Settings />)

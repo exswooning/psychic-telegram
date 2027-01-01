@@ -17,6 +17,9 @@ const HOW: Topic[] = [
     a: 'Yes. Answer "No, they don\'t" in the first step of Get started. It shows how to make the small sign-in file this needs, in about 10 minutes with any work account of the client, and gives you a message for the client\'s people. '
       + 'Each person opens one link and clicks Allow; whoever doesn\'t is left out. Google Keep notes, profile photos, meeting rooms and shared contacts are not migrated this way, and email takes longer. '
       + 'The domain stays with the old Workspace until its administrator, or Google, lets go of it.' },
+  { q: 'Google says access is blocked when somebody opens their sign-in link.', go: ['Open Get started', '/start'],
+    a: 'Most often they chose a private account, or the link opened inside a chat app: they open it in Chrome or Safari and choose their work account. '
+      + 'If it still says so, ask for a picture of the page. A code stands at its foot, and the list of sign-ins says for each code what helps.' },
   { q: 'How do I see how far it is?', go: ['Open Home', '/overview'],
     a: 'Home shows how many people are migrated, about how long is left, and anything that needs you. It keeps going when you close the page.' },
   { q: 'How do I stop it?', go: ['Open Migrations', '/migrations'],

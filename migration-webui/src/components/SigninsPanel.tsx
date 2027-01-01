@@ -32,9 +32,28 @@ ${link}
 3. Tick every box, then press Continue.
 4. When the page says "Done, thank you", you are finished.
 
+If Google says that access is blocked, open the link in Chrome or Safari and choose your ${domain} account. If it still says so, send us a picture of that page.
+
 Nothing in your account is changed or deleted, and you can keep working as normal. We never ask for your password.
 
 Only the people who do this are migrated.`
+
+/** What stands at the foot of Google's own page when it stops somebody there, and what helps. Nobody comes back from that page, so
+ *  Bitport cannot tell (the codes: support.google.com/accounts/answer/16668185, read 1 Jan 2027; lesson 292). */
+const stopped = (domain: string): [code: string, help: string][] => [
+  ['org_internal', `They chose another account. They open the link again and choose their ${domain} account.`],
+  ['disallowed_useragent', 'The link opened inside another app, such as a chat app. They open it in Chrome or Safari.'],
+  ['admin_policy_enforced or access_not_configured', 'The old Workspace keeps this app out. Was the sign-in file made with your own Google ' +
+    `account? Make one with a ${domain} account of the client: that usually gets in. If it was made that way already, only whoever runs ` +
+    'the old Workspace can let it in.'],
+  ['access_denied', 'The sign-in app is still in test mode. In the Google account that made it, open https://console.developers.google.com/auth/audience ' +
+    'and press Publish app.'],
+  ['policy_enforced', "Their account is in Google's Advanced Protection Program. They leave it, open the link again, and join it again once " +
+    'everything is migrated.'],
+  ['rate_limit_exceeded', 'Google lets nobody else in for now: they try again tomorrow. A file made with your own Google account is good for ' +
+    '100 people in all.'],
+  ['Anything else', 'Most often the sign-in app was changed or deleted at Google. Press Change the sign-in file and make a new one.'],
+]
 
 export const SigninsPanel: React.FC<{ accountId: number; onLoad?: (s: Signins) => void }> = ({ accountId, onLoad }) => {
   const full = useFullView()
@@ -107,6 +126,7 @@ export const SigninsPanel: React.FC<{ accountId: number; onLoad?: (s: Signins) =
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
         Send the message yourself (Bitport never emails anyone). Each person opens the link, chooses their {s.domain} account and
         allows it; nothing else is needed from them. Only people who signed in are migrated.
+        {signed === 0 && ' Try it with one person first: once their page says "Done, thank you", send it to everyone.'}
         {signed > 0 && s.everybody === false && ` Google does not show Bitport who else has an account there, so compare this list
           with the client's own: people, and mailboxes such as info@.`}
       </Typography>
@@ -142,6 +162,15 @@ export const SigninsPanel: React.FC<{ accountId: number; onLoad?: (s: Signins) =
           </TableBody>
         </Table>
       )}
+      <Accordion variant="outlined" disableGutters sx={{ mt: 1 }}>
+        <AccordionSummary expandIcon={<ExpandIcon />}><Typography variant="body2">Google stops somebody at the sign-in?</Typography></AccordionSummary>
+        <AccordionDetails>
+          <Typography variant="body2" sx={{ mb: 1 }}>Ask for a picture of Google&apos;s page. At its foot stands one of these:</Typography>
+          {stopped(s.domain || 'work').map(([code, help]) => (
+            <Typography key={code} variant="body2" sx={{ mb: 1 }}><strong>{code}</strong>: {withLinks(help)}</Typography>
+          ))}
+        </AccordionDetails>
+      </Accordion>
       <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
         {signed > 0 && <Button size="small" disabled={!!busy} onClick={check}>{busy === 'checking' ? 'Checking…' : 'Check they still work'}</Button>}
         {!s.localOnly && <Button size="small" onClick={() => setNewFile((v) => !v)}>{newFile ? 'Keep this sign-in file' : 'Change the sign-in file'}</Button>}
