@@ -366,11 +366,16 @@ def _staging_drives_settle_at_once(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_run_env_leaks():
-    """A run exports per-run state to its own children through os.environ
+    """What a test leaves in os.environ goes with it. A run exports per-run state to its own children that way
     (DRIVE_FAILED_USERS: whose mail an ordered run holds back; SCOPE_DROPPED: the
-    passes it switched off). In production each run is its own process; in the
-    suite one test's ordered run held the NEXT test's mail back and dropped its chat."""
+    passes it switched off), the clean-up of a migration its administrator's login. In production each is its own process; in the
+    suite one test's ordered run held the NEXT test's mail back and dropped its chat, and a login left behind had another
+    test's start refused (lesson 293)."""
+    before = dict(os.environ)
     yield
+    for name in set(os.environ) - set(before):
+        del os.environ[name]
+    os.environ.update(before)
     for name in ("DRIVE_FAILED_USERS", "SCOPE_DROPPED", "CONTROL_PLANE_DB"):
         os.environ.pop(name, None)
     # test_control_plane sets this without monkeypatch and deletes the file: whichever test the worker ran next

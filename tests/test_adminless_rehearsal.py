@@ -418,7 +418,7 @@ class Job:
         self.argv, self.env, self.pid, self.returncode, self.over = list(argv), env, os.getpid(), None, threading.Event()
         self.out = os.fdopen(os.dup(stdout.fileno()), "a", buffering=1) if hasattr(stdout, "fileno") else io.StringIO()
         self.err = os.fdopen(os.dup(stderr.fileno()), "a", buffering=1) if hasattr(stderr, "fileno") else self.out
-        self.name = os.path.basename(argv[1])[:-3]
+        self.name, self.log = os.path.basename(argv[1])[:-3], getattr(stderr, "name", None) or getattr(stdout, "name", None)
         Job.all.append(self)
         # A job that another one starts (the final checks their Delta) runs inside it: the one that started it waits.
         self.turn = contextlib.nullcontext() if threading.current_thread().name.startswith("job-") else Job.turn
@@ -482,7 +482,7 @@ class Bitport:
 
     def post(self, path, **body):
         r = self.client.post(f"/api/v2/{path}", json={"reason": "rehearsal", "account_id": self.aid, **body})
-        assert r.status_code == 200 and r.json().get("ok"), (path, r.status_code, r.text)
+        assert r.status_code == 200 and r.json().get("ok"), (path, r.status_code, r.text, jobs(), last_words())
         return r.json()
 
     def link(self, name):
@@ -765,6 +765,13 @@ def jobs():
              j.returncode) for j in Job.all]
 
 
+def last_words():
+    """What the newest job said at its end: for whoever reads a story that failed."""
+    log = Job.all and Job.all[-1].log
+    with open(log if isinstance(log, str) else os.devnull) as fh:
+        return fh.read()[-2000:]
+
+
 def drive(w, name):
     """What somebody finds in their new My Drive: {its name: who else may open it}."""
     d = w.new("drive", name)
@@ -844,6 +851,7 @@ def test_everything_of_everybody_who_signed_in_arrives(started):
 def setup_outside(bitport, tmp_path, monkeypatch):
     """What a setup does outside Bitport: a browser signed in as the new Workspace's administrator, and Google Cloud."""
     import admin_secrets
+    import api_server
     import dwd_helper
     import full_setup  # noqa: F401 - its modules' own switches are put back after the story
     import gcloud_browser_auth
@@ -856,6 +864,8 @@ def setup_outside(bitport, tmp_path, monkeypatch):
             monkeypatch.setattr(module, name, getattr(module, name))
     for name in ("LOGIN_DIR", "ACCOUNT_LOGIN_DIR"):
         monkeypatch.setattr(admin_secrets, name, str(tmp_path / name))
+    # Not in logs/: a setup without a process of its own is marked interrupted there by the next API that starts, in any other test.
+    monkeypatch.setattr(api_server, "_full_setup_state_path", lambda side, aid: str(tmp_path / f"full-setup-{side}-{aid}.json"))
     monkeypatch.setattr(provision_gcp, "gcloud_ready", lambda *_, **__: (False, "nobody is signed in"))
     monkeypatch.setattr(provision_gcp, "detect_org", lambda **_: "1")
     monkeypatch.setattr(gcloud_browser_auth, "login", lambda who, password, **_: (
