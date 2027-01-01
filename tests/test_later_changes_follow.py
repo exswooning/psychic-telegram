@@ -69,6 +69,23 @@ def test_a_label_given_another_name_or_colour(mail, settings, used):
     assert "labels_followed" not in catch_up()
 
 
+@in_use
+def test_a_label_hidden_in_the_old_mailbox_is_hidden_in_the_new_one(mail, db, settings, used):
+    """Every label was made visible until lesson 265. One migrated before is put right once, where nobody works there yet."""
+    old, new, catch_up = mail
+    work = old.add_user_label("Work")
+    hidden = {"labelListVisibility": "labelHide", "messageListVisibility": "hide"}
+    next(l for l in old.labels if l["id"] == work).update(hidden)
+    shown = lambda: {k: _labels(new)["Work"].get(k) for k in hidden}
+    catch_up()
+    assert shown() == hidden
+    _labels(new)["Work"].update(labelListVisibility="labelShow", messageListVisibility="show")      # as an earlier version left it
+    db.setting_forgotten(SRC_USER, f"gmail:label_shown:{work}")
+    settings.keep_deletions = used
+    catch_up()
+    assert (shown() == hidden) is not used
+
+
 def test_a_dry_run_makes_no_label(mail, settings):
     old, new, catch_up = mail
     old.add_user_label("Work")
@@ -143,6 +160,35 @@ def team(auth, db, settings):
 
 def _shares(svc, cal):
     return {r["scope"].get("value"): r["role"] for r in svc.acls[cal] if r["role"] != "owner"}
+
+
+@in_use
+def test_a_calendar_switched_off_or_on_in_the_list_follows(team, settings, used):
+    """Google leaves out what is off, and a patch keeps what it does not name: a calendar hidden in the old account was
+    hidden in the new one, and stayed so when it was shown again (lesson 265)."""
+    old, new, cal, copy, catch_up = team
+    old.list_settings[cal] = {"hidden": True, "summaryOverride": "My team"}
+    catch_up()
+    assert {**old.list_settings[cal], **new.list_settings[copy]} == new.list_settings[copy]
+    settings.keep_deletions = used
+    old.list_settings[cal] = {"selected": False}
+    catch_up()
+    there = new.calendarList()._get(copy)
+    assert [k in there for k in ("hidden", "summaryOverride", "selected")] == [used] * 3, "where somebody works there, it is theirs"
+
+
+def test_a_calendar_that_becomes_theirs_later_brings_its_older_events(team, auth, db, settings):
+    """A catch-up asks for what changed since the last one. Of a calendar it had not seen before, that left out every older
+    event (lesson 265)."""
+    old, new, *_ = team
+    cal = old.add_calendar("Projects", access_role="reader")
+    old.add_event_to(cal, "Kick-off", ical="k@tenanta.com")      # last changed in 2024
+    catch_up = lambda: CalendarMigrator(auth, db, settings, SRC_USER, TGT_USER).run(delta=True, updated_min="2026-12-01T00:00:00Z")
+    catch_up()
+    assert not db.get_target_id(SRC_USER, cal, "calendar")
+    old.calendar_store[cal]["accessRole"] = "owner"
+    catch_up()
+    assert [e["summary"] for e in new.cal_events[db.get_target_id(SRC_USER, cal, "calendar")].values()] == ["Kick-off"]
 
 
 @in_use

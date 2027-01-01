@@ -1,19 +1,26 @@
 """Random work in a migrated account's mail, calendars, contacts and to-do lists, judged after every catch-up (lessons 235 to
 242), as test_drive_histories does for Drive: what changes in the old account arrives, and what somebody did in the new one
-holds. HISTORIES=500 plays more than the suite does, HISTORY=17 that one alone; a failure prints who did what."""
+holds. And what the one-to-one check says of a copy that was changed (lesson 265).
+HISTORIES=500 plays more than the suite does, HISTORY=17 that one alone; a failure prints who did what."""
 import base64
+import copy
 import io
+import json
 import os
 import random
+import sqlite3
 import urllib.request
 
 import pytest
 
-from calendar_engine import CalendarMigrator
+import known_issues
+import verification_repairs
+import verify_sample
+from calendar_engine import CalendarMigrator, list_settings
 from contacts_engine import ContactsMigrator
 from db import bulk_seed_identities
-from gmail_engine import GmailMigrator
-from tasks_engine import TasksMigrator
+from gmail_engine import GmailMigrator, label_shown
+from tasks_engine import TasksMigrator, orders
 from tests.conftest import SRC_USER, TGT_USER
 
 BOB, EVE, ZOE = "bob@tenanta.com", "eve@tenanta.com", "zoe@tenantb.com"
@@ -62,11 +69,11 @@ class Someone:
 class OldMail(Someone):
     FIRST = ["message"] * 6 + "label label draft filter signature reply_on delegate".split()
     OPS = ("message label draft filter signature reply_on delegate read star archive tag untag bin unbin not_spam rename_label "
-           "colour_label edit_draft send_draft drop_filter reply_off language undelegate forward forward_off imap delete").split()
+           "colour_label hide_label edit_draft send_draft drop_filter reply_off language undelegate forward forward_off imap delete").split()
 
-    def _raw(self):
+    def _raw(self, by=BOB):
         i = self.name("m")
-        return (f"Message-ID: <{i}@tenanta.com>\r\nFrom: {BOB}\r\nTo: {SRC_USER}\r\nSubject: {i}\r\n"
+        return (f"Message-ID: <{i}@tenanta.com>\r\nFrom: {by}\r\nTo: {SRC_USER}\r\nSubject: {i}\r\n"
                 f"Date: Mon, 1 Dec 2026 10:00:00 +0000\r\n\r\nbody {i}\r\n").encode()
 
     def _label(self):
@@ -113,11 +120,16 @@ class OldMail(Someone):
             l["color"] = {"backgroundColor": self.name("#"), "textColor": "#ffffff"}
             return l["id"]
 
-    draft = lambda self: self.s.add_draft(self._raw())
+    def hide_label(self):
+        if l := self._label():
+            l["labelListVisibility"] = self.pick(v for v in ("labelHide", "labelShowIfUnread", "labelShow") if v != l.get("labelListVisibility"))
+            return l["id"]
+
+    draft = lambda self: self.s.add_draft(self._raw(SRC_USER))
 
     def edit_draft(self):
         if d := self.pick(self.s.drafts):
-            self.s.edit_draft(d, self._raw())
+            self.s.edit_draft(d, self._raw(SRC_USER))
             return d
 
     def send_draft(self):
@@ -230,9 +242,11 @@ def judge_mail(src, tgt, db):
             there = b.get(copy.get(i), {})
             yield "label name", i, l["name"], there.get("name")
             yield "label colour", i, l.get("color"), there.get("color")
+            yield "label shown", i, label_shown(l), label_shown(there)
     for i, d in src.drafts.items():
         there = tgt.drafts.get(db.get_target_id(SRC_USER, i, "draft"))
-        yield "draft", i, d["message"]["raw"], there and there["message"]["raw"]
+        said = lambda draft: base64.urlsafe_b64decode(draft["message"]["raw"]).partition(b"\r\nTo: ")[2]      # below its From, which Gmail writes
+        yield "draft", i, said(d), there and said(there)
     rules = lambda svc, labels: {f["criteria"]["from"]: {name(labels, i) for ids in f["action"].values() for i in ids} for f in svc.filters}
     # One that only puts on a label the person deleted has nothing left to do there.
     idle = {f["criteria"]["from"] for f in src.filters if f["action"].get("addLabelIds") and copy.get(f["action"]["addLabelIds"][0]) not in b}
@@ -252,10 +266,13 @@ def judge_mail(src, tgt, db):
 
 
 # -- calendars ----------------------------------------------------------------
+MAY = {"guestsCanModify": False, "guestsCanInviteOthers": True, "guestsCanSeeOtherGuests": True}
+
+
 class OldCalendar(Someone):
     FIRST = ["event"] * 6 + "calendar calendar share event_on event_on series".split()
     OPS = ("event calendar share event_on series change_day change_day one_day rename retime about no_about guests answer cancel colour "
-           "switch switch edit_on rename_calendar describe_calendar colour_calendar share_primary unshare change_role").split()
+           "switch switch edit_on rename_calendar describe_calendar dress_calendar share_primary unshare change_role allow remind").split()
 
     def __init__(self, *a):
         super().__init__(*a)
@@ -288,6 +305,18 @@ class OldCalendar(Someone):
     def retime(self):
         day = f"2027-01-{self.r.randint(1, 28):02d}"
         return self._edit(start={"dateTime": day + "T09:00:00Z"}, end={"dateTime": day + "T10:00:00Z"})
+
+    remind = lambda self: self._edit(reminders=self.pick([{"useDefault": True}, {"useDefault": False}, {
+        "useDefault": False, "overrides": [{"method": "popup", "minutes": self.r.randint(1, 60)}]}]))
+
+    def allow(self):
+        """What its guests may do: Google names only what is not as usual."""
+        if e := self.pick(i for i, x in self.s.store.items() if x["status"] != "cancelled"):
+            k, usual = self.pick(MAY.items())
+            if self.s.store[e].get(k, usual) != usual:
+                del self.s.store[e][k]
+                return self._edit(e)
+            return self._edit(e, **{k: not usual})
 
     def guests(self):
         who = self.r.sample([BOB, EVE, "x@customer.com", "y@customer.com"], self.r.randint(0, 3))
@@ -339,7 +368,14 @@ class OldCalendar(Someone):
 
     rename_calendar = lambda self: self._look(summary=self.name("renamed"))
     describe_calendar = lambda self: self._look(description=self.name("about"))
-    colour_calendar = lambda self: self._look(backgroundColor=self.name("#"), foregroundColor="#000000")
+
+    def dress_calendar(self):
+        """What each person sets for themselves: a calendar's colour, a name of their own, whether it is listed and shown."""
+        c = self.pick([self.s.owner, *self.s.calendar_store])
+        look = self.s.list_settings.setdefault(c, {})
+        look.update(self.pick([{"backgroundColor": self.name("#")}, {"summaryOverride": self.name("my")}, {"summaryOverride": None},
+                               {"hidden": not look.get("hidden")}, {"selected": not look.get("selected", True)}]))
+        return c
 
     def event_on(self):
         c = self.pick(self.s.calendar_store)
@@ -424,6 +460,8 @@ class NewCalendar(Someone):
             return {f"{ids[c]}/{ZOE}"}, ("share", f"{ids[c]}/{ZOE}"), lambda: scope in [r["scope"] for r in self.s.acls[c]]
 
     def excuses(self, kind, item, was, now, theirs):
+        if kind == "calendar look" and now:      # what they switch off in the old list is not told to one they work in here
+            return {k for k in {*was, *now} if was.get(k) != now.get(k)} <= {"summaryOverride", "hidden", "selected"} - was.keys()
         return item in theirs or any(("gone", part) in theirs for part in item.split("/"))
 
 
@@ -433,11 +471,13 @@ def judge_calendar(src, tgt, db):
             if e["status"] != "cancelled" and not e.get("recurringEventId")]
     yield "calendars nobody made", "", [], [c for c, v in tgt.calendar_store.items() if c not in copy.values()]
     answers = lambda e, tr=lambda x: x: {tr(a["email"]): a["responseStatus"] for a in e.get("attendees") or []}
+    look = lambda side, c: list_settings(side.calendarList()._get(c))[0] if c in (side.owner, *side.calendar_store) else {}
+    yield "calendar look", "primary", look(src, SRC_USER), look(tgt, TGT_USER)
     for c, about in src.calendar_store.items():
         there = tgt.calendar_store.get(copy.get(c), {})
         for k in ("summary", "description", "timeZone"):
             yield f"calendar {k}", c, about.get(k) or "", there.get(k) or ""
-        yield "calendar colour", c, about.get("backgroundColor"), tgt.list_settings.get(copy.get(c), {}).get("backgroundColor")
+        yield "calendar look", c, look(src, c), look(tgt, copy.get(c, ""))
     for c in ("primary", *src.calendar_store):
         for i, e in src._events_of(c).items():
             there = tgt._events_of(copy.get(c)).get(db.get_target_id(SRC_USER, f"{c}::{i}", "event"))
@@ -452,6 +492,8 @@ def judge_calendar(src, tgt, db):
                 yield "event copies", f"{c}/{i}", 1, live.count(f"{i}@google.com" if e.get("recurringEventId") else e["iCalUID"])
             for k in ("summary", "description", "location", "start", "end", "colorId", "recurrence", "status"):
                 yield f"event {k}", f"{c}/{i}", e.get(k) or "", there and (there.get(k) or "")
+            for k, usual in {**MAY, "reminders": {"useDefault": True}}.items():
+                yield f"event {k}", f"{c}/{i}", e.get(k, usual), there and there.get(k, usual)
             x, y = ({}, {}) if series else (answers(e, lambda w: NEW.get(w, w)), answers(there or {}))      # one day keeps its series' guests
             y.pop(copy.get(c), None)
             for w in x.keys() | y.keys():      # an answer given only on the copy is kept
@@ -465,7 +507,7 @@ def judge_calendar(src, tgt, db):
 # -- contacts -----------------------------------------------------------------
 class OldContacts(Someone):
     FIRST = ["contact"] * 5 + "group group join join".split()
-    OPS = "contact group join leave rename phone no_phone note star unstar photo no_photo rename_group delete delete_group".split()
+    OPS = "contact group join leave rename phone no_phone note date star unstar photo no_photo rename_group delete delete_group".split()
 
     def _edit(self, r=None, **kw):
         r = r or self.pick(self.s.contacts)
@@ -477,6 +519,7 @@ class OldContacts(Someone):
     phone = lambda self: self._edit(phoneNumbers=[{"value": self.name("98")}])
     no_phone = lambda self: self._edit(phoneNumbers=[])
     note = lambda self: self._edit(biographies=[{"value": self.name("note")}])
+    date = lambda self: self._edit(events=[{"type": "anniversary", "date": {"month": 5, "day": self.r.randint(1, 28)}}])
     photo = lambda self: self._edit(photos=[{"url": "https://photos.example/" + self.name("photo")}])
     no_photo = lambda self: self._edit(photos=[])
     group = lambda self: self.s.add_group(self.name("group"))
@@ -580,8 +623,8 @@ def judge_contacts(src, tgt, db):
     for r, c in src.contacts.items():
         t = db.get_target_id(SRC_USER, r, "contact")
         there = tgt.contacts.get(t)
-        for k in ("names", "emailAddresses", "phoneNumbers", "biographies"):
-            value = lambda who: [v.get("givenName") or v.get("value") for v in who.get(k) or []]
+        for k in ("names", "emailAddresses", "phoneNumbers", "biographies", "events"):
+            value = lambda who: [v.get("givenName") or v.get("value") or v.get("date") for v in who.get(k) or []]
             yield f"contact {k}", r, value(c), there and value(there)
         photo = [p["url"] + "=s0" for p in c.get("photos") or []]
         yield "contact photo", r, photo, there and [base64.b64decode(there["_photoBytes"]).decode() for _ in "x" if "_photoBytes" in there]
@@ -592,7 +635,7 @@ def judge_contacts(src, tgt, db):
 # -- to-do lists --------------------------------------------------------------
 class OldTasks(Someone):
     FIRST = "list list task task task task task subtask".split()
-    OPS = "list task subtask rename_list rename note no_note due no_due complete reopen move nest delete delete_list".split()
+    OPS = "list task subtask rename_list rename note no_note due no_due complete reopen move nest reorder delete delete_list".split()
 
     def _all(self, svc=None):
         return [(l, t) for l, rows in self.s.task_store.items() for t in rows]
@@ -656,8 +699,17 @@ class OldTasks(Someone):
             return self._edit((l, t), parent=None if t.get("parent") and self.r.random() < .5 else over or t.get("parent"))
 
 
+    def reorder(self):
+        """One dragged to another place among the others."""
+        l, t = self.pick(self._all())
+        row = [x["id"] for x in self.s.in_order(l, t.get("parent")) if x is not t]
+        if row:
+            self.s._put(l, t, self.pick([None, *row]))
+            return t["id"]
+
+
 class NewTasks(Someone):
-    OPS = "edit complete delete move rename_list delete_list task".split()
+    OPS = "edit complete delete move reorder rename_list delete_list task".split()
 
     def _pick(self):
         ids = self.old("task")
@@ -698,6 +750,20 @@ class NewTasks(Someone):
                 self._at(x["id"])[1]["updated"] = LATE
             return ids, ("list", t["id"]), self.until(lambda: self._home(item) == to, lambda: self._at(t["id"])[0] in (to, None))
 
+    def reorder(self):
+        """The list's first task goes to the end: it stays under the one that was last, whatever comes between."""
+        ids = self.old("task_list")
+        if l := self.pick(l for l in self.s.lists if l in ids and len(self.s.in_order(l)) > 1):
+            first, *_, last = self.s.in_order(l)
+            self.s.tasks().move(tasklist=l, task=first["id"], previous=last["id"]).execute()
+            place = lambda t: [x["id"] for x in self.s.in_order(l)].index(t["id"])
+            both = lambda: {first["id"], last["id"]} <= {x["id"] for x in self.s.in_order(l)}
+            return {("order", ids[l])}, ("order", l), self.until(lambda: self._agreed(ids[l], l), lambda: not both() or place(first) > place(last))
+
+    def _agreed(self, there, here):
+        rows = orders(self.src.task_store[there], self.db.mapped_ids(SRC_USER, ("task",)), {t["id"]: t for t in self.s.task_store[here]})
+        return all(want == have for want, have in rows)
+
     def rename_list(self):
         ids = self.old("task_list")
         if l := self.pick(l for l in self.s.lists if l in ids):
@@ -721,7 +787,7 @@ class NewTasks(Someone):
         l, t = self._at(self.db.get_target_id(SRC_USER, item, "task"))
         over = t and t.get("parent")
         gone = kind != "list name" and self._home(item) not in self.s.lists
-        return (item in theirs
+        return (item in theirs or kind == "list order" and ("order", item) in theirs
                 or gone and (t is None or kind in ("task list", "task parent"))      # put in a list they deleted: it stays where it was
                 or kind == "task list" and over and self.old("task").get(over) in theirs      # it is where its parent is, which they moved
                 or kind == "task parent" and was and self._at(was)[1] is None)      # under a task they deleted
@@ -732,6 +798,8 @@ def judge_tasks(src, tgt, db):
     for l, v in src.lists.items():
         copy = db.get_target_id(SRC_USER, l, "task_list")
         yield "list name", l, v["title"], tgt.lists.get(copy, {}).get("title")
+        rows = [*orders(src.task_store[l], db.mapped_ids(SRC_USER, ("task",)), {t["id"]: t for t in tgt.task_store.get(copy, [])})]
+        yield "list order", l, [want for want, _ in rows], [have for _, have in rows]
         for t in src.task_store[l]:
             at, there = where.get(db.get_target_id(SRC_USER, t["id"], "task"), (None, {}))
             yield "task list", t["id"], copy, at
@@ -755,25 +823,32 @@ SERVICES = {
 }
 
 
-@pytest.mark.parametrize("seed", SEEDS)
-@pytest.mark.parametrize("used", [False, True], ids=["the old side alone", "both sides"])
-@pytest.mark.parametrize("service", SERVICES)
-def test_a_random_history(auth, db, settings, identity, monkeypatch, service, used, seed):
-    api, Migrator, Old, New, judge, how = SERVICES[service]
+def both_sides(service, seed, used, auth, db, settings, monkeypatch):
+    """The two accounts before a migration, and what runs a pass."""
+    api, Migrator, _, _, _, how = SERVICES[service]
     src, tgt = getattr(auth, f"source_{api}")(SRC_USER), getattr(auth, f"target_{api}")(TGT_USER)
     bulk_seed_identities(db, [(p, NEW[p]) for p in (BOB, EVE)])
     settings.migrate_calendar_acls = settings.migrate_secondary_calendars = settings.migrate_gmail_settings = True
     monkeypatch.setattr("resilience.RateLimiter.acquire", lambda self, *a, **k: None)
+    monkeypatch.setattr("verify_gmail_quota.MailboxBudget.acquire", lambda self, *a, **k: None)
     monkeypatch.setattr(urllib.request, "urlopen", lambda url, timeout=0: io.BytesIO(url.encode()))
     if service == "tasks":
         tgt.children_follow = bool(seed % 2)      # Google does not say
         if used or seed % 3:
             src.give_main_list("Main"), tgt.give_main_list()
+    return src, tgt, lambda late=False, since=None: Migrator(auth, db, settings, SRC_USER, TGT_USER).run(**how(late, since))
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("used", [False, True], ids=["the old side alone", "both sides"])
+@pytest.mark.parametrize("service", SERVICES)
+def test_a_random_history(auth, db, settings, identity, monkeypatch, service, used, seed):
+    _, _, Old, New, judge, _ = SERVICES[service]
+    src, tgt, run = both_sides(service, seed, used, auth, db, settings, monkeypatch)
     rnd = random.Random(seed)
     old = Old(src, rnd)
     for op in Old.FIRST * (3 if used else 1):
         old.play(op)
-    run = lambda late=False, since=None: Migrator(auth, db, settings, SRC_USER, TGT_USER).run(**how(late, since))
     run()
     new, theirs, made = New(tgt, rnd, src, db), set(), {}
     wrong = [("not migrated", *p) for p in judge(src, tgt, db) if p[2] != p[3]]
@@ -796,3 +871,71 @@ def test_a_random_history(auth, db, settings, identity, monkeypatch, service, us
         if stats.get("failed"):
             wrong.append(("failed", *map(tuple, db.conn.execute("SELECT item_id, item_type, error_message FROM audit_log WHERE status='FAILED'"))))
     assert not wrong, "\n".join(map(str, [*wrong, "in the old account:", *old.log, "in the new one:", *new.log]))
+
+
+# Named by the check, and left to a person: an event somebody cancelled there, access they gave, and all that somebody writes
+# or sets in their own mailbox.
+STAYS = {"mail": {*OldMail.OPS, *NewMail.OPS} - set("read star archive tag untag bin unbin not_spam delete".split()),
+         "calendars": set("cancel switch share share_primary".split())}
+CHECKED_AS = {"mail": "gmail", "calendars": "calendar"}
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("service", SERVICES)
+def test_the_check_names_every_change_and_the_repair_undoes_it(auth, db, settings, identity, monkeypatch, service, seed):
+    """Right after a migration the one-to-one check names nothing (but the guests of one changed day, which Google does not
+    take). Then one thing at a time is changed on the copies: the check names it, unless somebody there only added something of
+    their own, and where nobody works there yet one repair puts it back (lesson 265)."""
+    _, _, Old, New, judge, _ = SERVICES[service]
+    src, tgt, run = both_sides(service, seed, True, auth, db, settings, monkeypatch)
+    old, kind = Old(src, random.Random(seed)), CHECKED_AS.get(service, service)
+    for op in Old.FIRST * 2 + Old.OPS:
+        old.play(op)
+    assert not run().get("failed")
+    wrong = lambda: [p for p in judge(src, tgt, db) if p[2] != p[3]]
+    assert not wrong()
+
+    def guests_of_a_day(i):
+        return service == "calendars" and all(d.startswith("attendees: ") for d in i["diffs"]) and any(
+            rows[i["source"]].get("recurringEventId") in rows for rows in (src.store, *src.cal_events.values()) if i["source"] in rows)
+
+    def check():
+        if service == "mail":      # Google's change history forgets: everything is read again
+            tgt.history_floor = tgt._hist = tgt._hist + 1
+        tgt.sync_expired = True
+        res = verify_sample.run(auth, db, settings, [SRC_USER], (kind,), progress=lambda *_: None)["users"][SRC_USER][kind]
+        res["differences"] = [i for i in res["differences"] if not guests_of_a_day(i)]
+        found = [res[k] for k in ("differences", "missing", "extras", "duplicates", "notCopied", "errors")]
+        found += [(c["key"], c.get("note")) for c in res["checks"] if c["status"] not in ("MATCHED", "EMPTY") and not c["key"].endswith(".items")]
+        return res, [x for x in found if x], [n for n in res["notes"] if "old calendar" in n]      # only remarked upon (compare_event)
+    assert check()[1:] == ([], [])
+    ledger = sqlite3.connect(":memory:", check_same_thread=False)
+    db.conn.backup(ledger)
+    only_read = copy.copy(settings)
+    only_read.source_read_only = True
+    for cls in (Old, New):
+        for op in dict.fromkeys(cls.OPS):
+            if service == "contacts" and cls is Old and op in ("join", "leave", "star", "unstar", "delete_group"):
+                continue      # NewContacts does these as Google keeps them for a contact made through its interface
+            before = copy.deepcopy({k: v for k, v in vars(tgt).items() if isinstance(v, (dict, list, set))})
+            someone = cls(tgt, random.Random(seed), src, db) if cls is New else cls(tgt, random.Random(seed))
+            someone.n = 1000
+            if service == "calendars":      # a calendar's own person is there already
+                tgt.acls["primary"] = copy.deepcopy(before["acls"].get("primary", []))
+            _, did = someone.play(op)
+            differs = lambda: [p for p in wrong() if "nobody made" not in p[0]]
+            (res, found, remarks), seen = check(), differs()
+            assert found or remarks or not seen, f"{op} of {did}: {seen} is not named"
+            assert did or seen or not found, f"nothing changed, and the check says {found}"
+            nameless = [i for k in ("differences", "missing", "duplicates", "notCopied") for i in res[k]
+                        if known_issues.classify(kind, {"notCopied": i} if k == "notCopied" else i) == "unclassified"]
+            assert not nameless, f"{op}: no known problem is called {nameless}"
+            if found and op not in STAYS.get(service, ()) and "status: '" not in str(found):      # a day cancelled, or not
+                done = verification_repairs.scoped_repair(auth, db, only_read, SRC_USER, {kind: res}, progress=lambda *_: None)
+                again = check()[1:]
+                assert again == ([], []) and not differs(), (
+                    f"{op} of {did}\nnamed: {found}\nrepair: {done}\nafter it: {again} {differs()}")
+            for k, v in before.items():
+                setattr(tgt, k, v)
+            ledger.backup(db.conn)
+            db._mapping_cache.clear()

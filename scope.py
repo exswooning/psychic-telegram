@@ -204,8 +204,9 @@ GMAIL_SCOPE = [
     ScopeItem("gmail", "Starred, Important, and Category assignments", FULL,
               "System labels share immutable IDs across all mailboxes"),
     ScopeItem("gmail", "User labels, nesting and colours", FULL,
-              "Created parent-first so 'Clients/Acme/2024' resolves correctly. A "
-              "name or colour changed later in the old mailbox follows"),
+              "Created parent-first so 'Clients/Acme/2024' resolves correctly; one "
+              "the user hid stays hidden. A name, a colour or that choice changed "
+              "later in the old mailbox follows"),
     ScopeItem("gmail", "Conversation threading", FULL,
               "Each message after a conversation's first is inserted into the "
               "target thread that first copy started (threadId), one "
@@ -286,7 +287,8 @@ CALENDAR_SCOPE = [
               "responseStatus preserved — nobody is re-asked to accept a "
               "meeting they already accepted"),
     ScopeItem("calendar", "Start/end times, time zones, all-day events", FULL, ""),
-    ScopeItem("calendar", "Reminders, visibility, transparency, colour", FULL, ""),
+    ScopeItem("calendar", "Reminders, visibility, transparency, colour", FULL,
+              "And what guests may do with an event, also when it is changed later"),
     ScopeItem("calendar", "extendedProperties (third-party app metadata)", FULL, ""),
     ScopeItem("calendar", "Drive links in event descriptions", PARTIAL,
               "Same rot as mail: 'agenda is in <drive link>' names a file that "
@@ -301,7 +303,8 @@ CALENDAR_SCOPE = [
               "not migrated — a dead link is worse than none. Migrate Drive first"),
     ScopeItem("calendar", "Secondary calendars owned by the user", FULL,
               "On by default (MIGRATE_SECONDARY_CALENDARS=false turns it off): each is "
-              "recreated once, with its owner, and its events imported into it. "
+              "recreated once, with its owner, and its events imported into it, in "
+              "the colour, under the name and at the place in the list its owner gave it. "
               "A new name or description follows, and an event put on another "
               "calendar is moved there. Whoever else manages or follows a "
               "calendar follows its copy (see the next row)"),
@@ -374,16 +377,16 @@ IDENTITY_SCOPE = [
 OTHER_SCOPE = [
     ScopeItem("other", "Google Contacts (personal)", PARTIAL,
               "On by default (MIGRATE_CONTACTS=false turns it off): names, emails, phones, "
-              "organisations, addresses, birthdays, URLs, labels and the star "
-              "(both follow later), and each contact's own photo (not the drawn letter "
+              "organisations, addresses, birthdays and other dates, notes, URLs, chat "
+              "names, relations, custom fields, labels and the star (both follow later), and each contact's own photo (not the drawn letter "
               "avatar). The auto-collected 'Other contacts' list cannot be "
               "written to at all — it refills on its own as mail is sent"),
     ScopeItem("other", "Directory contacts", NONE,
               "Not personal data; they come from the target tenant's own "
               "directory once accounts exist"),
     ScopeItem("other", "Google Tasks", PARTIAL,
-              "On by default (MIGRATE_TASKS=false turns it off): lists, tasks in their order, "
-              "notes, due dates, completion state and parent/child nesting. A task "
+              "On by default (MIGRATE_TASKS=false turns it off): lists, tasks in their order "
+              "(a new order follows), notes, due dates, completion state and parent/child nesting. A task "
               "assigned from a Doc or Chat arrives as the user's own. `updated` is "
               "server-assigned, so every task shows today as last-modified — "
               "cosmetic, since the dates people read (due, completed) survive"),

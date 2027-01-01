@@ -405,7 +405,8 @@ def enabled(db):
         return False
 
 
-REPAIR_CAPABILITY_VERSION = 18   # 18: an event's copy that says something else, a task in another list, who manages a calendar (244, 235, 239)
+REPAIR_CAPABILITY_VERSION = 18   # 18: an event's copy that says something else, a task in another list, who manages a calendar (244, 235, 239),
+                                 #     a contact with its labels, star and photo, a to-do list's name and order (265)
                                  # 17: a share given another role or end date, the Form copied along with a backup (lessons 230, 232)
                                  # 16: a cell's own link stays one when the cell repair rewrites its Sheet (lesson 223)
                                  # 15: the answer Sheet of a relinked Form, and any Sheet with a link in a cell (lesson 219)
@@ -424,7 +425,7 @@ def _newly_supported(rows):
         if service == "drive" and any(c.get("key") in ("drive.permissions", "drive.externalSharing")
                 and c.get("status") == "NOT_VERIFIED" for c in (row.get("checks") or [])):
             return True
-        if service in ("tasks", "drive", "calendar", "directory") and (row.get("differences") or row.get("duplicates")):
+        if service in ("tasks", "contacts", "drive", "calendar", "directory") and (row.get("differences") or row.get("duplicates")):
             return True
         if service == "gmail" and (row.get("differences") or row.get("notCopied")):
             return True

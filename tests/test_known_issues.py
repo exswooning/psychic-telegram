@@ -105,6 +105,28 @@ def test_an_event_cancelled_on_the_source_is_named_not_unclassified():
     assert known_issues.classify("calendar", {"scope": "calendar-acl", "diffs": ["role: 'a' -> 'b'"]}) == "unclassified"
 
 
+def test_what_the_check_says_of_calendars_contacts_and_to_dos_has_a_name():
+    """Most of it read 'unclassified', which the gate hands to a person although the repair sees to it (lesson 265). That
+    every finding has a name is held by test_other_histories; here: which is whose."""
+    auto = {i[0]: i[6] for i in known_issues.ISSUES}
+    for service, finding, kind, alone in [
+        ("calendar", {"scope": "calendar-acl", "diffs": ['calendar grant missing on target: ["user", "x@y", "reader"]']}, "calendar.grant_missing", True),
+        ("calendar", {"scope": "calendar-acl", "diffs": ['extra calendar grant on target: ["user", "x@y", "reader"]']}, "calendar.extra_grant", False),
+        ("calendar", {"scope": "calendar-settings", "diffs": ["calendar summary differs"]}, "calendar.settings", True),
+        ("calendar", {"scope": "subscription", "diffs": ["followed/shared calendar is not subscribed on target"]}, "calendar.settings", True),
+        ("calendar", {"source": "a", "why": "Target calendar/list entry is missing"}, "calendar.missing_on_target", True),
+        ("calendar", {"source": "a", "why": "not on the target (HTTP 404)"}, "calendar.missing_on_target", True),
+        ("contacts", {"diffs": ["phones: [] -> ['1']"]}, "contacts.differs", True),
+        ("contacts", {"source": "a", "why": "not on the target"}, "contacts.missing_on_target", True),
+        ("tasks", {"scope": "list", "diffs": ["its tasks are in another order"]}, "tasks.differs", True),
+        ("tasks", {"source": "a", "why": "not on the target"}, "tasks.missing_on_target", True),
+        ("tasks", {"diffs": ["title: None -> '(untitled)'"]}, "tasks.untitled", True),
+        ("gmail", {"diffs": ["draft differs: body or attachments differ"]}, "gmail.draft_differs", False),
+        ("gmail", {"source": "a", "why": "draft not on the target (HTTP 404)"}, "gmail.draft_differs", False),
+    ]:
+        assert (known_issues.classify(service, finding), auto[kind]) == (kind, alone), finding
+
+
 def test_a_grant_to_a_throwaway_ab_test_account_is_its_accepted_kind():
     """drive.ab_test_residue (fableplan2 row 2: caused live only after an A/B arm run on a sandbox pair, and a./b.
     lapsed 16 Dec 2026): a grant to a benchmark's -ab<n>-<time>@ account is named and accepted, an ordinary one is not."""

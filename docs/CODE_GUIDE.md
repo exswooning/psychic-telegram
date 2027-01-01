@@ -1030,13 +1030,16 @@ properties, download ban, "writers can share" (in the create/move call, with a r
 without them if Drive refuses -- `with_carried_fallback`) and a lock (applied last), all of which the one-to-one check
 compares (`drive_engine.lost_settings`, lesson 263: what the old item has and its copy has not; what only the copy has is
 somebody's own) -- `test_drive_histories.test_the_check_names_every_change` changes one thing at a time on the copies and asks
-whether the check names it, so a new setting to carry goes into `seen` there;
+whether the check names it, so a new setting to carry goes into `seen` there. Mail, calendars, contacts and to-do lists have
+the same test (`test_other_histories.test_the_check_names_every_change_and_the_repair_undoes_it`, lesson 265), which also asks
+that the finding has a name in `known_issues` and that one repair puts it back, unless it is a person's to decide (`STAYS`):
+a new field to carry goes into an operation and the `judge_*` of its service there;
 calendar guest permissions, `source`, typed out-of-office/focus/working-location events,
-calendar-list colour/name/reminders, a new Meet link for a future meeting on its
+calendar-list colour/name/reminders/hidden/shown, a new Meet link for a future meeting on its
 organizer's copy; exact Gmail threads (`threadId`, one conversation at a time); Chat
 `createTime` in import mode (falls back to "now" if refused), threads, reactions, DMs and
 group chats, and a shared space migrated once (`db.claim`, the `tenant_claims` table);
-contact photos. The per-user tally compares every mapped Drive item and reads `DIFFERS`
+contact photos, and every field of a contact the People API writes (`contacts_engine.ALSO`, lesson 266). The per-user tally compares every mapped Drive item and reads `DIFFERS`
 when counts agree but items do not.
 
 **A pass can be split across OS processes** (`MIGRATE_PROCESSES`, `StartMigration.

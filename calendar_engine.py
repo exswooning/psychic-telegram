@@ -52,11 +52,13 @@ _COPY_KEYS = ("description", "location", "status", "recurrence", "reminders",
               "anyoneCanAddSelf", "source")
 _PATCH_KEYS = ("summary", "description", "location", "start", "end", "status",
                # A changed repeat rule, reminder or colour reached no copy, and the event read as updated (lesson 163).
-               "recurrence", "reminders", "visibility", "transparency", "colorId")
+               "recurrence", "reminders", "visibility", "transparency", "colorId",
+               "guestsCanModify", "guestsCanInviteOthers", "guestsCanSeeOtherGuests")
 # Google leaves these out once they are empty or back to their default (no colour, busy again, no longer repeating), so a
 # copy that has one is told, or it keeps the old one for good (lesson 244).
 _WHEN_LEFT_OUT = {"summary": "", "description": "", "location": "", "recurrence": None, "visibility": "default",
-                  "transparency": "opaque", "colorId": None}
+                  "transparency": "opaque", "colorId": None,
+                  "guestsCanModify": False, "guestsCanInviteOthers": True, "guestsCanSeeOtherGuests": True}
 
 # Event types import turns into ordinary events. Each is created as itself with
 # events.insert (no attendees, so nothing to notify) and its own properties;
@@ -69,16 +71,19 @@ TYPED_EVENTS = {"outOfOffice": "outOfOfficeProperties",
 # whether it is shown, and its default reminders. calendarList, not the calendar.
 _LIST_KEYS = ("colorId", "backgroundColor", "foregroundColor", "summaryOverride",
               "hidden", "selected", "defaultReminders", "notificationSettings")
+_LIST_OFF = {"summaryOverride": None, "hidden": False, "selected": False}
 
 
-def list_settings(entry: dict) -> tuple[dict, bool]:
+def list_settings(entry: dict, copy: dict | None = None) -> tuple[dict, bool]:
     """A calendarList entry's presentation, and whether its colour is RGB. RGB
-    colours need colorRgbFormat, which then ignores colorId, so it is dropped."""
-    body = {k: entry[k] for k in _LIST_KEYS if k in entry}
+    colours need colorRgbFormat, which then ignores colorId, so it is dropped.
+    Google leaves out what is off, and a patch keeps what it does not name: `copy`, the entry this is to be written over,
+    is told of what only it has, or a calendar shown again in the old account stayed hidden in the new one (lesson 265)."""
+    body = {k: entry[k] for k in _LIST_KEYS if entry.get(k) not in (None, False, "")}
     rgb = "backgroundColor" in body or "foregroundColor" in body
     if rgb:
         body.pop("colorId", None)
-    return body, rgb
+    return {**{k: off for k, off in _LIST_OFF.items() if (copy or {}).get(k)}, **body}, rgb
 
 
 def calendar_owner(db, entry: dict) -> str | None:
@@ -317,6 +322,8 @@ class CalendarMigrator:
         if self.settings.dry_run:
             self.stats["updated"] += 1
             return
+        if item.get("recurringEventId") and not self._series_copy(item, src_cal_id):
+            item = self._on_its_own(item)
         copy, day = self._copy_now(target_id, tgt_cal_id), bool(item.get("recurringEventId"))
         want, have = (_answers(rows, tgt_cal_id) for rows in
                       (self._map_attendees(item.get("attendees")), copy.get("attendees")))
@@ -514,10 +521,16 @@ class CalendarMigrator:
             target_cal_id = self.db.get_target_id(self.source_user, cal_id, "calendar")
             # Their own changes in an account in use stay (lesson 210): a calendar they deleted, access they removed.
             theirs = bool(target_cal_id) and keeps(self.settings)
-            if theirs and self._calendar_is_gone(target_cal_id):
-                self.stats["skipped"] += 1
-                continue
-            if not target_cal_id:
+            if target_cal_id and target_cal_id not in there and self._calendar_is_gone(target_cal_id):
+                if theirs:
+                    self.stats["skipped"] += 1
+                    continue
+                if not self.settings.dry_run:      # nobody works there who could have meant it: made again, with its events
+                    self._forget_calendar(cal_id)
+                    self.stats["recopied_missing"] = self.stats.get("recopied_missing", 0) + 1
+                target_cal_id = None
+            made = not target_cal_id
+            if made:
                 if self.settings.dry_run:
                     log.info("[DRY RUN] would create calendar %s",
                             entry.get("summary"))
@@ -552,7 +565,7 @@ class CalendarMigrator:
                 self.stats["calendars"] = self.stats.get("calendars", 0) + 1
 
             self._follow_calendar(entry, there.get(target_cal_id))
-            self._migrate_calendar(cal_id, target_cal_id, updated_min)
+            self._migrate_calendar(cal_id, target_cal_id, None if made else updated_min)      # a new one: its older events too
             self._copy_list_settings(entry, target_cal_id)
             if self.settings.migrate_calendar_acls:
                 self._sync_calendar_acl(cal_id, target_cal_id, theirs)
@@ -573,6 +586,12 @@ class CalendarMigrator:
             return
         self.db.setting_carried(self.source_user, key, about(entry), about({**body, **(done or {})}))
         self.stats["calendars_followed"] = self.stats.get("calendars_followed", 0) + 1
+
+    def _forget_calendar(self, cal_id: str) -> None:
+        for key in self.db.mapped_ids(self.source_user, ("event",)):
+            if key.startswith(f"{cal_id}::"):
+                self.db.forget_mapping(self.source_user, key, "event")
+        self.db.forget_mapping(self.source_user, cal_id, "calendar")
 
     def _calendar_is_gone(self, cal_id: str) -> bool:
         try:
@@ -928,8 +947,10 @@ class CalendarMigrator:
         # its owner's address.
         cal_id = self.target_user if tgt_cal_id == "primary" else tgt_cal_id
         try:
+            now = {} if keeps(self.settings) else self._retry(
+                lambda: self.tgt.calendarList().get(calendarId=cal_id).execute())
             self._retry(lambda: self.tgt.calendarList().patch(
-                calendarId=cal_id, body=body, colorRgbFormat=rgb).execute())
+                calendarId=cal_id, body=list_settings(entry, now)[0], colorRgbFormat=rgb).execute())
             self.db.setting_carried(self.source_user, key, [body, tgt_cal_id])
         except OPTIONAL_PASS_ERRORS as exc:
             log.warning("[%s] could not copy settings of calendar %s: %s",
@@ -1004,6 +1025,15 @@ class CalendarMigrator:
             self._series[cal_id, eid] = bool(self._event_on(self.src, cal_id, eid))
         return self._series[cal_id, eid]
 
+    def _series_copy(self, day: dict, src_cal_id: str) -> str | None:
+        return self.db.get_target_id(self.source_user, self._event_key(src_cal_id, day["recurringEventId"]), "event")
+
+    @staticmethod
+    def _on_its_own(day: dict) -> dict:
+        """Invited to this one day: the series is not in their calendar, and the day was left out (lesson 245). It is an
+        event of its own, with a name of its own: the days of one series share theirs, and an import goes by it."""
+        return {**day, "recurringEventId": None, "iCalUID": f"{day['id']}@google.com"}
+
     # -- recurring exceptions --------------------------------------------------------
     def _handle_exception(self, item: dict, tgt_cal_id: str = "primary",
                           src_cal_id: str = "primary") -> None:
@@ -1021,8 +1051,7 @@ class CalendarMigrator:
         # The master is looked up on the same calendar: a series and its
         # exceptions always live together, and an unscoped lookup here would
         # reintroduce the collision this key exists to prevent.
-        target_master_id = self.db.get_target_id(
-            self.source_user, self._event_key(src_cal_id, recurring_parent), "event")
+        target_master_id = self._series_copy(item, src_cal_id)
         cancelled, lives = item.get("status") == "cancelled", True
         if cancelled or not (copied or target_master_id):
             try:
@@ -1035,9 +1064,7 @@ class CalendarMigrator:
             self.stats["skipped"] += 1
             return
         if not target_master_id and (copied or not lives):
-            # Invited to this one day: the series is not in their calendar, and the day was left out (lesson 245). It is
-            # an event of its own, with a name of its own: the days of one series share theirs, and an import goes by it.
-            self.migrate_event({**item, "recurringEventId": None, "iCalUID": f"{eid}@google.com"}, tgt_cal_id, src_cal_id)
+            self.migrate_event(self._on_its_own(item), tgt_cal_id, src_cal_id)
             return
         if copied:
             self._patch_existing(eid, copied, item, tgt_cal_id, src_cal_id)

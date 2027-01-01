@@ -11,6 +11,7 @@ What must hold, each against the fakes' own change feeds:
 """
 from __future__ import annotations
 
+import base64
 import os
 
 import pytest
@@ -434,8 +435,8 @@ class TestOtherServices:
         g.edit_draft(d, RAW_2)
         cycle(auth, db, settings)
         assert db.get_target_id(SRC_USER, d, "draft") == td
-        assert auth.target_gmail(TGT_USER).drafts[td]["message"]["raw"] == \
-            g.drafts[d]["message"]["raw"]
+        body = lambda svc, i: base64.urlsafe_b64decode(svc.drafts[i]["message"]["raw"]).partition(b"\r\n\r\n")[2]
+        assert body(auth.target_gmail(TGT_USER), td) == body(g, d) != b""
 
     def test_an_edited_event_is_patched_in_place(self, world, auth, db, settings, cal_migrator):
         c = auth.source_calendar(SRC_USER)
@@ -505,6 +506,17 @@ class TestOtherServices:
         assert [t["title"] for t in tt if t["id"] == db.get_target_id(SRC_USER, milk, "task")] == ["Buy oat milk"]
         assert out["by_service"]["tasks"]["deletion_unsupported"] == 1
         assert len(tt) == 2                                   # nothing deleted: no bin
+
+    def test_a_list_put_in_another_order_follows(self, world, auth, db, settings):
+        s, t = auth.source_tasks(SRC_USER), auth.target_tasks(TGT_USER)
+        todo = s.add_list("Todo")
+        ids = [s.add_task(todo, n) for n in ("a", "b", "c")]
+        TasksMigrator(auth, db, settings, SRC_USER, TGT_USER).run()
+        cycle(auth, db, settings)
+        s.tasks().move(tasklist=todo, task=ids[0], previous=ids[2]).execute()
+        s.edit_task(todo, ids[0])      # Google dates a moved task, which the mirror asks for
+        cycle(auth, db, settings)
+        assert [x["title"] for x in t.in_order(db.get_target_id(SRC_USER, todo, "task_list"))] == ["b", "c", "a"]
 
 
 class TestAMirrorThatFollowsOneMigration:

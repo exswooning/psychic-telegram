@@ -48,7 +48,9 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from email.parser import BytesHeaderParser
 from googleapiclient.http import MediaIoBaseDownload
+from contacts_engine import ALSO, PERSON_FIELDS, STARRED, _contact_write_body, _groups_of, _photo, _source
 from people_left import ended_there
+from tasks_engine import orders
 from verification_reads import error_detail, status_of
 
 # The CLI and repair callbacks must share the same module and cancellation type.
@@ -184,7 +186,6 @@ VOLATILE_HEADERS = {"received", "x-received", "x-gm-message-state", "x-google-sm
                     "return-path", "delivered-to", "authentication-results", "received-spf",
                     "x-forwarded-encrypted",  # stamped by Gmail on storage in the target mailbox, never by the source
                     "arc-seal", "arc-message-signature", "arc-authentication-results"}
-PERSON_FIELDS = "names,emailAddresses,phoneNumbers,organizations,addresses,birthdays,biographies,urls,nicknames"
 PEOPLE_BATCH_SIZE = 200  # People API getBatchGet limit; halves calls for every 200 contacts per tenant.
 GMAIL_BATCH_SIZE = 10  # Bound response memory while collapsing per-message HTTP round trips.
 VERIFY_PROGRESS_EVERY = 500  # Keep large-mailbox job logs useful without one line per message.
@@ -522,6 +523,17 @@ def compare_event(src: dict, tgt: dict, translate, lookup=None, notes: list | No
                 and not {lookup(x["fileId"]), x["fileId"]} & there]
         if lost:
             out.append(f"attachments missing on the target: {len(lost)}")
+    if notes is not None:
+        # Carried, but how Google hands them back has not been read on a real pair of Workspaces: said, never counted as a
+        # difference (lesson 265).
+        ring = lambda e: [bool((e.get("reminders") or {}).get("useDefault")),      # noqa: E731
+                          sorted((o.get("method"), o.get("minutes")) for o in (e.get("reminders") or {}).get("overrides") or [])]
+        may = lambda e: [e.get("guestsCanModify", False), e.get("guestsCanInviteOthers", True), e.get("guestsCanSeeOtherGuests", True)]      # noqa: E731
+        said = {(x.get("email") or "").lower(): x.get("responseStatus") for x in tgt.get("attendees") or []}
+        lost = [x for x in src.get("attendees") or [] if x.get("responseStatus") not in (None, "needsAction")
+                and said.get(translate((x.get("email") or "").lower()), x["responseStatus"]) != x["responseStatus"]]
+        notes += [f"{what}: not as in the old calendar" for what, off in (
+            ("reminders", ring(src) != ring(tgt)), ("what guests may do", may(src) != may(tgt)), ("a guest's answer", lost)) if off]
     return out
 
 
@@ -566,6 +578,7 @@ def compare_contact(src: dict, tgt: dict, translate) -> list[str]:
         return aliases
 
     src_name, tgt_name = preferred_name(src), preferred_name(tgt)
+    written = _contact_write_body(src)[0], _contact_write_body(tgt)[0]      # of two birthdays or notes Google takes one
     for label, a, b in (
         ("given name", [src_name.get("givenName")] if src_name.get("givenName") else [],
          [tgt_name.get("givenName")] if tgt_name.get("givenName") else []),
@@ -576,15 +589,25 @@ def compare_contact(src: dict, tgt: dict, translate) -> list[str]:
         ("phones", digits(_vals(src, "phoneNumbers", "value")), digits(_vals(tgt, "phoneNumbers", "value"))),
         ("organisations", _vals(src, "organizations", "name"), _vals(tgt, "organizations", "name")),
         ("job titles", _vals(src, "organizations", "title"), _vals(tgt, "organizations", "title")),
-        ("birthdays", _birthdays(src), _birthdays(tgt)),
+        ("birthdays", *map(_birthdays, written)),
         ("addresses", _vals(src, "addresses", "formattedValue"), _vals(tgt, "addresses", "formattedValue")),
-        ("notes", _vals(src, "biographies", "value"), _vals(tgt, "biographies", "value")),
+        ("notes", *(_vals(body, "biographies", "value") for body in written)),
         ("urls", _vals(src, "urls", "value"), _vals(tgt, "urls", "value")),
     ):
         if a != b:
             out.append(f"{label}: {a} -> {b}")
     if name_aliases(src) != name_aliases(tgt):
         out.append(f"names and nicknames: {sorted(name_aliases(src))} -> {sorted(name_aliases(tgt))}")
+    for field in ("occupations", "relations", "userDefined", *ALSO):
+        a, b = (sorted(json.dumps({k: v for k, v in value.items() if not k.startswith("formatted")}, sort_keys=True)
+                       for value in body.get(field) or []) for body in written)
+        if a != b:
+            out.append(f"{field}: {a} -> {b}")
+    # A photo never reads back as it was sent: whether there is one is all that can be compared.
+    if _photo(src) and not _photo(tgt):
+        out.append("photo missing on the target")
+    elif not _photo(src) and _photo({"photos": [p for p in tgt.get("photos") or [] if _source(p) == "CONTACT"]}):
+        out.append("photo: none -> one")
     return out
 
 
@@ -2419,11 +2442,13 @@ class Verifier:
         return res
 
     _SETTINGS_CALLS = {
-        "sendAs": lambda s: s.sendAs().list(userId="me"), "filters": lambda s: s.filters().list(userId="me"),
-        "forwardingAddresses": lambda s: s.forwardingAddresses().list(userId="me"),
-        "vacation": lambda s: s.getVacation(userId="me"), "language": lambda s: s.getLanguage(userId="me"),
-        "imap": lambda s: s.getImap(userId="me"), "pop": lambda s: s.getPop(userId="me"),
-        "delegates": lambda s: s.delegates().list(userId="me")}
+        "labels": lambda u: u.labels().list(userId="me"),
+        "sendAs": lambda u: u.settings().sendAs().list(userId="me"), "filters": lambda u: u.settings().filters().list(userId="me"),
+        "forwardingAddresses": lambda u: u.settings().forwardingAddresses().list(userId="me"),
+        "autoForwarding": lambda u: u.settings().getAutoForwarding(userId="me"),
+        "vacation": lambda u: u.settings().getVacation(userId="me"), "language": lambda u: u.settings().getLanguage(userId="me"),
+        "imap": lambda u: u.settings().getImap(userId="me"), "pop": lambda u: u.settings().getPop(userId="me"),
+        "delegates": lambda u: u.settings().delegates().list(userId="me")}
 
     def _gmail_settings(self, src, tgt) -> dict:
         """Both mailboxes' carried settings, compared (verification_coverage.gmail_settings_check)."""
@@ -2434,7 +2459,7 @@ class Verifier:
         def reader(svc):
             def read(name):
                 try:
-                    return self._x(lambda: self._SETTINGS_CALLS[name](svc.users().settings()).execute(),
+                    return self._x(lambda: self._SETTINGS_CALLS[name](svc.users()).execute(),
                                    operation=f"Gmail settings: {name}")
                 except AttributeError:      # a client without that call (an older library, a fake)
                     unread.add(name)
@@ -2442,7 +2467,7 @@ class Verifier:
                     unread.add(name)
                 return None
             return read
-        return gmail_settings_check(reader(src), reader(tgt), unread)
+        return gmail_settings_check(reader(src), reader(tgt), unread, self._translate)
 
     def _source_mail_coverage(self, src, res, inventory=None):
         """A matched mapping is not proof that every source message was mapped."""
@@ -2706,6 +2731,7 @@ class Verifier:
                         f"the source has no mappable contacts; {len(source_ids & skipped_source_ids)} empty contact stub(s) were skipped")
                 else:
                     res["notes"].append("the source has no remaining contacts to compare")
+        labels, names = self._contact_labels(src, tgt, res)
         self._report_progress("Contacts read source", 0, len(pairs))
         source_people, source_errors = self._people_batch(src, [sid for sid, _, _ in pairs], "source")
         self._report_progress("Contacts read target", 0, len(pairs))
@@ -2737,6 +2763,9 @@ class Verifier:
             # colleague's old address stays old (live, dharan.gov.np pilot: the check
             # translated them and called 20 exact copies different).
             diffs = compare_contact(sp, tp, lambda v: v)
+            want, have = {labels[g] for g in _groups_of(sp) if g in labels}, _groups_of(tp) & set(labels.values())
+            diffs += [f"labels {what} the target: {sorted(names[g] for g in which)}"
+                      for what, which in (("missing on", want - have), ("added on", have - want)) if which]
             self.evidence.append({"service": "contacts", "name": name, "opened": True, "how": "fields compared"})
             if diffs:
                 res["differences"].append({"item": name, "source": sid, "target": tid, "diffs": diffs})
@@ -2747,6 +2776,33 @@ class Verifier:
         self._note_sample(res, "contact")
         res["notCopied"] = self._failed(("contact", "contacts"))
         return res
+
+    def _contact_labels(self, src, tgt, res: dict) -> tuple[dict, dict]:
+        """({old label: its copy}, {copy: its name}), the star among them; a label with no copy, or with another name, is
+        a difference of its own. Until lesson 265 a contact without its labels or its star read as identical."""
+        try:
+            here, there = (self._own_labels(svc) for svc in (src, tgt))
+        except Exception as exc:      # noqa: BLE001 - unread is INCOMPLETE, never "nothing missed"
+            res["errors"].append(f"the contact labels could not be read: {error_detail(exc)}")
+            return {}, {}
+        copies = {s: t for s, t, _ in self._pairs("contact_group")}
+        for g, name in sorted(here.items()):
+            name, t = name or "Imported group", copies.get(g)
+            why = "has no copy" if t not in there else f"name: {name!r} -> {there[t]!r}" if there[t] != name else ""
+            if why:
+                res["differences"].append({"item": name, "source": g, "target": t, "scope": "label", "diffs": [f"contact label {why}"]})
+        return ({STARRED: STARRED, **{g: copies[g] for g in here if copies.get(g) in there}}, {STARRED: "starred", **there})
+
+    def _own_labels(self, svc) -> dict[str, str]:
+        """The labels a person made for their contacts: {resource name: name}."""
+        out, token = {}, None
+        while True:
+            r = self._x(lambda t=token: svc.contactGroups().list(pageSize=200, pageToken=t).execute(), operation="Contacts labels")
+            out.update({g["resourceName"]: g.get("name") or "" for g in r.get("contactGroups", [])
+                        if g.get("groupType") == "USER_CONTACT_GROUP"})
+            token = r.get("nextPageToken")
+            if not token:
+                return out
 
     def _contact_duplicates(self, svc, mapped_targets: set, res: dict) -> list:
         """An unmapped target contact named like a mapped one is a second copy (t16, 27 Nov 2026: a copy older
@@ -2861,16 +2917,18 @@ class Verifier:
             seen_tokens.add(next_token)
             token = next_token
 
-    def _all_tasks(self, svc) -> dict:
-        """{task: (its list, the task)} over every list of an account."""
+    def _list_names(self, svc) -> dict[str, str]:
         out, token = {}, None
         while True:
             page = self._x(lambda t=token: svc.tasklists().list(maxResults=100, pageToken=t).execute(), operation="Tasks lists")
-            for tl in page.get("items", []):
-                out.update({i: (tl["id"], t) for i, t in self._tasks_of(svc, tl["id"]).items()})
+            out.update({tl["id"]: tl.get("title") or "" for tl in page.get("items", [])})
             token = page.get("nextPageToken")
             if not token:
                 return out
+
+    def _all_tasks(self, svc) -> dict:
+        """{task: (its list, the task)} over every list of an account."""
+        return {i: (tl, t) for tl in self._list_names(svc) for i, t in self._tasks_of(svc, tl).items()}
 
     def tasks(self) -> dict:
         res = self._blank()
@@ -2883,19 +2941,15 @@ class Verifier:
         decided = {r[0] for r in self.db.conn.execute(
             "SELECT item_id FROM audit_log WHERE source_user=? AND item_type IN ('task','task_list') "
             "AND status LIKE 'SKIPPED%'", (self.src_user,))}
+        here: dict[str, str] = {}
+        there: dict[str, str] = {}
         try:
-            token, mapped_lists = None, {s for s, _, _ in task_lists}
-            while True:
-                page = self._x(lambda t=token: src.tasklists().list(maxResults=100, pageToken=t).execute(),
-                               operation="Tasks source lists")
-                res["notCopied"] += [{"type": "task_list", "id": tl["id"], "status": "UNMAPPED_SOURCE",
-                                      "error": f"Live source task list {tl.get('title')!r} has no migration mapping"}
-                                     for tl in page.get("items", []) if tl["id"] not in mapped_lists | decided]
-                token = page.get("nextPageToken")
-                if not token:
-                    break
+            here, there = self._list_names(src), self._list_names(tgt)
         except Exception as exc:      # noqa: BLE001 - unread is INCOMPLETE, never "nothing missed"
-            res["errors"].append(f"the source's task lists could not be read: {error_detail(exc)}")
+            res["errors"].append(f"the task lists could not be read: {error_detail(exc)}")
+        res["notCopied"] += [{"type": "task_list", "id": i, "status": "UNMAPPED_SOURCE",
+                              "error": f"Live source task list {name!r} has no migration mapping"}
+                             for i, name in here.items() if i not in {s for s, _, _ in task_lists} | decided]
         self._report_progress("Tasks read lists", 0, len(task_lists))
         for list_index, (slist, tlist, title) in enumerate(task_lists):
             self._report_progress("Tasks read lists", list_index, len(task_lists), title)
@@ -2906,6 +2960,12 @@ class Verifier:
                 continue
             lists += 1
             seen += len(sts)
+            name = here.get(slist) or "Imported list"
+            diffs = [f"list name: {name!r} -> {there[tlist]!r}"] if slist in here and there.get(tlist, name) != name else []
+            if any(want != have for want, have in orders(sts.values(), task_map, tts)):      # lists arrived upside down, and this check read IDENTICAL (236)
+                diffs.append("its tasks are in another order")
+            if diffs:
+                res["differences"].append({"item": title, "source": slist, "target": tlist, "scope": "list", "diffs": diffs})
             # An unmapped target task titled like a mapped one in the same list is a second copy (F-kill, 27 Nov
             # 2026: tasks.created@2 left 21 on b. for 20 and this check read IDENTICAL). One with a title of its
             # own may be the user's own new task, and is left alone.
@@ -2913,7 +2973,7 @@ class Verifier:
             named = {tts[t].get("title") for t in mapped if t in tts and tts[t].get("title")}
             res["duplicates"] += [{"item": tt.get("title"), "target": tid, "error": "a second copy of a migrated task (not in the ledger)"}
                                   for tid, tt in sorted(tts.items()) if tid not in mapped and tt.get("title") in named]
-            for sid, st in sts.items():
+            for sid, st in sorted(sts.items(), key=lambda row: bool(row[1].get("parent"))):      # repaired in this order too: a task goes back before those under it
                 tid = task_map.get(sid)
                 if not tid:
                     # Read as "not in the sample" before: a task the copy missed was named by nothing (lesson 167).

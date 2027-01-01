@@ -54,6 +54,10 @@ ISSUES = [
      "file has a copy here; it stops working when the old Workspace goes (designzgenius.com: 14, lesson 169).",
      "dms_link_rewrite.py replaces each such email with one whose links open the copies; it deletes the old email after "
      "reading the new one back, so the operator runs it.", False),
+    ("gmail.draft_differs", "gmail", lambda t: "draft differs: " in t or "draft not on the target" in t,
+     "A draft differs from the old one, or is gone",
+     "Somebody wrote on it, sent it or deleted it in the new mailbox, or it changed in the old one since.",
+     "Left to the person. A catch-up brings the old one's change where nobody wrote on the new one.", False),
     ("gmail.body_link_copy", "gmail", lambda t: "body differs" in t,
      "Email body differs",
      "Usually Bitport's own Drive-link rewrite pointing at one of several copies of a file "
@@ -159,6 +163,25 @@ ISSUES = [
      "an event again that reads as carried. In an account somebody works in it can be their own change.",
      "Repair brings the copy in step, telling nobody (finding_repairs.repair_calendar); not by itself in an account "
      "somebody already works in.", True),
+    ("calendar.extra_grant", "calendar", lambda t: "extra calendar grant on target" in t,
+     "Somebody can open a calendar in the new account who could not in the old one",
+     "Given there by its owner, or ended in the old account where Bitport did not give it.",
+     "Left to the calendar's owner: Bitport takes away only what it gave.", False),
+    ("calendar.grant_missing", "calendar", lambda t: "calendar grant missing on target" in t,
+     "Somebody who could open a calendar cannot open it in the new account",
+     "Taken away there after the run, or the person had no account yet when the calendar was migrated.",
+     "Repair gives it, telling nobody (finding_repairs.repair_calendar); not by itself in an account somebody already "
+     "works in.", True),
+    ("calendar.settings", "calendar", lambda t: '"calendar-settings"' in t or '"subscription"' in t,
+     "A calendar's name, colour, reminders or place in the list differs",
+     "Changed on either side since the run.",
+     "Repair sets it as in the old account (finding_repairs.repair_calendar); not by itself in an account somebody "
+     "already works in.", True),
+    ("calendar.missing_on_target", "calendar", lambda t: '"why"' in t and ("list entry is missing" in t or "not on the target" in t),
+     "A calendar or an event is gone from the new account",
+     "Deleted there after the run.",
+     "Repair makes the calendar again with its events, or the event alone (finding_repairs.repair_calendar); not by "
+     "itself in an account somebody already works in.", True),
     ("drive.script_project", "drive", lambda t: "script project differs:" in t.lower(),
      "An Apps Script project's source files differ",
      "The project's file names, types or code differ between the source and target.",
@@ -351,6 +374,12 @@ ISSUES = [
      "A copied contact is gone from the target",
      "Deleted on the target after the run.",
      "Repair copies it again (finding_repairs.recopy_gone_items: the engine confirms the 404 first) and rechecks.", True),
+    ("contacts.differs", "contacts", lambda t: '"diffs"' in t,
+     "A contact, its labels or its star differ",
+     "Changed on either side since the run, or one of the fields that were not migrated before lesson 266 (anniversaries, "
+     "chat names and more).",
+     "Repair runs the contacts pass again over what the check names (finding_repairs.recopy_gone_items); not by itself in "
+     "an account somebody already works in.", True),
     ("chat.not_migrated", "chat", lambda t: "Source Chat space has no migration mapping" in t
                                            or "chat could not be verified" in t,
      "Chat was not migrated",
@@ -361,6 +390,15 @@ ISSUES = [
      "A task list is gone from the target",
      "Deleted on the target after the run (a reset, or the account was replaced).",
      "Repair copies the list and its tasks again (finding_repairs.recopy_gone_items) and rechecks.", True),
+    ("tasks.missing_on_target", "tasks", lambda t: "not on the target" in t,
+     "A to-do is gone from the new account",
+     "Deleted there after the run.",
+     "Repair copies it again (finding_repairs.recopy_gone_items); not by itself in an account somebody already works in.", True),
+    ("tasks.differs", "tasks", lambda t: '"diffs"' in t,
+     "A to-do, its list or its place in it differs",
+     "Changed on either side since the run, or a list migrated before its order was (lessons 236, 265).",
+     "Repair brings it in step (finding_repairs.repair_tasks, .recopy_gone_items); not by itself in an account somebody "
+     "already works in.", True),
 ]
 BY_ID = {i[0]: i for i in ISSUES}
 
@@ -815,6 +853,8 @@ PLAIN = {
         "Compare both versions in the old and the new mailbox and keep the right one."),
     "gmail.destination_ambiguous": ("An email is in the new mailbox more than once",
         "Keep one and delete the others. The next run carries on with it."),
+    "gmail.draft_differs": ("A draft differs",
+        "Nothing to do if the person wrote on it, sent it or deleted it. Otherwise open the old draft and add what is missing."),
     "chat.attributed": ("A Chat message carries a note of who wrote it", "Nothing to do. The message is there."),
     "chat.space_type": ("A direct chat became a group chat", "Nothing to do. Every message is there."),
     "chat.members": ("Someone is missing from a Chat conversation",
@@ -825,6 +865,8 @@ PLAIN = {
         "If the client wants it, turn Chat on for the next run. Otherwise there is nothing to do."),
     "calendar.cancelled_on_source": ("An event cancelled in the old calendar is still in the new one",
         "Delete it in the new calendar, if it really is cancelled."),
+    "calendar.extra_grant": ("Someone can open a calendar who could not before",
+        "Ask its owner. If it should not be so, they take the access away in the calendar's settings."),
     "drive.external_copy_review": ("Check who can open a file that came from outside",
         "The person has their own version of a file that belongs to someone else. Decide who should keep access to it."),
     "drive.form_relinked": ("A form's answer sheet has one tab more", "Nothing to do. New answers go to that tab."),

@@ -1638,8 +1638,9 @@ class _GmailLabels:
         name = body["name"]
         if name in self.s.label_names():
             raise http_error(409, "duplicate", f"Label exists: {name}")
-        lid = self.s.add_user_label(name, body.get("color"))
-        return {"id": lid, "name": name}
+        self.s.add_user_label(name, body.get("color"))
+        self.s.labels[-1].update(copy.deepcopy(body))
+        return copy.deepcopy(self.s.labels[-1])
 
 
 class _GmailDrafts:
@@ -1671,11 +1672,16 @@ class _GmailDrafts:
     def create(self, **kw):
         return _Call(self.s, "drafts.create", self._create, kw)
 
+    def _raw(self, body: dict, media_body) -> str:
+        """Gmail writes the mailbox's own address into a draft's From, whatever was sent (verify_sample.compare_draft)."""
+        raw = (body.get("message") or {}).get("raw")
+        raw = base64.urlsafe_b64decode(raw) if raw is not None else media_body.read_all()
+        raw = re.sub(rb"(?im)^From: [^\r\n]*", b"From: " + self.s.owner.encode(), raw, count=1)
+        return base64.urlsafe_b64encode(raw).decode("ascii")
+
     def _create(self, body: dict, media_body=None, **_):
         did = self.s._new_id("draft")
-        raw = (body.get("message") or {}).get("raw")
-        if raw is None and media_body is not None:
-            raw = base64.urlsafe_b64encode(media_body.read_all()).decode("ascii")
+        raw = self._raw(body, media_body)
         self.s.drafts[did] = {
             "id": did, "message": {"id": did, "raw": raw, "labelIds": ["DRAFT"]},
         }
@@ -1690,9 +1696,7 @@ class _GmailDrafts:
     def _update(self, id: str, body: dict, media_body=None, **_):
         if id not in self.s.drafts:
             raise http_error(404, "notFound", id)
-        raw = (body.get("message") or {}).get("raw")
-        if raw is None and media_body is not None:
-            raw = base64.urlsafe_b64encode(media_body.read_all()).decode("ascii")
+        raw = self._raw(body, media_body)
         mid = self.s._new_id("dmsg")
         self.s.drafts[id]["message"] = {"id": mid, "raw": raw, "labelIds": ["DRAFT"]}
         return {"id": id, "message": {"id": mid}}
@@ -1858,6 +1862,10 @@ class _GmailFilters:
 # ======================================================================
 # CALENDAR
 # ======================================================================
+# How Google shows a calendar nobody has touched.
+CALENDAR_LOOK = {"colorId": "14", "backgroundColor": "#9fe1e7", "foregroundColor": "#000000", "selected": True}
+
+
 class FakeCalendar(FakeService):
     def __init__(self, owner: str, tenant: str):
         super().__init__(owner, tenant)
@@ -2005,7 +2013,7 @@ class _CalList:
 
     def _list(self, minAccessRole: str = "", **_):
         # Google lists the primary calendar too, as itself (primary: True).
-        rows = [self.s.primary_entry] + list(self.s.calendar_store.values())
+        rows = [self._entry(c) for c in (self.s.primary_entry, *self.s.calendar_store.values())]
         if minAccessRole == "owner":
             rows = [c for c in rows if c.get("accessRole") == "owner"]
         return {"items": copy.deepcopy(rows)}
@@ -2015,9 +2023,14 @@ class _CalList:
         return _Call(self.s, "calendarList.get", self._get, kw)
 
     def _get(self, calendarId: str, **_):
-        if calendarId == "primary":
-            return copy.deepcopy(self.s.primary_entry)
-        return copy.deepcopy(self.s.calendar_store.get(calendarId, {"id": calendarId}))
+        if calendarId in ("primary", self.s.owner):
+            return copy.deepcopy(self._entry(self.s.primary_entry))
+        return copy.deepcopy(self._entry(self.s.calendar_store.get(calendarId, {"id": calendarId})))
+
+    def _entry(self, c: dict) -> dict:
+        """As the person set its look; what is off is left out, as Google documents for `hidden`."""
+        row = {**CALENDAR_LOOK, **c, **self.s.list_settings.get(c["id"], {})}
+        return {k: v for k, v in row.items() if v or k not in ("summaryOverride", "hidden", "selected")}
 
     def patch(self, **kw):
         return _Call(self.s, "calendarList.patch", self._patch, kw)
@@ -2925,11 +2938,17 @@ class _PeoplePeople:
     def _create(self, body: dict, **_):
         if not body:
             raise http_error(400, "invalidArgument", "person has no fields")
+        self._one_of_each(body)
         rid = f"people/{self.s._new_id('c')}"
         rec = dict(body)
         rec["resourceName"] = rid
         self.s.contacts[rid] = rec
         return rec
+
+    def _one_of_each(self, body: dict) -> None:
+        for field in ("biographies", "birthdays", "genders", "names"):      # as Google documents it for createContact
+            if len(body.get(field) or []) > 1:
+                raise http_error(400, "invalidArgument", f"person.{field} is a singleton for contact sources")
 
     def updateContactPhoto(self, **kw):
         return _Call(self.s, "people.updateContactPhoto", self._photo, kw)
@@ -2956,6 +2975,7 @@ class _PeoplePeople:
     def _update(self, resourceName: str, body: dict, updatePersonFields: str = "", **_):
         if resourceName not in self.s.contacts:
             raise http_error(404, "notFound", resourceName)
+        self._one_of_each(body)
         for field in updatePersonFields.split(","):      # every named field is replaced: one not in the body is emptied
             self.s.contacts[resourceName].pop(field, None)
         self.s.contacts[resourceName].update({k: v for k, v in body.items() if k != "etag"})
@@ -3209,7 +3229,11 @@ class _Tasks:
         return {}
 
     def get(self, **kw):
-        return _Call(self.s, "tasks.get", lambda tasklist, task, **_: self._patch(tasklist, task, {}), kw)
+        return _Call(self.s, "tasks.get", self._get, kw)
+
+    def _get(self, tasklist: str, task: str, **_):
+        found = self._patch(tasklist, task, {})
+        return {**found, "etag": hashlib.sha256(repr(sorted(found.items())).encode()).hexdigest()[:12]}
 
     def patch(self, **kw):
         return _Call(self.s, "tasks.patch", self._patch, kw)

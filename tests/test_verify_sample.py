@@ -23,6 +23,7 @@ from tests.fakes import FakePeople
 
 MSG = (b"Message-ID: <m%d@tenanta.com>\r\nFrom: bob@tenanta.com\r\nTo: alice@tenanta.com\r\n"
        b"Date: Mon, 3 Jun 2019 10:00:00 +0000\r\nSubject: n%d\r\n\r\nbody %d\r\n")
+DRAFT = (MSG % (7, 7, 7)).replace(b"From: bob@", b"From: alice@")
 
 
 class TestCompareDriveFile:
@@ -661,8 +662,7 @@ class TestFalsePositivesFoundOnTheFirstLiveVerification:
         assert len(v._failed(("file", "folder", "drive"))) == 1
 
     def test_drafts_are_compared_and_are_not_strays(self, auth, db, settings, identity):
-        raw = MSG % (7, 7, 7)
-        auth.source_gmail(SRC_USER).add_draft(raw)
+        auth.source_gmail(SRC_USER).add_draft(DRAFT)
         gmail_engine.GmailMigrator(auth, db, settings, SRC_USER, TGT_USER).run()
         tg = auth.target_gmail(TGT_USER)
         # Gmail lists a draft's message among the mailbox's messages
@@ -672,7 +672,7 @@ class TestFalsePositivesFoundOnTheFirstLiveVerification:
         assert g["checked"] == 1 and g["identical"] == 1 and g["extras"] == []
 
     def test_an_altered_draft_is_found(self, auth, db, settings, identity):
-        auth.source_gmail(SRC_USER).add_draft(MSG % (7, 7, 7))
+        auth.source_gmail(SRC_USER).add_draft(DRAFT)
         gmail_engine.GmailMigrator(auth, db, settings, SRC_USER, TGT_USER).run()
         tg = auth.target_gmail(TGT_USER)
         d = next(iter(tg.drafts.values()))["message"]
@@ -681,7 +681,7 @@ class TestFalsePositivesFoundOnTheFirstLiveVerification:
         assert r["verdict"] == "DIFFERENCES"
 
     def test_a_draft_missing_from_the_target_is_found(self, auth, db, settings, identity):
-        auth.source_gmail(SRC_USER).add_draft(MSG % (7, 7, 7))
+        auth.source_gmail(SRC_USER).add_draft(DRAFT)
         gmail_engine.GmailMigrator(auth, db, settings, SRC_USER, TGT_USER).run()
         auth.target_gmail(TGT_USER).drafts.clear()
         r = V.run(auth, db, settings, [SRC_USER], ("gmail",), progress=lambda *_: None)

@@ -92,6 +92,9 @@ _ERRORS = {
                     "gmail.reset_leftover": "needs a reset, then a rerun (P3.5 runs 2 and 3 read it on the gate)",
                     "drive.settings": "a copy whose star, colour, lock or rule is gone; the unit test takes each off",
                     "calendar.event_differs": "a copy an earlier version left behind; the unit test makes one",
+                    **dict.fromkeys(("gmail.draft_differs", "calendar.extra_grant", "calendar.grant_missing", "calendar.settings",
+                                     "calendar.missing_on_target", "contacts.differs", "tasks.missing_on_target", "tasks.differs"),
+                                    "something changed by hand on the copy; the unit test changes each thing there is"),
                     "run.backend_500": "Google's own 500 on an upload; nothing on our side causes it",
                     "run.signin_withdrawn": "needs a migration without admin rights (per-person sign-in) and a person who then "
                                             "removes Bitport's access; a. -> b. runs on admin delegation",
@@ -221,6 +224,9 @@ UNIT_TESTS = {
     # shows it handled. Their live status is unchanged (run_scenario reads a unit test only for an unseedable kind).
     "calendar.cancelled_on_source": "tests/test_calendar_fidelity.py",    # cancelled after the copy: named, never deleted
     "calendar.event_differs": "tests/test_verifier_review.py",            # brought in step by the repair after a check
+    **dict.fromkeys(("gmail.draft_differs", "calendar.extra_grant", "calendar.grant_missing", "calendar.settings",
+                     "calendar.missing_on_target", "contacts.differs", "tasks.missing_on_target", "tasks.differs"),
+                    "tests/test_other_histories.py"),      # the check names every change there is, by its kind
     "drive.ab_test_residue": "tests/test_known_issues.py",                # an A/B account's grant: named and accepted
     "drive.parent_folder": "tests/test_parent_folder_repair.py",          # moved to the mapped folder and read back
     "drive.source_changed": "tests/test_drive_engine.py",                 # the Delta updates the changed file in place

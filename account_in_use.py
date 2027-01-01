@@ -63,6 +63,13 @@ def kept_time(db, source_user: str, source_id: str, kind: str, updated: str | No
     return db.get_audit(source_user, source_id, kind)["timestamp"] if edited_there(db, source_user, source_id, kind, updated) else None
 
 
+def written_now(db, source_user: str, source_ids, kind: str) -> None:
+    """Bitport moved these copies' own time just now, without writing them again: whatever moves it later is the person's."""
+    with db.write() as conn:
+        conn.executemany("UPDATE audit_log SET timestamp=? WHERE source_user=? AND item_id=? AND item_type=?",
+                         [(utc_now(), source_user, i, kind) for i in source_ids])
+
+
 def content_written(db, source_user: str, source_id: str, old_side: bool = False) -> None:
     """Bitport wrote this Drive copy's content just now: a version up to here is its own (copy_edited). `old_side`: it
     now holds the old side's content, so nobody has to choose between two versions any more."""

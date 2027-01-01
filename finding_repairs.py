@@ -65,7 +65,7 @@ def repair_tasks(auth, db, settings, user, result, apply=False):
     for item in result.get("differences", []):
         _stop_check()
         sid, tid = item.get("source"), item.get("target")
-        if not sid or not tid:
+        if not sid or not tid or item.get("scope") == "list":      # a list's name and order: recopy_gone_items
             continue
         out["candidates"] += 1
         try:
@@ -88,7 +88,13 @@ def repair_tasks(auth, db, settings, user, result, apply=False):
             if pair is None:
                 raise RuntimeError("Source task no longer belongs to a mapped list")
             at = item.get("list") or pair["target_id"]      # the check can have found it in another list
-            before = tgt.tasks().get(tasklist=at, task=tid).execute()
+            try:
+                before = tgt.tasks().get(tasklist=at, task=tid).execute()
+            except Exception as exc:
+                if status_of(exc) != 404 or at == pair["target_id"]:
+                    raise
+                at = pair["target_id"]      # the task above it was moved first, and took it along
+                before = tgt.tasks().get(tasklist=at, task=tid).execute()
             desired_parent = (
                 db.get_target_id(user, source["parent"], "task")
                 if source.get("parent")
@@ -1148,7 +1154,8 @@ def recopy_gone_items(auth, db, settings, user, per) -> dict:
     """Copy again what the check found GONE from the target: a task list, a contact, a draft the ledger
     still maps. Only a migration pass did this (audit@, account 3: 2 task lists, 1 contact, 23 drafts
     stayed missing through every repair). The engines confirm each one is gone (a 404 for that very
-    item) before forgetting its mapping, and write only to the target."""
+    item) before forgetting its mapping, and write only to the target. The same pass brings in step a contact,
+    its labels, and a list's name and order, whatever was noted of them before (lesson 265)."""
     out = {"candidates": 0, "changed": 0, "errors": [], "recopied": []}
     if settings.dry_run:
         return out
@@ -1159,15 +1166,25 @@ def recopy_gone_items(auth, db, settings, user, per) -> dict:
               for m in (per.get("gmail") or {}).get("missing", [])
               if "draft not on the target" in str(m.get("why"))]
     jobs = []
-    if (any("task list" in str(e) and status_of(e) == 404 for e in tasks.get("errors", []))
+    lists = {i["source"] for i in tasks.get("differences", []) if i.get("scope") == "list"}
+    labels = [i["source"] for i in contacts.get("differences", []) if i.get("scope") == "label"]
+    people = {i["source"] for i in contacts.get("differences", []) if i.get("scope") != "label"}
+    for key in (*(f"tasks:list:{i}" for i in lists), *(f"contacts:group:{i}" for i in labels)):
+        db.setting_forgotten(user, key)
+    if (tasks.get("differences") or tasks.get("missing")
+            or any("task list" in str(e) and status_of(e) == 404 for e in tasks.get("errors", []))
             or any(i.get("status") == "UNMAPPED_SOURCE" for i in tasks.get("notCopied", []))):
         jobs.append(("tasks", lambda: __import__("tasks_engine").TasksMigrator(auth, db, settings, user, target).run()))
     # A contact deleted on the target, or one added on the source after the run (unmappedSource: the check cannot
     # match it, so it reads INCOMPLETE and no gate lists it -- err:contacts.unmapped_source, VM, 29 Nov 2026): the
     # contacts pass copies what is missing and adopts any earlier copy by its marker, never a second one.
-    if (any("not on the target" in str(m.get("why")) for m in contacts.get("missing", []))
+    if (labels or people or any("not on the target" in str(m.get("why")) for m in contacts.get("missing", []))
             or contacts.get("unmappedSource")):
-        jobs.append(("contacts", lambda: __import__("contacts_engine").ContactsMigrator(auth, db, settings, user, target).run()))
+        def run_contacts():
+            engine = __import__("contacts_engine").ContactsMigrator(auth, db, settings, user, target)
+            engine.again = people
+            return engine.run()
+        jobs.append(("contacts", run_contacts))
     if drafts:
         def run_drafts():
             from migration_checks import reopen_missing_messages
@@ -1183,8 +1200,8 @@ def recopy_gone_items(auth, db, settings, user, per) -> dict:
         try:
             stats = job() or {}
             out["recopied"].append(name)
-            out["changed"] += int(stats.get("recopied_missing", 0) or 0) + int(stats.get("drafts_inserted", 0) or 0) \
-                + int(stats.get("tasks", 0) or 0) + int(stats.get("contacts", 0) or 0)
+            out["changed"] += sum(int(stats.get(k, 0) or 0) for k in (
+                "recopied_missing", "drafts_inserted", "tasks", "contacts", "updated", "labelled", "lists_followed", "reordered"))
         except Exception as exc:      # noqa: BLE001 - one service failing must not stop the others
             out["errors"].append(f"{name}: {error_detail(exc)}")
     return out
@@ -1536,12 +1553,13 @@ def repair_calendar(auth, db, settings, user, result, apply=False):
     missing = [
         i for i in result.get("notCopied", []) if i.get("type") in ("calendar", "event")
     ]
+    gone = result.get("missing", [])
     # A copy that says something else than its event (its files left out before lesson 167, its colour or repeat before
     # lesson 244): the engine's own update brings it in step, a catch-up does not once the event reads as carried. What
     # became of a cancelled event stays a person's, a guest's cancelled copy is added again below.
     behind = [i for i in result.get("differences", []) if not i.get("scope")
               and not any(str(d).startswith("status:") and "cancelled" in str(d) for d in i.get("diffs", []))]
-    out["candidates"] = len(work) + len(missing) + len(behind)
+    out["candidates"] = len(work) + len(missing) + len(behind) + len(gone)
     guests = readd_cancelled_guests(auth, db, settings, user, result, apply)
     if guests["candidates"]:
         out["guests"] = guests
@@ -1564,6 +1582,28 @@ def repair_calendar(auth, db, settings, user, result, apply=False):
                 lambda: gm.src.events().get(calendarId=cal, eventId=eid).execute()),
                 "primary" if cal == "primary" else db.get_target_id(user, cal, "calendar"), cal)
             out["changed"] += gm.stats["updated"] - before
+        except Exception as exc:      # noqa: BLE001 - one event failing never stops the rest
+            out["errors"].append(error_detail(exc))
+    # Gone from the new account: a calendar is made again with its events, an event on its own.
+    if any(db.get_target_id(user, i["source"], "calendar") for i in gone):
+        try:
+            gm._migrate_secondary_calendars(None)
+            out["changed"] += gm.stats.get("recopied_missing", 0)
+        except Exception as exc:      # noqa: BLE001 - the rest of the calendar is repaired without it
+            out["errors"].append(error_detail(exc))
+    lost = {(i["source"], i["target"]) for i in gone}
+    for key, copy in db.mapped_ids(user, ("event",)).items() if lost else ():
+        cal, _, eid = key.partition("::")
+        there = "primary" if cal == "primary" else db.get_target_id(user, cal, "calendar")
+        if (eid, copy) not in lost or not there:
+            continue
+        _stop_check()
+        try:
+            if not gm._event_on(gm.tgt, there, copy):
+                event = gm._retry(lambda c=cal, e=eid: gm.src.events().get(calendarId=c, eventId=e).execute())
+                db.forget_mapping(user, key, "event")
+                gm.migrate_event(event, there, cal)
+                out["changed"] += 1
         except Exception as exc:      # noqa: BLE001 - one event failing never stops the rest
             out["errors"].append(error_detail(exc))
     for item in missing:
@@ -1693,11 +1733,13 @@ def repair_calendar(auth, db, settings, user, result, apply=False):
                 source_entry = gm._retry(
                     lambda: gm.src.calendarList().get(calendarId=sid).execute()
                 )
-                body, rgb = list_settings(source_entry)
+                here = target if tid == "primary" else tid      # as the engine: a patch through the alias is refused
+                body, rgb = list_settings(source_entry, gm._retry(
+                    lambda: gm.tgt.calendarList().get(calendarId=here).execute()))
                 gm._retry(
                     lambda: (
                         gm.tgt.calendarList()
-                        .patch(calendarId=tid, body=body, colorRgbFormat=rgb)
+                        .patch(calendarId=here, body=body, colorRgbFormat=rgb)
                         .execute()
                     )
                 )
@@ -1710,11 +1752,11 @@ def repair_calendar(auth, db, settings, user, result, apply=False):
                             gm.tgt.calendars()
                             .patch(
                                 calendarId=tid,
-                                body={
+                                body={"description": "", **{      # Google leaves out an empty one
                                     k: metadata[k]
                                     for k in ("summary", "description", "timeZone")
                                     if k in metadata
-                                },
+                                }},
                             )
                             .execute()
                         )
@@ -1740,9 +1782,9 @@ def repair_calendar(auth, db, settings, user, result, apply=False):
                 )
                 body, rgb = list_settings(source_entry)
                 try:
-                    gm._retry(
+                    body = list_settings(source_entry, gm._retry(
                         lambda: gm.tgt.calendarList().get(calendarId=tid).execute()
-                    )
+                    ))[0]
                 except Exception as exc:
 
                     if status_of(exc) != 404:

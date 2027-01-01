@@ -924,6 +924,8 @@ class Cycle:
                 before = len(self.db.mapped_ids(src, ("task",)))
                 tm._migrate_tasks(tl["id"], tgt_list)
                 self.count("tasks", "new", len(self.db.mapped_ids(src, ("task",))) - before)
+            elif changed:
+                tm._follow_order(tl["id"], list(tm._iter_tasks(tl["id"])), tgt_list)
         if not shutdown_requested():
             self.db.set_mirror_marker(src, "tasks", started)
 

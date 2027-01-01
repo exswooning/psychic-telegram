@@ -23,19 +23,22 @@ and a flattened checklist looks complete while having lost its structure.
 
 A task made without naming the one before it goes to the top of its list, so
 siblings are made from the last to the first: from the first on, every list
-arrived upside down (lesson 236). A list put in another order later keeps the
-order it was migrated in.
+arrived upside down (lesson 236). One put in another order later follows
+(_follow_order).
 """
 
 from __future__ import annotations
 
+import json
 import logging
+from difflib import SequenceMatcher
+
 import failpoints
 
 from sample_budget import Budget
 from pagination import next_page_token
 
-from account_in_use import edited_there, follows, keeps, kept_time, taken_along
+from account_in_use import edited_there, follows, keeps, kept_time, taken_along, written_now
 from verification_reads import status_of
 from resilience import (PermanentAPIError, RateLimiter, retry_on_google_error,
                         shutdown_requested)
@@ -53,6 +56,21 @@ SHOWN = {"showCompleted": True, "showHidden": True, "showDeleted": False, "showA
 def _task_key(task: dict, parent: str | None) -> tuple:
     """What a copy shares with its source: title, notes, due day, and its parent on the target."""
     return (task.get("title") or "", task.get("notes") or "", (task.get("due") or "")[:10], parent or "")
+
+
+def orders(tasks, copies: dict, there: dict):
+    """For a list's own tasks, and for those under each task: their copies as the old account has them in order, and as the
+    new one does. Only open ones (Google shows a finished one by its day) whose copy is in the same place. `there`: the
+    copies of this list by id."""
+    rows: dict = {}
+    for t in sorted(tasks, key=lambda t: t.get("position") or ""):
+        i = copies.get(t["id"])
+        copy = there.get(i)
+        if copy and "completed" not in (t.get("status"), copy.get("status")) and copies.get(t.get("parent")) == copy.get("parent"):
+            rows.setdefault(t.get("parent"), []).append(i)
+    for row in rows.values():
+        yield row, sorted(row, key=lambda i: there[i].get("position") or "")
+
 
 class TasksMigrator:
     # Unlimited by default, and shared: an unlimited Budget never changes, so this is
@@ -331,6 +349,11 @@ class TasksMigrator:
                     emit(t["id"], new_id if at else None, at or tgt_list)
 
         emit("", None, tgt_list)
+        if not self.settings.dry_run and not shutdown_requested():
+            try:
+                self._follow_order(src_list, tasks, tgt_list)
+            except (PermanentAPIError, RuntimeError) as exc:      # tried again by the next pass
+                log.warning("[%s] the order of task list %s could not be brought in line: %s", self.source_user, src_list, exc)
         # A subtask whose parent was not listed (or could not be copied) was left out with no record: it goes to the
         # top of the list, named, rather than nowhere (lesson 165).
         listed = {t["id"] for t in tasks}
@@ -393,7 +416,7 @@ class TasksMigrator:
                     self.stats["skipped"] += 1      # done, edited or deleted in the new account: it stays (lesson 211)
                     return
             self.limiter.acquire()
-            self._retry(lambda: self.tgt.tasks().patch(
+            now = self._retry(lambda: self.tgt.tasks().patch(
                 tasklist=tgt_list, task=target_id, body=body).execute())
         except (PermanentAPIError, RuntimeError) as exc:
             if keeps(self.settings) and status_of(exc) == 404:      # deleted there, and Google has forgotten it
@@ -403,18 +426,20 @@ class TasksMigrator:
                               f"update: {exc}")
             self.stats["failed"] += 1
             return
+        if self._where is not None:
+            self._where[target_id] = (tgt_list, now)
         self.db.log_audit(self.source_user, src_id, "task", "SUCCESS",
                           modified_time=task.get("updated"))
         self.stats["updated"] += 1
 
-    def _follow_place(self, src_id: str, target_id: str, tgt_list: str, parent: str | None) -> None:
+    def _follow_place(self, src_id: str, target_id: str, tgt_list: str, parent: str | None, previous: str | None = None) -> None:
         """A task moved to another list, or under another task, in the old account since it was migrated. Until lesson 235
         its copy stayed where it was first put, read as missing there, and no later edit of it could be carried."""
         at, there = (self._where or {}).get(target_id, (None, {}))
         key, place = f"tasks:place:{src_id}", [tgt_list, parent]
         if not at or not follows(self.db, self.settings, self.source_user, key, place, [at, there.get("parent")]):
             return
-        kw = {"tasklist": at, "task": target_id, **({"parent": parent} if parent else {}),
+        kw = {"tasklist": at, "task": target_id, **({"parent": parent} if parent else {}), **({"previous": previous} if previous else {}),
               **({"destinationTasklist": tgt_list} if at != tgt_list else {})}
         when = kept_time(self.db, self.source_user, src_id, "task", there.get("updated"))
         try:
@@ -428,6 +453,8 @@ class TasksMigrator:
                     now, t = self._where.get(copy) or (None, {})
                     if now == tgt_list and t.get("parent") == new_id:
                         taken_along(self.db, self.source_user, f"tasks:place:{child}", [at, target_id], [tgt_list, new_id])
+            else:
+                self._where[new_id] = (at, {**there, "parent": parent, "position": None})
         except (PermanentAPIError, RuntimeError) as exc:
             self.db.log_audit(self.source_user, src_id, "task", "FAILED", f"move: {exc}", at=when)
             self.stats["failed"] += 1
@@ -435,6 +462,36 @@ class TasksMigrator:
         self.db.setting_carried(self.source_user, key, place, place)
         self.db.log_audit(self.source_user, src_id, "task", "SUCCESS", at=when)
         self.stats["moved"] = self.stats.get("moved", 0) + 1
+
+    def _follow_order(self, src_list: str, tasks: list[dict], tgt_list: str) -> None:
+        """A list whose tasks were put in another order in the old account since it was migrated (lesson 265). Somebody who
+        works in the new account keeps their own: two tasks there no longer stand as they did after the last pass."""
+        if any(at == tgt_list and not t.get("position") for at, t in (self._where or {}).values()):
+            self._read_list(tgt_list)      # one was made or moved in this pass: where Google put it
+        copies = self.db.mapped_ids(self.source_user, ("task",))
+        there = {i: t for i, (at, t) in (self._where or {}).items() if at == tgt_list}
+        rows, key = list(orders(tasks, copies, there)), f"setting:tasks:order:{src_list}"
+        now = [want for want, _ in rows]
+        was = json.loads((self.db.mirror_fingerprint(self.source_user, key) or {}).get("parents") or "null")
+        theirs = was is None or any([i for i in have if i in row] != [i for i in row if i in have] for row in was for _, have in rows)
+        if theirs and keeps(self.settings) and any(want != have for want, have in rows):
+            return
+        src_of = {t: s for s, t in copies.items()}
+        for want, have in rows:
+            stay = {t for b in SequenceMatcher(None, have, want, autojunk=False).get_matching_blocks() for t in want[b.b:b.b + b.size]}
+            for above, tid in zip([None, *want], want):
+                if tid in stay:
+                    continue
+                parent, src_id = there[tid].get("parent"), src_of[tid]
+                edited = edited_there(self.db, self.source_user, src_id, "task", there[tid].get("updated"))
+                self.limiter.acquire()
+                self._retry(lambda: self.tgt.tasks().move(tasklist=tgt_list, task=tid, **({"parent": parent} if parent else {}),
+                                                          **({"previous": above} if above else {})).execute())
+                if not edited:
+                    written_now(self.db, self.source_user, [src_id], "task")
+                self.stats["reordered"] = self.stats.get("reordered", 0) + 1
+        if now != was:
+            self.db.put_mirror_fingerprint(self.source_user, key, parents=json.dumps(now))
 
     def _create_task(self, task: dict, tgt_list: str,
                      parent: str | None, previous: str | None = None) -> str | None:
@@ -455,7 +512,7 @@ class TasksMigrator:
                 self._patch_existing(src_id, existing, task, tgt_list)
             else:
                 self.stats["skipped"] += 1
-            self._follow_place(src_id, existing, tgt_list, parent)
+            self._follow_place(src_id, existing, tgt_list, parent, previous)
             return self.db.get_target_id(self.source_user, src_id, "task")
         if self.settings.dry_run:
             self.stats["tasks"] += 1

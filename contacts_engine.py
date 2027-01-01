@@ -13,8 +13,8 @@ technically successful migration feel like a failure.
 What migrates
 -------------
 Names, every email address and phone number, organisations, addresses,
-birthdays, biographies, URLs, the contact groups ("labels") a contact
-belongs to and whether it is starred. Group membership is applied after the
+birthdays, other dates, notes, URLs, chat names, a contact's own photo, the
+contact groups ("labels") it belongs to and whether it is starred. Group membership is applied after the
 contacts exist, because a group cannot reference a person who has not been
 created yet; it is compared again in every catch-up (_follow_members).
 
@@ -36,32 +36,29 @@ import failpoints
 from sample_budget import Budget
 from pagination import next_page_token
 
-from account_in_use import edited_there, follows, keeps, kept_time
-from db import utc_now
+from account_in_use import edited_there, follows, keeps, kept_time, written_now
 from verification_reads import status_of
 from resilience import (PermanentAPIError, RateLimiter, retry_on_google_error,
                         shutdown_requested)
 
 log = logging.getLogger(__name__)
 
-# Everything worth copying off a Person. Requested explicitly because the API
-# returns almost nothing by default.
-PERSON_FIELDS = (
-    "names,emailAddresses,phoneNumbers,organizations,addresses,biographies,"
-    "birthdays,urls,memberships,nicknames,occupations,relations,userDefined,photos,"
-    # metadata carries sources[].updateTime, which is the only way to tell a
-    # contact that has changed since it was copied from one that has not.
-    # Without it every already-migrated contact looks identical forever.
-    "metadata"
-)
-
+# An anniversary, a chat name and the like: left behind without a word until lesson 266. Only what stands in the contact
+# itself: of somebody with a Google account, People adds their public profile.
+ALSO = ("events", "imClients", "sipAddresses", "calendarUrls", "externalIds", "genders", "interests", "locales", "locations",
+        "miscKeywords")
 # Fields accepted on create. `memberships` is deliberately absent: group
 # membership is applied in a second pass, once both sides exist.
 WRITE_FIELDS = [
     "names", "emailAddresses", "phoneNumbers", "organizations", "addresses",
     "biographies", "birthdays", "urls", "nicknames", "occupations",
-    "relations", "userDefined",
+    "relations", "userDefined", *ALSO,
 ]
+# Everything worth copying off a Person. Requested explicitly because the API
+# returns almost nothing by default. metadata carries sources[].updateTime, which
+# is the only way to tell a contact that has changed since it was copied from one
+# that has not. Without it every already-migrated contact looks identical forever.
+PERSON_FIELDS = ",".join((*WRITE_FIELDS, "memberships", "photos", "metadata"))
 
 
 def _strip_source_metadata(value):
@@ -103,6 +100,11 @@ def _name_text(name: dict) -> str:
                     if str(name.get(field) or "").strip())
 
 
+def _source(value: dict) -> str | None:
+    """Whether a value stands in the contact itself (CONTACT) or in the person's Google profile."""
+    return ((value.get("metadata") or {}).get("source") or {}).get("type")
+
+
 def _contact_write_body(person: dict) -> tuple[dict, int]:
     """Build a People API write body, collapsing source/profile name variants.
 
@@ -113,8 +115,13 @@ def _contact_write_body(person: dict) -> tuple[dict, int]:
     primary (or first) structured name and retain distinct alternatives as
     nicknames so their searchable text is not discarded.
     """
-    body = {field: _strip_source_metadata(person[field])
-            for field in WRITE_FIELDS if person.get(field)}
+    body = {}
+    for field in WRITE_FIELDS:
+        values = [v for v in person.get(field) or [] if field not in ALSO or _source(v) in (None, "CONTACT")]
+        if field in ("birthdays", "biographies", "genders"):      # of these Google takes one, and refuses the whole contact for two
+            values = sorted(values, key=lambda v: _source(v) != "CONTACT")[:1]
+        if values:
+            body[field] = _strip_source_metadata(values)
     names = person.get("names") or []
     if len(names) <= 1:
         return body, 0
@@ -209,6 +216,7 @@ class ContactsMigrator:
     # safe for every instance -- including ones built without __init__ (tests do).
     # __init__ replaces it with the run's own when a sample is asked for.
     budget = Budget(None)
+    again: frozenset | set = frozenset()      # contacts whose copies are written again though nothing changed (a repair)
 
     def __init__(self, auth, db, settings, source_user: str, target_user: str):
         self.budget = Budget(getattr(settings, "sample_limit", None))
@@ -399,9 +407,7 @@ class ContactsMigrator:
             if done:      # Bitport's own write, not an edit by the person (account_in_use.edited_there)
                 ours = [r for rn, r in (*put.items(), *off.items())
                         if not kept_time(self.db, self.source_user, r, "contact", _own_time(live.get(rn) or {}))]
-                with self.db.write() as conn:
-                    conn.executemany("UPDATE audit_log SET timestamp=? WHERE source_user=? AND item_id=? AND item_type='contact'",
-                                     [(utc_now(), self.source_user, r) for r in ours])
+                written_now(self.db, self.source_user, ours, "contact")
 
     def _modify_members(self, group: str, target: str, add: list, remove: list) -> bool:
         work = [("resourceNamesToAdd", rn) for rn in add] + [("resourceNamesToRemove", rn) for rn in remove]
@@ -537,7 +543,7 @@ class ContactsMigrator:
         row = self.db.get_audit(self.source_user, rid, "contact")
         seen = row["modified_time"] if row else None      # also of one whose last update failed: it is tried again
         now = _update_time(person)
-        return bool(seen and now and now > seen)
+        return rid in self.again or bool(seen and now and now > seen)
 
     def _patch_existing(self, rid: str, target_rid: str, person: dict) -> None:
         """Carry a source-side edit onto the copy already made.

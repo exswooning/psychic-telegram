@@ -562,6 +562,25 @@ def _calendar_key(v, rule, cid="primary"):
     return kind, value.lower(), rule.get("role")
 
 
+def _off_there_too(v, tgt, event, cid, destination, live) -> bool:
+    """A cancelled day with no record of its own: nothing had to be cancelled in the new calendar, for its series was
+    cancelled as a whole, or has no such day there. Each was named as not migrated, for good (lesson 265)."""
+    series, day = event.get("recurringEventId"), event.get("originalStartTime") or {}
+    if series not in live:
+        return True
+    copy = v.db.get_target_id(v.src_user, f"{cid}::{series}", "event")
+    if not copy:
+        return False
+    at = {"originalStart": day["dateTime"]} if day.get("dateTime") else {}      # an all-day series has only dates to go by
+    try:
+        on = pages(v, lambda token: tgt.events().instances(calendarId=destination, eventId=copy, pageToken=token, **at), "items")
+    except Exception as exc:      # noqa: BLE001
+        if status_of(exc) != 404:
+            raise
+        return True      # the whole series is gone there: said by the events' own comparison
+    return not any((d.get("originalStartTime") or {}).get("date") == day.get("date") for d in on if d.get("status") != "cancelled")
+
+
 def calendar(v, result):
     from calendar_engine import googles_own, list_settings, own_calendar
 
@@ -715,9 +734,11 @@ def calendar(v, result):
         )
         stats["events"] += len(events)
         existing = {i.get("id") for i in result["notCopied"]}
+        live = {e["id"] for e in events if e.get("status") != "cancelled"}
         for event in events:
             key = cid + "::" + event["id"]
-            if key not in events_known and key not in existing:
+            if key not in events_known and key not in existing and not (
+                    event.get("status") == "cancelled" and _off_there_too(v, tgt, event, cid, destination, live)):
                 result["notCopied"].append(
                     {
                         "type": "event",
@@ -844,20 +865,28 @@ def calendar(v, result):
         )
 
 
-def _settings_view(read) -> dict:
+def _settings_view(read, address=lambda a: a) -> dict:
     """What Bitport carries of one mailbox's settings (gmail_engine._migrate_settings), read for comparison.
-    `read(name)` returns the API response for one settings call; a call the client cannot make reads as None."""
+    `read(name)` returns the API response for one settings call; a call the client cannot make reads as None.
+    `address`: an old address as the new Workspace has it."""
+    from gmail_engine import label_shown
     out = {}
+    labels = {l["id"]: l for l in (read("labels") or {}).get("labels", [])}
+    out["labels"] = {l["name"]: [l.get("color"), label_shown(l)] for l in labels.values() if l.get("type") == "user"}
     send_as = (read("sendAs") or {}).get("sendAs", [])
     primary = next((e for e in send_as if e.get("isPrimary")), {})
     out["signature"] = " ".join((primary.get("signature") or "").split())
     out["sender name"] = primary.get("displayName") or ""
-    out["filters"] = sorted(json.dumps(f.get("criteria") or {}, sort_keys=True)
+    does = lambda action: {k: address(v.lower()) if k == "forward" else sorted(labels.get(i, {}).get("name", i) for i in v)      # noqa: E731
+                           for k, v in action.items() if v}
+    out["filters"] = sorted(json.dumps([f.get("criteria") or {}, does(f["action"])], sort_keys=True)
                             for f in (read("filters") or {}).get("filter", []) if any((f.get("action") or {}).values()))
-    out["forwarding addresses"] = sorted((a.get("forwardingEmail") or "").lower()
+    out["forwarding addresses"] = sorted(address((a.get("forwardingEmail") or "").lower())
                                          for a in (read("forwardingAddresses") or {}).get("forwardingAddresses", []))
+    auto = read("autoForwarding") or {}
+    out["automatic forwarding"] = address((auto.get("emailAddress") or "").lower()) if auto.get("enabled") else ""
     vac = read("vacation") or {}
-    out["vacation responder"] = [bool(vac.get("enableAutoReply")), vac.get("responseSubject") or ""]
+    out["vacation responder"] = [True, vac.get("responseSubject") or ""] if vac.get("enableAutoReply") else [False]
     out["display language"] = (read("language") or {}).get("displayLanguage") or ""
     out["IMAP"] = bool((read("imap") or {}).get("enabled"))
     out["POP"] = (read("pop") or {}).get("accessWindow") or ""
@@ -865,17 +894,19 @@ def _settings_view(read) -> dict:
     return out
 
 
-def gmail_settings_check(read_source, read_target, unread=None):
+def gmail_settings_check(read_source, read_target, unread=None, address=lambda a: a):
     """The mailbox settings Bitport carries, compared (lesson 38: no check; a client found a blank signature first).
     Informational (required=False): a setting can differ by the user's own later change, never a verdict change."""
     try:
-        src, tgt = _settings_view(read_source), _settings_view(read_target)
+        src, tgt = _settings_view(read_source, address), _settings_view(read_target)
     except Exception as exc:      # noqa: BLE001 - an unreadable setting is a check not made
         return check("gmail.settings", "Filters, signature, forwarding and mailbox settings", "INCOMPLETE",
                      note=error_detail(exc), required=False)
     skip = {k for n in (unread or ()) for k in _SETTING_OF.get(n, (n,))}
     keys = [k for k in src if k not in skip]
-    differ = [k for k in keys if src[k] != tgt[k]]
+    off = sorted(name for name, look in src["labels"].items() if tgt["labels"].get(name) != look)      # others there are the person's own
+    differ = [f"labels ({', '.join(off[:5])}{' and others' if off[5:] else ''})" if k == "labels" else k
+              for k in keys if (off if k == "labels" else src[k] != tgt[k])]
     notes = (["differs: " + ", ".join(differ)] if differ else []) + (["not read: " + ", ".join(sorted(skip))] if skip else [])
     if "signature" in keys and not src["signature"]:
         # Gmail's API returns only the signature set as an address's default; a named signature with the
@@ -887,9 +918,9 @@ def gmail_settings_check(read_source, read_target, unread=None):
                  checked=len(keys), matched=len(keys) - len(differ), note="; ".join(notes) or None, required=False)
 
 
-_SETTING_OF = {"sendAs": ("signature", "sender name"), "forwardingAddresses": ("forwarding addresses",),
-               "vacation": ("vacation responder",), "language": ("display language",), "imap": ("IMAP",),
-               "pop": ("POP",)}
+_SETTING_OF = {"labels": ("labels", "filters"), "sendAs": ("signature", "sender name"), "forwardingAddresses": ("forwarding addresses",),
+               "autoForwarding": ("automatic forwarding",), "vacation": ("vacation responder",), "language": ("display language",),
+               "imap": ("IMAP",), "pop": ("POP",)}
 
 
 def finish(result, service):

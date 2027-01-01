@@ -76,6 +76,14 @@ SUPERSTARS = {"YELLOW_STAR", "ORANGE_STAR", "RED_STAR", "PURPLE_STAR", "BLUE_STA
               "RED_BANG", "ORANGE_GUILLEMET", "YELLOW_BANG", "GREEN_CHECK", "BLUE_INFO",
               "PURPLE_QUESTION"}
 
+
+def label_shown(label: dict) -> dict:
+    """Whether a label stands in the list on the left, and on the emails themselves. Every label was made visible until
+    lesson 265, also those the person had hidden. Google leaves out what was never chosen."""
+    return {"labelListVisibility": label.get("labelListVisibility") or "labelShow",
+            "messageListVisibility": label.get("messageListVisibility") or "show"}
+
+
 # Gmail's simple (non-resumable) upload path tops out at 5 MB.
 LARGE_MESSAGE_THRESHOLD = 5 * 1024 * 1024
 # Gmail's signature limit; an embedded (data:) image is what pushes one over it.
@@ -295,8 +303,7 @@ class GmailMigrator:
             if name in by_name:
                 target_id = by_name[name]
             else:
-                body = {"name": name, "labelListVisibility": "labelShow",
-                       "messageListVisibility": "show"}
+                body = {"name": name, **label_shown(l)}
                 if l.get("color"):
                     body["color"] = l["color"]
                 try:
@@ -314,28 +321,33 @@ class GmailMigrator:
                             self.db.get_label_map(self.source_user), there, by_name)
 
     def _follow_labels(self, labels: list[dict], copies: dict, there: dict, by_name: dict) -> None:
-        """A label given another name or colour in the old mailbox since it was migrated. Until lesson 235 its copy kept
-        the first one: the check compares labels by name, so every email that carries it read as different, for good."""
-        look = lambda l: [l["name"], l.get("color")]
+        """A label given another name or colour in the old mailbox since it was migrated, or hidden there. Until lesson 235
+        its copy kept the first one: the check compares labels by name, so every email that carries it read as different, for good."""
+        about = lambda l: [l["name"], l.get("color")]
         for l in labels:
-            copy, key = there.get(copies.get(l["id"])), f"gmail:label:{l['id']}"
-            if not copy or not follows(self.db, self.settings, self.source_user, key, look(l), look(copy)):
-                continue
-            if by_name.get(l["name"], copy["id"]) != copy["id"]:
+            copy, notes = there.get(copies.get(l["id"])), {f"gmail:label:{l['id']}": about, f"gmail:label_shown:{l['id']}": label_shown}
+            due = {key: look for key, look in notes.items()
+                   if copy and follows(self.db, self.settings, self.source_user, key, look(l), look(copy))}
+            if about in due.values() and by_name.get(l["name"], copy["id"]) != copy["id"]:
                 log.info("[%s] label %s is called %s now, a name another label has in the new mailbox: left",
                          self.source_user, copy["name"], l["name"])
+                due = {key: look for key, look in due.items() if look is not about}
+            if not due:
                 continue
-            body = {"name": l["name"], **({"color": l["color"]} if l.get("color") else {})}
+            body = {**({"name": l["name"], **({"color": l["color"]} if l.get("color") else {})} if about in due.values() else {}),
+                    **(label_shown(l) if label_shown in due.values() else {})}
             try:
                 done = self._retry(lambda i=copy["id"], b=body: self.tgt.users().labels().patch(
                     userId="me", id=i, body=b).execute())
             except (PermanentAPIError, RuntimeError) as exc:
-                log.warning("[%s] label %s could not be given its new name or colour: %s", self.source_user, l["name"], exc)
+                log.warning("[%s] label %s could not be given its new name or look: %s", self.source_user, l["name"], exc)
                 continue
-            by_name.pop(copy["name"], None)
-            by_name[l["name"]] = copy["id"]
-            self.db.record_label(self.source_user, l["id"], copy["id"], l["name"])
-            self.db.setting_carried(self.source_user, key, look(l), look({**body, **(done or {})}))
+            if "name" in body:
+                by_name.pop(copy["name"], None)
+                by_name[l["name"]] = copy["id"]
+                self.db.record_label(self.source_user, l["id"], copy["id"], l["name"])
+            for key, look in due.items():
+                self.db.setting_carried(self.source_user, key, look(l), look({**copy, **body, **(done or {})}))
             self.stats["labels_followed"] = self.stats.get("labels_followed", 0) + 1
 
     def _map_label_ids(self, label_ids: list[str]) -> list[str]:
