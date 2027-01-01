@@ -8,6 +8,7 @@ const map = { running: false, mapped: 2, tail: ['Schema initialised at x'], at: 
 const status = { answer: null as unknown }
 const buildIdentityMap = vi.fn()
 const startMigration = vi.fn().mockResolvedValue({ ok: true, actionId: 1, detail: '' })
+const setCatchUp = vi.fn().mockResolvedValue({ ok: true, actionId: 3, detail: '' })
 const startFullSetup = vi.fn().mockResolvedValue({ ok: true, actionId: 2, detail: '' })
 const approved = { id: 1, status: 'approved', decided_by: 'sup', decided_at: '2026-12-17T00:00:00Z', requested_by: 'op', requested_at: '2026-12-17T00:00:00Z' }
 const consent: { request: unknown } = { request: approved }
@@ -28,6 +29,7 @@ vi.mock('@/api/controlPlane', () => ({
   fetchMetrics: () => Promise.resolve(metrics),
   fetchEstimate: () => Promise.resolve(estimateResult),
   startMigration: (...a: unknown[]) => startMigration(...a),
+  setCatchUp: (...a: unknown[]) => setCatchUp(...a),
   startFullSetup: (...a: unknown[]) => startFullSetup(...a),
   fetchFullSetupStatus: () => Promise.resolve(setupStatus),
   fetchConsent: (...a: unknown[]) => (fetchConsentSpy as (...x: unknown[]) => unknown)(...a),
@@ -42,6 +44,9 @@ vi.mock('@/api/signins', () => ({
     { result: 'PENDING', found: { files: 10, messages: 100 } }, { result: 'PENDING', found: second },
     { result: null, found: null }] }),      // an outsider something is shared with
 }))
+
+const went = vi.fn()      // to the page that shows how far it is
+vi.mock('react-router-dom', async (real) => ({ ...await real<object>(), useNavigate: () => went }))
 
 const store = new Map<string, string>()
 vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null,
@@ -137,6 +142,24 @@ describe('GetStarted', () => {
     await waitFor(() => expect(screen.getByTestId('start')).toBeEnabled())
     fireEvent.click(screen.getByTestId('start'))
     await waitFor(() => expect(startMigration).toHaveBeenCalledWith('started from Get started', ['all'], [], false, 7))
+  })
+
+  // Nobody was asked, and nothing that changed afterwards ever arrived by itself (lesson 278).
+  it('has what is new brought over every half hour from the start, unless somebody chose Off', async () => {
+    cfg.source = { hasKey: true, domain: 'old.com' }; cfg.target = { hasKey: true, domain: 'new.com' }
+    const start = async (off: boolean) => {
+      startMigration.mockClear(); setCatchUp.mockClear()
+      const { unmount } = show()
+      await waitFor(() => expect(screen.getByTestId('start')).toBeEnabled())
+      if (off) fireEvent.change(screen.getByTestId('keep-up'), { target: { value: '0' } })
+      fireEvent.click(screen.getByTestId('start'))
+      await waitFor(() => expect(startMigration).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(went).toHaveBeenCalled())
+      unmount(); went.mockClear()
+      return setCatchUp.mock.calls
+    }
+    expect(await start(false)).toEqual([[7, 0.5, 'chosen in Get started']])
+    expect(await start(true)).toEqual([])
   })
 
   it('before any run, the time comes from the scan at this system\'s own measured speed', async () => {

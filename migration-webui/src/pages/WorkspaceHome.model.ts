@@ -13,7 +13,7 @@ export function needsYou(v: StatusView, cutover: Cutover | null, id: number): Ne
   if (state === 'approved' || state === 'empty') return []
   const stopped = state === 'attention' ? [{ title: moved ? 'Carry on migrating' : 'Start migrating', to: `${page}?run=full`,
     detail: `Nothing is running, and ${plural(total - moved, 'person is', 'people are')} not finished. Nothing is migrated twice.` }] : []
-  const people = v.attention.filter((a) => a.who !== 'Bitport').map((a) => ({ title: a.user, detail: a.note, to: `${page}?tab=people` }))
+  const people = v.attention.filter((a) => a.who !== 'Bitport').map((a) => ({ title: a.user, detail: a.note, to: `${page}?tab=${a.tab ?? 'people'}` }))
   const found = (v.check?.left ?? []).filter((l) => l.who === 'Needs you').map((l) => ({ title: l.title, to: `${page}?tab=checks`,
     detail: `${plural(l.items, 'item', 'items')} · ${names(l.accounts)}${l.todo ? `. ${l.todo}` : ''}` }))
   const switching = state === 'all_moved' || !!cutover?.switch

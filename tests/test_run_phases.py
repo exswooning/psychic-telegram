@@ -77,7 +77,7 @@ class TestTheRecord:
         assert states(db)["repair"] == "STOPPED"
 
     def test_follow_on_kinds(self):
-        assert rp.follow_on_name("tally@a,b") == "tally" and rp.follow_on_name("repair") == "repair"
+        assert rp.follow_on_name("tally@a,b") == rp.follow_on_name("tally-check@a,b") == "tally" and rp.follow_on_name("repair") == "repair"
         assert rp.follow_on_name("tally_fix") is None and rp.follow_on_name("verify-repair:x") is None
 
 

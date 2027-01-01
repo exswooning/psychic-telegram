@@ -104,6 +104,11 @@ class TestAfterASplitRun:
         wired["progress"]["done"] = 0
         assert not A._start_dms(3, require_clean=True, why="x")[0] and not wired["jobs"]
 
+    def test_without_an_administrator_there_is_nothing_to_start_and_nothing_to_alarm(self, wired, monkeypatch):
+        monkeypatch.setattr(_Settings, "source_auth", "user", raising=False)
+        ok, why = A._start_dms(3, require_clean=True, why="x")
+        assert not ok and "no import by Google" in why and not wired["jobs"] and not wired["incidents"]
+
     def test_every_start_is_in_the_audit_log(self, cp, wired):
         A._start_dms(3, require_clean=True, why="started automatically: the split finished")
         with cpdb.ro() as c:

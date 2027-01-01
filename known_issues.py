@@ -936,9 +936,24 @@ PLAIN = {
 }
 
 
+# What the parity gate finds itself, with no finding of a check behind it (parity_gate.assess).
+GATE = {
+    "shared_drive.not_copied": ("A shared drive, or a folder in one, is not migrated",
+        "Nobody Bitport can work with may open it. In the old Workspace, make somebody who is migrated a manager of it, or have one "
+        "of its managers sign in to Bitport if it works with everyone's own sign-in. The next catch-up migrates it."),
+    "run.failed": ("Something was refused and is tried again", "Nothing to do yet. Bitport tries it again with every catch-up."),
+}
+_THINGS = {"drive": "Files or folders", "gmail": "Emails", "calendar": "Events", "contacts": "Contacts", "tasks": "To-dos",
+           "directory": "Profile details"}
+_STATES = {"missing": "are missing in the new account", "extras": "are only in the new account", "differences": "differ",
+           "duplicates": "are in the new account twice", "notCopied": "are not migrated", "errors": "could not be compared"}
+
+
 def for_a_person(kind: str) -> tuple[str, str]:
     """(title, what to do) for a kind only a person can clear. One nothing names yet gets the general way."""
-    if kind in PLAIN:
-        return PLAIN[kind]
-    title = next((k[3] for k in [*ISSUES, *RUN_KINDS] if k[0] == kind), "Something that has no name yet")
+    if kind in PLAIN or kind in GATE:
+        return PLAIN.get(kind) or GATE[kind]
+    service, _, state = kind.partition(".")
+    title = next((k[3] for k in [*ISSUES, *RUN_KINDS] if k[0] == kind),
+                 f"{_THINGS[service]} {_STATES[state]}" if service in _THINGS and state in _STATES else "Something that has no name yet")
     return title, f"Compare the old and the new version. If the new one is fine, {_LEAVE}. If not, {_ASK[0].lower()}{_ASK[1:]}."

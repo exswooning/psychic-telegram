@@ -84,6 +84,8 @@ def step_dms(ctx) -> str:
     from api_server import _export_identities_csv, PY
     from config import Settings
     st = Settings(account_id=ctx["aid"])
+    if getattr(st, "source_auth", "key") == "user":
+        return "without an administrator of the old Workspace there is no import by Google: every email went with the Delta"
     env = webui._dms_env(ctx["aid"])
     if not env.get("DWD_PASSWORD"):
         raise StepFailed("no Admin console login on this box for the target admin: Google's import cannot be started")

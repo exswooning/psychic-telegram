@@ -2004,7 +2004,7 @@ def _ensure_target_accounts(auth: AuthManager, settings: Settings,
     # Whose mail came over had a licence: if there is none now, somebody took it away.
     targets = [t for s, t in pairs if t.strip().lower() not in failures
                and not (catch_up and "gmail" in db.services_done(s))]
-    licensed = _license_run_accounts(settings, targets)
+    licensed = _license_run_accounts(settings, targets, db)
     if late:
         _wait_until_usable(auth, late)
     if licensed:
@@ -2012,7 +2012,7 @@ def _ensure_target_accounts(auth: AuthManager, settings: Settings,
     return {source for source, target in pairs if target.strip().lower() in failures}
 
 
-def _license_run_accounts(settings: Settings, emails: list[str]) -> list[str]:
+def _license_run_accounts(settings: Settings, emails: list[str], db=None) -> list[str]:
     """Give every target account this run writes into a licence, if it has none, of the
     SKU the tenant already uses. Live, mdharan.com: three accounts created for a pilot had
     no licence -- "Mail service not enabled", "must be signed up for Google Calendar",
@@ -2033,20 +2033,39 @@ def _license_run_accounts(settings: Settings, emails: list[str]) -> list[str]:
     held = {k.lower(): v for k, v in held.items()}
     skus = collections.Counter(v for v in held.values() if v)
     missing = [e for e in emails if not held.get(e.lower())]
-    if not missing:
-        return []
-    if not skus:
+    sku, done, why = skus.most_common(1)[0][0] if skus else None, [], "nobody there has one it could go by"
+    if missing and not sku:
         log.warning("%d target account(s) have no licence and none on the tenant to copy: %s",
                     len(missing), ", ".join(missing[:10]))
-        return []
-    sku = skus.most_common(1)[0][0]
-    done = []
-    for e in missing:
+    for e in missing if sku else ():
         ok, msg = tenant_inventory.assign_license(settings, "target", e, sku)
         (log.info if ok else log.warning)("licence for %s: %s", e, msg)
         if ok:
             done.append(e)
+        else:
+            why = "none is free" if "enough available licenses" in msg else f"Google's answer: {msg}"
+    _say_who_has_no_licence(settings, db, {e for e, sku in held.items() if sku} | {e.lower() for e in done},
+                            [e for e in missing if e not in done], why)
     return done
+
+
+def _say_who_has_no_licence(settings: Settings, db, held: set[str], without: list[str], why: str) -> None:
+    """Without one an account has no Drive, email or calendar, and only somebody of the client's can add one: that stood in
+    the log alone (lesson 277). Closed once nobody whose email is still to come lacks one."""
+    import domain_rename
+    try:
+        if without:
+            n, more = len(without), f" and {len(without) - 10} more" if len(without) > 10 else ""
+            domain_rename._incident(settings.account_id, "licences", (
+                f"{n} {'person has' if n == 1 else 'people have'} no licence in the new Workspace"), (
+                f"{', '.join(without[:10])}{more}: Bitport could not give them one ({why}). Without a licence an account has no "
+                "Drive, email or calendar, so nothing can be migrated into it. Add one for each of them, where the new Workspace "
+                "was bought or under Billing on admin.google.com. The next catch-up then hands them out and goes on by itself."))
+        elif db is not None and all(r["target_email"].lower() in held or "gmail" in db.services_done(r["source_email"])
+                                    for r in db.all_identities() if r["entity_type"] == "user" and r["target_email"]):
+            domain_rename._close(settings.account_id, ("licences",), "everybody in this migration has a licence now")
+    except Exception as exc:      # noqa: BLE001 - a notice never stops a run
+        log.warning("could not say who has no licence: %s", str(exc)[:200])
 
 
 def _wait_until_mail(auth, emails: list[str], timeout_s: float = 900, every_s: float = 30,

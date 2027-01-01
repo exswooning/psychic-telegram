@@ -1,6 +1,8 @@
-"""A whole migration without an administrator, as it will run for a client: Bitport's own API, jobs and follow-ups, against
-two Workspaces that refuse what Google refuses there. December's live test had accounts waiting in the new Workspace and
-somebody starting each step by hand; this has neither."""
+"""A whole migration without an administrator, as it will run for a client: Bitport's own API, jobs, follow-ups and watchers,
+against two Workspaces that refuse what Google refuses there. December's live test had accounts waiting in the new Workspace
+and somebody starting each step by hand; this has neither. Then what happens in the weeks until the domain switch: somebody
+signs in later, ends their sign-in, loses their new account, there is no licence, and the end."""
+import asyncio
 import base64
 import contextlib
 import functools
@@ -330,11 +332,13 @@ class Job:
         self.out = os.fdopen(os.dup(stdout.fileno()), "a", buffering=1) if hasattr(stdout, "fileno") else io.StringIO()
         self.name = os.path.basename(argv[1])[:-3]
         Job.all.append(self)
+        # A job that another one starts (the final checks their Delta) runs inside it: the one that started it waits.
+        self.turn = contextlib.nullcontext() if threading.current_thread().name.startswith("job-") else Job.turn
         threading.Thread(target=self.run, daemon=True, name=f"job-{self.name}").start()
 
     def run(self):
         import main
-        with Job.turn:
+        with self.turn:
             before, rc = dict(os.environ), 1
             hear = logging.StreamHandler(self.out)
             hear.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s [%(threadName)-14s] %(name)s: %(message)s"))
@@ -422,6 +426,44 @@ class Bitport:
             time.sleep(0.02)
         raise AssertionError(f"still busy: {left} {jobs} {job_queue.waiting()} {follow_ons.pending()}")
 
+    def look(self):
+        """One round of what Bitport watches by itself, minute after minute."""
+        import api_server
+        import oversight
+        import run_watch
+        import job_admission
+        self.watcher = self.__dict__.get("watcher") or run_watch.Watcher(
+            list_active=job_admission.list_active, is_live=job_admission.is_live, make_report=api_server._watch_make_report,
+            ledger_path_for=api_server._account_db_path, rc_for=api_server._watch_rc_for,
+            transcript_for=api_server._watch_transcript, log_path_for=api_server._watch_log_path)
+        self.watcher._swept_at = 0
+        self.watcher.tick()
+        api_server._dispatch_verification_repairs()
+        assert oversight.run_once()["failed"] == {}
+        asyncio.run(api_server._domain_rename_sweep())
+        self.settle()
+        self.watcher._swept_at = 0      # what a run has put right is closed once a minute
+        self.watcher.tick()
+
+    def every_half_hour(self):
+        r = self.client.put("/api/v2/catch-up", json={"reason": "rehearsal", "account_id": self.aid, "every_hours": 0.5})
+        assert r.status_code == 200, r.text
+
+    def catch_up(self):
+        """Half an hour later: what is due starts, everything that follows it, and one look at it all."""
+        import api_server
+        import control_plane_db as cpdb
+        with cpdb.rw() as c:
+            c.execute("UPDATE catch_up_schedules SET last_started_at='2026-12-31T00:00:00Z', set_at='2026-12-31T00:00:00Z'")
+            c.execute("UPDATE run_events SET started_at='2026-12-31T00:00:00Z' WHERE job_name='delta'")
+        asyncio.run(api_server._start_what_is_due())
+        self.settle()
+        self.look()
+
+    def needs_you(self):
+        """{what waits for a person, as the page and the message to the operator say it: what to do}."""
+        return {a["user"]: a["note"] for a in self.get("status")["attention"]}
+
     def ledger(self, sql, *args):
         from config import Settings
         with contextlib.closing(sqlite3.connect(Settings(account_id=self.aid).db_path)) as c:
@@ -450,7 +492,7 @@ def bitport(tmp_path, monkeypatch, auth):
     monkeypatch.setattr(FakeService, "_new_id", lambda self, prefix: f"{prefix}-" + hashlib.sha1(
         f"{self.tenant} {self.owner} {next(self._ids)}".encode()).hexdigest()[:30])
     path = str(tmp_path / "control.db")
-    for k, v in {"MIGRATION_DB": path, "BITPORT_CLIENT_ORIGIN": "https://bitport.example", "BITPORT_READINESS_GATE": "1",
+    for k, v in {"MIGRATION_DB": path, "CONTROL_PLANE_DB": path, "BITPORT_CLIENT_ORIGIN": "https://bitport.example", "BITPORT_READINESS_GATE": "1",
                  "BITPORT_PREFLIGHT": "1", "VERIFY_COMMENT_SAMPLE": "20", "LOG_FILE": "", "SCRATCH_DIR": str(tmp_path / "scratch"),
                  "BITPORT_DWD_ENV": str(tmp_path / "dwd.env"), "USER_WORKERS": "2", "PER_USER_QPS": "10000", "DRIVE_WRITE_QPS": "10000",
                  "DRIVE_READ_QPS": "10000", "DRIVE_PROJECT_QPS": "10000", "MAIL_SCAN_QPS": "10000", "MAIL_SCAN_WORKERS": "2"}.items():
@@ -506,6 +548,7 @@ def bitport(tmp_path, monkeypatch, auth):
         monkeypatch.setattr(main, f"_wait_until_{name}", functools.partial(
             getattr(main, f"_wait_until_{name}"), now=lambda name=name: world.waited[name],
             sleep=lambda s, name=name: world.waited.__setitem__(name, world.waited[name] + s)))
+    monkeypatch.setattr("resilience._wait", lambda _: None)      # between two tries of a refused request
     monkeypatch.setattr(drive_engine, "STAGING_SETTLE_SEC", 0)
     monkeypatch.setattr(drive_engine, "MTIME_RECHECK_ROUNDS", 1)
     made = Settings.__post_init__
@@ -515,6 +558,10 @@ def bitport(tmp_path, monkeypatch, auth):
         self.max_retries, self.base_backoff, self.max_backoff, self.mtime_settle_sec = 4, 0.001, 0.004, 0
     monkeypatch.setattr(Settings, "__post_init__", quick)
     Job.all.clear()
+    seen = {}
+    monkeypatch.setattr("oversight.load_state", lambda *_: seen)
+    monkeypatch.setattr("oversight.save_state", lambda *_: None)
+    monkeypatch.setattr("oversight.fetch_google_status", lambda *_, **__: [])
     client = TestClient(api_server.app, cookies={"bp_session": accounts_auth.create_session(aid)},
                         headers={"X-Bitport-Migration": str(aid)})
     yield Bitport(client, aid, world, TestClient(api_server.app, base_url="https://bitport.example"))
@@ -617,10 +664,8 @@ def letters(w, name):
     return {base64.urlsafe_b64decode(m["raw"] + "===").decode().split("Subject: ")[1].splitlines()[0]: m for m in g.messages.values()}
 
 
-@pytest.fixture
-def started(company):
+def begin(b):
     """As Get started does it: the sign-in file, everybody's link, the list of people, Start."""
-    b = company.b
     r = b.client.put(f"/api/v2/signins/client?account_id={b.aid}&domain={OLD}", json=CLIENT)
     assert r.status_code == 200, r.text
     for who in ("ann", "ben"):
@@ -629,12 +674,18 @@ def started(company):
     b.settle()
     b.post("migrate/start", services=["all"], users=[], dry_run=False)
     b.settle()
+
+
+@pytest.fixture
+def started(company):
+    begin(company.b)
     return company
 
 
 def test_everything_of_everybody_who_signed_in_arrives(started):
     w = started.w
-    assert jobs() == [("init-db", 0), ("discover", 0), ("migrate", 0), ("tally", 0)]
+    # The list and the count of the old Workspace, the run, then by itself its count, the full check and its verdict (275).
+    assert jobs() == [("init-db", 0), ("discover", 0), ("migrate", 0), ("tally", 0), ("verify_sample", 0)]
     # An account for each of them, by the name their own sign-in says, with a licence before the long wait (lesson 271).
     assert {who: (a["name"]["givenName"], a["name"]["familyName"]) for who, a in w.accounts.items() if who != ADMIN} == {
         at("ann", NEW): ("Ann Marie", "Shah"), at("ben", NEW): ("Ben", ".")}
@@ -662,8 +713,6 @@ def test_everything_of_everybody_who_signed_in_arrives(started):
 
 def test_the_check_and_the_verdict_say_what_is_left_and_nothing_else(started):
     b = started.b
-    b.post("one-to-one/run")
-    b.settle()
     b.post("one-to-one/tenant/run")
     b.settle()
     assert {v for _, _, v in b.ledger("SELECT source_user, service, verdict FROM user_verification")} == {"IDENTICAL"}
@@ -671,6 +720,135 @@ def test_the_check_and_the_verdict_say_what_is_left_and_nothing_else(started):
     assert {k: s["status"] for k, s in sections.items() if k != "perUser"} == {
         "users": "IDENTICAL", "groups": "DIFFERENCES", "sharedDrives": "DIFFERENCES"}
     verdict = b.get("parity-gate")
+    assert list(b.needs_you()) == ["What is new in the old Workspace is not brought over by itself"]      # nobody chose yet (278)
     assert (verdict["users"], verdict["usersAtParity"], verdict["unverified"]) == (2, 2, [])
     [left] = verdict["differences"]      # Dan alone manages it, and he has not signed in
     assert left["kind"] == "shared_drive.not_copied" and "Archive: nobody who signed in may see who is in it" in left["detail"]
+
+
+# ------------------------------------------------------------------------------------- the weeks until the domain switch
+
+LEFT = "Everybody matches on both sides. Still open: a shared drive, or a folder in one, is not migrated."      # Dan's
+
+
+def test_who_signs_in_later_is_taken_in_and_their_shared_drive_with_them(started):
+    b, w = started.b, started.w
+    assert b.get("status")["headline"]["text"] == LEFT
+    b.every_half_hour()
+    b.sign_in("dan")
+    b.post("identities/auto-map", include_missing=True)      # "Migrate them too", on the Sign-ins card
+    b.settle()
+    b.post("migrate/start", services=["all"], users=[at("dan", OLD)], dry_run=False)
+    b.settle()
+    assert drive(w, "dan") == {"Dan.pdf": {}} and w.licences[at("dan", NEW)] == STARTER
+    b.catch_up()
+    assert jobs()[-2:] == [("delta", 0), ("verify_sample", 0)]      # no import by Google: the check follows the catch-up (275)
+    assert shared(w) == {"Archive": {"admin": "organizer", "dan": "organizer", "ben": "reader"},
+                         "Sales": {"admin": "organizer", "ann": "organizer", "ben": "writer", "dan": "writer"}}
+    assert drive(w, "ann")["Budget.pdf"] == {"ben": "writer", "dan": "reader"}
+    assert b.get("parity-gate")["verdict"] == "PARITY" and b.incidents() == [] and b.needs_you() == {}
+    assert b.get("status")["headline"]["text"] == "Everything is migrated and matches on both sides. Next: your approval."
+
+
+def test_who_ends_their_sign_in_is_left_out_and_said_once(started):
+    b, w = started.b, started.w
+    b.every_half_hour()
+    b.withdraw("ann")
+    w.old("gmail", "ann").add_message(mail(at("ben", OLD), at("ann", OLD), "New one", "later", 9), ["INBOX"])
+    w.old("drive", "ben").add_binary("Later.pdf", data=b"later")
+    for _ in range(2):
+        b.catch_up()
+        assert jobs()[-2:] == [("delta", 0), ("verify_sample", 0)]
+        [(who, todo)] = b.needs_you().items()
+        assert who == f"{at('ann', OLD)} has to sign in again" and f"?account={b.aid}&u=ann%40{OLD}" in todo
+        assert b.get("status")["headline"]["text"] == f"{LEFT} 1 person is left out for now."      # the client reads it: no name
+    assert "Later.pdf" in drive(w, "ben") and "New one" not in letters(w, "ann")
+    b.sign_in("ann")
+    b.catch_up()
+    assert set(letters(w, "ann")) == {"Budget", "Hello", "Bye", "New one"}
+    assert b.needs_you() == {} and b.get("status")["headline"]["text"] == LEFT
+
+
+def test_with_nobodys_sign_in_left_it_waits_and_says_so(started):
+    b = started.b
+    b.every_half_hour()
+    b.withdraw("ann")
+    b.withdraw("ben")
+    for _ in range(2):
+        b.catch_up()
+        assert jobs()[-1:] == [("delta", 2)]      # refused before it began, so nothing follows it and nothing crashed (279)
+        assert {i["kind"]: i["title"] for i in b.incidents() if i["kind"] != "parity_gate"} == {
+            "crashed": "A catch-up could not start", "watch_signins": f"Nobody's sign-in to {OLD} works any more"}
+        assert list(b.needs_you()) == [f"Nobody's sign-in to {OLD} works any more"]
+    for name in ("ann", "ben"):
+        b.sign_in(name)
+    b.catch_up()
+    assert jobs()[-2:] == [("delta", 0), ("verify_sample", 0)]
+    assert b.needs_you() == {} and {i["kind"] for i in b.incidents()} == {"parity_gate"}      # Dan's drive
+
+
+def test_a_deleted_new_account_is_left_out_until_it_is_back(started):
+    b, w = started.b, started.w
+    b.every_half_hour()
+    gone = w.accounts.pop(at("ann", NEW))
+    b.catch_up()
+    assert jobs()[-2:] == [("delta", 0), ("verify_sample", 0)] and at("ann", NEW) not in w.accounts
+    [(what, todo)] = b.needs_you().items()
+    assert what == "Someone's account was switched off or deleted" and f"{at('ann', NEW)} was deleted" in todo
+    w.accounts[at("ann", NEW)] = gone
+    b.catch_up()
+    assert b.needs_you() == {} and b.get("status")["headline"]["text"] == LEFT
+
+
+def test_without_a_free_licence_it_is_said_and_goes_on_once_there_is_one(company):
+    b, w = company.b, company.w
+    w.seats = 1      # the administrator's own
+    begin(b)
+    b.look()
+    todo = b.needs_you()["2 people have no licence in the new Workspace"]
+    assert f"{at('ann', NEW)}, {at('ben', NEW)}: Bitport could not give them one (none is free)" in todo
+    assert drive(w, "ann") == drive(w, "ben") == {} and letters(w, "ann") == {}
+    w.seats = 50
+    b.every_half_hour()
+    b.catch_up()
+    assert w.licences[at("ann", NEW)] == w.licences[at("ben", NEW)] == STARTER
+    assert drive(w, "ann") == {"Plans": {}, "Budget.pdf": {"ben": "writer"}, "Notes": {}, "Prices.pdf": {}}
+    assert drive(w, "ben") == {"Photo.jpg": {"ann": "reader"}, "Leads.pdf": {}}      # a partner's file too (lesson 281)
+    assert set(letters(w, "ann")) == {"Budget", "Hello", "Bye"}
+    assert b.needs_you() == {} and b.get("status")["headline"]["text"] == LEFT
+
+
+def test_only_the_old_companys_own_accounts_are_taken(company):
+    b = company.b
+    b.client.put(f"/api/v2/signins/client?account_id={b.aid}&domain={OLD}", json=CLIENT)
+    assert "is a personal Google account here" in b.sign_in("ann", hd=None, domain="gmail.com").text
+    assert f"is not an account of {OLD}" in b.sign_in("ann", hd="other.example", domain="other.example").text
+    assert f"is not an account of {OLD}" in b.sign_in("ann", hd=NEW, domain=NEW).text
+    assert b.get("signins")["signedIn"] == 0
+    for _ in range(2):      # twice does no harm
+        assert "is connected" in b.sign_in("ann").text
+    assert b.get("signins")["signedIn"] == 1
+
+
+def test_the_end(started, monkeypatch):
+    """The last look at everything, the client's own page, the approval, and everything of Bitport's gone again."""
+    import lifecycle
+    b, w = started.b, started.w
+    b.every_half_hour()
+    b.post("final-checks")
+    b.settle()
+    assert jobs()[-4:] == [("final_checks", 0), ("delta", 0), ("verify_sample", 0), ("tally", 0)]
+    r = b.client.post("/api/v2/client-link", json={"reason": "rehearsal", "account_id": b.aid})
+    page = b.public.get(r.json()["url"])
+    assert page.status_code == 200 and LEFT in page.text
+    assert not [name for name in ("ann", "ben", "Archive", OLD, NEW) if name in page.text]
+    b.post("migrations/approve")
+    assert shared(w) == {"Sales": {"ann": "organizer", "ben": "writer"}}      # the administrator is out of it again
+    ran = len(jobs())
+    r = b.client.post("/api/v2/migrate/delta", json={"reason": "rehearsal", "account_id": b.aid, "services": ["all"]}).json()
+    assert not r["ok"] and "approved as finished" in r["detail"]
+    b.catch_up()
+    assert len(jobs()) == ran and b.needs_you() == {}
+    done = lifecycle.teardown(b.aid, lambda *_: {"ok": True, "detail": "removed"})
+    assert done["signInsRemoved"] == [at("ann", OLD), at("ben", OLD)]
+    assert "Link not active" in b.public.get(f"/api/v2/signin?account={b.aid}&u={at('ann', OLD)}").text

@@ -447,6 +447,19 @@ def _run_started(ev: dict) -> str | None:
     return r["at"] if r else None
 
 
+def not_ready(rc, lines) -> str:
+    """Why a run never began: readiness.gate's own words, "" when it ended for another reason."""
+    return next((t[len("NOT READY: "):].strip() for t in reversed(lines or []) if t.startswith("NOT READY: ")), "") if rc == 2 else ""
+
+
+def waiting_for_a_person(account_id) -> list[dict]:
+    """The open problems that are written for whoever runs the migration, and that only they can end: Home names them under
+    "Needs you". The others are the job monitor's, and a domain switch has its own list (cutover.py)."""
+    theirs = {f"domain-rename:{account_id}:{step}" for step in ("left", "joined", "licences")}
+    return [i for st in ("open", "acknowledged") for i in list_incidents(st, account_id=account_id, limit=None)
+            if i["kind"] == "watch_signins" or i.get("fingerprint") in theirs]
+
+
 # ---------------------------------------------------------------------------
 # Closing what has cleared
 # ---------------------------------------------------------------------------
@@ -933,10 +946,13 @@ class Watcher:
             _feed(f"STOPPED account={aid} job={name} rc={rc} by {who}"
                   + (f" report={run_id}" if run_id else ""))
         elif rc not in (None, 0):
-            how = f"signal {-rc}" if rc < 0 else f"code {rc}"
+            how, why = f"signal {-rc}" if rc < 0 else f"code {rc}", not_ready(rc, transcript)
             title = f"{name} exited with {how}"
             summary = (f"`{name}` for account {aid} ended with exit {how}. "
                        + (f"Its report ({run_id}) verdict is {verdict}." if verdict else "No report could be built."))
+            if why:      # refused before it began, by the look that every run starts with: nothing crashed
+                title = f"{'A catch-up' if name == 'delta' else 'The migration' if name == 'migrate' else name} could not start"
+                summary = f"{why[0].upper()}{why[1:]}. Nothing was changed. Once that is put right, the next one goes on from there."
             brief = write_brief(incident_id=None, title=title, summary=summary, account_id=aid,
                                 job_name=name, kind="crashed", severity="error", report=report,
                                 transcript=transcript, rc=rc)

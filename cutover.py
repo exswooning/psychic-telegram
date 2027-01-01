@@ -36,6 +36,7 @@ from pathlib import Path
 
 import control_plane_db as cpdb
 import mail_dns
+from pagination import next_page_token
 
 HERE = Path(__file__).resolve().parent
 OK, WAITING, ACTION, ERROR, UNKNOWN = "ok", "waiting", "action", "error", "unknown"
@@ -124,6 +125,30 @@ def dns(domain: str, lookup=mail_dns.dig) -> dict:
     return {"status": _worst(r["status"] for r in rows),
             "detail": f"To fix where the domain is managed: {'; '.join(bad)}." if bad else
                       "All right for Google (MX, SPF, DKIM and DMARC).", "rows": rows}
+
+
+def first_passwords(auth, pairs) -> dict:
+    """Who has never opened their new account: an account that Bitport made has a password nobody knows."""
+    try:
+        people, token, seen = {}, None, set()
+        directory = auth.directory("target")
+        while True:
+            r = directory.users().list(customer="my_customer", maxResults=500, pageToken=token).execute(num_retries=3)
+            people.update({a.lower(): u for u in r.get("users", []) for a in (u["primaryEmail"], *u.get("aliases", []))})
+            token = next_page_token(r, token, seen, "Directory users")
+            if not token:
+                break
+    except Exception as exc:      # noqa: BLE001 - not read is never "everybody"
+        return {"status": UNKNOWN, "detail": f"The new Workspace's people could not be read: {str(exc)[:160]}", "rows": []}
+    # Google writes 1970 for an account nobody has signed in to.
+    never = [t for _, t in pairs if t.lower() in people and str(people[t.lower()].get("lastLoginTime") or "1970").startswith("1970")]
+    if not never:
+        return {"status": OK, "detail": "Everybody has signed in to their new account at least once.", "rows": []}
+    return {"status": ACTION, "rows": [{"label": t, "status": ACTION, "detail": "Has never signed in to it."} for t in never],
+            "detail": f"{len(never)} of {len(pairs)} {'person has' if len(pairs) == 1 else 'people have'} never opened their new account, "
+                      "and a password from the old Workspace does not open it. Give each of them a first one before the switch: in the "
+                      "new Workspace, admin.google.com, Directory, Users, the person, Reset password, with \"Ask for a password "
+                      "change at the next sign-in\" ticked. Tell it to them yourself: Bitport writes to nobody."}
 
 
 def _send_as(svc) -> list[dict]:
@@ -371,6 +396,7 @@ def before(account_id: int, domain: str | None) -> list[dict]:
         {"key": "parity", "title": "Everything matches", "rows": [], **_parity(account_id)},
         switch_addresses.before(account_id, domain),
         *([{"key": "groups", "title": "Groups", **saved["groups"]}] if saved.get("groups") else []),
+        {"key": "passwords", "title": "First passwords", **(saved.get("passwords") or NOT_CHECKED)},
         {"key": "signatures", "title": "Email signatures", **sig, **reminder(sig, SAVE_IT)},
         {"key": "apps", "title": "Apps people sign into with Google", **saved.get("apps", NOT_CHECKED)},
         {"key": "dns", "title": f"Email settings of {domain} today", **saved.get("dns", NOT_CHECKED)},
@@ -471,7 +497,7 @@ def check(account_id: int, *, settings=None, auth=None, events=None, lookup=mail
     if not sw:      # people still work in the old Workspace: name them, and write to them, by the address they use
         found["rows"] = [{**r, "label": src} for (src, _), r in zip(pairs, found["rows"])]
     saved = {"checkedAt": now, "dns": dns(domain, lookup), "signatures": found, "groups": in_groups,
-             "apps": apps(events) if sw else apps_before(events)}
+             "passwords": None if sw else first_passwords(auth, pairs), "apps": apps(events) if sw else apps_before(events)}
     import switch_addresses
     (switch_addresses.look if sw else switch_addresses.note)(account_id, settings=settings, auth=auth)
     if sw:

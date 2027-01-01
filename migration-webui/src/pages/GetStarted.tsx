@@ -11,10 +11,11 @@ import { useNavigate } from 'react-router-dom'
 import { Alert, Box, Button, Checkbox, FormControlLabel, LinearProgress, Paper, Stack, TextField, Typography } from '@mui/material'
 import { CheckCircle, RadioButtonUnchecked } from '@mui/icons-material'
 import { ConsentRequest, fetchConsent, fetchEstimate, fetchFullSetupStatus, fetchIdentityMapStatus, fetchMe, fetchMetrics, fetchStatus,
-  fetchTenantConfigStatus, FullSetupStatus, IdentityMapStatus, MigrationEstimate, migrationOf, sendConsent, startFullSetup, startMigration } from '@/api/controlPlane'
+  fetchTenantConfigStatus, FullSetupStatus, IdentityMapStatus, MigrationEstimate, migrationOf, sendConsent, setCatchUp,
+  startFullSetup, startMigration } from '@/api/controlPlane'
 import MfaBanner from '@/components/MfaBanner'
 import DeviceHandoff from '@/components/DeviceHandoff'
-import { formatBytes, formatDuration, spokenTime } from '@/utils/formatters'
+import { CATCH_UP_EVERY, catchUpWords, formatBytes, formatDuration, spokenTime } from '@/utils/formatters'
 import { fetchMigrationMap, fetchSignins, Signins } from '@/api/signins'
 import { makePeopleList } from '@/utils/peopleList'
 import { useViewedAccount } from '@/hooks/useViewedAccount'
@@ -286,6 +287,7 @@ export const GetStarted: React.FC = () => {
   const [started, setStarted] = useState(false)
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
+  const [every, setEvery] = useState(0.5)      // hours between two catch-ups once it has started; 0: none
 
   // undefined: not read yet; null: nothing sent.
   const [consent, setConsent] = useState<ConsentRequest | null | undefined>(undefined)
@@ -367,6 +369,8 @@ export const GetStarted: React.FC = () => {
     try {
       const res = await startMigration('started from Get started', ['all'], [], false, aid)
       if (!res.ok) throw new Error(res.detail || 'Could not start.')
+      // It has started either way: a schedule that could not be kept is asked for again on Home.
+      if (aid && every) await setCatchUp(aid, every, 'chosen in Get started').catch(() => undefined)
       navigate(aid ? `/simple?account=${aid}` : '/simple')
     } catch (e) { setMsg(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
   }
@@ -503,6 +507,11 @@ export const GetStarted: React.FC = () => {
                 <Typography sx={{ mb: 1.5 }}>
                   Email, files, calendars, contacts and tasks. You can close this page; it keeps going.
                 </Typography>
+                <TextField select size="small" label="Then bring over what is new" value={every} onChange={(e) => setEvery(Number(e.target.value))}
+                           helperText="People can keep using the old Workspace until the domain switch. This stops by itself then, or when you approve the migration."
+                           SelectProps={{ native: true }} inputProps={{ 'data-testid': 'keep-up' }} sx={{ display: 'block', mb: 2, maxWidth: 420 }}>
+                  {CATCH_UP_EVERY.map((h) => <option key={h} value={h}>{catchUpWords(h)}</option>)}
+                </TextField>
                 <Button variant="contained" size="large" disabled={!ready || map?.mapped === 0 || list.busy || busy} onClick={start} data-testid="start">
                   {busy ? 'Starting…' : 'Start the migration'}
                 </Button>

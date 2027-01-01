@@ -102,3 +102,10 @@ class TestTheLifecycleThroughThePage:
             "dry_run": False, "account_id": me})
         assert r.json()["ok"], r.text
         assert admin_secrets.teardown_login(me, "source") == ("admin@c.example.com", "pw-123")
+
+
+def test_a_test_never_reaches_this_computers_own_sign_ins(monkeypatch, tmp_path):
+    """A practice migration was approved, and its developer's Mac was signed out of Google Cloud for real (1 Jan 2027)."""
+    asked = []
+    monkeypatch.setattr(gcloud_signout.subprocess, "run", lambda *a, **kw: asked.append(a))
+    assert gcloud_signout.AMBIENT.startswith(str(tmp_path)) and gcloud_signout.sign_out_all() == [] and asked == []

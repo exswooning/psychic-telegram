@@ -802,10 +802,9 @@ def repair_parent_folders(auth, db, settings, user, result, apply=False):
 
 def recopy_missing_drive(auth, db, settings, user, result, apply=False) -> dict:
     """Migrate again what was deleted or binned in the new Workspace (the check's "missing"), with what lay in a lost folder.
-    Forget the stale mapping and run ONE delta: a delta reads only what the user owns and re-copies
-    what is now unmapped -- it skips _walk_shared_with_me (`not self.delta`), so the owed shared-in
-    photos are never touched. What lay in a colleague's folder goes back into it, as after a run, and a shared drive has a
-    delta of its own (lesson 267)."""
+    Forget the stale mapping and run ONE delta, which copies again what is now unmapped; of what outsiders shared it takes
+    only what there is room for. What lay in a colleague's folder goes back into it, as after a run, and a shared drive has
+    a delta of its own (lesson 267)."""
     out = {"candidates": 0, "changed": 0, "errors": [], "recopied": 0}
     missing = [dict(m) for m in result.get("missing", []) if m.get("source") and m.get("target")]
     # A shortcut cannot be pointed at something else: one whose item was made again is made again itself.

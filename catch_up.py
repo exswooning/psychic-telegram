@@ -43,6 +43,15 @@ def set_every(account_id: int, hours: float, by: str, now: datetime | None = Non
                   "set_at=excluded.set_at", (account_id, hours, by, _now(now).strftime(_FMT)))
 
 
+def undecided(account_id: int) -> bool:
+    """Nobody has chosen yet whether what is new is brought over: there is no schedule, and nobody switched one off. Nothing
+    said so, while the message to the client promises it (lesson 278)."""
+    with cpdb.ro() as c:
+        return not any(c.execute(sql, (x,)).fetchone() for sql, x in (
+            ("SELECT 1 FROM catch_up_schedules WHERE account_id=?", account_id),
+            ("SELECT 1 FROM operator_actions_log WHERE action='catch_up.settings' AND target=?", f"account:{account_id}")))
+
+
 def _stopped(c, account_id: int, set_at: datetime) -> str | None:
     import lifecycle
     if lifecycle.state(account_id).get("approved_at"):

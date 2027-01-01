@@ -10,7 +10,8 @@ Live at `/app/` since 28 December 2026. It was built beside the earlier one from
   is headed by its menu name.
 - **Simple or Full** (`useFullView()` / `setFullView()` in `WorkspaceContext`, also on Settings): Simple shows progress, what needs a
   person and what to do; anything about how a run works belongs behind `full`. Simple is the default.
-- **Home** (`WorkspaceHome.tsx`): one migration's progress, what needs you, its steps and the next thing to do. A login with no
+- **Home** (`WorkspaceHome.tsx`): one migration's progress, what needs you, its steps and the next thing to do. "Needs you" comes
+  from the server (`attention`: each with what to do, and the tab where), here and on the Simple page. A login with no
   migration of its own gets the list of migrations; one that was opened but not set up gets "Carry on with the setup".
 - **New migration** (`NewMigrationDialog.tsx`, `?new=1` on any page): names the client and opens a migration of its own, then the
   guided setup, or two Workspaces already set up. It never writes to the client being viewed.
@@ -18,7 +19,8 @@ Live at `/app/` since 28 December 2026. It was built beside the earlier one from
   account". It makes the list of people by itself (`utils/peopleList.ts`) once both Workspaces are connected, and again for whoever signs
   in later; nobody is sent to another page for it. Without an administrator `SigninFile.tsx` gives the steps for the sign-in file in the
   words on Google's own buttons, and `SigninsPanel.tsx` (also on the migration's page) the message for the client's people, who signed in,
-  who came late, and any Google service that is switched off. A step's text never names a button that is not on the page.
+  who came late, and any Google service that is switched off. A step's text never names a button that is not on the page. Above
+  Start it asks how often what is new is brought over; the choices are `CATCH_UP_EVERY` in `formatters.ts`, as on Migrate.
 - **Migrations** (`Migrations.tsx`): current clients, then past ones (approved as finished, nothing running): when each ran and until
   when Bitport keeps its access. **History** (`History.tsx`): every client's runs; comparisons and counts only when asked.
 - **A migration's page** has five tabs: Overview, Migrate, People, Checks and problems, History and access. Its Overview and Home share

@@ -93,6 +93,17 @@ def test_zero_turns_it_off():
     assert catch_up.state(9305) == {"everyHours": 0}
 
 
+def test_a_schedule_nobody_has_chosen_or_switched_off_is_undecided():
+    """Nothing said that catch-ups never run until somebody chooses them (lesson 278)."""
+    assert catch_up.undecided(9330)
+    catch_up.set_every(9330, 4, "boss", now=T0)
+    assert not catch_up.undecided(9330)
+    catch_up.set_every(9330, 0, "boss", now=T0)
+    assert catch_up.undecided(9330)      # no row is left; the click that switched it off is on record
+    cpdb.begin_action("boss", "admin", "catch_up.settings", "nobody uses it any more", target="account:9330")
+    assert not catch_up.undecided(9330) and catch_up.undecided(9331)
+
+
 def _run(aid, job, at, rc, detail="", pid=7):
     with cpdb.rw() as c:
         for event, code in (("started", None), ("finished", rc)):

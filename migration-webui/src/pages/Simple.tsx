@@ -29,7 +29,7 @@ export const Simple: React.FC = () => {
   useEffect(() => { load(); const t = setInterval(load, 30_000); return () => clearInterval(t) }, [load])
 
   const files = view?.stages.find((s) => s.key === 'files')
-  const c = view?.check
+  const c = view?.check, yours = view?.headline.state === 'approved' ? [] : view?.attention.filter((a) => a.who !== 'Bitport') ?? []
   return (
     <Box sx={{ maxWidth: 640, mx: 'auto', p: { xs: 2, sm: 4 } }}>
       {!view ? <Typography color="text.secondary">{error || 'Loading…'}</Typography>
@@ -43,6 +43,18 @@ export const Simple: React.FC = () => {
             <Typography variant="h6">{view.headline.text}</Typography>
             <Typography color="text.secondary">{n(view.accounts.moved)} of {n(view.accounts.total)} people migrated</Typography>
           </Box>
+
+          {yours.length > 0 && (
+            <Paper variant="outlined" sx={{ p: 2 }} data-testid="simple-needs">
+              <Typography variant="h6">Needs you</Typography>
+              {yours.map((a) => (
+                <Box key={a.user} sx={{ mt: 1 }}>
+                  <Typography sx={{ fontWeight: 600 }}>{a.user}</Typography>
+                  <Typography color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{a.note}</Typography>
+                </Box>
+              ))}
+            </Paper>
+          )}
 
           <Paper variant="outlined" sx={{ p: 2 }}>
             {view.stages.map((s) => (
@@ -72,7 +84,8 @@ export const Simple: React.FC = () => {
                 <>
                   <Typography color="text.secondary" sx={{ mt: 1 }}>Still being looked at:</Typography>
                   {c.left.map((k) => (
-                    <Typography key={k.kind}>• {k.title} ({k.accounts.length} {k.accounts.length === 1 ? 'person' : 'people'})</Typography>
+                    <Typography key={k.kind}>• {k.title} ({k.kind.startsWith('shared_drive') ? k.accounts.join(', ')
+                      : `${k.accounts.length} ${k.accounts.length === 1 ? 'person' : 'people'}`})</Typography>
                   ))}
                 </>
               )}

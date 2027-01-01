@@ -634,7 +634,8 @@ def _job_follow_ons(job_name: str, argv: list[str], then: str | list[str] | None
     selected.extend(arg.partition("=")[2] for arg in argv if arg.startswith("--user="))
     if selected:
         # Persisted queue and admission rows may still carry tenant-wide follow-ons.
-        return [kind for kind in kinds if kind.startswith("tally@") and set(_follow_users(kind)) == set(selected)]
+        return [kind for kind in kinds if kind.startswith(("tally@", "tally-check@"))
+                and set(_follow_users(kind)) == set(selected)]
     return kinds
 
 
@@ -1846,12 +1847,14 @@ def _start_admitted(argv: list[str], account_id: int | None, job_name: str,
             # 3 h later (lesson 16).
             try:
                 import run_watch
-                run_watch.open_incident(
-                    kind="follow_on_skipped", title=f"{job_name} exited {rc}: {', '.join(map(str, followups))} not started",
-                    summary=f"{job_name} (pid {proc.pid}) exited {rc}, so its follow-ons did not start: "
-                            f"{', '.join(map(str, followups))}. Fix what failed, then start them from the UI.",
-                    account_id=account_id, job_name=job_name,
-                    fingerprint=f"follow_on_skipped:{account_id}:{job_name}", severity="warn")
+                # A run that never began has its own alarm, and the next one brings its own follow-ons.
+                if not run_watch.not_ready(rc, _watch_transcript(account_id, job_name)):
+                    run_watch.open_incident(
+                        kind="follow_on_skipped", title=f"{job_name} exited {rc}: {', '.join(map(str, followups))} not started",
+                        summary=f"{job_name} (pid {proc.pid}) exited {rc}, so its follow-ons did not start: "
+                                f"{', '.join(map(str, followups))}. Fix what failed, then start them from the UI.",
+                        account_id=account_id, job_name=job_name,
+                        fingerprint=f"follow_on_skipped:{account_id}:{job_name}", severity="warn")
             except Exception as exc:      # noqa: BLE001 - never wedge the waiter
                 print(f"could not record the skipped follow-ons of {job_name!r}: {exc}", flush=True)
         if rc == 0 and not verify_repair_first:
@@ -1946,10 +1949,15 @@ def _mail_plan(services: list[str], mail_mode: str, rewrite: bool = True) -> tup
     return out, env, rewrite and "drive" in wanted and bool({"gmail", "calendar"} & set(wanted))
 
 
+def _adminless(account_id: int | None) -> bool:
+    """No administrator of the old Workspace: each person signed in for themselves (docs/tasks/adminless-route.md)."""
+    from config import Settings  # noqa: F811
+    return getattr(Settings(account_id=account_id), "source_auth", "key") == "user"
+
+
 def _adminless_mail_mode(account_id: int, mode: str | None) -> str | None:
     """Adminless: Google's import (DMS) needs the source's admin, so every message goes by the engine."""
-    from config import Settings  # noqa: F811
-    return "engine" if getattr(Settings(account_id=account_id), "source_auth", "key") == "user" else mode
+    return "engine" if _adminless(account_id) else mode
 
 
 def _default_mail_mode(body: "StartMigration") -> str:
@@ -2034,6 +2042,10 @@ def _start_dms(account_id: int | None, *, require_clean: bool, why: str, fresh: 
             print(f"could not record why the DMS was not started: {exc}", flush=True)
         return False, reason
 
+    st = Settings(account_id=account_id)
+    if getattr(st, "source_auth", "key") == "user":      # said, never an incident: there is nothing it could bring
+        return False, ("without an administrator of the old Workspace there is no import by Google: Bitport migrates "
+                       "every email itself")
     if require_clean:
         # Per user, not all or nothing (operator, 13 Nov 2026): dms_pipeline holds back only a user whose
         # mail the DMS could carry unrewritten (unfinished, failed link mail, new mail with a Drive link)
@@ -2041,7 +2053,6 @@ def _start_dms(account_id: int | None, *, require_clean: bool, why: str, fresh: 
         p = _migration_progress(account_id)
         if not p["done"] and not p.get("awaitingDms", 0):
             return decline("no user finished")
-    st = Settings(account_id=account_id)
     if not (st.source_domain and st.target_admin):
         return decline("the account has no source domain or target admin set")
     env = webui._dms_env(account_id)
@@ -2234,11 +2245,12 @@ def _fix_after_tally(account_id: int | None, users: list[str] | None = None) -> 
     return True, msg
 
 
-def _start_tally_after_repair(account_id: int | None, users: list[str] | None = None) -> tuple[bool, str]:
+def _start_tally_after_repair(account_id: int | None, users: list[str] | None = None, check: bool = False) -> tuple[bool, str]:
     """Count the requested users once the run and any preceding repair are over.
 
     A selected-user follow-on counts only. Tally autofix can launch an account-wide
-    repair, so only the full-account follow-on can invoke it.
+    repair, so only the full-account follow-on can invoke it. `check`: then the full check of them and its verdict --
+    without an administrator no import by Google ends with one (lesson 275).
     """
     if users == []:
         return False, "no selected users to tally"
@@ -2250,8 +2262,10 @@ def _start_tally_after_repair(account_id: int | None, users: list[str] | None = 
         argv = [PY, "tally.py"] + _account_argv(account_id)
         for u in users or []:
             argv += ["--user", u]
-        ok, detail = _run_admitted(argv, account_id, "user-tally",
-                                   then="tally_fix" if users is None else None)
+        then = "tally_fix" if users is None else None
+        if check:
+            then = [*([then] if then else []), _tally_follow("verify-after-dms", users)]
+        ok, detail = _run_admitted(argv, account_id, "user-tally", then=then)
         log.info("tally after the run for account %s: %s (%s)", account_id, ok, detail)
 
     threading.Thread(target=_go, name=f"tally-after-{account_id}", daemon=True).start()
@@ -2462,13 +2476,24 @@ def _follow_users(kind: str) -> list[str] | None:
 VERIFY_AFTER_DMS_SERVICES = "drive,gmail,calendar,contacts,tasks,directory"
 
 
-def _start_verify_after_dms(account_id: int | None) -> tuple[bool, str]:
+def _start_verify_after_dms(account_id: int | None, users: list[str] | None = None) -> tuple[bool, str]:
     """After the DMS reports zero failed emails: a verify of every item of every user, each user repaired
     as it is checked (operator, 13 Nov 2026: report AND repair, with its progress shown). Its own admitted
     job, named verify, so the Jobs page shows it and its [n/total] progress; repairs are switched on for
-    the account first, by the operator's standing choice -- a later pause from the UI still holds."""
+    the account first, by the operator's standing choice -- a later pause from the UI still holds.
+    Without an administrator nothing is imported: it follows the run itself, for the run's `users` when it had some."""
     from db import MigrationDB
     import verification_repairs
+    if users == []:
+        return False, "no selected users to check"
+    prior = _REPAIR_THREADS.get(account_id)
+    if prior is not None and prior.is_alive():
+        # Not beside it. Owed by the repair from here on, so an API that stops meanwhile still starts it.
+        kind = _tally_follow("verify-after-dms", users)
+        owed = _owe(account_id, "repair", [kind])
+        threading.Thread(target=lambda: (prior.join(), _run_follow_ons(account_id, "repair", [kind], owed)),
+                         name=f"check-after-{account_id}", daemon=True).start()
+        return True, "starts once the repair that is running has finished"
     d = MigrationDB(_account_db_path(account_id))
     try:
         # Not while link mail is still owed its delivery or rewrite: on 7 Dec 2026 (a. -> b.) this verify started over
@@ -2488,6 +2513,8 @@ def _start_verify_after_dms(account_id: int | None) -> tuple[bool, str]:
         d.close()
     argv = [PY, "verify_sample.py"] + _account_argv(account_id) + [
         "--services", VERIFY_AFTER_DMS_SERVICES, "--limit", "0", "--repair-after-user"]
+    for u in users or []:
+        argv += ["--user", u]
     # Then the parity gate (the 10/10 plan): its verdict lands in the reports and, unless PARITY, an incident.
     ok, detail = _run_admitted(argv, account_id, "verify", then=["parity-gate"])
     log.info("verify after the DMS (account %s): %s %s", account_id, "started" if ok else "not started", detail)
@@ -2526,8 +2553,8 @@ def _follow_on(kind: str, account_id: int | None) -> None:
             return
         _start_dms(account_id, require_clean=True, why="started automatically: the split migration finished cleanly, "
                                                        "so the mail it left for the DMS is now owed")
-    elif kind == "verify-after-dms":
-        _start_verify_after_dms(account_id)
+    elif kind.split("@")[0] == "verify-after-dms":
+        _start_verify_after_dms(account_id, _follow_users(kind))
     elif kind == "parity-gate":
         import parity_gate
         verdict = parity_gate.record(account_id, _account_db_path(account_id))["verdict"]
@@ -2537,6 +2564,8 @@ def _follow_on(kind: str, account_id: int | None) -> None:
         run_watch.regrade_last_migration(account_id, _watch_make_report, only_unverified=True)
     elif kind.split("@")[0] == "tally":
         _start_tally_after_repair(account_id, _follow_users(kind))
+    elif kind.split("@")[0] == "tally-check":
+        _start_tally_after_repair(account_id, _follow_users(kind), check=True)
     elif kind.split("@")[0] == "tally_fix":
         _fix_after_tally(account_id, _follow_users(kind))
 

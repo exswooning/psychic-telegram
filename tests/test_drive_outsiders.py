@@ -235,3 +235,43 @@ def test_outsiders_files_reached_by_grant_or_link_are_verified_where_they_live(m
     d = V.run(auth, db, settings, [SRC_USER], ("drive",), progress=lambda *_: None)["users"][SRC_USER]["drive"]
     assert any("shortcut to the outsider's original" in x for f in d["differences"] for x in f.get("diffs", [])), \
         d["differences"]
+
+
+def test_a_catch_up_goes_on_with_what_outsiders_share(migrator, auth, db, settings, identity, monkeypatch):
+    """Played for the route without an administrator, where a first run failed for want of licences and the catch-up that
+    finished it left a partner's file behind: only a first run ever looked at what outsiders share (lesson 281)."""
+    import hashlib
+    import auth as auth_mod
+    from drive_engine import DriveMigrator
+    from resilience import DailyQuotaGuard
+    monkeypatch.setattr(auth_mod, "_GRANT_DOMAINS", set())
+    settings.migrate_external_shares, settings.external_shares_mode = True, "access"
+    src, tgt = auth.source_drive(SRC_USER), auth.target_drive(TGT_USER)
+    copied = _shared_in(src, "Prices.pdf", "client@gmail.com", can_share=False)
+    migrator.run()
+    copy = db.get_target_id(SRC_USER, copied, "file")
+
+    def catch_up():
+        DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, DailyQuotaGuard(db, TGT_USER, 10**12)).run(delta=True)
+        return dict(db.conn.execute("SELECT item_id, status FROM audit_log WHERE item_type='outsider_access'").fetchall())
+    shared, viewed = (_shared_in(src, n, "client@gmail.com", can_share=c) for n, c in (("Plan.pdf", True), ("Terms.pdf", False)))
+    refused = _shared_in(src, "Refused.pdf", "client@gmail.com", can_share=True)
+    db.log_audit(SRC_USER, refused, "outsider_access", "FAILED", "{}")
+    src.shared_drives["0APartner"] = {"id": "0APartner", "name": "Partner"}      # theirs, this person works in it
+    for who, role in ((SRC_USER, "writer"), ("boss@partner.example", "organizer")):
+        src.add_permission("0APartner", "user", role, email=who)
+    theirs = src.add_binary("Leads.pdf", "0APartner", b"leads")
+    src.shared_drives["0AStopped"] = {"id": "0AStopped", "name": "MIGRATION-STAGING-alice"}      # a stopped run left it
+    src.add_permission("0AStopped", "user", "organizer", email=SRC_USER)
+    src.add_binary("In transit.pdf", "0AStopped", b"ours")
+    src.content[copied] = b"new prices"
+    src.store[copied].update(modifiedTime="2026-12-30T00:00:00Z", md5Checksum=hashlib.md5(b"new prices").hexdigest())
+    assert catch_up() == {copied: "COPIED", shared: "GRANTED", viewed: "COPIED", theirs: "COPIED", refused: "FAILED"}
+    assert tgt.content[copy] == b"new prices" and sorted(f["name"] for f in tgt.store.values()) == [
+        "Leads.pdf", "My Drive", "Prices.pdf", "Terms.pdf"]
+    calls = [c for c in src.calls if c[0].startswith("permissions")]
+    assert not [c for c in calls if c[0] == "permissions.create" and c[1]["fileId"] == refused]      # once a day, not every half hour
+    db.conn.execute("UPDATE audit_log SET timestamp='2026-12-01T00:00:00Z'")
+    before = len(src.calls)
+    assert catch_up()[refused] == "GRANTED"
+    assert not [c for c in src.calls[before:] if c[0] == "permissions.list"]      # who may only look is not told who else may

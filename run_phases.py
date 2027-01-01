@@ -19,8 +19,8 @@ def _now() -> str:
 
 
 def follow_on_name(kind: str) -> str | None:
-    """The phase a follow-on kind belongs to (tally_fix, verify-repair:... have none)."""
-    base = kind.split("@")[0]
+    """The phase a follow-on kind belongs to (tally_fix, verify-repair:... have none); a tally that a check follows is a tally."""
+    base = kind.split("@")[0].removesuffix("-check")
     return base if base in FOLLOW_ONS else None
 
 

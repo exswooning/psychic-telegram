@@ -8,6 +8,10 @@ export function formatDuration(ms: number): string {
   return `${minutes}m`
 }
 
+/** How often a catch-up can run, in hours; 0 is off. */
+export const CATCH_UP_EVERY = [0, 0.5, 1, 2, 4, 8, 12, 24]
+export const catchUpWords = (h: number) => h === 0 ? 'Off' : h === 0.5 ? 'Every half hour' : h === 1 ? 'Every hour' : `Every ${h} hours`
+
 /** "less than an hour", "about 3 hours", "about 2 days": an estimate never carries minutes. */
 export function roughTime(hours: number): string {
   if (hours < 1) return 'less than an hour'

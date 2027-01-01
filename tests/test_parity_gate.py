@@ -124,6 +124,24 @@ def test_a_failed_item_fails_the_gate():
     assert r["verdict"] == "NOT_PARITY"
 
 
+def test_every_kind_the_gate_finds_by_itself_has_a_name():
+    """They showed "Something that has no name yet" on Home and on the client's page (lesson 276)."""
+    import known_issues
+    for kind in ["shared_drive.not_copied", "run.failed", *(f"{s}.{b}" for s in G.SERVICES for b in G.BUCKETS)]:
+        title, todo = known_issues.for_a_person(kind)
+        assert "no name" not in title and todo, kind
+
+
+def test_a_shared_drive_that_stays_behind_goes_by_its_own_name():
+    """It stood under one of its members, who can do nothing about it."""
+    c = _ledger(_all(U1))
+    c.execute("ALTER TABLE audit_log ADD COLUMN item_id TEXT")
+    c.execute("INSERT INTO audit_log(source_user, item_type, status, error_message, timestamp, item_id) VALUES "
+              "(?, 'shared_drive', 'SKIPPED_NO_READABLE_MEMBER', 'Archive: nobody may see who is in it', '2026-11-15T09:00:00Z', '0A1')", (U1,))
+    r = G.assess(c)
+    assert r["differences"][0]["name"] == "Archive" and "users: Archive" in G.report(r)
+
+
 def test_the_report_reads_plainly():
     text = G.report(G.assess(_ledger(_all(U1, drive="DIFFERENCES"),
                                      [(U1, "drive", "differences", "f1", "x", "drive.grant_missing")])))

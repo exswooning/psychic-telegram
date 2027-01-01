@@ -59,7 +59,7 @@ def test_only_accounts_this_run_created_are_waited_for(monkeypatch, settings):
     settings.auto_provision_users = True
     monkeypatch.setattr(user_profiles, "sync_profiles",
                         lambda *a, **k: {"created": [("new@tenantb.com", "pw")], "failed": []})
-    monkeypatch.setattr(main, "_license_run_accounts", lambda settings, emails: [])
+    monkeypatch.setattr(main, "_license_run_accounts", lambda settings, emails, db=None: [])
     waited = []
     monkeypatch.setattr(main, "_wait_until_usable", lambda auth, emails, **k: waited.append(emails) or [])
 

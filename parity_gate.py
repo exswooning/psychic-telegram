@@ -24,6 +24,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SERVICES = ("drive", "gmail", "calendar", "contacts", "tasks", "directory")
+BUCKETS = ("missing", "extras", "differences", "duplicates", "notCopied", "errors")      # of a saved check
 
 # Which service an audit row's item type belongs to (account 3's ledger, 15 Nov 2026). Unknown types make
 # every service of that user stale: a change nobody can place is a change to all of it.
@@ -182,8 +183,7 @@ def assess(conn, accepted: list[dict] | None = None, dms_failed: int | None = No
                     saved = json.loads(row["payload"] or "{}")
                 except (TypeError, ValueError):
                     saved = {}
-                named = [k for k in ("missing", "extras", "differences", "duplicates", "notCopied", "errors")
-                         if saved.get(k)]
+                named = [k for k in BUCKETS if saved.get(k)]
                 for k in named or ["unnamed"]:
                     n = len(saved[k]) if k in saved and isinstance(saved[k], list) else saved.get(k)
                     differs.append({"user": user, "service": svc, "kind": f"{svc}.{k}" if named else "unnamed",
@@ -222,7 +222,8 @@ def assess(conn, accepted: list[dict] | None = None, dms_failed: int | None = No
                          "WHERE item_type='shared_drive' AND status LIKE 'SKIPPED%' "
                          "OR status='SKIPPED_LIMITED' AND error_message LIKE '%in a shared drive:%'") or []:
         differs.append({"user": r["source_user"], "service": "drive", "kind": "shared_drive.not_copied", "how": "person",
-                        "item": r["item_id"], "detail": f"{r['status']}: {r['error_message'] or ''}"[:300]})
+                        "item": r["item_id"], "detail": f"{r['status']}: {r['error_message'] or ''}"[:300],
+                        "name": (r["error_message"] or r["item_id"]).split(":")[0][:120]})
     verdict = ("UNVERIFIED" if unverified or not users else "NOT_PARITY" if differs else "PARITY")
     return {"verdict": verdict, "users": len(users),
             "usersAtParity": sum(1 for s in per_user.values() if s == "PARITY"),
@@ -249,7 +250,7 @@ def report(result: dict) -> str:
             by.setdefault((d["kind"], d["how"]), []).append(d)
         out.append(f"\nDifferences that fail the gate ({len(result['differences'])}), by kind:")
         for (kind, how), ds in sorted(by.items(), key=lambda x: -len(x[1])):
-            users = sorted({d["user"].split("@")[0] for d in ds})
+            users = sorted({d.get("name") or d["user"].split("@")[0] for d in ds})
             out.append(f"  {len(ds):>6}  {kind}  [{'Bitport repairs it' if how == 'auto' else 'a person must act'}]  "
                        f"users: {', '.join(users[:8])}{' ...' if len(users) > 8 else ''}")
     if result["accepted"]:

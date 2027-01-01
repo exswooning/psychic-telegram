@@ -1503,6 +1503,7 @@ class _GmailMessages:
         # As Gmail does: the bin is left out unless asked for.
         ids = sorted(i for i, m in list(self.s.messages.items())
                      if includeSpamTrash or "TRASH" not in (m.get("labelIds") or []))
+        q = q or ""      # Google's client leaves a None out of the request
         if q.startswith("rfc822msgid:"):
             from email.parser import BytesHeaderParser
             wanted = q.split(":", 1)[1].strip().strip("<>")

@@ -28,4 +28,20 @@ it('shows progress and what is left, and no technical detail', async () => {
   expect(screen.getByText(/Line spacing differs in a few Docs \(3 people\)/)).toBeInTheDocument()
   expect(screen.getByText('296 of 300')).toBeInTheDocument()
   expect(screen.queryByText(/4242|verify|Operator/)).toBeNull()
+  expect(screen.queryByTestId('simple-needs')).toBeNull()
+})
+
+it('says what waits for a person, not what Bitport does itself (lesson 276)', async () => {
+  view.attention = [{ user: 'ann@old.example has to sign in again', note: 'Send them their link.', who: 'Needs you' },
+                    { user: 'ben', note: 'A few items need another try', who: 'Bitport' }]
+  render(<MemoryRouter initialEntries={['/simple?account=5']}><Simple /></MemoryRouter>)
+  expect(await screen.findByTestId('simple-needs')).toHaveTextContent('Needs youann@old.example has to sign in againSend them their link.')
+  expect(screen.queryByText('A few items need another try')).toBeNull()
+})
+
+it('asks for nothing any more once it is approved', async () => {
+  view.headline = { state: 'approved', text: 'Approved: the migration is complete.' }
+  render(<MemoryRouter initialEntries={['/simple?account=5']}><Simple /></MemoryRouter>)
+  expect(await screen.findByText('Approved: the migration is complete.')).toBeInTheDocument()
+  expect(screen.queryByTestId('simple-needs')).toBeNull()
 })

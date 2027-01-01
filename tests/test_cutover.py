@@ -265,7 +265,7 @@ def test_before_a_switch_the_list_prepares_it_and_writes_to_the_addresses_people
     assert v["switch"] is None and v["checkedAt"] is None and "message" not in _item(v, "signatures")
     v = cutover.check(9410, **read)
     assert {i["key"]: i["status"] for i in v["items"]} == {"parity": "unknown", "addresses": "unknown", "groups": "unknown",
-                                                           "signatures": "action", "apps": "action", "dns": "ok", "day": "waiting"}
+                                                           "passwords": "unknown", "signatures": "action", "apps": "action", "dns": "ok", "day": "waiting"}
     assert _item(v, "dns")["title"] == "Email settings of x.example today"   # the domain that changes over
     assert _item(v, "apps")["rows"] == [{"label": "creative", "status": "action", "detail": "Canva, Slack"}]
     m = _item(v, "signatures")["message"]
@@ -284,6 +284,32 @@ def test_before_a_switch_the_list_prepares_it_and_writes_to_the_addresses_people
         assert "items" not in cutover.view(9410)
     finally:
         lifecycle.undo(9410)
+
+
+def test_the_list_names_who_never_opened_their_new_account():
+    """An account that Bitport made has a password nobody knows: on the day of the switch nobody could have signed in (lesson 280)."""
+    there = [{"primaryEmail": "A@new.x.example", "lastLoginTime": "1970-01-01T00:00:00.000Z"}, {"primaryEmail": "b@new.x.example",
+             "lastLoginTime": "2026-12-30T05:00:00.000Z"}, {"primaryEmail": "c@new.x.example", "aliases": ["cat@new.x.example"]}]
+
+    class Directory:
+        def directory(self, tenant):
+            assert tenant == "target"
+            return self
+
+        users = lambda self: self
+
+        def list(self, pageToken=None, **_):
+            at = int(pageToken or 0)
+            page = {"users": there[at:at + 2], **({"nextPageToken": "2"} if len(there) > at + 2 else {})}
+            return type("Ask", (), {"execute": lambda _, num_retries=0: page})()
+
+    pairs = [(f"{u}@x.example", f"{u}@new.x.example") for u in ("a", "b", "cat", "gone")]
+    it = cutover.first_passwords(Directory(), pairs)
+    assert it["status"] == "action" and it["detail"].startswith("2 of 4 people have never opened their new account")
+    assert [r["label"] for r in it["rows"]] == ["a@new.x.example", "cat@new.x.example"]      # an account that is gone: not this item's
+    assert cutover.first_passwords(Directory(), pairs[1:2])["status"] == "ok"
+    Directory.list = lambda self, **_: 1 / 0
+    assert cutover.first_passwords(Directory(), pairs)["status"] == "unknown"      # not read is never "everybody"
 
 
 def test_the_list_names_who_differs_in_a_group_and_asks_who_may_write_to_it(settings, db, monkeypatch):

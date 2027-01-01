@@ -2464,7 +2464,7 @@ export interface StatusView {
   counts: { files: number; folders: number; emails: number }
   stages: StatusStage[]
   /** `who`: "Needs you" when only a person can clear it, "Bitport" when the next run tries again. */
-  attention: { user: string; note: string; who?: string }[]
+  attention: { user: string; note: string; who?: string; tab?: string }[]      // user: whom or what it is about, a few words
   activity: { at: string | null; text: string }[]
   progress: { at: string; done: number }[]
   accountList: { user: string; status: string; note: string; check?: string; checkNote?: string }[]

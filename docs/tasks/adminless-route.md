@@ -30,6 +30,12 @@ a. -> b. with p137@a (not an admin). Not deployed. Operator: work it only where 
   them out and go on for everyone else, and go on with them by themselves once they signed in again. Everybody's at once is
   one notice, and no run starts until somebody can be read.
 - The time a migration takes is shown once it runs: Google's import does not move this email, so its speed says nothing.
+- **Nothing has to be started by hand afterwards** (lessons 275 to 281). A run of everything ends with a count, the full check of
+  its people and the verdict; so does every catch-up, without the count. Get started asks how often what is new is brought over
+  (every half hour unless somebody chooses Off). What only a person can end is on Home and the Simple page under "Needs you":
+  who has to sign in again with their link, a deleted account, no free licence, a schedule nobody chose. A run that cannot
+  start says why, once.
+- **Before the switch** the list names who never opened their new account: Bitport's accounts have a password nobody knows.
 - The link is `<origin>/api/v2/signin?account=N`, served by the API (public, like login).
 - Public address (15 Dec 2026, operator enabled Funnel): `https://l3novo.tail085751.ts.net/api/v2/signin`, Tailscale
   Funnel on l3novo for that path ONLY (`tailscale funnel --bg --set-path /api/v2/signin http://127.0.0.1:8090/api/v2/signin`).
@@ -49,6 +55,8 @@ a. -> b. with p137@a (not an admin). Not deployed. Operator: work it only where 
   files of it that people were working with are handled like any outsider's. A drive nobody who signed in may look into is
   named: once one of its managers signs in, the next catch-up migrates it. A drive nobody who signed in is in at all cannot
   be seen: ask the client which shared drives there are.
+- **What outsiders share** reaches the new account at every catch-up, not at the first run alone (lesson 281): the same access,
+  given in the person's name without an email, else a copy that follows its owner's edits.
 - **The verdict** covers everything but the directory entry, which nobody can read there (`parity_gate.judged`, 273).
 - The users are the ones who signed in (`list_domain_users`). Passes that need the source admin are off
   (`config.USER_AUTH_OFF`): SSO, rooms, shared contacts, Keep, form links. Groups and Chat are read as the people who

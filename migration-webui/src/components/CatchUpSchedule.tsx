@@ -1,10 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { Alert, Button, Paper, Stack, TextField, Typography } from '@mui/material'
 import { fetchCatchUp, setCatchUp, type CatchUpSchedule as Schedule } from '@/api/controlPlane'
-import { spokenTime } from '@/utils/formatters'
-
-const EVERY = [0, 0.5, 1, 2, 4, 8, 12, 24]          // hours
-const words = (h: number) => h === 0 ? 'Off' : h === 0.5 ? 'Every half hour' : h === 1 ? 'Every hour' : `Every ${h} hours`
+import { CATCH_UP_EVERY as EVERY, catchUpWords as words, spokenTime } from '@/utils/formatters'
 
 /** "Catch up every half hour" to once a day: a Delta with split mail, then Google's import, while the client still works
  *  in the old Workspace. It stops by itself at approval or once a domain switch is recorded (catch_up.py).

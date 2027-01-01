@@ -767,8 +767,18 @@ with a handler if one can be automatic. What the live kinds taught:
   works is asked through `user_signin.tried`; one Google refuses for good is set aside as `<address>.refused`, so
   `oauth_store.signed_in` leaves its owner out everywhere at once; Google not answering is no refusal. Who has to sign in
   again is said by `oversight.watch_signins`, an account that is gone by `people_left`. What the verdict covers there is
-  `parity_gate.judged`. Before the first client on this route, and after any change to it: `pytest
-  tests/test_adminless_rehearsal.py` plays a whole migration through Bitport's own API, jobs and follow-ups.
+  `parity_gate.judged`. No import by Google ends a run there, so the run brings the full check and its verdict itself: the
+  follow-on `tally-check` after a run of everything, `verify-after-dms` after a catch-up (lesson 275), and nothing may wait for
+  an import or offer one (`api_server._adminless`). Before the first client on this route, and after any change to it: `pytest
+  tests/test_adminless_rehearsal.py` plays a whole migration through Bitport's own API, jobs, follow-ups and watchers, and the
+  weeks after it: somebody signs in late, ends their sign-in, loses their account, no licence is free, the end.
+- **What waits for a person has one way to Home** (lesson 276): a problem written for whoever runs the migration is listed by
+  `run_watch.waiting_for_a_person` and stands under "Needs you" there and on the Simple page; the others are the job
+  monitor's. `status_view`'s headline is also on the client's own page, so it never holds a name, an address or a domain. What
+  the verdict finds by itself is named in `known_issues.GATE`. A run refused by `readiness.gate` never began: it is no crash,
+  and what would have followed it is not owed (`run_watch.not_ready`, lesson 279).
+- **What people outside share is gone through at every run** (`drive_engine._external_access`, lesson 281), for access can be
+  given and copies have to follow their owner's edits; what Google refused is asked for once a day, not every half hour.
 - **Every run looks who has left before it writes anything** (`people_left.look`, lessons 226 and 227): somebody whose
   account is switched off, archived or deleted, on either side, gets `identity_map.entity_type` 'left' instead of 'user',
   so every loop over a migration's people skips them; `notes` say why, one problem is opened, and the next whole run after

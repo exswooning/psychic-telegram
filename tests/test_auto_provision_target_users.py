@@ -53,7 +53,7 @@ class TestAutoProvisioningTargetUsers:
 
         monkeypatch.setattr(user_profiles, "sync_profiles", fake_sync)
         monkeypatch.setattr(main, "_wait_until_usable", lambda auth, emails, **k: waited.append(list(emails)))
-        monkeypatch.setattr(main, "_license_run_accounts", lambda settings, emails: [])
+        monkeypatch.setattr(main, "_license_run_accounts", lambda settings, emails, db=None: [])
         pairs = [("a@source.example", "a@target.example"),
                  ("b@source.example", "b@target.example")]
 
@@ -237,7 +237,7 @@ def test_a_new_account_gets_its_licence_before_the_long_wait(monkeypatch):
     monkeypatch.setattr(user_profiles, "sync_profiles", lambda *a, **k: {"created": [(t, "pw") for _, t in a[3]], "existing": [], "failed": []})
     monkeypatch.setattr(user_profiles, "sync_photos", lambda *a, **k: None)
     monkeypatch.setattr(main, "_wait_until_usable", lambda auth, emails, **k: did.append(("wait", list(emails), k)) or emails[1:])
-    monkeypatch.setattr(main, "_license_run_accounts", lambda settings, emails: did.append(("licences", emails)) or [])
+    monkeypatch.setattr(main, "_license_run_accounts", lambda settings, emails, db=None: did.append(("licences", emails)) or [])
     main._ensure_target_accounts(_FakeAuth(), _Settings(), [("a@s.example", "a@t.example"), ("b@s.example", "b@t.example")], db=object())
     both = ["a@t.example", "b@t.example"]
     assert did == [("wait", both, {"timeout_s": 60}), ("licences", both), ("wait", both[1:], {})]

@@ -1032,11 +1032,10 @@ class DriveMigrator:
             self._open_file_pool()
             try:
                 self._walk(src_root, tgt_root, depth=1)
-                if (self.settings.migrate_external_shares
-                        and not self.shared_drive and not self.delta):
+                if self.settings.migrate_external_shares and not self.shared_drive:
                     if self.settings.external_shares_mode == "access":
                         self._external_access(tgt_root)
-                    else:
+                    elif not self.delta:
                         self._walk_shared_with_me(tgt_root)
                 self._drain_file_pool()
                 # After the drain: a file still in flight has no ledger row yet and would be swept twice.
@@ -1127,6 +1126,16 @@ class DriveMigrator:
             fields="id", supportsAllDrives=True).execute())
         log.info("[%s] consolidating under new folder %r", self.source_user, name)
         return created["id"]
+
+    def _is_staging(self, drive_id: str) -> bool:
+        if drive_id == self._staging_drive_id:
+            return True
+        try:
+            name = self._retry(lambda: self.src.drives().get(driveId=drive_id, fields="name").execute(),
+                               label="drive.drives.get", write=False, tenant="source").get("name") or ""
+        except (PermanentAPIError, RuntimeError):      # this user holds single files of it and is not in it
+            return False
+        return name.startswith(self.settings.staging_drive_prefix)
 
     def _ensure_staging_drive(self) -> None:
         """Find or create the target-org staging drive, with the source user
@@ -1295,8 +1304,7 @@ class DriveMigrator:
         # top of a folder shared in from outside was skipped as one -- on dharan, 3,041
         # files in personal accounts' ordinary folders. Another organisation's shared
         # drive is now told by the item's own driveId.
-        extra_fields = ",owners,driveId" if with_owners else ""
-        fields = f"nextPageToken, files({ITEM_FIELDS}{extra_fields})"
+        fields = f"nextPageToken, files({SHARED_FIELDS + ',owners,driveId' if with_owners else ITEM_FIELDS})"
         token, seen = None, set()
         while True:
             resp = self._retry(lambda t=token, fl=fields: self.src.files().list(
@@ -1376,7 +1384,10 @@ class DriveMigrator:
         account without filling its storage. Runs after the user's own walk, so their own files are queued first.
         outsider_access.plan decides: grant (the source user adds the new account, same role, no email -- the one
         write auth allows after allow_grants_to), copy what cannot be granted while it fits, owe the rest. Each top-
-        level item is one `outsider_access` ledger line: GRANTED / COPIED / OWED_STORAGE (or FAILED)."""
+        level item is one `outsider_access` ledger line: GRANTED / COPIED / OWED_STORAGE (or FAILED).
+
+        A catch-up does the same with what outsiders shared since, and a copy follows its owner's edits: until lesson 281
+        only a first run came here, so a partner's new file reached the new account by a check's repair or not at all."""
         import domain_guard
         import outsider_access
         import shared_drives
@@ -1393,17 +1404,22 @@ class DriveMigrator:
             if not token:
                 break
         org_drives = set(shared_drives.ours(self.auth, self.db, self.settings))
-        # Bitport's own staging drive holds this user's copies in transit, and the source user is its organizer:
-        # they read as another org's shares (infinexcreation.com, 26 Dec 2026, incident 961, lesson 114).
-        # ponytail: only THIS engine's staging drive; another engine's seen mid-copy would still read as outside.
-        if self._staging_drive_id:
-            org_drives.add(self._staging_drive_id)
+        # Bitport's own staging drives hold copies in transit, and the source user is an organizer there: they read as
+        # another org's shares (infinexcreation.com, 26 Dec 2026, incident 961, lesson 114). Another engine's too, and
+        # one that a stopped run left.
+        org_drives |= set(filter(self._is_staging, {f.get("driveId") for f in items.values()} - org_drives - {None}))
         top = outsider_access.tops(items, self.settings.source_domain or "", self.settings.target_domain or "",
                                    org_drives)
-        sizes = outsider_access.subtree_bytes(items, [f["id"] for f in top])
-        done = {r[0] for r in self.db.conn.execute(
-            "SELECT item_id FROM audit_log WHERE source_user=? AND item_type='outsider_access' "
-            "AND status IN ('GRANTED','COPIED','LINK_ACCESS')", (self.source_user,))}
+        here = self.db.mapped_ids(self.source_user, ("file", "folder"))      # a copy takes no more room
+        sizes = outsider_access.subtree_bytes({i: {**f, "size": 0} if i in here else f for i, f in items.items()},
+                                              [f["id"] for f in top])
+        was = {r[0]: (r[1], r[2]) for r in self.db.conn.execute(
+            "SELECT item_id, status, timestamp FROM audit_log WHERE source_user=? AND item_type='outsider_access'",
+            (self.source_user,))}
+        # What was refused, or had no room, a catch-up asks for again once a day, not every half hour.
+        day_ago = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        done = {sid for sid, (status, at) in was.items()
+                if status in ("GRANTED", "COPIED", "LINK_ACCESS") or self.delta and at > day_ago}
         grants_allowed = not self.settings.dry_run and not domain_guard.is_government(self.settings.source_domain or "")
         try:
             q = self._retry(lambda: self.tgt.about().get(fields="storageQuota").execute(), write=False)["storageQuota"]
@@ -1422,6 +1438,11 @@ class DriveMigrator:
                 opens.add(f["id"])
             except Exception:      # noqa: BLE001 - not open to the new account: a copy or owed
                 pass
+        again = []
+        for f in top:
+            if was.get(f["id"], ("",))[0] == "COPIED" and sizes[f["id"]] <= free:
+                again.append(f)
+                free -= sizes[f["id"]]
         grant, link, copy, owed = outsider_access.plan(top, sizes, grants_allowed, free, done, opens)
         log.info("[%s] outsiders' shares: %d top-level item(s): grant %d, link %d, copy %d, owe %d (%.1f GB free)",
                  self.source_user, len(top), len(grant), len(link), len(copy), len(owed),
@@ -1468,6 +1489,8 @@ class DriveMigrator:
             self._note_incoming_share(f)
             self._sync_shared_item(f, tgt_root, depth=1)
             record(f, "COPIED")
+        for f in again:
+            self._sync_shared_item(f, tgt_root, depth=1)
         for f in owed:
             record(f, "OWED_STORAGE")
 
@@ -3487,6 +3510,8 @@ class DriveMigrator:
         """The copy's sharing follows the old file's: added, given another role, taken away. Read only for an item shared
         on either side. a. -> b. P5.7, 12 Dec 2026: 5 files whose last share was removed on a. kept it on b. -- the
         person cut off on the source still opened the copy. True when something was written."""
+        if (item.get("capabilities") or {}).get("canEdit") is False:      # an outsider's: who may only look is not told
+            return False
         if not item.get("shared") and not have.get("shared"):      # what was given once says nothing of a share made later
             self.db.forget_grants(self.source_user, [row for _role, row in self._given(item["id"]).values()])
             return False

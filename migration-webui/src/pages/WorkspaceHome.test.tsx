@@ -28,6 +28,9 @@ describe('workspace home', () => {
     expect(titles({ headline: { state: 'all_moved', text: '' } })).toEqual(['A person decides this', 'Ask about signatures'])
     expect(titles({}, { ...cut, switch: { recordedAt: '', appliedAt: null, sides: {} } })).toEqual(['A person decides this', 'Ask about signatures'])
     expect(titles({ attention: [{ user: 'asha', note: 'No licence', who: 'Needs you' }, { user: 'bikash', note: 'Again next run', who: 'Bitport' }] })).toEqual(['asha', 'A person decides this'])
+    // Each opens where it is put right: a schedule nobody chose is not on the page of people.
+    expect(needsYou(view({ attention: [{ user: 'Not by itself', note: 'n', tab: 'migrate' }, { user: 'asha', note: 'No licence' }] }), null, 7).slice(0, 2)
+      .map((x) => x.to)).toEqual(['/migrations/7?tab=migrate', '/migrations/7?tab=people'])
     const said = needsYou(view({ check: { ...view().check!, left: [{ kind: 'a', title: 'T', items: 1, accounts: ['a', 'b', 'c', 'd'], who: 'Needs you', todo: 'Rebuild it.' }] } }), null, 7)
     expect(said[0].detail).toBe('1 item · a, b, c and 1 more. Rebuild it.')
   })

@@ -127,6 +127,16 @@ def _gmail_quota_state_in_tmp(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _not_this_computers_google_cloud(tmp_path, monkeypatch):
+    """Approving a migration, and its clean-up, end every Google Cloud sign-in of the computer they run on. On 1 Jan 2027 a
+    practice migration did that to its developer's Mac: a test only ever finds the sign-ins it made itself (lesson 282)."""
+    import gcloud_signout
+    real = gcloud_signout.throwaways
+    monkeypatch.setattr(gcloud_signout, "AMBIENT", str(tmp_path / "gcloud"))
+    monkeypatch.setattr(gcloud_signout, "throwaways", lambda: [c for c in real() if c.startswith(str(tmp_path))])
+
+
+@pytest.fixture(autouse=True)
 def _reset_chat_shared_state():
     """FakeChat shares one store per tenant (as real Chat does), so it has to
     be cleared between tests or spaces leak across them."""

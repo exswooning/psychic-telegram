@@ -131,7 +131,9 @@ async def migrate_start(body: core.StartMigration, op: core.Operator = core.Depe
     dms_follows = dms and body.mail_mode == "split"
     then = (["repair"] if not body.dry_run and not body.users else []) + (["dms"] if dms_follows else [])
     if not body.dry_run and not dms_follows and body.sample is None:
-        then.append(core._tally_follow("tally", body.users or None))
+        # Without an administrator no import follows to end in a full check and its verdict: a run of everything does itself.
+        whole = set(core.VERIFY_AFTER_DMS_SERVICES.split(",")) - {"directory"} <= set(core._expand_all(body.services))
+        then.append(core._tally_follow("tally-check" if whole and core._adminless(account_id) else "tally", body.users or None))
     beside = dms and body.mail_mode == "dms"
 
     def launch() -> tuple[bool, str]:

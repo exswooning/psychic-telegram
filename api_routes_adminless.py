@@ -153,9 +153,11 @@ async def adminless_client(body: dict, account_id: int | None = None, domain: st
 
 def _status(aid: int, d) -> dict:
     """status_view's answer for one migration, from its ledger `d` (the Migration page's and the client link's)."""
+    import catch_up
     import cutover
     import follow_ons
     import lifecycle
+    import mirror_scheduler
     import parity_gate
     import run_watch
     import status_view
@@ -172,10 +174,16 @@ def _status(aid: int, d) -> dict:
     switched = cutover.switch(aid)
     switch = "done" if switched and switched["appliedAt"] else "due" if switched or (
         source and target.endswith("." + source)) else None
-    view = status_view.build(d, runs=run_watch.list_runs(aid, limit=60),
-                             approved_at=lifecycle.state(aid).get("approved_at"), domains=(source, target), gate=gate,
+    approved = lifecycle.state(aid).get("approved_at")
+    view = status_view.build(d, runs=run_watch.list_runs(aid, limit=60), approved_at=approved, domains=(source, target), gate=gate,
                              active=bool(core._account_jobs(aid)) or any(r["account_id"] == aid for r in follow_ons.pending()),
                              switch=switch)
+    view["attention"] += [{"user": i["title"], "note": i["summary"], "who": "Needs you"} for i in run_watch.waiting_for_a_person(aid)]
+    if not view["running"] and not switched and not approved and cutover._migrated(aid) and catch_up.undecided(aid) \
+            and not mirror_scheduler.get_settings(aid)["enabled"]:
+        view["attention"].append({"user": "What is new in the old Workspace is not brought over by itself", "who": "Needs you", "note":
+                                  "People keep working there until the domain switch. Choose how often Bitport brings over what is new: "
+                                  "every half hour suits most. If nobody uses the old Workspace any more, save Off.", "tab": "migrate"})
     if view["running"] and view["accounts"]["moved"] < view["accounts"]["total"]:
         import estimate
         view["hoursLeft"] = estimate.hours_left(estimate.for_account(aid, core._account_db_path(aid)), view["counts"])
@@ -410,6 +418,9 @@ async def migrate_delta(body: core.StartDelta, op: core.Operator = core.Depends(
 
     from config import Settings
     mode = body.mail_mode or ("split" if "gmail" in core._expand_all(body.services) else "engine")
+    then = ["dms"] if body.catch_up and mode == "split" and not body.final else None
+    if core._adminless(account_id):      # no import there: every email goes with the Delta, and the check follows it directly
+        mode, then = "engine", then and [core._tally_follow("verify-after-dms", body.users or None)]
     services, env, ordered = core._mail_plan(body.services, mode, Settings(account_id=account_id).rewrite_drive_links)
     if body.final:
         env = {**(env if env is not None else os.environ), "MAIL_GAP_FINAL": "1"}
@@ -420,7 +431,6 @@ async def migrate_delta(body: core.StartDelta, op: core.Operator = core.Depends(
         argv.append("--ordered")
     for u in body.users:
         argv += ["--user", u]
-    then = ["dms"] if body.catch_up and mode == "split" and not body.final else None
     return await core._gated(op, "migrate.delta", body, target,
                         lambda: core._run_admitted(argv, account_id, "delta", env=env, then=then))
 
