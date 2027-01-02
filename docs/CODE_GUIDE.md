@@ -779,6 +779,10 @@ with a handler if one can be automatic. What the live kinds taught:
   on a contact, or a task moved, changes its time as an edit does: `kept_time` and `taken_along` keep Bitport's write from
   reading as the person's, and theirs from reading as Bitport's. After any change in these four engines: `HISTORIES=500
   .venv/bin/python -m pytest tests/test_other_histories.py -n 7` (`HISTORY=17` plays that one alone).
+  The route without an administrator as a whole (sign-ins, lost licences, services and accounts, outages, power cuts, the domain
+  switch): `HISTORY=100-159 .venv/bin/python -m pytest tests/test_adminless_histories.py -n 8` (about ten minutes). Known to fail
+  there and put off: a share taken back on the day its colleague loses the account stays "needs a look" (155, 109), and a meeting
+  that somebody left in the new account comes back when it is changed in the old one the same day (130).
 - **A calendar comes over once, with its owner** (lesson 239): everybody who manages one sees it as their own (`accessRole`
   "owner"). `calendar_engine.own_calendar` says whose it is (Google's `dataOwner`, else the first to claim it); the others
   follow it (`sync_subscriptions`) and get their role with its sharing. An event put on another calendar is moved, never
