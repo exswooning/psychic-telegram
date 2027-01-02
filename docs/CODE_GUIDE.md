@@ -709,7 +709,8 @@ with a handler if one can be automatic. What the live kinds taught:
   `result["theirs"]`. They are never hidden: the findings queue keeps each as a closed row with the reason `THEIRS`, the gate counts
   them, the page says how many. `_Judge` tells them in two ways. Of a Drive copy the ledger knows the name, folder and content that
   Bitport gave it. Everything else goes by elimination: the last whole check had it in order (the stamp `checked:<service>`, which
-  `remember` writes), the old item has not changed since, Bitport has written nothing about it since, and somebody signed in there.
+  `remember` writes), the old item has not changed since, Bitport has written nothing about it since, and somebody works there:
+  they have signed in to the new account, whenever that was; the administrator since the first item came (lesson 328).
   What cannot be told stays a finding: an item changed in both accounts between two checks, what was wrong before anybody worked
   there, more than ten things and a tenth of everything deleted at once. So does what Bitport owes: an old link (`Seen.owed`), a guest's old
   address, access that ended in the old account and is still there (`_given`). What is gone from the new account leaves nothing to

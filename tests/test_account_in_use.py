@@ -187,11 +187,16 @@ def test_a_calendar_and_calendar_access_they_removed_stay_removed(auth, db, run,
     assert len(tgt.calendar_store) == before and bool(read) == used      # asked only for an account in use
 
 
-def test_the_admins_sign_in_for_setup_is_not_use(auth, db, run):
-    _signs_in(auth, "2001-01-01T00:00:00.000Z")
+@pytest.mark.parametrize("admin", [True, False])
+def test_the_admins_sign_in_for_setup_is_not_use(auth, db, run, settings, admin):
+    """Anybody else's is, however long ago: they stay signed in, and Google notes no later day (lesson 328)."""
+    settings.target_admin = TGT_USER if admin else "admin@tenantb.com"
     auth.source_drive(SRC_USER).add_binary("a.pdf", data=b"a")
     run(delta=False)
+    _signs_in(auth, "1970-01-01T00:00:00.000Z")
     assert not account_in_use.in_use(auth, db, SRC_USER, TGT_USER)
+    _signs_in(auth, "2001-01-01T00:00:00.000Z")
+    assert account_in_use.in_use(auth, db, SRC_USER, TGT_USER) is not admin
     _signs_in(auth)
     assert account_in_use.in_use(auth, db, SRC_USER, TGT_USER)
 

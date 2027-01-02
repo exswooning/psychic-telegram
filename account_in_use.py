@@ -24,8 +24,8 @@ GUEST_SINCE = "a guest got their new account after it came"      # the check, of
 
 
 def in_use(auth, db, source_user: str, target_user: str) -> bool:
-    """The account was signed in to after its first item arrived (setup's own admin sign-in comes before that;
-    the mail import's comes after, so an admin nearly always counts as in use).
+    """Somebody has signed in to the account. The administrator's own counts from the first item on: setup's sign-in comes
+    before that; the mail import's comes after, so an admin nearly always counts as in use.
     An answer Google does not give counts as in use: a named difference is better than somebody's work undone."""
     if auth is None:
         return False
@@ -39,7 +39,10 @@ def in_use(auth, db, source_user: str, target_user: str) -> bool:
 
 
 def signed_in_since(auth, target_user: str, since: str, asked: dict | None = None) -> bool:
-    """`asked`: the answers so far, {account: its last sign-in}, for a caller with the same people many times."""
+    """`since` is for the administrator alone. Everybody else stays signed in for weeks, on a phone for good, and Google dates only
+    the sign-in itself: whoever had opened their account before the migration began read as not working there, and a catch-up
+    put back what they did (lesson 328). `asked`: the answers so far, {account: its last sign-in}, for a caller with the
+    same people many times."""
     asked = {} if asked is None else asked
     if target_user not in asked:
         try:
@@ -48,7 +51,8 @@ def signed_in_since(auth, target_user: str, since: str, asked: dict | None = Non
         except Exception as exc:      # noqa: BLE001
             log.warning("could not read when %s last signed in; treated as in use: %s", target_user, exc)
             asked[target_user] = "9999"
-    return asked[target_user][:19] > since[:19]
+    admin = target_user.lower() == (getattr(getattr(auth, "settings", None), "target_admin", "") or "").lower()
+    return asked[target_user][:19] > (since[:19] if admin else "1971")      # 1970: never
 
 
 def edited_there(db, source_user: str, source_id: str, kind: str, updated: str | None) -> bool:
