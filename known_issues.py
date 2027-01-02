@@ -17,6 +17,11 @@ import json
 
 # id, service, matches(text) on the finding's own words, title, cause, fix, auto
 ISSUES = [
+    ("drive.edit_not_carried", "drive", lambda t: "the new one's version was kept" in t or "Google offers no way to bring that into" in t,
+     "Edited in the old Workspace, and the copy was left as it is",
+     "Somebody edited the copy after Bitport last wrote it, or the file is a Form or a drawing, which no catch-up can write "
+     "(drive_engine._maybe_delta_update, lesson 210).",
+     "A person compares both, adds what is missing and says on the page that it is fine as it is (lesson 330).", False),
     # First: everything else about such a file (its bytes, time, native structure) is its newer version.
     ("drive.edited_on_source", "drive", lambda t: "edited on the source after the copy" in t,
      "Edited in the old Workspace since the last copy",
@@ -451,7 +456,8 @@ def classify(service: str, item) -> str:
 
 # Bump when classification rules change. Unknown is a result, not an instruction
 # to rescan every historical finding for every newly checked message.
-CLASSIFIER_VERSION = 8       # 8: run.service_off (lesson 316)
+CLASSIFIER_VERSION = 9       # 9: drive.edit_not_carried (lesson 330)
+                             # 8: run.service_off (lesson 316)
                              # 7: run.shared_drive_deleted, run.shared_drive_no_way_in (lesson 248)
                              # 6: calendar.event_differs (lesson 244)
                              # 5: a Sheet's "cell content/style differs" is drive.native_structure (lesson 149)
@@ -869,6 +875,7 @@ def run_failure_summary(conn) -> dict:
 # What the person who has to act reads (Home, the Checks tab, the client's own words): a title and what to do, with no
 # technical words. `fix` in the tables above is for whoever maintains Bitport. Every kind with auto=False has an entry.
 _LEAVE = "leave it: the final report lists it"
+_FINE = "press “It's fine as it is”"      # ... where the card has that button (status_view._check)
 _ASK = "Ask whoever looks after Bitport"
 PLAIN = {
     "gmail.old_drive_links": ("An email's link opens the old file",
@@ -899,6 +906,9 @@ PLAIN = {
         "Delete it in the new calendar, if it really is cancelled."),
     "calendar.extra_grant": ("Someone can open a calendar who could not before",
         "Ask its owner. If it should not be so, they take the access away in the calendar's settings."),
+    "drive.edit_not_carried": ("A file was changed in the old account after it was migrated",
+        "Bitport kept the new one as it is, because somebody changed it there too or because Google offers no way to bring this "
+        f"change over. Open both. If something is missing in the new one, add it there. Then {_LEAVE}."),
     "drive.external_copy_review": ("Check who can open a file that came from outside",
         "The person has their own version of a file that belongs to someone else. Decide who should keep access to it."),
     "drive.form_relinked": ("A form's answer sheet has one tab more", "Nothing to do. New answers go to that tab."),
@@ -960,8 +970,12 @@ _STATES = {"missing": "are missing in the new account", "extras": "are only in t
            "duplicates": "are in the new account twice", "notCopied": "are not migrated", "errors": "could not be compared"}
 
 
-def for_a_person(kind: str) -> tuple[str, str]:
-    """(title, what to do) for a kind only a person can clear. One nothing names yet gets the general way."""
+def for_a_person(kind: str, button: bool = False) -> tuple[str, str]:
+    """(title, what to do) for a kind only a person can clear. One nothing names yet gets the general way. `button`: they can
+    say there and then that it is fine as it is."""
+    if button:
+        title, todo = for_a_person(kind)
+        return title, todo.replace(_LEAVE, _FINE) if _LEAVE in todo else f"{todo} If it may stay as it is, {_FINE}."
     if kind in PLAIN or kind in GATE:
         return PLAIN.get(kind) or GATE[kind]
     service, _, state = kind.partition(".")

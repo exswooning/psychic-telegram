@@ -325,6 +325,12 @@ class SetRepairPolicy(WriteAction):
     enabled: bool
 
 
+class LeaveAsItIs(WriteAction):
+    account_id: int | None = None
+    kind: str
+    items: int = Field(ge=1, description="How many of them the page showed: nothing is left that nobody has seen.")
+
+
 class StartMigration(WriteAction):
     # "all", matching main.py's own default. Defaulting to Drive alone meant
     # a caller that did not name services silently migrated one of six, and

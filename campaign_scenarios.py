@@ -92,6 +92,7 @@ _ERRORS = {
                                              "reads it (VM #62, 29 Nov 2026)",
                     "gmail.reset_leftover": "needs a reset, then a rerun (P3.5 runs 2 and 3 read it on the gate)",
                     "drive.settings": "a copy whose star, colour, lock or rule is gone; the unit test takes each off",
+                    "drive.edit_not_carried": "a file edited on a. and its copy on b.; the unit test edits both",
                     "drive.name_or_place": "a copy renamed or moved on b.; the unit test does both",
                     "drive.shared_drive_unread": "needs everybody to leave a shared drive; the unit test has them leave",
                     "calendar.event_differs": "a copy an earlier version left behind; the unit test makes one",
@@ -206,6 +207,7 @@ UNIT_TESTS = {
     "run.shared_drive_deleted": "tests/test_shared_drives_follow.py",
     "drive.shared_drive_unread": "tests/test_shared_drives_follow.py",
     "drive.settings": "tests/test_file_settings_checked.py",
+    "drive.edit_not_carried": "tests/test_fine_as_it_is.py",
     "run.shared_drive_no_way_in": "tests/test_shared_drives_follow.py",
     "gmail.dms_copy_unrewritten": "tests/test_split_mail_safety.py",     # the pass replaces DMS copies (7 Dec 2026)
     "gmail.old_drive_links": "tests/test_setup_review.py",             # lesson 169

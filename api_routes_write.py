@@ -217,6 +217,34 @@ async def parity_gate_view(account_id: int | None = None, op: core.Operator = co
     return await core._off_loop(read)
 
 
+@app.post("/api/v2/parity-gate/fine")
+async def leave_as_it_is(body: core.LeaveAsItIs, op: core.Operator = core.Depends(core.operator)):
+    """Somebody looked at every difference of one kind and says the new account is fine as it is: from now on they count as
+    accepted, while they read the same. Changes this migration's own records only, nothing in either Workspace."""
+    aid = core._resolve_account(body, op)
+
+    def go():
+        import domain_guard
+        import parity_gate
+        import verification_repairs
+        from db import MigrationDB
+        path = core._ledger_path(aid)
+        if (over := domain_guard.finished(account_id=aid)) or not os.path.isfile(path):
+            return False, over or "nothing has been compared yet"
+        db = MigrationDB(path)
+        try:
+            found = [d for d in parity_gate.assess(db.conn, parity_gate._accepted_list())["differences"]
+                     if d["kind"] == body.kind and d["how"] == "person"]
+            if len(found) != body.items or not all(d.get("fine") for d in found):
+                return False, f"This has changed: there are {len(found)} by now. Reload the page and look at them first."
+            verification_repairs.leave_as_it_is(db, found)
+        finally:
+            db.close()
+        parity_gate.record(aid, path)
+        return True, f"{len(found)} left as they are"
+    return await core._gated(op, "parity-gate.fine", body, f"account {aid}: {body.kind}", go)
+
+
 @app.get("/api/v2/known-issues")
 async def known_issues_view(account_id: int | None = None, op: core.Operator = core.Depends(core.operator)):
     """Every kind of one-to-one finding: why it happens, how it is fixed, whether that

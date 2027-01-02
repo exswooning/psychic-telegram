@@ -4,7 +4,7 @@
     python parity_gate.py --account-id 3 [--json]      (or --db path/to/migration.db)
 
 PARITY       every user's every service was checked and is identical, or what differs is ACCEPTED
-             (no API can carry it, or the operator accepted it in known_differences.json);
+             (no API can carry it, somebody called it fine on the page, or the operator accepted it in known_differences.json);
 NOT_PARITY   something differs that is not accepted -- each one named, with whether Bitport repairs it
              on its own (auto) or a person must act;
 UNVERIFIED   a user/service was never checked, or its check could not finish. Never a pass.
@@ -22,7 +22,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from account_in_use import THEIRS
+from account_in_use import FINE, THEIRS
 from config import NO_SERVICE
 from db import not_there
 
@@ -137,6 +137,19 @@ def judged(account_id) -> tuple:
     return tuple(s for s in SERVICES if not (alone and s == "directory"))
 
 
+def _to_decide(finding: dict, detail: str) -> dict:
+    """What a person has to look at, with its name. `fine`: they can say that it is fine as it is, and the next check keeps to
+    that (account_in_use.set_apart)."""
+    try:
+        item = json.loads(detail)
+    except ValueError:
+        item = None
+    item = item if isinstance(item, dict) else {}
+    return {"what": str(item.get("item") or item.get("name") or "")[:120],
+            "fine": finding["category"] in ("differences", "missing") and finding["service"] not in ("directory", "chat")
+            and bool(item.get("source"))}
+
+
 def assess(conn, accepted: list[dict] | None = None, dms_failed: int | None = None,
            services: tuple | None = None) -> dict:
     """`services`: only these (a Drive-only migration is judged on Drive -- dharan.gov.np, 24 Nov 2026)."""
@@ -164,15 +177,25 @@ def assess(conn, accepted: list[dict] | None = None, dms_failed: int | None = No
         note(u, SERVICE_OF.get(kind), t)
     for u, t in _rows(conn, "SELECT source_user, MAX(checked_at) FROM mail_reconciliation_items GROUP BY source_user") or []:
         note(u, "gmail", t)
-    opened = {}
-    for r in _rows(conn, "SELECT source_user, service, category, item_id, detail, issue, state FROM verification_repair_queue "
-                         "WHERE state NOT IN ('RESOLVED','OUT_OF_SCOPE')") or []:
-        kind = r["issue"] if r["issue"] and r["issue"] != "unclassified" else known_issues.classify(r["service"], r["detail"])
-        opened.setdefault((r["source_user"], r["service"]), []).append(
-            {"user": r["source_user"], "service": r["service"], "category": r["category"], "item": r["item_id"],
-             "kind": kind, "detail": str(r["detail"])[:400], "state": r["state"]})
-
     unverified, differs, accepted_out, per_user = [], [], [], {}
+    opened, apart = {}, set()
+    why = "resolution_reason" if any(c[1] == "resolution_reason" for c in _rows(
+        conn, "PRAGMA table_info(verification_repair_queue)") or []) else "NULL"      # a ledger no check has opened since lesson 326
+    for r in _rows(conn, f"SELECT source_user, service, finding_key, category, item_id, detail, issue, state, {why} AS why "
+                         f"FROM verification_repair_queue WHERE state NOT IN ('RESOLVED','OUT_OF_SCOPE') OR {why} IN (?,?)",
+                   (THEIRS, FINE)) or []:
+        if r["why"] == THEIRS:
+            apart.add((r["source_user"], r["service"], r["item_id"]))
+            continue
+        kind = r["issue"] if r["issue"] and r["issue"] != "unclassified" else known_issues.classify(r["service"], r["detail"])
+        finding = {"user": r["source_user"], "service": r["service"], "category": r["category"], "item": r["item_id"],
+                   "key": r["finding_key"], "kind": kind, "detail": str(r["detail"])[:400], "state": r["state"]}
+        if r["why"] != FINE:
+            opened.setdefault((r["source_user"], r["service"]), []).append((finding, r["detail"]))
+        elif r["source_user"] in users:
+            accepted_out.append({**finding, "why": "somebody looked at it and said it is fine as it is"})
+    # Of these, what the last check named and is not open any more was called fine since.
+    settled = {(u, s) for u, s, _ in apart} | {(a["user"], a["service"]) for a in accepted_out}
     for user in sorted(users):
         state = "PARITY"
         for svc in services:
@@ -196,13 +219,17 @@ def assess(conn, accepted: list[dict] | None = None, dms_failed: int | None = No
                 except (TypeError, ValueError):
                     saved = {}
                 named = [k for k in BUCKETS if saved.get(k)]
+                if (user, svc) in settled:
+                    named = [k for k in named if k not in ("differences", "missing")]
+                    if not named:
+                        continue
                 for k in named or ["unnamed"]:
                     n = len(saved[k]) if k in saved and isinstance(saved[k], list) else saved.get(k)
                     differs.append({"user": user, "service": svc, "kind": f"{svc}.{k}" if named else "unnamed",
                                     "how": "person", "detail": f"{n} in the saved check" if named else
                                     "the check found differences but recorded no finding"})
                 state = "NOT_PARITY"
-            for f in found:
+            for f, detail in found:
                 op = _accepted_by_operator(f, accepted)
                 if f["kind"] in ACCEPTED_KINDS or op:
                     accepted_out.append({**f, "why": (op or {}).get("why") or "no API can carry it (known_issues)"})
@@ -211,7 +238,7 @@ def assess(conn, accepted: list[dict] | None = None, dms_failed: int | None = No
                 # of a kind automatic in other cases -- read as "auto", it told the operator Bitport would fix a Doc
                 # no repair can rebuild (drive.native_structure, t02, VM, 29 Nov 2026).
                 how = "person" if f.get("state") == "NEEDS_ATTENTION" else "auto" if f["kind"] in auto else "person"
-                differs.append({**f, "how": how})
+                differs.append({**f, "how": how, **(_to_decide(f, detail) if how == "person" else {})})
                 state = "NOT_PARITY"
         per_user[user] = state
 
@@ -237,12 +264,10 @@ def assess(conn, accepted: list[dict] | None = None, dms_failed: int | None = No
                         "item": r["item_id"], "detail": f"{r['status']}: {r['error_message'] or ''}"[:300],
                         "name": (r["error_message"] or r["item_id"]).split(":")[0][:120]})
     verdict = ("UNVERIFIED" if unverified or not users else "NOT_PARITY" if differs else "PARITY")
-    theirs = _rows(conn, "SELECT COUNT(*) FROM (SELECT DISTINCT source_user, service, item_id FROM verification_repair_queue "
-                         "WHERE resolution_reason=?)", (THEIRS,)) or [(0,)]
     return {"verdict": verdict, "users": len(users),
             "usersAtParity": sum(1 for s in per_user.values() if s == "PARITY"),
             "perUser": per_user, "unverified": unverified, "differences": differs,
-            "accepted": accepted_out, "theirs": theirs[0][0], "remainder": remainder}
+            "accepted": accepted_out, "theirs": len(apart), "remainder": remainder}
 
 
 def _dms_failed(account_id) -> int | None:

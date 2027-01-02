@@ -207,9 +207,13 @@ def taken_along(db, source_user: str, key: str, was, now) -> None:
 # What they changed themselves is no fault of the migration (lesson 326)
 # ---------------------------------------------------------------------------
 THEIRS = "THEIRS"      # verification_repair_queue.resolution_reason
+FINE = "FINE"      # the same, of what somebody looked at and called fine as it is (verification_repairs.leave_as_it_is)
 GONE = "the copy is gone"
 TIME = "modified time not preserved"
-BOTH = "edited on the source after the copy"      # the next catch-up brings it, or keeps theirs and says so
+BOTH = "edited on the source after the copy"      # the next catch-up brings it, or keeps theirs and notes one of these:
+TWICE = "edited in the old account and in the new one; the new one's version was kept"
+NO_WAY = ("edited in the old Workspace after it was migrated, and Google offers no way to bring that into the new one. "
+          "Make the same change there by hand")
 # What nobody can do in the new account: a debt of Bitport's, or a change in the old one.
 _NOT_THEIRS = (OLD_LINKS_INSIDE, "Drive links still open the old file", BOTH, "message differs", "date differs",
                "shortcut target differs", "type differs", "Drive mimeType differs")
@@ -246,11 +250,11 @@ class Seen:
 
 
 def set_apart(v, service: str, result: dict, started: str) -> None:
-    """Takes what the person changed in the new account themselves out of a check's findings, into result["theirs"]. Until
-    lesson 326 one file they renamed, or one email they read, kept them at "Needs a look" for good. _Judge tells what is
-    theirs; more than a tenth of everything deleted at once stays a finding, for it looks like an accident. result["stamp"]
-    is what the next check goes by, result["matched"] what an item left among the findings goes by until it is settled
-    (verification_repairs.enqueue_findings)."""
+    """Takes what the person changed in the new account themselves out of a check's findings, into result["theirs"], and into
+    result["fine"] what somebody called fine as it is (lesson 330). Until lesson 326 one file they renamed, or one email they
+    read, kept them at "Needs a look" for good. _Judge tells what is theirs; more than a tenth of everything deleted at once
+    stays a finding, for it looks like an accident. result["stamp"] is what the next check goes by, result["matched"] what an
+    item left among the findings goes by until it is settled (verification_repairs.enqueue_findings)."""
     if service in ("directory", "chat") or not hasattr(v.db, "write"):      # a profile has its own rule: changed_there
         return
     judge = _Judge(v, service, started)
@@ -268,7 +272,8 @@ def set_apart(v, service: str, result: dict, started: str) -> None:
         gone |= {item["source"] for d in mine if _deleted(d) and not judge.stays(item["source"], d)}
     if len(gone) <= max(10, result["checked"] // 10):
         gone = set()
-    left, theirs, called, matched = {"differences": [], "missing": []}, {"differences": [], "missing": []}, {}, {}
+    left, theirs, fine = ({"differences": [], "missing": []} for _ in range(3))
+    called, matched = {}, {}
     for category, item, diffs, mine in told:
         sid = item.get("source")
         if sid in gone:
@@ -278,24 +283,30 @@ def set_apart(v, service: str, result: dict, started: str) -> None:
             mine += [d for d in judge.known[sid].values() if d not in mine]
         if mine:
             called[sid] = item.get("item") or item.get("name") or v.seen.old_items.get(sid, {}).get("name") or "an item"
-            theirs["differences" if category == "differences" else "missing"].append(
+            (fine if any(judge.fine(sid, d) for d in mine) else theirs)["differences" if category == "differences" else "missing"].append(
                 {**item, "diffs": mine} if category == "differences" else item)
-        if category != "errors" and (rest or not diffs):
-            left[category].append({**item, "diffs": rest} if mine else item)
+        parts = [rest]
+        if sid in judge.twice:      # no catch-up brings that edit: a person chooses, and what else differs is a finding of its own
+            edit = [d for d in rest if judge.about(d) in ("content", TIME) and not d.startswith(_NOT_THEIRS)]
+            parts = [edit and [judge.twice[sid], *edit], [d for d in rest if d not in edit and not d.startswith(BOTH)]]
+        for rest in parts:
+            if category == "errors" or not rest and diffs:
+                continue
+            left[category].append({**item, "diffs": rest} if rest != diffs else item)
             goes_by = [judge.in_order(item, d) for d in rest] if sid else []
             if goes_by and all(goes_by):
                 matched[json.dumps(left[category][-1], sort_keys=True, default=str)] = json.dumps(min(goes_by, key=lambda m: m["at"]))
     result.update(left, matched=matched)
-    result["errors"] = [e for e in result["errors"] if e not in {i["error"] for i in theirs["missing"] if "error" in i}]
+    result["errors"] = [e for e in result["errors"] if e not in {i["error"] for i in theirs["missing"] + fine["missing"] if "error" in i}]
     first = _first_item(v.db, v.src_user) or "9999"
     own = [e for e in result["extras"] if (v.seen.made.get(e.get("target")) or "")[:19] > first[:19]]
     if own and judge.at_work():
         result["extras"] = [e for e in result["extras"] if e not in own]
         result["notes"].insert(0, f"{len(own)} {'email(s)' if service == 'gmail' else 'file(s)'} of their own in the new account: not counted")
     if called:
-        result["theirs"] = theirs
+        result.update(theirs=theirs, fine=fine)
         some = list(called.values())[:5]
-        result["notes"].insert(0, "Changed in the new Workspace since it was migrated, so left as it is: " + (
+        result["notes"].insert(0, "Left as it is, for somebody changed it in the new Workspace or called it fine: " + (
             f"{len(called)} email(s)" if service == "gmail" else
             ", ".join(some) + (f" and {len(called) - 5} more" if len(called) > 5 else "")))
         if not any(result[k] for k in ("differences", "missing", "duplicates", "notCopied")):
@@ -350,18 +361,22 @@ class _Judge:
         self.last = json.loads(self.db.event_stamp(self.user, f"checked:{self.service}") or "null")
         self.known: dict[str, dict] = {}
         self.named: dict[str, list] = {}
-        for item, category, detail, state, matched in self.db.conn.execute(
-                "SELECT item_id, category, detail, state, matched FROM verification_repair_queue WHERE source_user=? AND service=? "
-                "AND category IN ('differences','missing') AND (state<>'RESOLVED' OR resolution_reason=?)", (self.user, self.service, THEIRS)):
+        self.accepted: set[tuple] = set()
+        for item, category, detail, state, why, matched in self.db.conn.execute(
+                "SELECT item_id, category, detail, state, resolution_reason, matched FROM verification_repair_queue WHERE source_user=? "
+                "AND service=? AND category IN ('differences','missing') AND (state<>'RESOLVED' OR resolution_reason IN (?,?))",
+                (self.user, self.service, THEIRS, FINE)):
             for d in [GONE] if category == "missing" else [str(d) for d in json.loads(detail).get("diffs") or ()]:
                 if state == "RESOLVED":
                     self.known.setdefault(item, {})[self._same(d)] = d
+                    if why == FINE:
+                        self.accepted.add((item, self._same(d)))
                 else:
                     self.named.setdefault(item, []).append((self.about(d), json.loads(matched or "null")))
         whole = [m["at"] for rows in self.named.values() for _, m in rows if m] + ([self.last["at"]] if self.last else [])
         self.written = _written(self.db, self.user, self.service, min(whole, default="9999"))
-        self.twice = {r[0] for r in self.db.conn.execute(
-            "SELECT item_id FROM audit_log WHERE source_user=? AND item_type='file_edited_twice'", (self.user,))}
+        self.twice = {item: NO_WAY if NO_WAY in (said or "") else TWICE for item, said in self.db.conn.execute(
+            "SELECT item_id, error_message FROM audit_log WHERE source_user=? AND item_type='file_edited_twice'", (self.user,))}
 
     def about(self, diff: str) -> str:
         """What of its item a difference is about."""
@@ -377,6 +392,10 @@ class _Judge:
         """It was theirs at the last check. Not the content of a file that was edited in the old account too since: a
         catch-up noted that, and a person has to choose."""
         return self._same(diff) in self.known.get(sid, ()) and not (self.about(diff) == "content" and sid in self.twice)
+
+    def fine(self, sid: str, diff: str) -> bool:
+        """Somebody looked at it and called it fine, which holds against everything else."""
+        return self.stays(sid, diff) and (sid, self._same(diff)) in self.accepted
 
     def _open(self, sid: str, diff: str) -> list:
         """What the open findings about the same thing go by."""
@@ -396,11 +415,11 @@ class _Judge:
         """Those of an item's differences that came by somebody's hand in the new account."""
         sid, scope = item.get("source"), item.get("scope")
         if not sid or sid == item.get("target") or scope in _BITPORTS_DEBT:
-            return []
+            return [d for d in diffs if self.fine(sid, d)]
         by_chance = scope == "drive-comments" and sid in self.seen.sampled
         owed = lambda d: (d.startswith("extra grant") and self._given(item, d)
                           or sid in self.seen.owed and d.startswith(("comment ", "extra target comment", "title", "notes")))
-        mine = [d for d in diffs if not owed(d) and (self.stays(sid, d) or not (
+        mine = [d for d in diffs if self.fine(sid, d) or not owed(d) and (self.stays(sid, d) or not (
             d.startswith(_NOT_THEIRS) or OLD_LINK in d or GUEST_SINCE in d or by_chance and not d.startswith("extra target comment"))
             and (self._by_record(item, d) or self._only_there(item, d) and self.at_work()))]
         # Reading an email and editing a file show twice.

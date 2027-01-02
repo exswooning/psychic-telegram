@@ -158,19 +158,23 @@ def _check(gate: dict | None) -> dict | None:
     if not gate or not gate.get("users"):
         return None
     import known_issues
-    left: dict[str, dict] = {}
+    left: dict[tuple, dict] = {}      # one kind can be Bitport's in one case and a person's in the next
     for d in gate.get("differences") or []:
-        k = left.setdefault(d.get("kind") or "unclassified", {"kind": d.get("kind") or "unclassified", "items": 0,
-                                                               "accounts": set(), "who": d.get("how") or "person"})
+        k = left.setdefault((d.get("kind") or "unclassified", d.get("how") or "person"), {
+            "kind": d.get("kind") or "unclassified", "who": d.get("how") or "person", "items": 0, "accounts": set(), "what": [],
+            "fine": True})
         k["items"] += 1
         k["accounts"].add(d.get("name") or (d.get("user") or "").split("@")[0])      # a shared drive is nobody's own
+        k["what"] += [d["what"]] if d.get("what") and len(k["what"]) < 5 else []
+        k["fine"] = k["fine"] and bool(d.get("fine"))
     unverified = {(u.get("user") or "").split("@")[0] for u in gate.get("unverified") or []}
     return {"verdict": gate.get("verdict"), "asOf": gate.get("asOf"), "users": gate.get("users"),
             "atParity": gate.get("usersAtParity"), "accepted": len(gate.get("accepted") or []), "theirs": gate.get("theirs") or 0,
             "notChecked": sorted(unverified),
             "left": [{"kind": k["kind"], "title": _kind_title(k["kind"]), "items": k["items"], "accounts": sorted(k["accounts"]),
                       **({"who": "Bitport repairs it"} if k["who"] == "auto" else
-                         {"who": "Needs you", "todo": known_issues.for_a_person(k["kind"])[1]})}
+                         {"who": "Needs you", "what": k["what"], "fine": k["fine"],
+                          "todo": known_issues.for_a_person(k["kind"], k["fine"])[1]})}
                      for k in sorted(left.values(), key=lambda k: -k["items"])]}
 
 

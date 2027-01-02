@@ -87,17 +87,20 @@ def enqueue_findings(db, user, per):
     This list schedules inspection; only fresh verification can authorize a
     supported target repair. The existing account admission prevents overlap.
 
-    What the person changed themselves (account_in_use.set_apart) is kept beside it, closed, for the reason THEIRS. `matched`:
-    the last whole check before a finding, which the next one goes by; "false" from a check that could tell nothing apart.
+    What the person changed themselves (account_in_use.set_apart) is kept beside it, closed, for the reason THEIRS, and what
+    somebody called fine for the reason FINE, also when they said so while this check was running. `matched`: the last whole
+    check before a finding, which the next one goes by; "false" from a check that could tell nothing apart.
     """
     if not hasattr(db, "write"):
         return 0
     import known_issues
+    from account_in_use import FINE
     ensure(db)
     count, now = 0, utc_now()
     with db.write() as conn:
         for service, result in per.items():
             seen, goes_by = set(), result.get("matched")
+            began = ((result.get("provenance") or {}).get("serviceStartedAt") or "9999")[:19]
             for category in ("differences", "missing", "duplicates", "notCopied", "errors"):
                 for item in result.get(category) or []:
                     detail, key = _keyed(category, item)
@@ -115,10 +118,11 @@ def enqueue_findings(db, user, per):
                                           OR verification_repair_queue.matched='false' THEN excluded.matched
                                      ELSE verification_repair_queue.matched END,
                         state=CASE WHEN verification_repair_queue.state IN ('RESOLVED','OUT_OF_SCOPE') THEN 'QUEUED'
-                                   ELSE verification_repair_queue.state END,resolved_at=NULL,resolution_reason=NULL""",
+                                   ELSE verification_repair_queue.state END,resolved_at=NULL,resolution_reason=NULL
+                        WHERE NOT (verification_repair_queue.resolution_reason IS ? AND verification_repair_queue.resolved_at>=?)""",
                         (user, service, key, category, iid, detail, now, now,
                          known_issues.classify(service, item if category != "notCopied" else {"notCopied": item}),
-                         known_issues.CLASSIFIER_VERSION, "false" if goes_by is None else goes_by.get(detail)))
+                         known_issues.CLASSIFIER_VERSION, "false" if goes_by is None else goes_by.get(detail), FINE, began))
                     count += 1
             _keep_theirs(conn, user, service, result, seen, now)
             if result.get("sourceCoverage"):
@@ -152,29 +156,46 @@ def _keyed(category, item) -> tuple[str, str]:
 
 
 def _keep_theirs(conn, user, service, result, seen, now):
-    """What the person changed themselves, as a closed row each; what reads otherwise by now is theirs no longer. A finding
-    that turned out to be theirs is closed without a word of a repair."""
-    from account_in_use import THEIRS
-    theirs, ids = set(), set()
-    for category, items in (result.get("theirs") or {}).items():
-        for item in items:
-            detail, key = _keyed(category, item)
-            theirs.add(key)
-            ids.add(item["source"])
-            conn.execute("INSERT INTO verification_repair_queue (source_user,service,finding_key,category,item_id,state,detail,"
-                         "first_seen,last_seen,resolved_at,resolution_reason) VALUES(?,?,?,?,?,'RESOLVED',?,?,?,?,?) "
-                         "ON CONFLICT(source_user,service,finding_key) DO UPDATE SET state='RESOLVED',last_seen=excluded.last_seen,"
-                         "resolved_at=excluded.resolved_at,resolution_reason=excluded.resolution_reason",
-                         (user, service, key, category, item["source"], detail, now, now, now, THEIRS))
-    rows = conn.execute("SELECT source_user,service,finding_key,item_id,state,resolution_reason FROM verification_repair_queue "
-                        "WHERE source_user=? AND service=? AND category IN ('differences','missing') "
-                        "AND (resolution_reason=? OR " + ACTIVE_QUEUE_SQL + ")", (user, service, THEIRS)).fetchall()
-    _resolve(conn, [r for r in rows if r["resolution_reason"] != THEIRS and r["item_id"] in ids and r["finding_key"] not in seen],
-             now, log=False)
+    """What the person changed themselves, and what somebody called fine, as a closed row each; what reads otherwise by now
+    is so no longer. A finding that turned out to be either is closed without a word of a repair."""
+    from account_in_use import FINE, THEIRS
+    kept, ids = set(seen), set()
+    for bucket, why in (("theirs", THEIRS), ("fine", FINE)):
+        for category, items in (result.get(bucket) or {}).items():
+            for item in items:
+                detail, key = _keyed(category, item)
+                kept.add(key)
+                ids.add(item["source"])
+                conn.execute("INSERT INTO verification_repair_queue (source_user,service,finding_key,category,item_id,state,detail,"
+                             "first_seen,last_seen,resolved_at,resolution_reason) VALUES(?,?,?,?,?,'RESOLVED',?,?,?,?,?) "
+                             "ON CONFLICT(source_user,service,finding_key) DO UPDATE SET state='RESOLVED',last_seen=excluded.last_seen,"
+                             "resolved_at=excluded.resolved_at,resolution_reason=excluded.resolution_reason",
+                             (user, service, key, category, item["source"], detail, now, now, now, why))
+    rows = [r for r in conn.execute(
+        "SELECT source_user,service,finding_key,item_id,resolution_reason IN (?,?) AS closed FROM verification_repair_queue "
+        "WHERE source_user=? AND service=? AND category IN ('differences','missing') AND (closed OR " + ACTIVE_QUEUE_SQL + ")",
+        (THEIRS, FINE, user, service)).fetchall() if r["finding_key"] not in kept]
+    _resolve(conn, [r for r in rows if not r["closed"] and r["item_id"] in ids], now, log=False)
     unread = unread_in(result)
     if unread is not None:
-        _resolve(conn, [r for r in rows if r["resolution_reason"] == THEIRS and r["finding_key"] not in theirs
-                        and r["item_id"] not in unread], now, log=False)
+        _resolve(conn, [r for r in rows if r["closed"] and r["item_id"] not in unread], now, log=False)
+
+
+def leave_as_it_is(db, findings) -> None:
+    """Somebody looked at these differences of the verdict (parity_gate.assess) and says the new account is fine as it is. A
+    check leaves them out from now on while they read the same. One of a file that was edited in the old account too holds
+    until that one is edited again: the version there now counts as seen."""
+    from account_in_use import FINE, settled
+    now = utc_now()
+    with db.write() as conn:
+        conn.executemany("UPDATE verification_repair_queue SET state='RESOLVED',resolved_at=?,resolution_reason=? "
+                         "WHERE source_user=? AND service=? AND finding_key=?",
+                         [(now, FINE, f["user"], f["service"], f["key"]) for f in findings])
+    for f in findings:
+        note = f["kind"] == "drive.edit_not_carried" and db.get_audit(f["user"], f["item"], "file_edited_twice")
+        if note:
+            db.source_time_seen(f["user"], f["item"], "file", note["modified_time"] or note["timestamp"])
+            settled(db, f["user"], f["item"])
 
 
 def _resolve(conn, rows, now, log=True):
@@ -318,8 +339,8 @@ def only_accepted(conn, user: str) -> bool:
                                             + ACTIVE_QUEUE_SQL, (user,))}
     except sqlite3.Error:
         return False
-    # A file edited in the old Workspace after its copy: the next catch-up copies it, nothing to repair (lesson 144).
-    return bool(kinds) and kinds <= parity_gate.ACCEPTED_KINDS | parity_gate.CATCH_UP_KINDS
+    # A file edited in the old Workspace after its copy: the next catch-up copies it (lesson 144), or a person chooses.
+    return bool(kinds) and kinds <= parity_gate.ACCEPTED_KINDS | parity_gate.CATCH_UP_KINDS | {"drive.edit_not_carried"}
 
 
 DEPLOY_FLAG = os.getenv("BITPORT_DEPLOY_FLAG", os.path.join(os.path.dirname(os.path.abspath(__file__)),

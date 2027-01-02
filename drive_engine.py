@@ -41,7 +41,7 @@ import metrics
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload, MediaUpload  # noqa: F401
 
 DOC_RTF_FOR = "application/vnd.google-apps.document"
-from account_in_use import content_written, copy_edited, keeps, settled, versions
+from account_in_use import NO_WAY, TWICE, content_written, copy_edited, keeps, settled, versions
 from config import (EXPORT_MIME_MAP, FOLDER_MIME, HANDED_OVER, MOVE_PENDING, OVER_DAILY_CAP, OWED_GRANT, PLACE_PENDING, no_copy,
                     SHORTCUT_MIME, STAGING_MODES, WITH_A_COLLEAGUE, Settings)
 from db import DRIVE_ITEM_TYPES
@@ -3834,8 +3834,8 @@ class DriveMigrator:
         if theirs:
             # Edited on both sides since the last sync: the edit made in the new Workspace stays, and the old account's
             # newer version is named for a person (lesson 210).
-            self.db.log_audit(self.source_user, item["id"], "file_edited_twice", "KEPT_NEW_EDIT",
-                              _named(item, "edited in the old account and in the new one; the new one's version was kept"))
+            self.db.log_audit(self.source_user, item["id"], "file_edited_twice", "KEPT_NEW_EDIT", _named(item, TWICE),
+                              modified_time=item.get("modifiedTime"))
             n = self._new_comments(item, target_id)
             self._restore_modified_time(target_id, item, n, late_bump=bool(n))
             self._bump("skipped")
@@ -3910,9 +3910,8 @@ class DriveMigrator:
             export_mime, _ext = EXPORT_MIME_MAP.get(item["mimeType"], (None, None))
             if not export_mime or export_mime.startswith("image/"):      # a Form; a drawing leaves as a picture only
                 # Skipped without a word until lesson 230. The copy still shows what was migrated, so it keeps that time.
-                self.db.log_audit(self.source_user, item["id"], "file_edited_twice", "KEPT_NEW_EDIT",
-                                  _named(item, "edited in the old Workspace after it was migrated, and Google offers no way to "
-                                               "bring that into the new one. Make the same change there by hand"))
+                self.db.log_audit(self.source_user, item["id"], "file_edited_twice", "KEPT_NEW_EDIT", _named(item, NO_WAY),
+                                  modified_time=item.get("modifiedTime"))
                 self._bump("skipped")
                 return False
             try:
