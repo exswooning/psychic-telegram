@@ -112,6 +112,9 @@ meanwhile (`GAP_MAX_SEC` for seconds); it still refuses if no gap comes. Command
 
 ## Watching
 
+`scripts/ops/look.py`: one migration at a glance (runs, open problems, a line per person, the newest log's errors), from Bitport's own
+records; the command is at its top.
+
 `scripts/ops/status_all.sh`: one read-only call, ~20 lines, for everything (VM campaign, seed, dharan Mirror,
 held deletions, latest incidents). Use it for a steward check instead of a dozen probes.
 
