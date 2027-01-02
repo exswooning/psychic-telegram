@@ -212,8 +212,10 @@ ISSUES = [
      "Content re-applied on the target where supported (finding_repairs.repair_drive).", True),
     ("drive.shortcut_target", "drive", lambda t: "shortcut target differs" in t,
      "Shortcut points at a different copy",
-     "One file shared with many users has a copy per user; the checker compared another user's copy.",
-     "Checker accepts any genuine copy (verification_coverage, 2026-10-23).", True),
+     "The file was handed to a colleague in the old Workspace after it was migrated, and has another current copy since; "
+     "or its copy was lost and made again.",
+     "A shortcut cannot be pointed at something else: repair makes it again (finding_repairs.recopy_missing_drive). Any "
+     "current copy of the file is right (verification_coverage).", True),
     ("drive.item_absent", "drive", lambda t: "absent from target inventory" in t,
      "A mapped item is not on the target",
      "Live: a shortcut to a colleague's file, skipped when this user's own copy did not exist.",

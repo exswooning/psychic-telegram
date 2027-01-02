@@ -136,7 +136,10 @@ DRIVE_SCOPE = [
               "between organisations in either direction (verified directly: "
               "403 insufficientFilePermissions), so target files are new "
               "objects with new IDs. Any link to the old file ID stays "
-              "pointed at the source tenant"),
+              "pointed at the source tenant. What somebody hands to a colleague in the old Workspace after it was migrated is "
+              "followed: its one copy goes on and the new owner may edit it, or the new owner gets a copy of their own. Google "
+              "would write to the new owner if Bitport made them the copy's owner, so that is a person's step; the client's "
+              "report names each"),
     ScopeItem("drive", "Google Forms, Sites, Jamboard, Maps, Fusion Tables", PARTIAL,
               "No export representation, so download_upload logs "
               "SKIPPED_UNEXPORTABLE. TRANSFER_MODE=server_side copies them "

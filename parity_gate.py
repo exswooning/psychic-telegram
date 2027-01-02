@@ -31,7 +31,7 @@ BUCKETS = ("missing", "extras", "differences", "duplicates", "notCopied", "error
 SERVICE_OF = {**dict.fromkeys(("file", "file_edited_twice", "folder", "acl", "comment", "shortcut", "fallback", "transfer_route",
                                "link_rewrite", "shared_drive", "shared_drive_member", "form_link", "form_editor", "drive",
                                "acl_pass", "links_pass", "carried", "flagged_file", "source_change",
-                               "source_link_reference", "staging_cleanup", "placement", "incoming_share", "outsider_access", "outsider_copy"), "drive"),
+                               "source_link_reference", "staging_cleanup", "placement", "folder_shortcut", "incoming_share", "outsider_access", "outsider_copy"), "drive"),
               # A type missing here reads as a change to EVERY service: the DMS check's own duplicate trash made
               # five users' older directory checks STALE (a. -> b., 18 Nov 2026). tests/test_parity_gate.py
               # fails on a type the code writes that is in neither this map nor EVERY_SERVICE.
@@ -89,6 +89,10 @@ REMAINDER = {
     "SKIPPED_PARENT_NOT_MIGRATED": "copied, but its folder was not: it sits at the top of the Drive",
     "SKIPPED_PARENT_READ_ONLY": "copied to the top of its owner's Drive: they may no longer write in the folder it was in, "
                                 "which has a shortcut to it",
+    "SKIPPED_WITH_A_COLLEAGUE": "handed to this person in the old Workspace after it was migrated as a colleague's: that one copy "
+                                "goes on, and this person may edit it",
+    "SKIPPED_HANDED_OVER": "handed by this person to a colleague in the old Workspace after it was migrated: the colleague has the "
+                           "current copy, and this person's stays as it was that day",
     "SKIPPED_ORPHAN_EXCEPTION": "a changed day of a repeating event whose series is not on the target",
     "SKIPPED_NO_ACCESS": "the person has no licence or mailbox for that service",
     "SKIPPED_SERVICE_UNAVAILABLE": "the service is off for that person on the target",

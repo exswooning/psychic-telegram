@@ -263,10 +263,11 @@ class TenantCheck:
                             d.append(f"{f.get('name')}: file type differs")
                         if f.get("md5Checksum") and f["md5Checksum"] != g.get("md5Checksum"):
                             d.append(f"{f.get('name')}: content checksum differs or target checksum unavailable")
-                        shortcut = f.get("shortcutDetails", {})
-                        if shortcut and (mapping.get(shortcut.get("targetId"))
-                            or self.db.target_for_source_id(shortcut.get("targetId"))
-                            or shortcut.get("targetId")) != g.get("shortcutDetails", {}).get("targetId"):
+                        # Any current copy of it, whoever's (verification_coverage): one that its first owner handed to a
+                        # colleague since is outdated, also where it was the administrator's own (lesson 295).
+                        to = (f.get("shortcutDetails") or {}).get("targetId")
+                        if to and (g.get("shortcutDetails") or {}).get("targetId") not in (
+                                [c["target_id"] for c in self.db.copies_of(to) if not c["outdated"]] or [to]):
                             d.append(f"{f.get('name')}: shortcut target differs")
                         d += [f"{f.get('name')}: {x}" for x in setting_diffs(f, g)]
                 d += [f"{g.get('name')}: on the target only" for k, g in tgt_items.items()

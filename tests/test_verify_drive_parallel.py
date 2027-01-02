@@ -46,7 +46,7 @@ def test_a_files_budget_and_not_owner_flag_stay_with_that_file(db, settings, mon
         self._file_deadline = 123.0                    # what _doc_budget sets while it runs
         return []
 
-    def sharing(self, src, tgt, sid, tid, res):
+    def sharing(self, src, tgt, sid, tid, res, *_):
         self._not_owner = True
         res["not_owner"] = 1
         return []

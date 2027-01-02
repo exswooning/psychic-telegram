@@ -407,7 +407,8 @@ def enabled(db):
         return False
 
 
-REPAIR_CAPABILITY_VERSION = 18   # 18: an event's copy that says something else, a task in another list, who manages a calendar (244, 235, 239),
+REPAIR_CAPABILITY_VERSION = 19   # 19: a shortcut to the copy that stayed as it was when its file went to a colleague (lesson 295)
+                                 # 18: an event's copy that says something else, a task in another list, who manages a calendar (244, 235, 239),
                                  #     a contact with its labels, star and photo, a to-do list's name and order (265)
                                  # 17: a share given another role or end date, the Form copied along with a backup (lessons 230, 232)
                                  # 16: a cell's own link stays one when the cell repair rewrites its Sheet (lesson 223)

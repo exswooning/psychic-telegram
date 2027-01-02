@@ -1135,6 +1135,16 @@ class MigrationDB:
                                 "AND source_id=? AND type=?", (source_user, source_id, item_type)).fetchone()
         return float(row[0] or 0) if row else 0.0
 
+    def copies_of(self, source_id: str, types: tuple[str, ...] = DRIVE_ITEM_TYPES) -> list[sqlite3.Row]:
+        """(source_user, target_id, parent_target_id, outdated) of every copy of one source item, whoever it was migrated for, the
+        current ones first. `outdated`: its first owner handed it to a colleague since, who has a copy of their own (lesson 295)."""
+        from config import HANDED_OVER
+        marks = ",".join("?" * len(types))
+        return self.conn.execute(
+            "SELECT m.source_user, m.target_id, m.parent_target_id, a.status IS NOT NULL AS outdated FROM id_mapping m LEFT JOIN audit_log a "
+            "ON a.source_user=m.source_user AND a.item_id=m.source_id AND a.item_type=m.type AND a.status=? "
+            f"WHERE m.source_id=? AND m.type IN ({marks}) ORDER BY outdated, m.rowid", (HANDED_OVER, source_id, *types)).fetchall()
+
     def target_for_source_id(self, source_id: str,
                              types: tuple[str, ...] = DRIVE_ITEM_TYPES) -> Optional[str]:
         """The target id for a source file/folder, whoever owned it.
@@ -1145,23 +1155,33 @@ class MigrationDB:
         the link is sitting in. `types` widens it to other kinds -- a
         colleague's calendar a user follows is found the same way.
         """
-        marks = ",".join("?" * len(types))
-        row = self.conn.execute(
-            f"""SELECT target_id FROM id_mapping
-               WHERE source_id=? AND type IN ({marks}) LIMIT 1""",
-            (source_id, *types),
-        ).fetchone()
-        return row["target_id"] if row else None
+        return next(iter(self.targets_for_source_id(source_id, types)), None)
 
     def targets_for_source_id(self, source_id: str,
                               types: tuple[str, ...] = DRIVE_ITEM_TYPES) -> list[str]:
         """Every target copy of one source file. A file owned outside the migration and
         shared with many users is copied once per user (live: one file, 19 ward
         copies), so `target_for_source_id`'s one pick is not the only right answer."""
-        marks = ",".join("?" * len(types))
-        return [r["target_id"] for r in self.conn.execute(
-            f"SELECT target_id FROM id_mapping WHERE source_id=? AND type IN ({marks}) ORDER BY rowid",
-            (source_id, *types))]
+        return [r["target_id"] for r in self.copies_of(source_id, types)]
+
+    def own_shortcuts(self) -> set[str]:
+        """The shortcuts Bitport made and nobody had in the old Workspace: to an outsider's file that opens by link, and in a
+        colleague's folder to what its owner may not put there (repair._folder_shortcuts)."""
+        out = set()
+        for (note,) in self.conn.execute("SELECT error_message FROM audit_log WHERE item_type='folder_shortcut' "
+                                         "OR item_type='outsider_access' AND status='LINK_ACCESS'"):
+            try:
+                out.add(json.loads(note or "{}").get("shortcut"))
+            except ValueError:
+                pass
+        return out - {None}
+
+    def copy_for(self, source_user: str, source_id: str, types: tuple[str, ...] = DRIVE_ITEM_TYPES) -> Optional[str]:
+        """The copy of a source item that this person has before them: their own of it (of an outsider's, each has theirs),
+        unless it is an outdated one; else the colleague's whose it is."""
+        copies = self.copies_of(source_id, types)
+        mine = next((r["target_id"] for r in copies if r["source_user"] == source_user and not r["outdated"]), None)
+        return mine or next((r["target_id"] for r in copies), None)
 
     def mapping_bounds(self, source_user: str):
         """How many mappings this user has, and when the first was written.

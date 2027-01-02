@@ -727,7 +727,7 @@ def repair_parent_folders(auth, db, settings, user, result, apply=False):
             if len(parents) != 1 or tf.get("trashed"):
                 out["left"].append({"target": tid, "why": "source has no single parent, or the copy is trashed"})
                 continue
-            expected = db.get_target_id(user, parents[0], "folder") or db.target_for_source_id(parents[0])
+            expected = db.copy_for(user, parents[0], ("folder",))
             current = tf.get("parents") or []
             if not expected or current == [expected]:
                 out["verified"] += 1
@@ -794,7 +794,8 @@ def recopy_missing_drive(auth, db, settings, user, result, apply=False) -> dict:
     a delta of its own (lesson 267)."""
     out = {"candidates": 0, "changed": 0, "errors": [], "recopied": 0}
     missing = [dict(m) for m in result.get("missing", []) if m.get("source") and m.get("target")]
-    # A shortcut cannot be pointed at something else: one whose item was made again is made again itself.
+    # A shortcut cannot be pointed at something else: one whose item was made again, or has another current copy by now
+    # (handed to a colleague: lesson 295), is made again itself.
     astray = {i.get("target") for i in result.get("differences", []) if "shortcut target differs" in i.get("diffs", [])}
     out["candidates"] = len(missing) + len(astray)
     if not apply or settings.dry_run or not out["candidates"]:
@@ -840,6 +841,8 @@ def recopy_missing_drive(auth, db, settings, user, result, apply=False) -> dict:
             to = {s["id"]: s["shortcutDetails"]["targetId"] for s in shortcuts}
             forget([{"source": ours[0], "target": sid, "type": ours[1]} for sid, tid in to.items()
                     if (tid in lost or sid in astray and is_gone(tgt, tid)) and (ours := db.source_for_target(user, sid))], True)
+        if astray:
+            drives.add(None)      # one that opens an outdated copy a catch-up makes anew itself (_opens_an_outdated_copy)
         out["recopied"] = len(lost)
         if drives - {None}:
             out["changed"] += _new_items(shared_drives.follow(auth, db, settings, drives - {None}))

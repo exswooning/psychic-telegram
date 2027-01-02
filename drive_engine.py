@@ -42,8 +42,9 @@ from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload, MediaUplo
 
 DOC_RTF_FOR = "application/vnd.google-apps.document"
 from account_in_use import content_written, copy_edited, keeps, settled, versions
-from config import (EXPORT_MIME_MAP, FOLDER_MIME, MOVE_PENDING, OVER_DAILY_CAP, OWED_GRANT, PLACE_PENDING, no_copy,
-                    SHORTCUT_MIME, STAGING_MODES, Settings)
+from config import (EXPORT_MIME_MAP, FOLDER_MIME, HANDED_OVER, MOVE_PENDING, OVER_DAILY_CAP, OWED_GRANT, PLACE_PENDING, no_copy,
+                    SHORTCUT_MIME, STAGING_MODES, WITH_A_COLLEAGUE, Settings)
+from db import DRIVE_ITEM_TYPES
 from sample_budget import Budget
 from pagination import every_permission, next_page_token
 from people_left import ended_there
@@ -106,6 +107,21 @@ _CARRIED_DEFAULTS = {"starred": False, "copyRequiresWriterPermission": False,
                      "writersCanShare": True}
 
 
+def handed_to(f: dict, person: str, domain: str | None) -> str | None:
+    """The colleague who owns what was migrated as `person`'s: handed to them in the old Workspace since."""
+    owner = next((o.get("emailAddress") or "" for o in f.get("owners") or []), "").lower()
+    return owner if domain and owner.endswith("@" + domain.lower()) and owner != person.lower() else None
+
+
+def shares_since(perms: list[dict], person: str, domain: str | None) -> list[dict]:
+    """An item's shares as its copy has them. Of one that `person` handed to a colleague since, the copy stays `person`'s
+    and its new owner may edit it (DriveMigrator._follow_handed_over)."""
+    if not handed_to({"owners": [p for p in perms if p.get("role") == "owner"]}, person, domain):
+        return perms
+    return [{**p, "role": "writer", "permissionDetails": []} if p.get("role") == "owner" else p for p in perms
+            if (p.get("emailAddress") or "").lower() != person.lower()]
+
+
 def closed_to(f: dict) -> tuple[bool, bool]:
     """(its viewers, its editors too) may not download, print or copy a file, by the file's own setting. In a shared drive
     with such a ban `copyRequiresWriterPermission` says so of every file in it, and each copy got a ban of its own (270)."""
@@ -139,6 +155,7 @@ _LOOKS = {**_CARRIED_DEFAULTS, "downloadRestrictions": False, "description": "",
 # Two of them Drive keeps for each person, not for the item: "If you change any colors, it only applies to your version of
 # Drive" (support.google.com/drive/answer/2375091). Their own items bring them along; the rest is repair.carry_marks' (269).
 PERSONAL = ("starred", "folderColorRgb")
+ITEM_KIND = {FOLDER_MIME: "folder", SHORTCUT_MIME: "shortcut"}      # anything else is a "file" in the ledger
 
 
 def _looks(f: dict) -> dict:
@@ -676,7 +693,7 @@ class DriveMigrator:
         self._mtime_checks: list = []
         self._src_root: str | None = None
         self._tgt_root: str | None = None
-        self._waits: dict[str, str | None] = {}      # run() reads them: _placements
+        self._waits: dict[str, tuple] = {}      # run() reads them: _placements
         self._closed: set[str] = set()      # copies of folders with limited access, and of the folders in them
         self._closed_lock = threading.Lock()
         self._left_open = False      # Google would not close one: what this run has not brought yet waits
@@ -736,6 +753,10 @@ class DriveMigrator:
         self._placed_error: Exception | None = None
         self._placed_lock = threading.Lock()
         self._copies_now: dict[str, dict] | None = None      # _copies
+        self._going_on: dict[tuple, bool] = {}      # _goes_on
+        self._looked: dict[tuple, dict] = {}      # _seen
+        self._left: set[str] = set()      # _left_with_a_colleague
+        self._stays: dict[str, str] = {}      # run() reads them: this person's copies that are not the current ones any more
         self._copies_lock = threading.Lock()
         # Set up properly by _open_file_pool() at the start of run(). Defined
         # here too so a caller that drives _sync_files() directly -- several
@@ -1022,6 +1043,8 @@ class DriveMigrator:
 
         self._src_root, self._tgt_root = src_root, tgt_root
         self._waits = {} if self.shared_drive else self._placements()
+        self._stays = {} if self.shared_drive else {r["item_id"]: r["timestamp"] for r in self.db.conn.execute(
+            "SELECT item_id, timestamp FROM audit_log WHERE source_user=? AND status=?", (self.source_user, HANDED_OVER))}
         # A catch-up makes its staging drive with the first file it copies (_sync_with_fallback): made at every start, it
         # came and went in both people's Drive 48 times a day with nothing to copy (lesson 216).
         if self.server_side and not self.settings.dry_run and (self.move or not delta):
@@ -1403,6 +1426,9 @@ class DriveMigrator:
             token = next_page_token(resp, token, seen, "Drive shared-with-me inventory")
             if not token:
                 break
+        self._looked.update({("source", self.source_user, i): f for i, f in items.items()})
+        for f in items.values():
+            self._follow_handed_over(f, tgt_root)
         org_drives = set(shared_drives.ours(self.auth, self.db, self.settings))
         # Bitport's own staging drives hold copies in transit, and the source user is an organizer there: they read as
         # another org's shares (infinexcreation.com, 26 Dec 2026, incident 961, lesson 114). Another engine's too, and
@@ -1582,28 +1608,30 @@ class DriveMigrator:
         import progress
         progress.tick(self.source_user, "drive", n)      # the heartbeat oversight's stall check reads
 
-    def _place_later(self, source_id: str, source_parent: str) -> None:
+    def _place_later(self, source_id: str, source_parent: str, hidden: bool = False) -> None:
         """Copied to the root for now: its source folder is a colleague's, which this run cannot
         write into yet. repair.place_unreached puts it back there once that folder is copied
         (a similar tool left such files as bare shortcuts the folder's owner could not open --
-        hr@yipl.com.np, Dec 2026)."""
+        hr@yipl.com.np, Dec 2026). `hidden`: a folder its owner may not open; it gets a shortcut."""
         if not self.settings.dry_run:
-            self._waits[source_id] = source_parent
-            where = json.dumps({"parent": source_parent})
+            self._waits[source_id] = (source_parent, hidden)
+            where = json.dumps({"parent": source_parent, **({"hidden": True} if hidden else {})})
             self.db.log_audit(self.source_user, source_id, "placement", PLACE_PENDING, where)
 
-    def _placements(self) -> dict[str, str | None]:
-        """{item: the colleague's folder it was last noted for}; None where an older record does not say, or where the copy
-        it speaks of is no longer ours (lost in the new Workspace, to be migrated again)."""
+    def _placements(self) -> dict[str, tuple]:
+        """{item: (the colleague's folder it was last noted for, whether its owner could not even open that one)}; () where an
+        older record does not say, or where the copy it speaks of is no longer ours (lost in the new Workspace, to be
+        migrated again)."""
         out = {}
         for sid, note, holds in self.db.conn.execute(
                 "SELECT item_id, error_message, status=? OR EXISTS (SELECT 1 FROM id_mapping m WHERE m.source_user=a.source_user"
                 " AND m.source_id=a.item_id) FROM audit_log a WHERE source_user=? AND item_type='placement'",
                 (PLACE_PENDING, self.source_user)):
             try:
-                out[sid] = json.loads(note or "{}").get("parent") if holds else None
+                was = json.loads(note or "{}")
+                out[sid] = (was.get("parent"), bool(was.get("hidden"))) if holds else ()
             except ValueError:
-                out[sid] = None
+                out[sid] = ()
         return out
 
     def _place_of_stray(self, item: dict, kind: str, tgt_root: str) -> str:
@@ -1611,7 +1639,12 @@ class DriveMigrator:
         shared with them), else where its own copy lies by now, a new one to the top of the Drive. It is noted for
         repair.place_unreached once for each folder it was put in: a copy they moved elsewhere since is theirs."""
         parent = (item.get("parents") or [None])[0]
-        if (mine := parent and self.db.get_target_id(self.source_user, parent, "folder")):
+        hidden = None if parent or not item.get("shared") else self._hidden_folder(self.source_user, item["id"])
+        parent = parent or hidden
+        copies = {r["target_id"]: r for r in (self.db.copies_of(parent, ("folder",)) if parent else ())}
+        mine = next((t for t, r in copies.items() if r["source_user"] == self.source_user and not r["outdated"]), None)
+        if mine and self._going_on.get((self.source_user, parent), True):      # not one whose new owner gets his own in this pass
+            self._lies_in_their_own(item["id"])
             return mine
         if closed_file(item):      # in the colleague's folder, its people could open it
             self._lies_in_their_own(item["id"])
@@ -1619,11 +1652,11 @@ class DriveMigrator:
         row = self.db.conn.execute("SELECT parent_target_id FROM id_mapping WHERE source_user=? AND source_id=? AND type=?",
                                    (self.source_user, item["id"], kind)).fetchone()
         lies = (row and row[0]) or tgt_root
-        if (parent not in (None, self._src_root) and self._waits.get(item["id"]) != parent
-                and lies not in self.db.targets_for_source_id(parent, ("folder",))):
-            self._place_later(item["id"], parent)
-            if self.db.conn.execute("SELECT 1 FROM id_mapping WHERE source_user=? AND target_id=? AND type='folder'",
-                                    (self.source_user, lies)).fetchone():
+        if (parent not in (None, self._src_root) and (lies not in copies or copies[lies]["outdated"])
+                and (self._waits.get(item["id"]) != (parent, bool(hidden)) or lies in copies)):
+            self._place_later(item["id"], parent, bool(hidden))
+            if hidden or self.db.conn.execute("SELECT 1 FROM id_mapping WHERE source_user=? AND target_id=? AND type='folder'",
+                                              (self.source_user, lies)).fetchone():
                 return tgt_root      # out of the folder of their own it was in, which may be on its way into this one
         return lies
 
@@ -1632,6 +1665,152 @@ class DriveMigrator:
         if source_id in self._waits and not self.settings.dry_run:
             del self._waits[source_id]
             self.db.forget_grants(self.source_user, [source_id], "placement")
+
+    def _follow_handed_over(self, f: dict, tgt_root: str) -> None:
+        """What was migrated as this person's and handed to a colleague in the old Workspace since. Until lesson 295 the new
+        owner's run took it for new: a second copy came to lie beside the first, which kept the content of that day. Google
+        can hand a copy over too, and then may write to its new owner."""
+        kind, owner = ITEM_KIND.get(f.get("mimeType"), "file"), handed_to(f, self.source_user, self.settings.source_domain)
+        if not owner or kind == "shortcut" or shutdown_requested() or not self.db.get_target_id(self.source_user, f["id"], kind):
+            return
+        if self.db.get_target_id(owner, f["id"], kind):      # also what earlier versions brought a second time
+            return self._outdated(self.source_user, f, kind, self.db.resolve_identity(owner) or owner)
+        try:
+            if not self._goes_on(self.source_user, f["id"]):
+                return
+        except QuotaExhausted:
+            raise
+        except Exception as exc:      # noqa: BLE001 - one item that cannot be read just now: followed at the next run
+            return log.warning("[%s] %s, handed to %s, could not be read and is followed later: %s", self.source_user, f.get("name"), owner, exc)
+        if (f.get("parents") or [None])[0] == self._src_root:
+            self._lies_in_their_own(f["id"])
+            lies = tgt_root
+        else:
+            lies = self._place_of_stray(f, kind, tgt_root)
+        self._sync_folder(f, lies) if kind == "folder" else self._sync_files([f], lies)
+
+    def _goes_on(self, them: str, fid: str, folder: str | None = None) -> bool:
+        """Whether the copy made for `them` is the one kept up to date. Of what is still theirs it is; and of what they handed
+        to a colleague, while they may edit it and the folder it lies in: their run follows it there, and the new owner may edit
+        it (shares_since). Otherwise, as of what was moved into the new owner's own Drive, the new owner gets a copy of their
+        own, in its place. `folder`: where it lies, if that is known. Raises where nobody can ask as them just now."""
+        if (them, fid) not in self._going_on:
+            self._going_on[them, fid] = self._asked_goes_on(them, fid, folder)
+        return self._going_on[them, fid]
+
+    def _asked_goes_on(self, them: str, fid: str, folder: str | None) -> bool:
+        # ponytail: three reads an item, each once a run; a listing as that colleague if somebody hands over thousands
+        mine = lambda i: next((r for r in self.db.copies_of(i) if r["source_user"] == them), None)      # noqa: E731
+        copy, has = mine(fid), lambda who, i: any(self.db.get_target_id(who, i, k) for k in DRIVE_ITEM_TYPES)      # noqa: E731
+        if not copy or copy["outdated"] or folder and has(them, folder) and not self._goes_on(them, folder):
+            return False
+        f = self._seen("source", them, fid)
+        if f.get("ownedByMe"):
+            return True
+        owner, folder = handed_to(f, them, self.settings.source_domain), (f.get("parents") or [None])[0]
+        if not owner or not (f.get("capabilities") or {}).get("canEdit") or has(owner, fid):
+            return False
+        there = self._seen("target", self.db.resolve_identity(them) or them, copy["target_id"])
+        if there.get("trashed") or not there.get("ownedByMe"):
+            return False
+        if not folder:      # who left the team may open it no more: their copy goes on while it lies in that folder's
+            folder = self._hidden_folder(them, fid)
+            return any(r["target_id"] == copy["parent_target_id"] and not r["outdated"] for r in self.db.copies_of(folder or "", ("folder",)))
+        lies = self._seen("source", them, folder)
+        return bool(lies.get("ownedByMe") or (lies.get("capabilities") or {}).get("canEdit")
+                    and (not has(them, folder) or self._goes_on(them, folder)))
+
+    def _hidden_folder(self, them: str, fid: str) -> str | None:
+        """The folder something lies in that `them`, whose it is or was, may not open. Google tells them that it lies in none;
+        its people, whom the item's shares name as let in from above, are told where. Without it the item was gone from that
+        folder in the new Workspace, and its people could not open it at all (lesson 299)."""
+        # ponytail: two reads an item, once a run; a listing as the folder's owner if somebody has thousands
+        if ("folder", them, fid) not in self._looked:
+            drive, found = self.auth.source_drive(them), None
+            people = every_permission(lambda t: self._retry(lambda: drive.permissions().list(
+                fileId=fid, fields=PERM_FIELDS, supportsAllDrives=True, pageToken=t).execute(),
+                label="drive.permissions.list", write=False, tenant="source"))
+            for p in sorted(people, key=lambda p: p.get("role") != "owner"):
+                who = (p.get("emailAddress") or "").lower()
+                if (p.get("type") != "user" or who == them.lower() or not who.endswith("@" + (self.settings.source_domain or "?").lower())
+                        or p.get("role") != "owner" and not any(d.get("inherited") for d in p.get("permissionDetails") or [])):
+                    continue
+                try:
+                    found = (self._seen("source", who, fid).get("parents") or [None])[0]
+                    if found and found == self._seen("source", who, "root").get("id"):
+                        found = None      # at the top of their Drive
+                except QuotaExhausted:
+                    raise
+                except Exception:      # noqa: BLE001 - nobody can ask as them: the next one
+                    continue
+                if found:
+                    break
+            self._looked["folder", them, fid] = {"id": found}
+        return self._looked["folder", them, fid]["id"]
+
+    def _seen(self, side: str, who: str, fid: str) -> dict:
+        """An item as this person sees it, asked once a run; {} where Google says that they do not."""
+        if (side, who, fid) not in self._looked:
+            drive = self.auth.source_drive if side == "source" else self.auth.target_drive
+            try:
+                got = self._retry(lambda: drive(who).files().get(
+                    fileId=fid, fields="id,parents,trashed,ownedByMe,owners(emailAddress),capabilities(canEdit)",
+                    supportsAllDrives=True).execute(), write=False, tenant=side)
+            except Exception as exc:      # noqa: BLE001 - only Google's own word says that they do not
+                if status_of(exc) not in (403, 404):
+                    raise
+                got = {}
+            self._looked[side, who, fid] = got
+        return self._looked[side, who, fid]
+
+    def _left_with_a_colleague(self, f: dict) -> bool:
+        """Something of this person's without a copy of theirs, which was migrated as a colleague's: handed to them since. It
+        stays the one copy while that colleague's run follows it (_goes_on); if not, this person gets their own, and the
+        colleague's is the outdated one from then on."""
+        kind = ITEM_KIND.get(f.get("mimeType"), "file")
+        if self.shared_drive or not self.settings.owned_only:
+            return False
+        if self.db.get_target_id(self.source_user, f["id"], kind):
+            if f["id"] in self._stays and not self.settings.dry_run:      # handed back: this person's is the current one again
+                for r in self.db.copies_of(f["id"], (kind,)):      # and not that of who has it no more, and may not even see it
+                    if r["source_user"] != self.source_user:
+                        self._outdated(r["source_user"], f, kind, self.target_user)
+                self.db.log_audit(self.source_user, f["id"], kind, "SUCCESS", at=self._stays.pop(f["id"]))
+            return False
+        import shared_drives
+        for row in self.db.copies_of(f["id"], (kind,)) if kind != "shortcut" else ():      # one is made anew: _bin_the_first
+            them = row["source_user"]
+            if row["outdated"] or shared_drives.Inside(self.auth, self.db, self.settings, them).drive_of(f["id"]):
+                continue
+            was = self.db.get_audit(self.source_user, f["id"], kind)
+            known = bool(was) and was["status"] == WITH_A_COLLEAGUE
+            try:
+                stays = (self.settings.migrate_external_shares and self.settings.external_shares_mode == "access"
+                         and self.db.conn.execute("SELECT 1 FROM identity_map WHERE source_email=? AND entity_type='user'",
+                                                  (them,)).fetchone()      # not of somebody who has left
+                         and self._goes_on(them, f["id"], (f.get("parents") or [None])[0]))
+            except QuotaExhausted:
+                raise
+            except Exception as exc:      # noqa: BLE001 - their sign-in has ended, say: it stays as it was decided before
+                log.info("[%s] %s, handed over by %s: nobody can ask as them (%s)", self.source_user, f.get("name"), them, exc)
+                stays = known
+            if stays:
+                self._left.add(f["id"])
+                if not known and not self.settings.dry_run:
+                    self.db.log_audit(self.source_user, f["id"], kind, WITH_A_COLLEAGUE, _named(
+                        f, f"handed over in the old Workspace after it was migrated: the copy of {self.db.resolve_identity(them)} "
+                           f"goes on, and {self.target_user} may edit it"))
+                return True
+            self._outdated(them, f, kind, self.target_user)
+        return False
+
+    def _outdated(self, them: str, f: dict, kind: str, now: str) -> None:
+        """The record keeps its time: what somebody edited in the copy since stays known as theirs (account_in_use.last_write)."""
+        was = self.db.get_audit(them, f["id"], kind)
+        if not self.settings.dry_run and not (was and was["status"] == HANDED_OVER):
+            self.db.log_audit(them, f["id"], kind, HANDED_OVER, _named(
+                f, f"handed over in the old Workspace after it was migrated: {now} has the current copy, and this one stays as it "
+                   "was that day"), at=was and was["timestamp"])
 
     def _own_items(self, only: str, what: str):
         """Every item this user owns, a page at a time."""
@@ -1655,6 +1834,7 @@ class DriveMigrator:
         11 Dec 2026). A folder in the user's own tree was walked, or pruned at the depth limit, and stays so."""
         folders = [f for page in self._own_items(f"mimeType = '{FOLDER_MIME}'", "Drive unreached-folder inventory")
                    for f in page if f.get("mimeType") == FOLDER_MIME]
+        folders = [f for f in folders if not self._left_with_a_colleague(f)]      # what lies in one is a stray
         own = {self._src_root, *(f["id"] for f in folders)}
         stray = lambda f: (f.get("parents") or [None])[0] not in own      # noqa: E731
         for f in filter(stray, folders):
@@ -1667,6 +1847,8 @@ class DriveMigrator:
         by_parent: dict[str, list] = {}
         for page in self._own_items(f"mimeType != '{FOLDER_MIME}'", "Drive unreached-file inventory"):
             for f in page:
+                if self._left_with_a_colleague(f):
+                    continue
                 if f.get("mimeType") == SHORTCUT_MIME:
                     if stray(f):
                         self._defer_shortcut(f, self._place_of_stray(f, "shortcut", tgt_root))
@@ -1680,6 +1862,11 @@ class DriveMigrator:
                 log.info("[%s] %d owned file(s) no walk reached, copied into %s", self.source_user, new, tgt)
                 self.stats["unreached_swept"] = self.stats.get("unreached_swept", 0) + new
             self._sync_files(items, tgt)
+        if not shutdown_requested() and not self.settings.dry_run:      # handed back, or binned
+            for fid, kind in self.db.conn.execute("SELECT item_id, item_type FROM audit_log WHERE source_user=? AND status=?",
+                                                  (self.source_user, WITH_A_COLLEAGUE)).fetchall():
+                if fid not in self._left:
+                    self.db.forget_grants(self.source_user, [fid], kind)
 
     def _walk(self, src_parent: str, tgt_parent: str, depth: int) -> None:
         if depth > self.settings.max_recursion_depth:
@@ -1706,6 +1893,8 @@ class DriveMigrator:
             if self.budget.exhausted:
                 break
             self._lies_in_their_own(item["id"])
+            if self._left_with_a_colleague(item):
+                continue
             mime = item.get("mimeType")
             if mime == FOLDER_MIME:
                 tgt_id = self._sync_folder(item, tgt_parent)
@@ -3418,6 +3607,7 @@ class DriveMigrator:
                     r = self._retry(lambda t=token: self.tgt.files().list(
                         pageSize=1000, pageToken=t, **self._where_copies(),
                         fields="nextPageToken,files(id,mimeType,shared,hasAugmentedPermissions,modifiedTime,contentRestrictions,"
+                               "shortcutDetails(targetId),"
                                f"inheritedPermissionsDisabled,{','.join(_LOOKS)}{',name,parents' if keep else ''})").execute(),
                         write=False)
                     for f in map(self._as_in_a_drive, r.get("files", [])):
@@ -3430,6 +3620,8 @@ class DriveMigrator:
                             row["limited"] = True
                         if f.get("mimeType") in (FOLDER_MIME, SHORTCUT_MIME):
                             row["modifiedTime"] = f.get("modifiedTime")
+                        if f.get("shortcutDetails"):
+                            row["to"] = f["shortcutDetails"].get("targetId")
                         if keep:
                             row["name"], row["parents"] = f.get("name"), f.get("parents") or []
                         out[f["id"]] = row or plain
@@ -3479,7 +3671,8 @@ class DriveMigrator:
             if move:
                 now = self._retry(lambda: self.tgt.files().get(
                     fileId=target_id, fields="parents", supportsAllDrives=True).execute())
-                gone = ",".join(p for p in (now or {}).get("parents", []) if p != tgt_parent)
+                here = (now or {}).get("parents") or [old_parent]      # a colleague's folder they may not open is not shown to them
+                gone = ",".join(p for p in here if p != tgt_parent)
                 extra = {"addParents": tgt_parent, **({"removeParents": gone} if gone else {})}
             self._retry(lambda: self.tgt.files().update(
                 fileId=target_id, body={"name": item["name"]} if rename else {},
@@ -3798,12 +3991,19 @@ class DriveMigrator:
         # from a previous run must never be re-queued, or a resumed run
         # duplicates every shortcut it had already migrated.
         existing = self.db.get_target_id(self.source_user, item["id"], "shortcut")
-        if existing:
+        if existing and not self._opens_an_outdated_copy(item, existing):
             if self.delta:
                 self._catch_up(item, existing, tgt_parent, "shortcut")
             self._bump("skipped")
             return
         self._pending_shortcuts.append((item, tgt_parent))
+
+    def _opens_an_outdated_copy(self, item: dict, shortcut: str) -> bool:
+        """It was made when its file was not handed to a colleague yet, whose copy is the current one now (lesson 295)."""
+        copies = {r["target_id"]: r["outdated"] for r in self.db.copies_of(
+            (item.get("shortcutDetails") or {}).get("targetId") or "", ("file", "folder"))}
+        return (self.delta and not self.settings.dry_run and any(copies.values()) and not all(copies.values())
+                and bool(copies.get((self._copies().get(shortcut) or {}).get("to"))))
 
     def _fixup_shortcuts(self) -> None:
         for item, tgt_parent in self._pending_shortcuts:
@@ -3815,11 +4015,9 @@ class DriveMigrator:
             # left SKIPPED_UNRESOLVED_TARGET although planning@'s copy was on the target.
             # Every copy is a candidate, in that order: a colleague's copy this user cannot see
             # answers 404 (account 3, ward1@, 2026-11-02, which FAILED the user on one shortcut),
-            # and another copy may well be reachable.
-            candidates = list(dict.fromkeys(c for c in (
-                self.db.get_target_id(self.source_user, target_id, "file"),
-                self.db.get_target_id(self.source_user, target_id, "folder"),
-                *self.db.targets_for_source_id(target_id, ("file", "folder"))) if c))
+            # and another copy may well be reachable. Not one that is outdated by now (lesson 295).
+            candidates = [r["target_id"] for r in sorted(self.db.copies_of(target_id, ("file", "folder")),
+                                                         key=lambda r: r["source_user"] != self.source_user) if not r["outdated"]]
             if not candidates:
                 self.db.log_audit(self.source_user, item["id"], "shortcut",
                                   "SKIPPED_UNRESOLVED_TARGET",
@@ -3872,10 +4070,38 @@ class DriveMigrator:
                     self._bump("failed")
                 continue
 
+            first = self.db.copies_of(item["id"], ("shortcut",))
             self.db.record_mapping(self.source_user, item["id"], result["id"], "shortcut",
                                    parent_target_id=tgt_parent, source_name=item["name"])
             self.db.log_audit(self.source_user, item["id"], "shortcut", "SUCCESS")
             self._bump("files")
+            self._bin_the_first(item["id"], first)
+
+    def _bin_the_first(self, sid: str, first: list) -> None:
+        """Nothing of a shortcut can be changed. So one handed over in the old Workspace was made anew for its new owner just
+        now, and one that opened an outdated copy for its own; the first one goes into the bin, unless they put it elsewhere
+        since (lesson 295)."""
+        for r in first:
+            mine, tid = r["source_user"] == self.source_user, r["target_id"]
+            them = self.target_user if mine else self.db.resolve_identity(r["source_user"]) or r["source_user"]
+            try:
+                if not mine and (self.shared_drive or not self._seen("source", self.source_user, sid).get("ownedByMe")):
+                    continue      # an outsider's: each has their own
+                there = self._seen("target", them, tid)
+                if there.get("parents") and r["parent_target_id"] not in there["parents"]:
+                    continue
+                if there and not there.get("trashed"):
+                    self._retry(lambda: self.auth.target_drive(them).files().update(
+                        fileId=tid, body={"trashed": True}, fields="id", supportsAllDrives=True).execute())
+            except QuotaExhausted:
+                raise
+            except Exception as exc:      # noqa: BLE001 - nobody can ask as them, say: both stay
+                log.warning("[%s] the first copy of a shortcut, %s's, stays: %s", self.source_user, them, exc)
+                continue
+            if not mine:
+                self.db.forget_mapping(r["source_user"], sid, "shortcut")
+                for kind in ("shortcut", "placement"):
+                    self.db.forget_grants(r["source_user"], [sid], kind)
 
     # -- comments ---------------------------------------------------------------
     def _sync_comments(self, source_id: str, target_id: str, **kw) -> int:
@@ -4059,9 +4285,11 @@ class DriveMigrator:
         31 Dec 2026), and in a shared drive it outlived the membership: who had left went on opening every file (lesson
         249). Only a copy that lies outside its folder needs the folder's shares as its own: one that waits at the top of
         its owner's Drive for a colleague's folder (_place_later), and what an outsider shared."""
+        perms = shares_since(perms, self.source_user, self.settings.source_domain)
         in_drive = bool(self.shared_drive) or any(d.get("inheritedFrom") for p in perms for d in p.get("permissionDetails") or [])
         placed = self.db.get_audit(self.source_user, source_id, "placement")
-        keep_inherited = (not in_drive and _inherited_grants(perms) <= STRAY_GRANTS_LIMIT
+        stays = placed is not None and placed["status"] == "SKIPPED_PARENT_READ_ONLY"      # its folder has a shortcut to it
+        keep_inherited = (not in_drive and (stays or _inherited_grants(perms) <= STRAY_GRANTS_LIMIT)
                           and (placed is not None and placed["status"] != "SUCCESS"
                                or not self._owned_by_source_org({"owners": [p for p in perms if p.get("role") == "owner"]})))
         out = []

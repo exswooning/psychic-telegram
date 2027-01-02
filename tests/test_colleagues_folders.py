@@ -30,6 +30,8 @@ def c(d):  # noqa: F811
         _folder(d.src, name, CAROL)
         _folder(d.tgt, f"{name}-copy", CAROL_NEW)
         d.db.record_mapping(CAROL, name, f"{name}-copy", "folder", source_name=name)
+    for k in ("store", "perms", "content", "_ids"):      # one new Workspace, seen by both
+        setattr(d.auth.target_drive(CAROL_NEW), k, getattr(d.tgt, k))
     drive = d.go
 
     def go(delta=True):
@@ -61,7 +63,7 @@ def test_work_in_a_colleagues_folder_is_followed(c, used):
     later, deep = (c.src.add_binary(f"{p}.pdf", parent=p, mtime=OLD.format(1)) for p in ("carols", part))
     c.go()
     assert [c.tgt.content[c.copy(x)] for x in (fid, inside)] == [b"two", b"two"]
-    assert c.tgt.store[c.copy(part, "folder")]["name"] == "our part" and c.shares(c.copy(fid)) == {CLIENT: "reader"}
+    assert c.tgt.store[c.copy(part, "folder")]["name"] == "our part" and c.shares(c.copy(fid)) == {CLIENT: "reader", CAROL_NEW: "writer"}
     assert _says(c.tgt, c.copy(inside)) == [("look here", [])]
     assert c.place(fid) == c.place(later) == ["carols-copy"] and c.place(deep) == [c.copy(part, "folder")]
     held = sorted(c.tgt.store)
@@ -210,8 +212,9 @@ def test_a_folder_they_may_not_write_in_shows_it_by_one_shortcut(c, kind, monkey
     for delta in (False, True, True):
         c.go(delta)
     assert c.place(sid, kind) == [c.tgt.root_id] and c.waits(sid) == "SKIPPED_PARENT_READ_ONLY"
-    there = [f["shortcutDetails"]["targetId"] for f in c.auth.target_drive(CAROL_NEW).store.values() if f["parents"] == ["carols-copy"]]
-    assert there == ([] if kind == "shortcut" else [c.copy(sid, kind)])      # a shortcut to a shortcut Google does not make
+    there = [f["shortcutDetails"]["targetId"] for f in c.tgt.store.values() if f["parents"] == ["carols-copy"]]
+    plan = c.src.store[sid].get("shortcutDetails", {}).get("targetId")      # Google makes no shortcut to a shortcut: its like
+    assert there == [c.copy(plan) if plan else c.copy(sid, kind)]
 
 
 def test_too_many_requests_is_not_a_refusal(c, monkeypatch):
@@ -247,7 +250,7 @@ def test_what_the_colleague_stopped_sharing_there_stays_ended(c):
         c.tgt.remove_permission(p, CLIENT)
     c.go()
     c.go()
-    assert c.tgt.access(c.copy(fid)) == []
+    assert c.shares(c.copy(fid)) == {CAROL_NEW: "writer"}      # whose folder it is
 
 
 def test_the_repair_after_a_run_puts_them_back_though_nothing_failed(c, monkeypatch):

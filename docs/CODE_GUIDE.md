@@ -709,7 +709,7 @@ with a handler if one can be automatic. What the live kinds taught:
   as taken away by the person. So whatever compares shares compares *own* roles on both sides (`drive_engine._own_role`,
   from `permissionDetails`: only `permissions.list` fills it, the `permissions` of a listing never). Only a copy that waits
   outside its colleague's folder (`placement`) or an outsider's item has the folder's people itself, `STRAY_GRANTS_LIMIT`
-  at most. A record says something only while its share is there: one that the old side ended, or that Google folded, is
+  at most unless it stays outside for good. A record says something only while its share is there: one that the old side ended, or that Google folded, is
   forgotten (`db.forget_grants`), and one that both sides made is on record as `MADE_THERE`, never Bitport's to end.
 - **A folder that only chosen people may open is closed before anybody or anything goes into its copy** (lesson 256; Google
   calls it limited access, the field is `inheritedPermissionsDisabled`). Google takes that by `files.update` alone and for
@@ -725,8 +725,24 @@ with a handler if one can be automatic. What the live kinds taught:
   (`_sweep_owned_unreached`). Its copy lands at the top of their Drive and is noted once for the folder it belongs in (audit
   type `placement`, the folder in its message); `repair.place_unreached` puts it there after the pass (`main._after_drive`),
   when the colleague's own run has made that folder. It stays at the top while that folder is binned or not migrated, and
-  for good, with a shortcut in its place, where its owner may not write (`SKIPPED_PARENT_READ_ONLY`). `id_mapping` holds
-  the folder it was put in, so a move on either side shows. The check asks `Verifier.at_top` before it names a place.
+  for good, with a shortcut in its place, where its owner may not write (`SKIPPED_PARENT_READ_ONLY`; the shortcut is on
+  record as `folder_shortcut`, and goes when it is needed no more). `id_mapping` holds the folder it was put in, so a move
+  on either side shows. The check asks `Verifier.at_top` before it names a place.
+- **That Google shows no folder does not mean that there is none** (lesson 299). An item's `parents` is empty for whoever may
+  not open the folder it lies in: who was taken off a team's folder still owns their files in it, and an administrator's
+  transfer leaves files so. `_hidden_folder` asks somebody whom the item's own shares name as let in from above. Whatever
+  reads `parents`, on either side, takes an empty one for "not shown" and goes by `id_mapping.parent_target_id` instead.
+- **What was handed to a colleague after it was migrated has one *current* copy** (lesson 295). Which copy an old item has is
+  asked of `db.copies_of` (current ones first), `target_for_source_id` or `copy_for(person, ...)`, never of `id_mapping`
+  directly. The first owner's goes on while they may still edit the old item and the folder it lies in (`_goes_on`): their
+  run follows it (`_follow_handed_over`), the new owner may edit it (`shares_since`), whose record says
+  `SKIPPED_WITH_A_COLLEAGUE`. Otherwise the new owner's run makes one of their own, and the first is outdated from then on
+  (`SKIPPED_HANDED_OVER`): named in the client's report, compared with nothing, counted while it is there. Nothing of a
+  shortcut can be changed, so its new owner gets their own and the first goes into the bin (`_bin_the_first`); one that
+  still opens an outdated copy is made anew by the next catch-up, in a shared drive too (`_opens_an_outdated_copy`), or by
+  the repair after the last one. Google's own hand-over of a copy is not used: it writes to the new owner. Left: who hands over and then leaves the company leaves their copy behind beside the new
+  owner's; the mirror knows nothing of this; the count of a whole Workspace shows an outdated copy as one more. After any
+  change here: `HISTORIES=2000 .venv/bin/python -m pytest tests/test_team_histories.py -n 8`.
 - **A catch-up follows a shared drive as it follows anybody's** (lessons 248, 250, 251): its files go through the same
   `_catch_up`, and once one of its people has signed in to the new account, what was done in the new drive stays
   (`SharedDriveMigrator._worked_in`). Members go by Bitport's own record, one per drive and person (`shared_drive_member`,

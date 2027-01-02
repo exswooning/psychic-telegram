@@ -34,6 +34,11 @@ MOVED_BACK = "MOVED_BACK"
 # An item copied to its owner's root because its source folder is a colleague's; placed by
 # repair.place_unreached once that folder is on the target.
 PLACE_PENDING = "PLACE_PENDING"
+# What somebody handed to a colleague in the old Workspace after it was migrated as theirs (lesson 295). On the new owner's
+# record: the copy made for that colleague goes on, and is the only one. On the first owner's: the new one has a copy of
+# their own, which is the current one, and this one stays as it was that day.
+WITH_A_COLLEAGUE = "SKIPPED_WITH_A_COLLEAGUE"
+HANDED_OVER = "SKIPPED_HANDED_OVER"
 
 # How a Chat space gets built on the target.
 #

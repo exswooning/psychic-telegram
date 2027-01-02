@@ -41,13 +41,13 @@ from concurrent import futures
 from datetime import datetime, timezone
 
 import user_signin
-from config import DEFERRED_TO_DMS
+from config import DEFERRED_TO_DMS, HANDED_OVER
 
 SERVICES = ("drive_files", "drive_folders", "mail", "calendar", "contacts", "tasks")
 LABEL = {"drive_files": "Drive files", "drive_folders": "Drive folders", "mail": "Emails",
          "calendar": "Calendar events", "contacts": "Contacts", "tasks": "Tasks"}
 # audit_log item_type -> the service whose count it explains
-SKIP_TYPE = {"file": "drive_files", "folder": "drive_folders", "message": "mail",
+SKIP_TYPE = {"file": "drive_files", "shortcut": "drive_files", "folder": "drive_folders", "message": "mail",
              "event": "calendar", "contact": "contacts", "task": "tasks"}
 # A target with no usable account: nothing can be there.
 ABSENT = re.compile(r"invalid_grant|Invalid email or User ID|Mail service not enabled|"
@@ -441,13 +441,15 @@ def skipped_by_user(conn) -> dict[str, dict[str, int]]:
     # an exact mailbox read "4 more on the target".
     # Not SKIPPED_OTHER_ORG_SHARED_DRIVE: another organisation's file, never in the user's
     # own count. Live, dharan.gov.np pilot: livestock@'s 4 took its 14 files down to 10.
+    # Nor an outdated copy (HANDED_OVER): a colleague's by now, and still in this user's new Drive (carried_in).
     for r in conn.execute("SELECT source_user, item_type, COUNT(*) n FROM audit_log "
                           "WHERE status LIKE 'SKIPPED%' AND status NOT IN "
-                          "(?, 'SKIPPED_IS_DRAFT', 'SKIPPED_OTHER_ORG_SHARED_DRIVE') "
-                          "GROUP BY 1, 2", (DEFERRED_TO_DMS,)):
+                          "(?, ?, 'SKIPPED_IS_DRAFT', 'SKIPPED_OTHER_ORG_SHARED_DRIVE') "
+                          "GROUP BY 1, 2", (DEFERRED_TO_DMS, HANDED_OVER)):
         svc = SKIP_TYPE.get(r["item_type"])
         if svc:
-            out.setdefault(r["source_user"], {})[svc] = r["n"]
+            mine = out.setdefault(r["source_user"], {})
+            mine[svc] = mine.get(svc, 0) + r["n"]
     return out
 
 
@@ -598,10 +600,11 @@ def tally_user(auth, settings, db, source_user: str, target_user: str,
                                 ids=src_ids),
            "target": count_side(auth, settings, "target", target_user, retry, keep=tgt_items,
                                 ids=tgt_ids)}
-    if src_items:
-        row["carried"] = carried_in(db, source_user, src_items)
+    counted = "drive_files" in row["source"]["counts"]      # somebody who keeps nothing of their own too (lesson 296)
+    if counted:
+        row["carried"] = carried_in(db, source_user, src_items, tgt_items)
     payload = aggregate([row])
-    if src_items:
+    if counted:
         payload["carriedIn"] = row["carried"]
         payload["driveItems"] = compare_drive(
             src_items, tgt_items, db.mapped_ids(source_user, ("file", "folder")))
@@ -610,17 +613,20 @@ def tally_user(auth, settings, db, source_user: str, target_user: str,
     return payload
 
 
-def carried_in(db, source_user: str, owned: dict) -> dict[str, int]:
+def carried_in(db, source_user: str, owned: dict, there: dict | None = None) -> dict[str, int]:
     """Copies of files the user does not own -- shared INTO them by someone outside the
     source (drive_engine._walk_shared_with_me), which no other run carries. They land in
     the user's Drive by design, so the target holds them beyond the user's own files.
     Live, dharan.gov.np pilot: 9 such copies (owned by personal Gmail accounts) read as
-    "more on the target than the source". A moved file (same id both sides) is not one."""
+    "more on the target than the source". A moved file (same id both sides) is not one. Nor an outdated copy that its person
+    binned: the new owner has the current one (HANDED_OVER)."""
+    outdated = {r[0] for r in db.conn.execute("SELECT item_id FROM audit_log WHERE source_user=? AND status=?",
+                                              (source_user, HANDED_OVER))}
     # An item copied into a shared drive is mapped under the user who copied it (a. -> b., 13 Dec 2026: info@, organizer of
     # 10 shared drives, "expected" 416 files for its 216): it lands in that shared drive, never in the user's own Drive.
     drives = {r[0] for r in db.conn.execute("SELECT target_id FROM id_mapping WHERE type='shared_drive'")}
     parent = dict(db.conn.execute("SELECT target_id, parent_target_id FROM id_mapping WHERE source_user=? "
-                                  "AND type IN ('file','folder')", (source_user,)).fetchall())
+                                  "AND type IN ('file','folder','shortcut')", (source_user,)).fetchall())
 
     def in_shared_drive(tid) -> bool:
         seen = set()
@@ -631,9 +637,11 @@ def carried_in(db, source_user: str, owned: dict) -> dict[str, int]:
             tid = parent.get(tid)
         return False
     out = {}
-    for svc, kind in (("drive_files", "file"), ("drive_folders", "folder")):
-        out[svc] = sum(1 for sid, tid in db.mapped_ids(source_user, (kind,)).items()
-                       if sid not in owned and sid != tid and not in_shared_drive(parent.get(tid)))
+    for svc, kinds in (("drive_files", ("file", "shortcut")), ("drive_folders", ("folder",))):      # as count_drive counts them
+        out[svc] = sum(1 for sid, tid in db.mapped_ids(source_user, kinds).items()
+                       if sid not in owned and sid != tid and (sid not in outdated or tid in (there or ()))
+                       and not in_shared_drive(parent.get(tid)))
+    out["drive_files"] += len(db.own_shortcuts() & set(there or ()))
     return out
 
 

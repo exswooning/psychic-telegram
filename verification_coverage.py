@@ -242,7 +242,10 @@ def drive(v, result):
             "notCopiedByDecision": len(reasoned),
             "reachableThroughSharedFolder": len(via_share),
         }
-        result["emptySource"] = not in_scope and not result["checked"]      # what lies in a shared drive was compared above
+        # Nothing that should have a copy: what lies in a shared drive was compared above, a colleague's item is theirs, and an
+        # outsider's may be opened where it is. Until lesson 296 somebody who kept nothing of their own, and had been let into
+        # one colleague's folder, was "cannot verify: content but no mapping" for good.
+        result["emptySource"] = not result["checked"] and not set(in_scope) - reasoned
 
         def structure():
             if not owned_items:
@@ -281,6 +284,7 @@ def drive(v, result):
             }
             from drive_engine import closed_file, setting_diffs
             at_top = v.at_top()
+            put = dict(v.db.conn.execute("SELECT source_id, parent_target_id FROM id_mapping WHERE source_user=?", (v.src_user,)).fetchall())
             matched = 0
             named = {i.get("source") or i.get("id") for k in ("missing", "notCopied") for i in result.get(k, [])}
             called = lambda ids: {(targets.get(i) or {}).get("name") for i in ids}      # noqa: E731
@@ -313,6 +317,10 @@ def drive(v, result):
                     if None in wanted and sid in at_top or at_top.get(sid, "").startswith("SKIPPED"):
                         wanted = {target_root}
                     lies = set(target.get("parents", []))
+                    # In no folder that its owner is shown: in none, or in one they may not open (who left a team keeps their
+                    # files in its folder). Its copy is where Bitport put it: at the top, or in that folder's copy.
+                    if not item.get("parents") and lies <= {target_root, put.get(sid)}:
+                        wanted = lies
                     if None in wanted or wanted != lies:      # in a folder of the same name, or in none: repair_parent_folders
                         diffs.append("mapped parent folder IDs differ" if not lies or None in wanted or called(lies) == called(wanted)
                                      else "lies in another folder there")
@@ -321,11 +329,9 @@ def drive(v, result):
                         source_link = shortcut.get("targetId")
                         got = target.get("shortcutDetails", {}).get("targetId")
                         # Any genuine copy of the file it points to: one file shared
-                        # with many users has a copy per user (see copy_lookup).
-                        copies = (v.db.targets_for_source_id(source_link)
-                                  if hasattr(v.db, "targets_for_source_id") else [])
-                        expected = v.db.target_for_source_id(source_link) or source_link
-                        if got != expected and got not in copies:
+                        # with many users has a copy per user (see copy_lookup). Not one that
+                        # stays as it was the day its owner handed the file to a colleague (295).
+                        if got not in ([c["target_id"] for c in v.db.copies_of(source_link) if not c["outdated"]] or [source_link]):
                             diffs.append("shortcut target differs")
                         diffs += setting_diffs(item, target)      # a file's and a folder's: verify_sample.compare_drive_file
                 if diffs:
@@ -450,7 +456,7 @@ def drive(v, result):
             from resilience import RetryBudgetExceeded
             import copy
             from concurrent.futures import ThreadPoolExecutor
-            from verify_sample import _drive_file_workers
+            from verify_sample import _drive_file_workers, copy_lookup
 
             def read(sid,tid):
                 """Both sides of one file's threads, on a copy of the verifier so this file's budget is its
@@ -522,7 +528,7 @@ def drive(v, result):
                             result["errors"].append(f"Comment threads: {got[1]} ({sid})")
                             continue
                         a,b=got
-                        diffs=differences(a,b,v.db.target_for_source_id)
+                        diffs=differences(a,b,copy_lookup(v.db,json.dumps(b).encode()))
                         compared+=len(a);matched+=len(a) if not diffs else 0
                         if diffs:result["differences"].append({"item":name,"source":sid,"target":tid,"scope":"drive-comments","diffs":diffs})
             v._publish_stats(currentDocument=None, currentMime=None, currentSince=None)
@@ -1038,6 +1044,7 @@ def directory(v):
 
 def chat(v):
     from link_rewrite import rewrite_text
+    from verify_sample import copy_lookup
 
     result = v._blank()
     src, tgt = v.auth.source_chat(v.src_user), v.auth.target_chat(v.tgt_user)
@@ -1076,9 +1083,9 @@ def chat(v):
     for sid, tid, _ in v._pairs("chat_message", sample=True):
         source = v._x(lambda: src.spaces().messages().get(name=sid).execute())
         target = v._x(lambda: tgt.spaces().messages().get(name=tid).execute())
-        want = rewrite_text(source.get("text", ""), v.db.target_for_source_id)[0]
-        result["checked"] += 1
         got = target.get("text", "")
+        want = rewrite_text(source.get("text", ""), copy_lookup(v.db, got.encode()))[0]
+        result["checked"] += 1
         # chat_engine posts a bot's, or an unmapped sender's, words as the user with
         # this exact attribution: Chat lets nobody post as them. Same text, but not
         # the same sender -- named for what it is, never counted identical.

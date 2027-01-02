@@ -48,9 +48,13 @@ class _Ledger:
         self.conn = sqlite3.connect(":memory:")
         self.conn.execute("CREATE TABLE id_mapping(source_user, source_id, target_id, type, parent_target_id)")
         self.conn.executemany("INSERT INTO id_mapping VALUES('a@s',?,?,?,?)", rows)
+        self.conn.execute("CREATE TABLE audit_log(source_user, item_id, status)")
 
     def mapped_ids(self, user, types):
         return {sid: tid for sid, tid, kind, _p in self.rows if kind in types}
+
+    def own_shortcuts(self):
+        return set()
 
 
 def test_files_carried_in_from_outside_are_expected_on_the_target():

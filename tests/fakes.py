@@ -505,10 +505,10 @@ class FakeDrive(FakeService):
         out: dict[tuple, dict] = {}
         closed = False
         for place in [fid, *(self.above(fid) if self.inherits else ())]:
-            for p in self.perms.get(place, []):
-                if place != fid and p.get("role") == "owner":
-                    continue
+            for p in self._given(place):
                 p = copy.deepcopy(p)
+                if place != fid and p.get("role") == "owner":      # a folder's owner may edit what others put into it
+                    p["role"] = "writer"
                 p.setdefault("permissionDetails", [{
                     "permissionType": "member" if place in self.shared_drives else "file", "role": p.get("role"),
                     "inherited": place != fid, **({"inheritedFrom": place} if place != fid and self.drive_of(fid) else {})}])
@@ -526,6 +526,15 @@ class FakeDrive(FakeService):
             closed = closed or bool((self.store.get(place) or {}).get(LIMITED))
         return list(out.values())
 
+    def _given(self, fid: str) -> list[dict]:
+        """What was given on the item itself, its owner first."""
+        got = self.perms.get(fid, [])
+        whose = ((self.store.get(fid) or {}).get("owners") or [{}])[0].get("emailAddress")
+        top = fid.startswith("root-")      # that an item lies at the top of somebody's Drive opens it to nobody
+        if not whose or top or self.drive_of(fid) or any(p.get("role") == "owner" for p in got):
+            return got
+        return [{"id": f"owner-{whose}", "type": "user", "role": "owner", "emailAddress": whose}, *got]
+
     def hidden(self, fid: str) -> bool:
         """To whoever is not in a shared drive, nothing in it exists: infinexcreation.com's administrator was told so of two
         files that lie in "DM Plans" (1 Jan 2027, lesson 268). A drive whose members no test named is open."""
@@ -542,6 +551,8 @@ class FakeDrive(FakeService):
     def shown(self, meta: dict) -> dict:
         """An item as files.list and files.get give it."""
         f, drive = copy.deepcopy(meta), self.drive_of(meta["id"])
+        if self.binned(meta["id"]):
+            f["trashed"] = True
         if f.get("mimeType") != FOLDER_MIME:      # a ban for editors is one for viewers too, and Google always says both
             f["downloadRestrictions"] = {"itemDownloadRestriction": {
                 "restrictedForReaders": bool(f.get("copyRequiresWriterPermission") or f.get("editorsBanned")),
@@ -563,6 +574,11 @@ class FakeDrive(FakeService):
         if rules.get("copyRequiresWriterPermission"):      # the drive's own setting reads as each file's
             f["copyRequiresWriterPermission"] = True
         return f
+
+    def binned(self, fid: str) -> bool:
+        """Google marks what lies in a binned folder as it marks the folder: `trashed` is "either explicitly or from a trashed
+        parent folder" (Drive API, files)."""
+        return any((self.store.get(i) or {}).get("trashed") for i in [fid, *self.above(fid)])
 
     def _shared_flag(self, fid: str) -> bool:
         """
@@ -663,7 +679,7 @@ class _DriveFiles:
             wanted = self.s.root_id if m.group(1) == "root" else m.group(1)
             rows = [f for f in rows if wanted in (f.get("parents") or [])]
         if "trashed = false" in (q or "") or "trashed=false" in (q or ""):
-            rows = [f for f in rows if not f.get("trashed")]
+            rows = [f for f in rows if not self.s.binned(f["id"])]
         either = re.search(r"\(starred = true or mimeType = '([^']+)'\)", q or "")
         if either:
             rows = [f for f in rows if f.get("mimeType") == either[1] or self.s.shown(f).get("starred")]

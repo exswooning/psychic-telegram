@@ -22,7 +22,7 @@ import os
 import sys
 from datetime import datetime, timezone
 
-from config import OVER_DAILY_CAP, OWED_GRANT, no_copy
+from config import HANDED_OVER, OVER_DAILY_CAP, OWED_GRANT, WITH_A_COLLEAGUE, no_copy
 
 OPEN_URL = "https://drive.google.com/open?id="
 
@@ -178,15 +178,22 @@ def collect(conn, target_domain: str = "") -> dict:
     at_root = [[T(u), name_of.get(sid, sid), why_there[st], link(sid)] for u, sid, typ, st, err in audit(
         "status IN (" + ",".join("?" * len(why_there)) + ")", tuple(why_there))]
 
+    after = {WITH_A_COLLEAGUE: "To make them its owner there too, its owner opens it: Share, Transfer ownership (Google may write to them).",
+             HANDED_OVER: "Delete this older copy once nobody needs it."}
+    handed = [[T(u), *map(_first_line, name_and_reason(conn, sid, err)), after[st], OPEN_URL + next(
+        (r[0] for r in _rows(conn, "SELECT target_id FROM id_mapping WHERE source_id=? AND type=? ORDER BY source_user<>?", (sid, typ, u))), sid)]
+        for u, sid, typ, st, err in audit("status IN (?, ?)", tuple(after))]
+
     dups = [[name_of.get(sid) or sid, n, users] for sid, n, users in _rows(
         conn, "SELECT source_id, COUNT(*), GROUP_CONCAT(source_user, ', ') FROM id_mapping WHERE type='file' "
-              "GROUP BY source_id HAVING COUNT(*) > 1 ORDER BY 2 DESC")]
+              "AND source_id NOT IN (SELECT item_id FROM audit_log WHERE status=?) "
+              "GROUP BY source_id HAVING COUNT(*) > 1 ORDER BY 2 DESC", (HANDED_OVER,))]
 
     checks = collections.Counter(r[0] for r in _rows(conn, "SELECT kind FROM fidelity_audit"))
     chat = _rows(conn, "SELECT 1 FROM id_mapping WHERE type='chat_space' LIMIT 1")
     return {"left_behind": ([] if chat else [CHAT_LEFT]) + NOT_BY_ANY_TOOL, "per_user": per_user, "not_copied": not_copied, "incoming": incoming, "messages": messages,
             "outsiders": outsiders, "forms": forms, "gmail": gmail, "no_service": no_service,
-            "at_root": at_root, "dups": dups, "checks": dict(checks)}
+            "at_root": at_root, "handed_over": handed, "dups": dups, "checks": dict(checks)}
 
 
 SECTIONS = [  # key, title, what it is, header
@@ -206,6 +213,8 @@ SECTIONS = [  # key, title, what it is, header
     ("no_service", "Services an account does not have", "No licence, or the service is off for it: nothing was "
      "moved; assign it and the next run moves it.", ["User", "Service", "Detail"]),
     ("at_root", "Items left in their owner's My Drive", "", ["Owner", "Item", "Why", "Link"]),
+    ("handed_over", "Handed to a colleague after it was migrated", "In the old Workspace each belongs to somebody else by now. "
+     "Nothing is missing.", ["User", "Item", "What happened", "What to do", "Link"]),
     ("dups", "Copies of one outside file", "An outsider's file shared with several users is copied once per user "
      "(each keeps their own). Delete the extra copies once users confirm.", ["Item", "Copies", "Users"]),
 ]

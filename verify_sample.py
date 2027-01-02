@@ -49,8 +49,11 @@ from email.utils import parsedate_to_datetime
 from email.parser import BytesHeaderParser
 from googleapiclient.http import MediaIoBaseDownload
 import user_signin
+from config import HANDED_OVER, WITH_A_COLLEAGUE
 from contacts_engine import ALSO, PERSON_FIELDS, STARRED, _contact_write_body, _groups_of, _photo, _source
 from domain_guard import since_switch
+from db import DRIVE_ITEM_TYPES
+from drive_engine import handed_to, shares_since
 from pagination import as_called_now
 from people_left import ended_there
 from tasks_engine import orders
@@ -157,7 +160,7 @@ def _drive_file_workers() -> int:
         return max(1, min(16, int(os.getenv("VERIFY_DRIVE_WORKERS", "6"))))
     except ValueError:
         return 6
-DRIVE_META_FIELDS = ("id,name,mimeType,parents,size,md5Checksum,modifiedTime,trashed,ownedByMe,version,"
+DRIVE_META_FIELDS = ("id,name,mimeType,parents,size,md5Checksum,modifiedTime,trashed,ownedByMe,owners(emailAddress),version,"
                      "inheritedPermissionsDisabled,starred,description,folderColorRgb,copyRequiresWriterPermission,"
                      "downloadRestrictions(itemDownloadRestriction),writersCanShare,contentRestrictions(readOnly,reason),driveId,"
                      "permissions(id,type,role,emailAddress,domain,deleted,expirationTime,view)")
@@ -357,9 +360,13 @@ def _gone_from_source(exc, res: dict) -> bool:
     said (two contacts turned a user INCOMPLETE, 2026-10-10)."""
     if not _is_not_found(exc):
         return False
+    _gone(res)
+    return True
+
+
+def _gone(res: dict) -> None:
     res["checked"] -= 1
     res["goneFromSource"] = res.get("goneFromSource", 0) + 1
-    return True
 
 
 def _is_not_found(exc) -> bool:
@@ -391,21 +398,23 @@ def compare_grants(src_perms: list[dict], tgt_perms: list[dict], translate, src_
                       target). Said, never hidden -- but not a fault.
       missing         on the source, not the target, and nothing explains it
       extra           on the target and NOT on the source: access nobody granted
+    A person without an account there has none for any item: "*:<who>" among the ids. The record is that of the folder they
+    were let into alone, and until lesson 297 whatever lies in such a folder was named.
     """
     from acl_audit import _grant_key
     want = {k for k in (_grant_key(p, translate, src_domain, tgt_domain) for p in src_perms if not p.get("deleted")) if k}
     got = {k for k in (_grant_key(p, lambda e: e) for p in tgt_perms if not p.get("deleted")) if k}
 
-    def audit_id(k):
+    def decided(k, ids):
         kind, who, _role = k
-        return f"{source_id}:{who}" if kind in ("user", "group") else (
-            f"{source_id}:domain:{who}" if kind == "domain" else f"{source_id}:anyone")
+        whom = who if kind in ("user", "group") else f"domain:{who}" if kind == "domain" else "anyone"
+        return f"{source_id}:{whom}" in ids or f"*:{whom}" in ids
     missing = sorted(want - got)
-    explained = [k for k in missing if audit_id(k) in skipped_ids]
+    explained = [k for k in missing if decided(k, skipped_ids)]
     # Owed (the colleague has no target account YET) is still due; any other skip is a decision
     # that stands (an outsider with no Google account) and leaves nothing to check.
     return {"matched": len(want & got), "notReproduced": [list(k) for k in explained],
-            "owed": sum(1 for k in explained if audit_id(k) in owed_ids),
+            "owed": sum(1 for k in explained if decided(k, owed_ids)),
             "missing": [list(k) for k in missing if k not in explained], "extra": [list(k) for k in sorted(got - want)]}
 
 
@@ -846,8 +855,8 @@ class Verifier:
         """Everything the ledger paired -- or, with `sample`, the part of it to open and compare.
         Lookups (which target ids the ledger knows, task ids, calendars) always take the whole."""
         rows = [(r["source_id"], r["target_id"], r["source_name"]) for r in self.db.conn.execute(
-            "SELECT source_id, target_id, source_name FROM id_mapping WHERE source_user=? AND type=?",
-            (self.src_user, type_))]
+            "SELECT source_id, target_id, source_name FROM id_mapping WHERE source_user=? AND type=? AND source_id NOT IN "
+            "(SELECT item_id FROM audit_log WHERE source_user=? AND status=?)", (self.src_user, type_, self.src_user, HANDED_OVER))]
         if not sample:
             return rows
         use = _sample(rows, self.limit)
@@ -932,7 +941,8 @@ class Verifier:
         w._file_deadline, w._not_owner = None, False
         local = Verifier._blank()
         out = {"local": local, "reused": None, "content": [], "links": [], "linkError": None}
-        carried_in = sm.get("ownedByMe") is False
+        handed = sm.get("ownedByMe") is False and handed_to(sm, self.src_user, self.settings.source_domain)
+        carried_in = sm.get("ownedByMe") is False and not handed
         # From another organisation's shared drive (shared_drives.ours): that drive's people are not the copy's.
         theirs = bool(sm.get("driveId")) and self._shared.drive_of(sid) is None
         if theirs:
@@ -943,7 +953,7 @@ class Verifier:
         out["sp"] = sp = "" if carried_in or theirs else w._drive_path(src, sid, sc, top=self._top)
         out["tp"] = tp = w._drive_path(tgt, tid, tc)
         from drive_engine import closed_file      # its copy lies one folder deeper: verification_coverage.structure looks there
-        out["diffs"] = compare_drive_file(sm, tm, tp if closed_file(sm) else sp, tp)
+        out["diffs"] = compare_drive_file(sm, tm, tp if closed_file(sm) or sp != tp and w._in_its_folder(sid, sm, tm) else sp, tp)
         out["ev"] = ev = {"kind": kind, "name": sm.get("name"), "path": sp, "opened": False, "source": sid}
         w._publish_stats(currentDocument=sid, currentMime=sm.get("mimeType"), currentSince=time.time(),
                          phase="compare")
@@ -961,7 +971,7 @@ class Verifier:
                 except Exception as exc:      # noqa: BLE001 - unread is INCOMPLETE, never a pass
                     out["linkError"] = f"file {sid}: the links inside could not be read: {error_detail(exc)}"
         out["carriedIn"] = carried_in
-        out["sharing"] = [] if carried_in or theirs else w._sharing(src, tgt, sid, tid, local)
+        out["sharing"] = [] if carried_in or theirs else w._sharing(src, tgt, sid, tid, local, bool(handed))
         out["notOwner"] = bool(getattr(w, "_not_owner", False))
         return out
 
@@ -1114,6 +1124,21 @@ class Verifier:
         return self._drive_meta(svc, fid)
 
     _top: dict = {}
+    _theirs: frozenset = frozenset()      # handed to this person, and the copy is still a colleague's
+
+    def _in_its_folder(self, sid: str, sm: dict, tm: dict) -> bool:
+        """It lies in the copy of the folder it lies in on the old side. Where that one lies is a finding of its own, or has a
+        reason; read off the two paths it was one of everything in it too, and no repair could end it (lesson 301). Of what
+        lies in no folder that its owner is shown: it is where Bitport put it, as in verification_coverage.structure."""
+        up, here = ((m.get("parents") or [None])[0] for m in (sm, tm))
+        if not up:
+            return bool(here) and self.db.conn.execute("SELECT 1 FROM id_mapping WHERE source_user=? AND source_id=? AND parent_target_id=?",
+                                                       (self.src_user, sid, here)).fetchone() is not None
+        return any(c["target_id"] == here and not c["outdated"] for c in self.db.copies_of(up, ("folder",)))
+
+    def _decided(self, status: str) -> frozenset:
+        return frozenset(r[0] for r in self.db.conn.execute(
+            "SELECT item_id FROM audit_log WHERE source_user=? AND status=?", (self.src_user, status)))
 
     def at_top(self) -> dict[str, str]:
         """{item: status} of what lies at the top of its owner's Drive for a reason the report names: its folder belongs to
@@ -1140,7 +1165,7 @@ class Verifier:
                 # of their own that lies in no other is.
                 if m.get("ownedByMe") and "root" not in cache:
                     cache["root"] = self._drive_meta(svc, "root")
-                if not m.get("ownedByMe") or cur == cache["root"].get("id"):
+                if not m.get("ownedByMe") or cur in self._theirs or cur == cache["root"].get("id"):
                     break
             parts.append(m.get("name") or "")
             if not parents or cur in top:
@@ -1262,15 +1287,15 @@ class Verifier:
 
     def drive(self) -> dict:
         res = self._blank()
-        src, tgt = self.auth.source_drive(self.src_user), self.auth.target_drive(self.tgt_user)
+        tgt = self.auth.target_drive(self.tgt_user)
         sc, tc = {}, {}
-        self._top = self.at_top()
+        self._top, self._theirs = self.at_top(), self._decided(WITH_A_COLLEAGUE)
         self._known_unverified = {r["source_id"] for r in self._unverified.pending(self.src_user, "drive")}
         # Every target the ledger knows -- not only the ones opened below -- so a sampled
         # run does not mistake the rest of the migration for strays.
         # Shortcuts too: a migrated shortcut is mapped as one, and leaving it out
         # reported every copied shortcut as a stray (live: fiona's shortcut-to-deep-file).
-        seen_targets = {tid for kind in ("folder", "file", "shortcut") for _, tid, _ in self._pairs(kind)}
+        seen_targets = set(self.db.mapped_ids(self.src_user, DRIVE_ITEM_TYPES).values())
         target_keys = {}
         for kind in ("folder", "file"):
             pairs = self._pairs(kind, sample=True)
@@ -1311,7 +1336,9 @@ class Verifier:
                         tm = v._drive_meta_from_batch(new, tid, target_meta, target_errors)
                         tc[tid] = tm
                     except Exception as exc:      # noqa: BLE001
-                        if _is_not_found(exc):
+                        if sm.get("trashed"):
+                            _gone(res)
+                        elif _is_not_found(exc):
                             res["missing"].append({"source": sid, "target": tid, "name": sm.get("name"),
                                                    "why": f"not on the target ({str(exc)[:80]})"})
                         else:
@@ -1321,6 +1348,11 @@ class Verifier:
                         # Binned on the source too, and the mirror carried it across: the
                         # copy is where its original is (11 of seeduser200's, 2026-10-10).
                         res["identical"] += 1
+                        continue
+                    if sm.get("trashed"):
+                        # Binned there since, and its copy stays. What was changed between the last catch-up and the bin no
+                        # catch-up brings and no repair touches: it read as a difference for good (lesson 300).
+                        _gone(res)
                         continue
                     if tm.get("trashed"):
                         res["missing"].append({"source": sid, "target": tid, "name": sm.get("name"), "why": "in the target's trash"})
@@ -1339,18 +1371,8 @@ class Verifier:
             extra = self._target_files(tgt)
             stray_op = "Drive stray check (target files the ledger does not map)"
             scanned = 0
-            # The shortcuts Bitport made in "Shared with you by others" for outsiders' files this person opens by
-            # link (outsider_access LINK_ACCESS, each naming its shortcut): Bitport's own, not strays
-            # (infinexcreation.com, 26 Dec 2026: 15 read as extras, lesson 117).
-            link_shortcuts = set()
-            for (msg,) in self.db.conn.execute("SELECT error_message FROM audit_log WHERE source_user=? AND "
-                                               "item_type='outsider_access' AND status='LINK_ACCESS'", (self.src_user,)):
-                try:
-                    link_shortcuts.add(json.loads(msg or "{}").get("shortcut"))
-                except (TypeError, ValueError):
-                    pass
-            link_shortcuts.discard(None)
-            linked = 0
+            # Bitport's own, not strays (infinexcreation.com, 26 Dec 2026: 15 read as extras, lesson 117).
+            link_shortcuts, linked = self.db.own_shortcuts(), 0
             for f in extra:
                 _stop_check()      # lesson 15: this loop ignored Stop for 12 minutes (killed by hand)
                 if scanned % 10 == 0:
@@ -1412,32 +1434,10 @@ class Verifier:
                     res["extras"].append({"target": f["id"], "name": f.get("name"), "path": key[0]})
             self._report_progress(stray_op, scanned, item=f"complete after {scanned} file(s)")
             if linked:
-                res["notes"].append(f"{linked} shortcut(s) Bitport made in \"Shared with you by others\" for outsiders' "
-                                    "files this person opens by link: not counted")
+                res["notes"].append(f"{linked} shortcut(s) Bitport made, in \"Shared with you by others\" for outsiders' files this "
+                                    "person opens by link, or in a folder of theirs for a colleague's file: not counted")
         except Exception as exc:      # noqa: BLE001
             res["errors"].append(f"could not list the target's Drive: {error_detail(exc)}")
-        if not any(self._pairs(kind) for kind in ("folder", "file", "shortcut")):
-            # Zero mappings are not proof that the source Drive is empty. A
-            # single read distinguishes a genuinely empty account from a
-            # migration that never produced a ledger pairing, without
-            # inventorying every file just to decide the empty case.
-            try:
-                source_inventory = self._x(lambda: src.files().list(
-                    q="trashed = false", spaces="drive", pageSize=1,
-                    includeItemsFromAllDrives=True, supportsAllDrives=True,
-                    fields="files(id,name,mimeType)").execute(),
-                    operation="Drive source empty check")
-                source_files = source_inventory.get("files") or []
-                if source_files:
-                    first = source_files[0]
-                    res["errors"].append(
-                        "the source has Drive content but no source-to-target mapping; "
-                        f"cannot verify it against a target copy (first item: {first.get('name') or first.get('id')})")
-                else:
-                    res["emptySource"] = True
-                    res["notes"].append("the source Drive has no non-trashed files")
-            except Exception as exc:      # noqa: BLE001 - unknown is not empty
-                res["errors"].append(f"could not confirm whether the source Drive is empty: {error_detail(exc)}")
         self._note_sample(res, "folder", "file")
         sh = res.get("sharing")
         if sh and sh["notReproduced"]:
@@ -1445,6 +1445,9 @@ class Verifier:
                                 "reproduced because the person has no account on the target")
         elif sh:
             res["notes"].append(f"sharing: all {sh['matched']} grants matched")
+        if (n := len(self._decided(HANDED_OVER))):
+            res["notes"].append(f"{n} item(s) handed to a colleague in the old Workspace since, who has a copy of their own: this "
+                                "person's copy stays as it was that day, not compared")
         if res.get("not_owner"):
             res["notes"].append(f"{res.pop('not_owner')} file(s) shared with this user by someone "
                                 "else: their sharing and folder belong to the owner, not compared")
@@ -1497,7 +1500,7 @@ class Verifier:
                 raise RuntimeError(f"permissions for {fid} repeated a page token")
             seen.add(token)
 
-    def _sharing(self, src, tgt, sid, tid, res) -> list[str]:
+    def _sharing(self, src, tgt, sid, tid, res, handed=False) -> list[str]:
         """Compare who can see this item; returns the differences, and tallies the
         grants that were matched or deliberately not reproduced on `res`."""
         self._not_owner = False
@@ -1513,6 +1516,8 @@ class Verifier:
             res["errors"].append(f"sharing of {sid}: could not be read: {error_detail(exc)}")
             return []
         self._ensure_acl_sets()
+        if handed:
+            sp = shares_since(sp, self.src_user, self.settings.source_domain)
         g = compare_grants(sp, tp, self._translate, self.settings.source_domain, self.settings.target_domain,
                            self._skipped_ids, sid, getattr(self, "_owed_ids", set()))
         sh = res.setdefault("sharing", {"filesCompared": 0, "matched": 0, "notReproduced": 0, "owed": 0})
@@ -1596,6 +1601,11 @@ class Verifier:
             self._owed_ids = {r["item_id"] for r in self.db.conn.execute(
                 "SELECT item_id FROM audit_log WHERE source_user=? AND item_type='acl' AND status LIKE 'OWED%'",
                 (self.src_user,))}
+            # And who has no account there, on whosever records it says so: of each of them once (compare_grants).
+            nobody = lambda status: {f"*:{r['item_id'].partition(':')[2].lower()}" for r in self.db.conn.execute(      # noqa: E731
+                "SELECT item_id FROM audit_log WHERE item_type='acl' AND status>=? AND status<?", (status, status + "~"))}
+            self._owed_ids |= nobody("OWED")
+            self._skipped_ids |= nobody("SKIPPED") | self._owed_ids
 
     def _target_files(self, svc) -> list[dict]:
         import verification_inventory as vi
@@ -2731,7 +2741,7 @@ class Verifier:
                 else:
                     res["errors"].append(f"event {tid}: could not read the TARGET: {error_detail(exc)}")
                 continue
-            diffs = compare_event(sev, tev, self._translate, self.db.target_for_source_id, ev_notes)
+            diffs = compare_event(sev, tev, self._translate, copy_lookup(self.db, json.dumps(tev).encode()), ev_notes)
             self.evidence.append({"service": "calendar", "name": sev.get("summary"), "opened": True, "how": "fields compared"})
             if diffs:
                 res["differences"].append({"item": sev.get("summary"), "source": eid, "target": tid, "diffs": diffs})
@@ -3435,8 +3445,8 @@ def run(auth, db, settings, users: list[str] | None = None, services=ALL_SERVICE
                                      svc + ".inventoryRead", "Scope inventory read", "MATCHED")))
                 coverage.finish(per[svc], svc)
                 if per[svc].get("goneFromSource"):
-                    per[svc]["notes"].append(f"{per[svc]['goneFromSource']} item(s) deleted from the source "
-                                             f"since they were copied: nothing left to compare")
+                    per[svc]["notes"].append(f"{per[svc]['goneFromSource']} item(s) deleted from the source, or put in the "
+                                             "bin there, since they were migrated: nothing left to compare")
             except Exception as exc:      # noqa: BLE001 - one service failing must not lose the rest
                 r = Verifier._blank()
                 r["errors"].append(f"{svc} could not be verified: {type(exc).__name__}: {str(exc)[:160]}")

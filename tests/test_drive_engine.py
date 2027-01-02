@@ -492,7 +492,8 @@ def test_what_the_folder_gives_is_not_given_to_each_file_again(migrator, auth, d
     migrator.run()
     tgt = auth.target_drive(TGT_USER)
     copy = db.get_target_id(SRC_USER, fid, "file")
-    assert {(p["emailAddress"], p["role"]) for p in tgt.access(copy)} == {("bob@tenantb.com", "writer"), ("jo@partner.com", "reader")}
+    assert {(p["emailAddress"], p["role"]) for p in tgt.access(copy)} == {
+        (TGT_USER, "owner"), ("bob@tenantb.com", "writer"), ("jo@partner.com", "reader")}
     assert [c["body"]["emailAddress"] for c in tgt.calls_to("permissions.create") if c["fileId"] == copy] == ["jo@partner.com"]
     assert db.get_audit(SRC_USER, f"{fid}:bob@tenantb.com", "acl") is None
 

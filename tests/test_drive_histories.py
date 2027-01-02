@@ -58,6 +58,12 @@ def gives(svc, fid):
     return out[1:shut + 1]
 
 
+def given(svc, x):
+    """Whom a folder lets into what lies in it: those it was shared with, and whose it is."""
+    whose = ((svc.store.get(x) or {}).get("owners") or [{}])[0].get("emailAddress")
+    return svc.perms.get(x, []) + [{"type": "user", "emailAddress": whose, "role": "writer"}] * bool(whose and not svc.drive_of(x))
+
+
 def seen(svc, fid, copies=None, dates=True, own=False):
     """What a person sees of an item, as {aspect: value}. `copies` (old id -> copy) puts the old side in the new one's terms.
     A share is who can open it, by its folders too; `own`: only whom it was shared with itself."""
@@ -74,7 +80,7 @@ def seen(svc, fid, copies=None, dates=True, own=False):
                   if not (svc.shared_drives and k in ("starred", "folderColorRgb", "writersCanShare"))}}      # two are each person's own there
         out |= {"limited": bool(m.get(LIMITED)), "closed": box} if kind(m) == "folder" else {"closed": box or bool(m.get(LIMITED))}
     for x in [fid, *(() if own else gives(svc, fid))]:
-        for p in svc.perms.get(x, []):
+        for p in svc.perms.get(x, []) if x == fid else given(svc, x):
             who = {BOB: BOB_NEW, ALICE: ALICE_NEW}.get(p.get("emailAddress"), p.get("emailAddress")) or p["type"]
             if who in (SRC_USER, TGT_USER):
                 continue      # in the new drive because Bitport made it, in the old one or not
@@ -296,7 +302,7 @@ class Side:
             return set()
         worth, out = lambda p: (ROLES.index(p["role"]), p.get("expirationTime") or "9"), set()      # noqa: E731
         for fid, own in list(self.s.perms.items()):
-            over = [q for up in gives(self.s, fid) for q in self.s.perms.get(up, [])]
+            over = [q for up in gives(self.s, fid) for q in given(self.s, up)]
             for p in list(own):
                 if any(q["type"] == p["type"] and q.get("emailAddress") == p.get("emailAddress")
                        and all(a >= b for a, b in zip(worth(q), worth(p))) for q in over):

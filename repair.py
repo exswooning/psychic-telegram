@@ -1645,8 +1645,8 @@ REPAIR_STEPS = ("file times", "owed shares", "leftover staging drives", "form li
 def place_unreached(auth, db, settings, apply: bool = False, final: bool = False) -> dict:
     """Put each item its owner's run copied to the root back in the colleague's folder it sat in
     on the source (drive_engine._place_later). As the item's owner first -- a file moves into the
-    folder, as on the source; refused (no edit on that folder any more), the folder's owner puts
-    a SHORTCUT there instead, so the folder still shows it. A similar tool's client found such
+    folder, as on the source; refused (no edit on that folder any more), or a folder they may not even
+    open, the folder gets a SHORTCUT instead (_folder_shortcuts). A similar tool's client found such
     folders holding bare shortcuts their owner could not open (hr@yipl.com.np, Dec 2026); here the
     item exists first and its sharing is restored by its owner's run.
 
@@ -1655,7 +1655,7 @@ def place_unreached(auth, db, settings, apply: bool = False, final: bool = False
     as left at the root, until a run does bring that folder. After every Drive pass, a catch-up's
     too. The ledger's folder of the item is the one it is put in, so that the next catch-up sees
     it moved on, on either side: a copy somebody moved in the new Workspace stays there."""
-    from config import PLACE_PENDING, SHORTCUT_MIME
+    from config import PLACE_PENDING
     from resilience import retry_on_google_error
     call = lambda fn: retry_on_google_error(max_retries=settings.max_retries)(fn)()      # noqa: E731
     out = {"pending": 0, "moved": 0, "shortcut": 0, "at_root": 0, "errors": []}
@@ -1665,16 +1665,15 @@ def place_unreached(auth, db, settings, apply: bool = False, final: bool = False
     for r in rows:
         owner, sid = r["source_user"], r["item_id"]
         try:
-            parent = json.loads(r["error_message"] or "{}").get("parent")
+            noted = json.loads(r["error_message"] or "{}")
         except ValueError:
-            parent = None
+            noted = {}
+        parent = noted.get("parent")
         settle = lambda status, note: db.log_audit(      # noqa: E731
-            owner, sid, "placement", status, json.dumps({"parent": parent, "note": note}))
+            owner, sid, "placement", status, json.dumps({**noted, "note": note}))
         mine = db.conn.execute("SELECT target_id, type, parent_target_id FROM id_mapping WHERE source_user=? AND source_id=? "
                                "AND type IN ('file','folder','shortcut') LIMIT 1", (owner, sid)).fetchone()
-        theirs = parent and db.conn.execute(
-            "SELECT source_user, target_id FROM id_mapping WHERE source_id=? AND type='folder' "
-            "AND source_user<>? LIMIT 1", (parent, owner)).fetchone()
+        theirs = parent and next((c for c in db.copies_of(parent, ("folder",)) if c["source_user"] != owner), None)
         if not mine or not theirs:
             if r["status"] != PLACE_PENDING:
                 continue
@@ -1689,11 +1688,15 @@ def place_unreached(auth, db, settings, apply: bool = False, final: bool = False
         if not apply:
             out["pending"] += 1
             continue
-        tid, folder = mine["target_id"], theirs["target_id"]
+        tid, folder, refused = mine["target_id"], theirs["target_id"], lambda: settle("SKIPPED_PARENT_READ_ONLY", (      # noqa: E731
+            "its owner may not write in that folder any more: it is in the owner's root, the folder has a shortcut to it"))
+        if noted.get("hidden"):
+            refused()
+            continue
         try:
             drv = auth.target_drive(db.resolve_identity(owner) or owner)
             cur = call(lambda: drv.files().get(fileId=tid, fields="parents,name,modifiedTime", supportsAllDrives=True).execute())
-            here = cur.get("parents") or []
+            here = cur.get("parents") or [p for p in [mine["parent_target_id"]] if p]      # a folder closed to them is not shown
             if folder not in here:
                 if here and mine["parent_target_id"] and mine["parent_target_id"] not in here:
                     settle("SUCCESS", "moved in the new Workspace since: it stays where they put it")
@@ -1715,23 +1718,69 @@ def place_unreached(auth, db, settings, apply: bool = False, final: bool = False
             settle("SUCCESS", "moved into its colleague's folder, as on the source")
             out["moved"] += 1
         except Exception as exc:      # noqa: BLE001 - one item never stops the rest
-            try:
-                if "HTTP 404" in str(exc):      # not shared with its owner yet
-                    out["pending"] += 1
-                    continue
-                if "HTTP 403" not in str(exc):
-                    raise
-                if mine["type"] != "shortcut":      # Google makes no shortcut to a shortcut
-                    other = auth.target_drive(db.resolve_identity(theirs["source_user"]) or theirs["source_user"])
-                    call(lambda: other.files().create(
-                        body={"name": cur.get("name") or "shortcut", "mimeType": SHORTCUT_MIME, "parents": [folder],
-                              "shortcutDetails": {"targetId": tid}}, supportsAllDrives=True, fields="id").execute())
-                    out["shortcut"] += 1
-                settle("SKIPPED_PARENT_READ_ONLY",
-                       "its owner may not write in that folder any more: it is in the owner's root, the folder has a shortcut to it")
-            except Exception as exc:      # noqa: BLE001
+            if status_of(exc) == 404:      # not shared with its owner yet
+                out["pending"] += 1
+            elif status_of(exc) == 403:
+                refused()
+            else:
                 out["errors"].append(f"{owner} {sid}: {str(exc)[:160]}")
+    if apply:
+        _folder_shortcuts(auth, db, call, out)
     return out
+
+
+def _folder_shortcuts(auth, db, call, out: dict) -> None:
+    """What its owner may not put into a colleague's folder that folder shows by a shortcut: one of each, in the folder's
+    current copy, and none any more once the item lies elsewhere (lesson 299). What somebody does with it there is theirs:
+    one they binned is not made again, one they filed elsewhere stays."""
+    from config import SHORTCUT_MIME
+    people, due = {r["source_email"] for r in db.all_identities() if r["entity_type"] == "user"}, {}
+    for r in db.conn.execute("SELECT source_user, item_id, error_message FROM audit_log WHERE item_type='placement' "
+                             "AND status='SKIPPED_PARENT_READ_ONLY'").fetchall():
+        owner, sid, parent = r["source_user"], r["item_id"], json.loads(r["error_message"] or "{}").get("parent")
+        mine = next((c for c in db.copies_of(sid) if c["source_user"] == owner and not c["outdated"]), None)
+        theirs = next((c for c in db.copies_of(parent or "", ("folder",)) if c["source_user"] != owner), None)
+        if mine and theirs:
+            due[owner, sid] = {"item": mine["target_id"], "folder": theirs["target_id"]}
+
+    def holder(folder: str):
+        r = db.conn.execute("SELECT source_user FROM id_mapping WHERE target_id=? AND type='folder'", (folder,)).fetchone()
+        return auth.target_drive(db.resolve_identity(r[0]) or r[0]) if r and r[0] in people else None
+    get = lambda drv, fid, fields: call(lambda: drv.files().get(fileId=fid, fields=fields, supportsAllDrives=True).execute())      # noqa: E731
+    for r in db.conn.execute("SELECT source_user, item_id, error_message FROM audit_log WHERE item_type='folder_shortcut'").fetchall():
+        key, was = (r["source_user"], r["item_id"]), json.loads(r["error_message"])
+        sc = was.pop("shortcut")
+        if due.get(key) == was:
+            del due[key]
+            continue
+        try:
+            if (drv := holder(was["folder"])) and was["folder"] in (get(drv, sc, "parents").get("parents") or []):
+                call(lambda: drv.files().update(fileId=sc, body={"trashed": True}, supportsAllDrives=True, fields="id").execute())
+        except Exception as exc:      # noqa: BLE001 - one never stops the rest
+            if status_of(exc) != 404:
+                out["errors"].append(f"{key[0]} {key[1]}: its old shortcut: {str(exc)[:140]}")
+                due.pop(key, None)
+                continue
+        db.forget_grants(key[0], [key[1]], "folder_shortcut")
+    for (owner, sid), want in due.items():
+        try:
+            if not (drv := holder(want["folder"])) or get(drv, want["folder"], "trashed").get("trashed"):
+                continue      # who had it has left, or binned it
+            # Google makes no shortcut to a shortcut: of one the folder gets its like, which only its owner can look at.
+            kind = db.conn.execute("SELECT type FROM id_mapping WHERE target_id=?", (want["item"],)).fetchone()[0]
+            its = get(auth.target_drive(db.resolve_identity(owner) or owner) if kind == "shortcut" else drv, want["item"],
+                      "name,shortcutDetails")
+            body = {"name": its["name"], "mimeType": SHORTCUT_MIME, "parents": [want["folder"]],
+                    "shortcutDetails": {"targetId": (its.get("shortcutDetails") or {}).get("targetId") or want["item"]}}
+            made = call(lambda: drv.files().create(body=body, supportsAllDrives=True, fields="id").execute())
+        except Exception as exc:      # noqa: BLE001
+            if status_of(exc) == 404:      # not shared with them yet
+                out["pending"] += 1
+            else:
+                out["errors"].append(f"{owner} {sid}: a shortcut to it: {str(exc)[:140]}")
+            continue
+        db.log_audit(owner, sid, "folder_shortcut", "SUCCESS", json.dumps({"shortcut": made["id"], **want}))
+        out["shortcut"] += 1
 
 
 def marks_due(db, person: str, files: list[dict]) -> list[tuple[dict, str, dict]]:
@@ -1745,11 +1794,10 @@ def marks_due(db, person: str, files: list[dict]) -> list[tuple[dict, str, dict]
     out = []
     for f in files:
         theirs = {} if f.get("ownedByMe") else marks(f)      # an outsider's file can have a copy for each who had it: their own
-        row = theirs and db.conn.execute("SELECT target_id FROM id_mapping WHERE source_id=? AND type IN ('file','folder','shortcut') "
-                                         "ORDER BY source_user=? DESC LIMIT 1", (f["id"], person)).fetchone()
-        due = {k: v for k, v in theirs.items() if row and db.setting_due(person, f"{k}:{row[0]}", True)}
+        tid = db.copy_for(person, f["id"]) if theirs else None
+        due = {k: v for k, v in theirs.items() if tid and db.setting_due(person, f"{k}:{tid}", True)}
         if due:
-            out.append((f, row[0], due))
+            out.append((f, tid, due))
     return out
 
 
