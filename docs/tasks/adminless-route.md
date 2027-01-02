@@ -73,14 +73,29 @@ a. -> b. with p137@a (not an admin). Not deployed. Operator: work it only where 
   licence (lesson 271). Nobody else gets one. One that is deleted or switched off there is left alone and said.
 - **Shared drives** (lesson 272): the old Workspace's own, each once, read as a signed-in member. Whose a drive is, is asked
   of its members (`shared_drives.ours`): a manager of the old domain makes it the client's. A partner's stays a partner's;
-  files of it that people were working with are handled like any outsider's. A drive nobody who signed in may look into is
+  files of it that people were working with are handled like any outsider's. While Google does not answer whose one is,
+  nothing of it is touched and the next run asks again (lesson 306). A drive nobody who signed in may look into is
   named: once one of its managers signs in, the next catch-up migrates it. A drive nobody who signed in is in at all cannot
   be seen: ask the client which shared drives there are.
+- **Groups** (lesson 308): each is read as somebody who signed in and is in it, at the start and once a day after it. Google leaves
+  out, without a word, a group whose members that person may not see
+  (https://docs.cloud.google.com/identity/docs/reference/rest/v1/groups.memberships/searchDirectGroups, read 2 Jan 2027), so
+  one of a kind only its managers may look into is found once a manager of it signs in. Ask the client which groups there are,
+  such as sales@: after the switch, emails to one that was never made come back. The list before the switch says so.
 - **What outsiders share** reaches the new account at every catch-up, not at the first run alone (lesson 281): the same access,
   given in the person's name without an email, else a copy that follows its owner's edits.
 - **Comments** keep their author's name (lesson 287). A newer one, brought by a catch-up, is posted by its author's own new
   account where that account can open the file. On a first run a file is shared only after its comments are written, so that Google
   tells nobody about them: a colleague's comment is then the owner's, as "[Name, date] text". That holds on both routes.
+- **Who signs in later** is migrated by "Migrate them too" on the Sign-ins card. What the others wrote about their files follows: an
+  email, a to-do note, a meeting, a comment or a Doc that names one opens its new copy from then on (lessons 317 to 320).
+- **A licence for everybody**: whose new account has none is named under "Needs you" and waits; the next catch-up gives them a
+  free one by itself and goes on with them (lesson 313).
+- **What an old account does not have** (no licence there, or Drive, email or the calendar is switched off) is said once, and the
+  rest of theirs is migrated. The same when nobody has it any more, which is how a subscription ends that nobody pays:
+  Google may cancel one that was suspended for more than 60 days, and its data can then be lost
+  (https://knowledge.workspace.google.com/admin/billing/restore-a-suspended-subscription, read 2 Jan 2027). What was migrated
+  stays, and once it is paid again the next catch-up reads what came in between (lessons 315 and 316).
 - **The mirror** reads what changed as the old Workspace's administrator, so it is refused here; "Keep the new Workspace up to
   date" is what there is.
 - **The verdict** covers everything but the directory entry, which nobody can read there (`parity_gate.judged`, 273).
@@ -145,7 +160,8 @@ every flip bumps the SOURCE file's modifiedTime to the flip time (a re-flipped f
 
 p137 signed in through the link (localhost:8765 forward to the API); the run started from the API the UI calls.
 Moved by the person's own sign-in: Drive 210/210, mail 386 (0 missing), calendar 65/65, contacts 25/25, tasks 20/20
-identical. Not moved without an admin, by design: Keep, Chat, groups, the directory profile and photo.
+identical. Not moved without an admin, by design: Keep, the directory profile and photo; Chat and groups came the same day,
+read as the people who are in them (2 groups with 63 members in the server's own logs).
 Six gaps found and fixed (lessons 61-66): split-mail default (now engine), readiness asked for an admin, the source
 manifest and the check asked for the directory, Keep re-enabled when chosen, and engine mail never looked for an
 existing copy (384 duplicates on b., deleted; the rerun adopted all 384). Left by the test setup, not Bitport: 6

@@ -223,12 +223,13 @@ def main(argv=None) -> int:
     with sqlite3.connect(f"file:{st.db_path}?mode=ro", uri=True) as conn:
         held, notes = dms_handoff.assess(conn, auth.source_gmail, **({"link_mail_later": True} if args.link_mail_later else {}))
         idle = {u: why for u, why in dms_handoff.nothing_owed(conn, notes).items() if u not in held}
+        off = dms_handoff.no_mailbox(conn)
     ready_path = os.path.join(out_dir, "identities-ready.csv")
     ready = ready_identities(args.identities, {**held, **idle}, ready_path)
     if ready:
         # Who owes mail decides whether to run; the MAP carries every user not held. A user with nothing owed
         # today has mail tomorrow (info@, the DMS's own approval emails), and a map that lacks him is stale.
-        mapped = ready_identities(args.identities, held, ready_path)
+        mapped = ready_identities(args.identities, {**held, **off}, ready_path)
         ready_path = console_map(out_dir, ready_path, held) or named_by_content(ready_path, mapped)
     decision = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ready": ready,
                 "held": held, "notes": notes, "nothingOwed": sorted(idle), "identities": ready_path}

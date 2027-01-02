@@ -13,10 +13,12 @@ import sqlite3
 from datetime import datetime, timedelta
 
 from db import _digest, utc_now
+from link_rewrite import OLD_LINK, OLD_LINKS_INSIDE
 from verification_reads import status_of
 
 log = logging.getLogger(__name__)
 UNUSED = "unused-until"      # event stamp: the last time the account was seen without a sign-in
+GUEST_SINCE = "a guest got their new account after it came"      # the check, of a meeting that still has their old address
 
 
 def in_use(auth, db, source_user: str, target_user: str) -> bool:
@@ -150,12 +152,19 @@ def careful(settings):
 
 
 def only_never_arrived(per: dict) -> dict:
-    """A check's findings without what the person may have done themselves: what is left is only what never came."""
+    """A check's findings without what the person may have done themselves: what is left is only what never came. That
+    includes a link to a file that came later, whatever they wrote around it, a guest's new address in a meeting nobody
+    touched, and the comments on a file, which tell by themselves whether somebody did (migration_comments.reconcile)."""
     out = copy.deepcopy(per)
     for result in out.values():
-        for category in ("differences", "missing", "duplicates"):
+        for item in result.get("differences") or []:
+            if item.get("scope") != "drive-comments":
+                diffs = [str(d) for d in item.get("diffs") or []]
+                ours = [d for d in diffs if OLD_LINK in d or d.startswith(OLD_LINKS_INSIDE)]
+                item["diffs"] = diffs if all(d in ours or GUEST_SINCE in d for d in diffs) else ours
+        for category, kept in (("differences", lambda i: i["diffs"]), ("missing", lambda i: False), ("duplicates", lambda i: False)):
             if result.get(category):
-                result[category] = []
+                result[category] = [i for i in result[category] if kept(i)]
         if (result.get("sharing") or {}).get("external"):
             result["sharing"]["external"] = {}
         if result.get("errors"):      # a task list they deleted reads as a 404

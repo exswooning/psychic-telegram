@@ -128,6 +128,8 @@ class _ListSvc:
     def list(self, userId=None, q=None, maxResults=None, includeSpamTrash=None):
         self.asked.append({"q": q, "maxResults": maxResults})
         return _Exec({"messages": [{"id": i} for i in self.ids[:maxResults or 1]]})
+    def get(self, userId=None, id=None, format=None):
+        return _Exec({"labelIds": ["TRASH" if "TRASHED" in id else "INBOX"]})
 
 
 def _finder(ids):
@@ -154,6 +156,11 @@ class TestTheRepairDoesNotResumeOntoTheCopyItReplaced:
         g = _finder(["TRASHED"])
         assert g._find_by_message_id("m@x", ignore="TRASHED") is None, (
             "adopting this points the ledger at the broken copy in Trash")
+
+    def test_it_ignores_what_an_earlier_repair_trashed(self):
+        """An email whose files come one by one is replaced once for each: its second repair took the copy the first had
+        put in the Trash for its own, and the email was gone from the inbox (lesson 317)."""
+        assert _finder(["TRASHED", "TRASHED-BEFORE"])._find_by_message_id("m@x", ignore="TRASHED") is None
 
     def test_it_still_finds_a_corrected_copy_alongside_the_trashed_one(self):
         """The duplicate case: attempt 1 landed, the response was lost. Both

@@ -3,6 +3,7 @@ the end -- two such runs sat for half an hour with an empty page and a log that
 looked frozen. Users now run side by side and each is saved as it finishes."""
 from __future__ import annotations
 
+import sqlite3
 import threading
 import time
 import types
@@ -34,6 +35,8 @@ class _FakeVerifier:
 
 
 class _DB:
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+
     def all_identities(self):
         return [{"entity_type": "user", "source_email": f"u{i}@s", "target_email": f"u{i}@t"}
                 for i in range(6)]

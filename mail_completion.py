@@ -123,8 +123,9 @@ def compare_mail_counts(auth, db, settings, progress=print, source_users=(), rep
     Absolute totals include drafts/spam/trash and existing target mail. Extras
     are reported, not silently subtracted: equal counts can still hide gaps.
     """
-    from db import mail_account, utc_now
+    from db import mail_account, not_there, utc_now
     from resilience import retry_on_google_error
+    off = not_there(db.conn, *source_users if len(source_users) == 1 else ())
     if by_id is None:
         by_id = os.getenv("MAIL_CHECK_BY_ID", "1") != "0"
     out = {"scope": "mailbox counts only; not 1:1 content, labels or identity verification",
@@ -135,6 +136,8 @@ def compare_mail_counts(auth, db, settings, progress=print, source_users=(), rep
         source = row["source_email"]
         target = mail_account(db, source, row["target_email"])      # a split person's mail account (User map)
         if source_users and source not in source_users:
+            continue
+        if (source, "gmail") in off:      # no mailbox there (any more): what the last count said stands (lesson 316)
             continue
         if (source.rsplit("@", 1)[-1].lower() != settings.source_domain.lower()
                 or target.rsplit("@", 1)[-1].lower() != settings.target_domain.lower()):
@@ -200,6 +203,8 @@ def compare_mail_counts(auth, db, settings, progress=print, source_users=(), rep
         out["users"].append(item)
         progress("Mail count comparison: " + json.dumps(item))
     if not out["users"]:
+        if off:
+            return out
         raise ValueError("No mapped mailbox users to compare")
     with db.write() as conn:
         conn.execute("CREATE TABLE IF NOT EXISTS mail_count_checks "

@@ -8,6 +8,7 @@ import pytest
 
 import readiness
 import verify_scopes
+from tests.fakes import http_error
 
 G = "https://www.googleapis.com/auth/"
 
@@ -88,6 +89,12 @@ def test_a_lapsed_service_fails_and_a_timeout_is_unknown(tenant):
     state["call"] = slow
     out = readiness.check(st, "target", "migrate")
     assert "service: Drive" in names(out, None) and out["ready"] is False
+
+    def busy(name):      # Google's "slow down" comes as a 403 too: one of them opened a notice for an hour and refused a run
+        raise http_error(403, "userRateLimitExceeded", "User Rate Limit Exceeded")
+    state["call"] = busy
+    out = readiness.check(st, "target", "migrate")
+    assert "service: Drive" in names(out, None) and not names(out, False)
 
 
 def test_the_gate_refuses_a_definite_failure_and_runs_past_an_unknown(tenant, monkeypatch, capsys):

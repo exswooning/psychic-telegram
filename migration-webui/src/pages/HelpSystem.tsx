@@ -38,9 +38,12 @@ const HOW: Topic[] = [
     a: 'Yes, colleagues from their new accounts and people outside from the ones they have. Everyone keeps the rights they had: to read, comment or edit. '
       + 'A folder that only chosen people may open stays closed to everyone else, and a shared drive keeps its members and its rules. Nobody gets an email about it. '
       + 'Somebody who has no account in the new Workspace yet gets their access once they have one.' },
+  { q: 'Do links inside emails and documents still work afterwards?',
+    a: 'Yes. In emails, documents, meetings, to-do lists and comments a link to a colleague\'s file opens the new one, also when that colleague is migrated later. '
+      + 'Links that people outside have in their own emails still open the old file, and stop working once the old Workspace is closed.' },
   { q: 'Somebody leaves the client while the migration goes on. What now?', go: ['Open People', '/users'],
-    a: 'Nothing stops. When an account is switched off or deleted, Bitport leaves that person out, goes on for everyone else, and tells you once. What was already migrated for them stays. '
-      + 'If it was a mistake, have the account switched on again: Bitport goes on with them by itself. Somebody who only gets another address is followed.' },
+    a: 'Nothing stops. When an account is switched off or deleted, or has no licence, Bitport leaves that person out, goes on for everyone else, and tells you once. What was already migrated for them stays. '
+      + 'If it was a mistake, have the account switched on again, or give it a licence: Bitport goes on with them by itself. Somebody who only gets another address is followed.' },
   { q: 'Are Google Chat conversations migrated?', go: ['Open Jobs', '/jobs'],
     a: 'Only when the client asks for them; everything else is migrated by itself. Ask the client before the old Workspace is closed, because the conversations are lost with it. '
       + 'To migrate them, open the client\'s old domain on the Jobs page, tick Chat under Migrate and press Start migration. That also works after everything else is finished. Messages that are only an attachment are left out.' },

@@ -41,7 +41,7 @@ from resilience import (PermanentAPIError, RateLimiter, retry_on_google_error,
 OPTIONAL_PASS_ERRORS = (PermanentAPIError, RuntimeError, RefreshError)
 
 from link_rewrite import rewrite_text
-from verification_reads import status_of
+from verification_reads import status_of, until_gone
 
 log = logging.getLogger(__name__)
 
@@ -157,6 +157,7 @@ class CalendarMigrator:
     # safe for every instance -- including ones built without __init__ (tests do).
     # __init__ replaces it with the run's own when a sample is asked for.
     budget = Budget(None)
+    gone = ""      # verification_reads.until_gone
 
     def __init__(self, auth, db, settings: Settings, source_user: str, target_user: str):
         self.budget = Budget(getattr(settings, "sample_limit", None))
@@ -173,12 +174,13 @@ class CalendarMigrator:
         self._series: dict[tuple[str, str], bool] = {}
 
     def _retry(self, fn, label=None):
-        return retry_on_google_error(
-            max_retries=self.settings.max_retries,
-            base_delay=self.settings.base_backoff,
-            max_delay=self.settings.max_backoff,
-            label=label or "calendar",
-        )(fn)()
+        with until_gone(self, "calendar"):
+            return retry_on_google_error(
+                max_retries=self.settings.max_retries,
+                base_delay=self.settings.base_backoff,
+                max_delay=self.settings.max_backoff,
+                label=label or "calendar",
+            )(fn)()
 
     def _all_pages(self, call):
         token, seen, items = None, set(), []
@@ -331,7 +333,11 @@ class CalendarMigrator:
             return
         if item.get("recurringEventId") and not self._series_copy(item, src_cal_id):
             item = self._on_its_own(item)
-        copy, day = self._copy_now(target_id, tgt_cal_id), bool(item.get("recurringEventId"))
+        try:
+            copy, day = self._copy_now(target_id, tgt_cal_id), bool(item.get("recurringEventId"))
+        except RuntimeError as exc:
+            self._not_updated(eid, exc)
+            return
         want, have = (_answers(rows, tgt_cal_id) for rows in
                       (self._map_attendees(item.get("attendees")), copy.get("attendees")))
         # One changed day of a series cannot be imported on its own: its guests stay as they are.
@@ -343,20 +349,25 @@ class CalendarMigrator:
                 calendarId=tgt_cal_id, eventId=target_id, body=self._patch_body(item, copy),
                 supportsAttachments=True, sendUpdates="none").execute())
         except (PermanentAPIError, RuntimeError) as exc:
-            self.db.log_audit(self.source_user, eid, "event", "FAILED", str(exc))
-            self.stats["failed"] += 1
+            self._not_updated(eid, exc)
             return
         self._copied(eid, src_cal_id, item)
         self.stats["updated"] += 1
         if copy and not day and not copy.get("conferenceData"):      # a Meet link added since the copy was made
             self._give_future_meeting_a_meet(item, target_id, tgt_cal_id)
 
+    def _not_updated(self, eid: str, exc: Exception) -> None:
+        """Its record keeps the version that arrived, so the next pass tries again."""
+        self.db.log_audit(self.source_user, eid, "event", "FAILED", str(exc))
+        self.stats["failed"] += 1
+
     def _copy_now(self, target_id: str, tgt_cal_id: str) -> dict:
-        """The copy as it stands; {} when Google does not give it."""
+        """The copy as it stands; {} when Google does not give it. Raises while Google does not answer: a copy nobody had
+        read kept its old guests and got another Meet link (lesson 309)."""
         try:
             return self._retry(lambda: self.tgt.events().get(
                 calendarId=tgt_cal_id, eventId=target_id).execute()) or {}
-        except (PermanentAPIError, RuntimeError):
+        except PermanentAPIError:
             return {}
 
     def _reimport_existing(self, eid: str, target_id: str, item: dict,
@@ -371,7 +382,11 @@ class CalendarMigrator:
         if self.settings.dry_run:
             self.stats["updated"] += 1
             return
-        copy = self._copy_now(target_id, tgt_cal_id)
+        try:
+            copy = self._copy_now(target_id, tgt_cal_id)
+        except RuntimeError as exc:
+            self._not_updated(eid, exc)
+            return
         body, given = self._build_import_body(item, tgt_cal_id), _answers(copy.get("attendees"))
         for a in body.get("attendees", []):
             who = (a.get("email") or "").lower()
@@ -383,8 +398,7 @@ class CalendarMigrator:
         try:
             result = self._write_event(item, body, tgt_cal_id)
         except (PermanentAPIError, RuntimeError) as exc:
-            self.db.log_audit(self.source_user, eid, "event", "FAILED", str(exc))
-            self.stats["failed"] += 1
+            self._not_updated(eid, exc)
             return
         written = result.get("id") or target_id
         if written != target_id:
@@ -426,6 +440,30 @@ class CalendarMigrator:
         if not self.settings.redo_unrewritten_links:
             return False
         return self._rewrite_links({k: item.get(k) for k in ("description", "location")}) > 0
+
+    def let_guest_in(self, eid: str, target_id: str, item: dict, tgt_cal_id: str, src_cal_id: str) -> None:
+        """A guest got their new account after this copy came, and its owner works in theirs by now: imported again with the
+        new address. The owner's own answer and reminders stay, and so does a series with a changed day: an import would
+        cancel one that was changed there."""
+        if item.get("recurringEventId") or item.get("recurrence") and any(e["id"] != target_id for e in self._retry(
+                lambda: self.tgt.events().list(calendarId=tgt_cal_id, iCalUID=item["iCalUID"], showDeleted=True).execute()).get("items", [])):
+            return
+        copy = self._copy_now(target_id, tgt_cal_id)
+        me = self.target_user.lower()
+        answer = _answers(copy.get("attendees")).get(me)
+        self._reimport_existing(eid, target_id, {
+            **item, **({"reminders": copy["reminders"]} if copy.get("reminders") else {}),
+            "attendees": [{**a, "responseStatus": answer} if answer and (self._map_address(a.get("email")) or "").lower() == me else a
+                          for a in item.get("attendees") or []]}, tgt_cal_id, src_cal_id)
+
+    def relink(self, target_id: str, tgt_cal_id: str) -> None:
+        """A copy whose links name files that came after it: only its own text, for somebody may have worked on it since."""
+        copy = self._copy_now(target_id, tgt_cal_id)
+        body = {k: copy[k] for k in ("description", "location") if copy.get(k)}
+        if self._rewrite_links(body):
+            self._retry(lambda: self.tgt.events().patch(
+                calendarId=tgt_cal_id, eventId=target_id, body=body, sendUpdates="none").execute())
+            self.stats["updated"] += 1
 
     def _rewrite_links(self, body: dict) -> int:
         """Repoint Drive links in the text fields of an event.

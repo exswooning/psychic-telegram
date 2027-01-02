@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -336,6 +338,39 @@ class TestIncidents:
         a, _ = self._open()
         with pytest.raises(ValueError):
             W.set_status(a, "fixed-ish")
+
+    def test_one_written_for_a_person_stays_the_same_one_until_it_is_closed(self, cp):
+        """A day later a second "Some people have no Drive ..." stood beside the first (lesson 316)."""
+        def say(title="Some people have no Drive", kind="domain_rename"):
+            return W.open_incident(kind=kind, title=title, summary="s", account_id=2, job_name="domain-rename", fingerprint=f"{kind}:2:services")
+        for kind, same in (("domain_rename", True), ("crashed", False)):
+            first, _ = say(kind=kind)
+            with cpdb.rw() as c:
+                c.execute("UPDATE incidents SET last_seen_at='2026-12-01T00:00:00.000Z' WHERE id=?", (first,))
+            again, new = say("Nobody has their Drive", kind)
+            assert (again == first) is same and new is not same
+            assert W.get_incident(again)["title"] == "Nobody has their Drive"      # it says what is true now
+
+    def test_said_by_many_in_the_same_instant_it_is_one(self, cp):
+        """Two people's passes found it at once; each saw that nobody had said it yet."""
+        ready = threading.Barrier(8)
+
+        def say(_):
+            ready.wait()
+            return self._open()[0]
+        with ThreadPoolExecutor(8) as pool:
+            assert len(set(pool.map(say, range(8)))) == 1
+        assert W.list_incidents("open", account_id=2)[0]["occurrences"] == 8
+
+    def test_only_a_refused_migration_or_catch_up_waits_for_a_person(self, cp):
+        def refused(name):
+            W.open_incident(kind="crashed", title=W.NO_START.get(name, f"{name} could not start"), summary="", account_id=2, job_name=name,
+                            fingerprint=f"crashed:2:{name}:2")
+        refused("delta"); refused("verify-tenant")
+        assert [i["title"] for i in W.waiting_for_a_person(2)] == ["A catch-up could not start"]
+        W.open_incident(kind="watch_signins", title="Nobody's sign-in works any more", summary="", account_id=2, job_name="oversight",
+                        fingerprint="oversight:watch_signins:2:nobody")
+        assert [i["title"] for i in W.waiting_for_a_person(2)] == ["Nobody's sign-in works any more"]      # which says why
 
     def test_fingerprints_ignore_the_parts_that_vary(self):
         a = W.normalise("HTTP 403 for tom@x.com file 1A2b3C4d5E6f7G8h9I0j quota 5")

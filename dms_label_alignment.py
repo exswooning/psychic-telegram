@@ -90,14 +90,17 @@ def _record(db, user: str, source_id: str, detail: dict) -> None:
 
 
 def run(auth, db, settings, users=None, progress=print, workers: int = 8) -> dict:
+    from db import not_there
     from domain_guard import require_not_source
     from gmail_engine import GmailMigrator
     from resilience import RateLimiter
     from split_mail import reconcile_tuning
     totals: dict = {"aligned": 0, "already": 0, "would": 0, "skipped": 0, "differs": 0, "errors": 0, "users": 0}
     dry = bool(getattr(settings, "dry_run", False))
-    todo = candidates(db.conn, users)
+    todo, off = candidates(db.conn, users), not_there(db.conn)
     for user, rows in sorted(todo.items()):
+        if (user, "gmail") in off:      # its labels cannot be read there any more
+            continue
         from db import mail_account
         target = mail_account(db, user, db.resolve_identity(user))
         if not target:

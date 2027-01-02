@@ -8,10 +8,12 @@ import failpoints
 import logging
 import re
 import threading
+from datetime import datetime, timedelta, timezone
 from account_in_use import keeps
 from link_rewrite import rewrite_text
 from db import utc_now
 from pagination import every_permission
+from verification_reads import status_of
 
 log = logging.getLogger(__name__)
 FIELDS = ("id,content,anchor,quotedFileContent,createdTime,resolved,author(displayName,me),"
@@ -32,6 +34,7 @@ SIGNATURES = {
 }
 UNREADABLE_BY_GOOGLE = "SKIPPED_COMMENTS_UNREADABLE"
 HELD = "COMMENTS_HELD"      # new comments on a copy somebody outside can open
+UNSURE_SEC = 600      # a write whose answer never came can still land for a moment: what is not there after this never was
 
 
 def not_its_type(svc, fid, execute=lambda fn: fn()) -> bool:
@@ -238,6 +241,7 @@ def reconcile(migrator, sid, tid, standing=False):
         migrator.tgt, tid, lambda fn: migrator._retry(fn, write=False)
     )
     written, held, problems, outside = 0, 0, [], None
+    long_ago = (datetime.now(timezone.utc) - timedelta(seconds=UNSURE_SEC)).strftime("%Y-%m-%dT%H:%M:%SZ")
     with migrator.db.write() as c:
         c.execute("""CREATE TABLE IF NOT EXISTS comment_delivery_attempts (
             source_user TEXT,item_key TEXT,target_file TEXT,state TEXT,updated_at TEXT,wrote TEXT,
@@ -262,21 +266,29 @@ def reconcile(migrator, sid, tid, standing=False):
         held += n if outside else 0
         return bool(outside)
 
-    def paced():
-        # No automatic request retry after an ambiguous create response.
-        for limiter_name in ("_tgt_write_limiter", "_project_limiter"):
-            limiter=getattr(migrator,limiter_name,None)
-            if limiter is not None:limiter.acquire()
-
     def first_way(options, send):
-        """`send(body, service)` in the best way Google does not definitely refuse (nothing was written then), so a copy
-        is never made twice."""
-        for i, (body, svc) in enumerate(options):
+        """(body, answer) of the best way Google allows, or (None, None) once it has refused them all: that is named at the
+        end, and the file's other comments go on. Only a plain no moves to the next way and only "slow down" is asked
+        again, for neither wrote anything. After any other error it may be there, and a copy is never made twice."""
+        def once():
             try:
-                return body, send(body, svc())
-            except Exception as exc:      # noqa: BLE001 - only a definite refusal moves to the next way
-                if i == len(options) - 1 or not _refused(exc):
+                return send(body, svc()), None
+            except Exception as exc:      # noqa: BLE001 - told apart below
+                if status_of(exc) == 429:
                     raise
+                return None, exc
+        try:
+            for body, svc in options:
+                done, no = migrator._retry(once)
+                if no is None:
+                    return body, done
+                if not _refused(no):
+                    raise no
+        except Exception as exc:
+            exc.written = written      # the file's time moved with what was written before
+            raise
+        problems.append(str(no))
+        return None, None
 
     def deliver(key, kind, row, options, candidates, create, update):
         """The copy's id of this comment or reply, written now if it is new; None when it is not there."""
@@ -295,21 +307,21 @@ def reconcile(migrator, sid, tid, standing=False):
         # old copy's rows then blocked the new copy's comments for good (finance@, it.department@:
         # "needs reconciliation", live 7 Nov 2026) -- the user's comments never reached the new file.
         prior = migrator.db.conn.execute(
-            "SELECT target_file, wrote FROM comment_delivery_attempts WHERE source_user=? AND item_key=?",
+            "SELECT target_file, wrote, state, updated_at FROM comment_delivery_attempts WHERE source_user=? AND item_key=?",
             (migrator.source_user, key)).fetchone()
         if mapped:
             found = next((r for r in candidates if r["id"] == mapped), None)
             if found:
                 if any(_body_matches(found, b) for b, _ in options):
                     return mapped
-                was, _, shown = ((prior["wrote"] if prior else None) or "").partition(":")
-                if not was or was == _digest(row.get("content")) or shown != _digest(found.get("content")):
+                shown = ((prior["wrote"] if prior else None) or "").partition(":")[2]
+                if shown != _digest(found.get("content")) or any(_text(b["content"]) == _text(found.get("content")) for b, _ in options):
                     theirs("Existing target comment/reply differs; preserve possible target edits")
-                elif not hold():      # rewritten on the old side, and its copy is still as Bitport wrote it
-                    paced()
+                elif not hold():      # as Bitport wrote it: rewritten on the old side since, or a file it links to came (lesson 319)
                     body, _ = first_way(options, lambda b, svc: update(svc, mapped, b["content"]).execute())
-                    written += 1
-                    attempt(key, "CONFIRMED", f"{_digest(row.get('content'))}:{_digest(body['content'])}")
+                    if body:
+                        written += 1
+                        attempt(key, "CONFIRMED", f"{_digest(row.get('content'))}:{_digest(body['content'])}")
                 return mapped
             # A proven receipt for another target copy is not evidence
             # about this freshly mapped file. Missing replies on the SAME
@@ -326,15 +338,24 @@ def reconcile(migrator, sid, tid, standing=False):
         if matches:
             target_id, text = matches[0]["id"], matches[0].get("content")
         else:
-            if prior and prior["target_file"] == tid:
+            # Written once and not there any more, or written just now without an answer: never a second one blindly.
+            if prior and prior["target_file"] == tid and prior["state"] != "REFUSED" and not (
+                    prior["state"] == "UNCERTAIN" and prior["updated_at"] < long_ago):
                 problems.append("Prior uncertain comment/reply delivery needs reconciliation")
                 return None
             if hold(1 + len(row.get("replies") or [])):
                 return None
             attempt(key, "UNCERTAIN")
-            paced()
-            body, created = first_way(options, lambda b, svc: failpoints.hit(
-                "drive.comment.created", create(svc, b).execute(), user=migrator.source_user))
+            try:
+                body, created = first_way(options, lambda b, svc: failpoints.hit(
+                    "drive.comment.created", create(svc, b).execute(), user=migrator.source_user))
+            except Exception as exc:
+                if status_of(exc) == 429:
+                    attempt(key, "REFUSED")
+                raise
+            if not body:
+                attempt(key, "REFUSED")      # by everybody, so nothing was written: the next run may
+                return None
             target_id, text = created["id"], body["content"]
             written += 1
         migrator.db.record_mapping(migrator.source_user, key, target_id, kind)
@@ -404,9 +425,9 @@ def reconcile(migrator, sid, tid, standing=False):
 
 
 def _refused(exc) -> bool:
-    """Google said no and created nothing: no access to the file (403/404), or no such account to act as."""
-    status = getattr(getattr(exc, "resp", None), "status", None)
-    return status in (403, 404) or type(exc).__name__ == "RefreshError"
+    """Google said no and wrote nothing: no access to the file (403/404), an account without a licence (401), no such account
+    to act as, or not like this (400)."""
+    return status_of(exc) in (400, 401, 403, 404) or type(exc).__name__ == "RefreshError"
 
 
 _NAMES: dict = {}

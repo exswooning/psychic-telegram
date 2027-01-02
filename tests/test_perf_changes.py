@@ -439,6 +439,44 @@ class TestGmailInsertIsSafeToRetry:
         assert looked["n"] == 0
 
 
+class TestNoMessageId:
+    """An email without a Message-ID goes the way of every other email (lesson 312). It had one try, and a fault at Google in
+    that moment was the end of it: "a second insert is blocked"."""
+
+    @pytest.mark.parametrize("fault", ["busy", "answer lost", "killed"])
+    def test_each_arrives_once_whatever_happens_to_the_first_tries(self, auth, db, settings, identity, monkeypatch, fault):
+        import base64
+
+        import gmail_engine
+        from tests import fakes
+        from tests.conftest import SRC_USER, TGT_USER
+
+        old, new = auth.source_gmail(SRC_USER), auth.target_gmail(TGT_USER)
+        for page in ("one", "one", "two"):      # the same scan sent twice is two emails
+            old.add_message(f"From: scan@x.example\r\nSubject: scan\r\nDate: Tue, 01 Dec 2026 10:00:00 +0000\r\n\r\n{page}".encode(), ["INBOX"])
+        put, faults = fakes._GmailMessages._insert, [1, 1, 1]
+
+        def insert(box, **kw):
+            if fault != "busy":
+                out = put(box, **kw)      # it is there, and nobody hears of it
+            if faults:
+                faults.pop()
+                raise {"busy": fakes.http_error(503, "backendError"), "answer lost": ConnectionResetError("lost"),
+                       "killed": fakes.FakeProcessKilled("power cut")}[fault]
+            return put(box, **kw) if fault == "busy" else out
+        monkeypatch.setattr(fakes._GmailMessages, "_insert", insert)
+        settings.max_retries = 0 if fault == "busy" else settings.max_retries
+        for _ in range(4):
+            try:
+                gmail_engine.GmailMigrator(auth, db, settings, SRC_USER, TGT_USER).run()
+            except fakes.FakeProcessKilled:
+                pass
+        pages = lambda box: sorted(base64.urlsafe_b64decode(m["raw"] + "===")[-3:] for m in box.messages.values())  # noqa: E731
+        assert not faults and pages(new) == pages(old) == [b"one", b"one", b"two"]
+        assert not db.conn.execute("SELECT item_id, error_message FROM audit_log WHERE status LIKE 'FAILED%'").fetchall()
+        assert len({r[0] for r in db.conn.execute("SELECT target_id FROM id_mapping WHERE type='message'")}) == 3
+
+
 class TestTransportExhaustedIsDistinguishable:
     def test_it_is_still_a_runtime_error(self):
         """Every existing `except RuntimeError` must keep working."""

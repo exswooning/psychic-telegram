@@ -779,7 +779,10 @@ with a handler if one can be automatic. What the live kinds taught:
 - **Without an administrator of the old Workspace (`source_auth == "user"`) nothing may ask that administrator anything, and
   nothing may take one signed-in person's view for the whole** (lessons 271 to 274). Whose a shared drive is, is asked of
   `shared_drives.ours(auth, db, settings)`, never of the last count's table, and the old drives are gone through with `for m
-  in shared_drives.migrators(...): for d in m.list_source_drives(True)`, each drive once, on both routes. Whether a sign-in
+  in shared_drives.migrators(...): for d in m.list_source_drives(True)`, each drive once, on both routes. What Google does not
+  answer there decides nothing (lesson 306): a drive stands in `ours` with nobody to ask, its files are nobody's until the next
+  run (`undecided`), and the verdict says so. Only `PermanentAPIError` is a "no" of Google's; `RuntimeError` is no answer.
+  Whether a sign-in
   works is asked through `user_signin.tried`; one Google refuses for good is set aside as `<address>.refused`, so
   `oauth_store.signed_in` leaves its owner out everywhere at once; Google not answering is no refusal. Who has to sign in
   again is said by `oversight.watch_signins`, an account that is gone by `people_left`. Who else works there is asked of
@@ -806,10 +809,46 @@ with a handler if one can be automatic. What the live kinds taught:
   the account is back takes them up again, looking back to when it stopped reading them. A loop that must still know them
   (managers, the User map, reports) asks for both kinds. Accounts are known by their permanent Google id (`account_ids`):
   that tells another address, which the ledger follows, from a deletion, and a restored account from a new one that got
-  its address. Only the Directory is believed, never the error a service gives for such an account.
+  its address. Only the Directory is believed, never the error a service gives for such an account. That a new account
+  existed is read from what lies in it, never from a shared drive's records, which stand under whoever the drive was read as
+  (`_arrived`, lesson 303). Everybody gone from the old Workspace at once is taken for a mistake and tried as ever, except
+  who lost their sign-in or their new account: trying would make that account again, empty, where the real one could still
+  come back (lesson 304).
+- **Whose new account has no licence waits for it** (`people_left.no_licence`, lesson 313): Google refuses them Drive, email and
+  calendar, and its list of licences names others but not them. From then on they are 'left', every run tries to give them one
+  (`main._license_run_accounts`), and the run that succeeds goes on with them at once. The page counts them as still to be
+  migrated. A licence that is taken away after their email came is never given back by Bitport. A list that names nobody means
+  not known: some editions are sold another way.
+- **What an account of the OLD Workspace does not have is neither a failure nor a licence missing in the new one** (lessons 315 and
+  316). Who is refused a service is asked on the old side first, with one light question (`verification_reads.off_there`);
+  `config.NO_SERVICE` then stands under (person, person, service), and `db.not_there(conn)` tells every other part who lacks
+  what, and whether any of it was migrated before. Never had: nothing to migrate or compare, and it counts as done. Lost
+  after it was migrated: the last check stands. Lost half way: "Not finished", without holding back their email. Whatever
+  the last run was told already is asked once, not for a minute; once it is there again it is read whole. In the middle of
+  a run an engine stops asking for that person after one used-up series of tries and the light question
+  (`verification_reads.until_gone`), and what was merely not reached yet is no failure (`db.let_go`). Nobody without a mailbox holds
+  Google's import, the email counts or the list before the switch. It is said once after each pass
+  (`people_left.say_what_is_not_there`), and when nobody has it any more the notice and the headline name what it mostly
+  is: a subscription that has ended. The new side is another matter: a new account may need minutes, so it keeps every try.
+- **Every link opens the copy, also when its file comes later** (lessons 317 to 320): somebody signs in after the start, or Google
+  refused the file that day. An email notes the files it names that have no copy yet (`link_pending`), also while nobody has
+  any, and is replaced after the files of whichever later run brings them (`repair.relink_pending_mail`, called by
+  `main._after_drive`); what its reader did with it has the last word. To-do lists are read through the links in every run.
+  Meetings, comments and what Docs, Sheets and Slides link to are named by the check and put right by the repair after
+  it, also where somebody already works in the new account: those links are Bitport's own debt, and nothing else of theirs is
+  touched (`account_in_use.only_never_arrived`). Whoever looks for a file's id in an email looks in `verify_sample.mail_text`: a
+  base64 body, every email in Nepali, hides it. Only split mode still holds such an email back until its file is there.
+- **Only Google's own no is a no** (lessons 306, 309, 310 and 314). The number of an answer is asked of
+  `verification_reads.status_of`: "slow down" is 429, also where Google says it with a 403 and every try was used up. No answer
+  (`RuntimeError`) decides nothing, and the next run asks again. A comment that is plainly refused wrote nothing, so the next
+  way is tried at once; after a lost answer it is looked for again, and written ten minutes later if it is not there.
+  Whether a colleague is still in the old Workspace is asked of their sign-in, never of a service they may lack (lesson 322).
+- **There is a line about somebody while something of theirs is being migrated, and no longer** (`progress.at_work`, lesson 311). A
+  count from anything else, a repair or a later try, is ignored: it had opened a line nobody closed, and "no progress" followed.
 - **A Message-ID can sit far down a long header block** (dharan: bytes 8,818 and 11,426):
   `gmail_engine._message_id_header` reads to the blank line that ends the headers, never a
-  fixed window -- an 8 KB one read them as missing, and a body line as a header.
+  fixed window -- an 8 KB one read them as missing, and a body line as a header. An email without one goes the way of every other
+  email; whether it arrived already is told by all that is in it (`mail_identity.landed`, lesson 312).
 - **Profile and group dependencies are findings, not gates**: `migration_acceptance.
   dependency_preflight` returns them (`result["dependencyFindings"]`); as a gate it refused
   every Drive re-walk on dharan, so the six flagged files were never copied.
@@ -1223,7 +1262,8 @@ DMS follows) once per sleep for DONE users who lack them -- never calendar, whos
 **An incident closes on evidence, and a recurring one has one standing instance** (`run_watch._cleared`, `sweep_cleared`): a held
 user (`dms_user_held`) closes once the DMS has delivered their mailbox (newest count verdict, after the hold, is fine); a DMS that
 exited 2 closes when every mailbox its own count check blocked now counts fine (never if it exited 2 for a reason that check does not
-show); `pass_unexplained` closes like `failing` -- none of its failures is left in the ledger; and an older incident of one
+show); `pass_unexplained` closes like `failing` -- none of its failures is left in the ledger -- and `pass_retry_stalled` once
+nothing of what it had gone on trying is (lesson 305); and an older incident of one
 recurring condition (same kind and fingerprint, for the kinds in `_SUPERSEDABLE`) is superseded by the newest. 62 were open on
 a. -> b. before these; 7 after, each with its reason in the note.
 

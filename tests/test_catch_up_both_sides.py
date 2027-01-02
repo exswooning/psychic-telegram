@@ -67,6 +67,24 @@ def test_a_share_made_in_the_new_account_stays(d, used):
     assert d.shares(d.copy(fid)) == {CLIENT: "reader", BOB_NEW: "writer"}
 
 
+@pytest.mark.parametrize("used", [False, True])
+def test_a_folders_time_follows_when_nothing_else_of_it_changed(d, used):
+    """Shared there with somebody who has no account here, only its time moved. Where its owner had signed in to the new
+    account nobody put that on the copy: the folder read "modified time not preserved" from then on (lesson 323)."""
+    box = d.src.add_folder("Plans", mtime="2024-01-01T00:00:00Z")
+    d.go(False)
+    if used:
+        _signs_in(d.auth)
+    d.src.add_permission(box, "user", "reader", email="gone@tenanta.com")
+    d.src.store[box]["modifiedTime"] = OLD.format(1)
+    d.go()
+    mine = d.tgt.store[d.copy(box, "folder")]
+    assert mine["modifiedTime"][:19] == OLD.format(1)[:19]
+    mine.update(name="Mine", modifiedTime=THEIRS)      # and what they do with it after that is theirs
+    d.go()
+    assert (mine["name"], mine["modifiedTime"][:19]) == ("Mine", (THEIRS if used else OLD.format(1))[:19])
+
+
 def test_a_share_ended_there_and_given_again_here_stays(d):
     """Google writes some addresses with capitals: the end was noted under another name than the share, which so still
     counted as Bitport's own."""

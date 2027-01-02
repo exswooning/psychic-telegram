@@ -46,6 +46,7 @@ import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import control_plane_db as cpdb
 import notify
@@ -349,14 +350,16 @@ def open_incident(*, kind: str, title: str, summary: str, account_id, job_name: 
     Returns (id, is_new). Only a NEW incident writes a brief and notifies."""
     cutoff = _now_iso(datetime.now(timezone.utc) - timedelta(hours=DEDUPE_HOURS))
     with cpdb.rw() as c:
+        c.execute("BEGIN IMMEDIATE")      # two threads that say it in the same instant each found none open: two notices
+        # Written for a person, it is the same one until it is closed: a day later a second one stood beside it (lesson 316).
         row = c.execute("SELECT id, severity FROM incidents WHERE fingerprint=? AND status IN "
-                        "('open','acknowledged') AND last_seen_at >= ? ORDER BY id DESC LIMIT 1",
+                        "('open','acknowledged') AND (last_seen_at >= ? OR kind='domain_rename') ORDER BY id DESC LIMIT 1",
                         (fingerprint, cutoff)).fetchone()
         if row:
             worse = severity == "error" and row["severity"] != "error"
-            c.execute("UPDATE incidents SET occurrences=occurrences+1, last_seen_at=?, summary=?,"
+            c.execute("UPDATE incidents SET occurrences=occurrences+1, last_seen_at=?, title=?, summary=?,"
                       " severity=CASE WHEN ? THEN 'error' ELSE severity END WHERE id=?",
-                      (_now_iso(), summary, 1 if worse else 0, row["id"]))
+                      (_now_iso(), title, summary, 1 if worse else 0, row["id"]))
             return row["id"], False
         cur = c.execute("INSERT INTO incidents(account_id, job_name, kind, severity, fingerprint,"
                         " title, summary, run_id) VALUES(?,?,?,?,?,?,?,?)",
@@ -456,6 +459,9 @@ def _run_started(ev: dict) -> str | None:
     return r["at"] if r else None
 
 
+NO_START = {"delta": "A catch-up could not start", "migrate": "The migration could not start"}      # refused before it began
+
+
 def not_ready(rc, lines) -> str:
     """Why a run never began: readiness.gate's own words, "" when it ended for another reason."""
     return next((t[len("NOT READY: "):].strip() for t in reversed(lines or []) if t.startswith("NOT READY: ")), "") if rc == 2 else ""
@@ -463,10 +469,13 @@ def not_ready(rc, lines) -> str:
 
 def waiting_for_a_person(account_id) -> list[dict]:
     """The open problems that are written for whoever runs the migration, and that only they can end: Home names them under
-    "Needs you". The others are the job monitor's, and a domain switch has its own list (cutover.py)."""
-    theirs = {f"domain-rename:{account_id}:{step}" for step in ("left", "joined", "licences")}
-    return [i for st in ("open", "acknowledged") for i in list_incidents(st, account_id=account_id, limit=None)
-            if i["kind"] == "watch_signins" or i.get("fingerprint") in theirs]
+    "Needs you". The others are the job monitor's, and a domain switch has its own list (cutover.py). A run that was refused
+    before it began is among them, since nothing goes on until a person acts, unless the sign-ins' own notice says why."""
+    theirs = {f"domain-rename:{account_id}:{step}" for step in ("left", "joined", "licences", "services")}
+    found = [i for st in ("open", "acknowledged") for i in list_incidents(st, account_id=account_id, limit=None)
+             if i["kind"] == "watch_signins" or i.get("fingerprint") in theirs or i["title"] in NO_START.values()]
+    said = any(i.get("fingerprint") == f"oversight:watch_signins:{account_id}:nobody" for i in found)
+    return [i for i in found if not (said and i["title"] in NO_START.values())]
 
 
 # ---------------------------------------------------------------------------
@@ -612,6 +621,13 @@ def _cleared(inc: dict, ledger_path_for) -> str | None:
                 if normalise(r["m"]) == family:
                     return None
         return "none of these failures is left in the ledger"
+    if kind == "pass_retry_stalled":
+        # pass_retry_stalled:{services}, from pass_retry: every kind it had gone on trying
+        import pass_retry
+        with cpdb.ro(path) as c:
+            who = [r[0] for r in c.execute("SELECT DISTINCT source_user FROM audit_log WHERE status='FAILED'")]
+            left = pass_retry.failures(SimpleNamespace(conn=c), who, inc["fingerprint"].split(":", 1)[1].split(","))
+        return None if left["transient"] or left["quota"] else "none of these failures is left in the ledger"
     if kind == "mirror_deletions_held":
         with cpdb.ro(path) as c:
             n = c.execute("SELECT COUNT(*) n FROM mirror_deletions WHERE status='awaiting'").fetchone()["n"]
@@ -960,7 +976,7 @@ class Watcher:
             summary = (f"`{name}` for account {aid} ended with exit {how}. "
                        + (f"Its report ({run_id}) verdict is {verdict}." if verdict else "No report could be built."))
             if why:      # refused before it began, by the look that every run starts with: nothing crashed
-                title = f"{'A catch-up' if name == 'delta' else 'The migration' if name == 'migrate' else name} could not start"
+                title = NO_START.get(name, f"{name} could not start")
                 summary = f"{why[0].upper()}{why[1:]}. Nothing was changed. Once that is put right, the next one goes on from there."
             brief = write_brief(incident_id=None, title=title, summary=summary, account_id=aid,
                                 job_name=name, kind="crashed", severity="error", report=report,

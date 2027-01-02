@@ -1651,9 +1651,7 @@ _RUN_STATE: dict = {
     # per-run decision with a real trade -- it rewrites message bodies,
     # which invalidates their DKIM signatures -- and because a feature that
     # cannot be switched on from the product cannot be checked from it
-    # either. Off by default: the engine refuses to start a mail pass with
-    # this on before Drive has run, so leaving it on by accident would turn
-    # a mail-only migration into a hard failure.
+    # either.
     # True, matching Settings.rewrite_drive_links -- see its comment. The
     # default that does nothing was the one that lost data.
     "rewrite_drive_links": True,

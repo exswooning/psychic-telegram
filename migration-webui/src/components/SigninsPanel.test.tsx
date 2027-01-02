@@ -44,6 +44,7 @@ it('says when Google does not show who else works there, and only then', async (
   render(<SigninsPanel accountId={7} />)
   expect(await screen.findByText('Sign-ins: 1 of 2 people have signed in')).toBeInTheDocument()
   expect(screen.queryByText(/does not show Bitport/)).toBeNull()
+  expect(screen.getByText(/a group such as sales@, shows only when somebody in it has signed in/)).toBeInTheDocument()
 })
 
 it('gives a message for the client\'s people, in plain words', async () => {

@@ -219,27 +219,31 @@ def signatures(auth, pairs) -> dict:
     n = {s: sum(r["status"] == s for r in rows) for s in (OK, ACTION, ERROR, UNKNOWN)}
     said = [f"{n[OK]} set", f"{n[ERROR]} not there yet", f"{n[ACTION]} to ask about", f"{n[UNKNOWN]} not read"]
     return {"status": _worst(r["status"] for r in rows) if rows else OK,
-            "detail": ", ".join(s for s in said if not s.startswith("0 ")) or "Nobody is mapped yet.", "rows": rows}
+            "detail": ", ".join(s for s in said if not s.startswith("0 ")) or "There is none to compare.", "rows": rows}
 
 
 def groups(auth, db, settings) -> dict | None:
     """Each group of the old Workspace beside its copy: a catch-up brings who is new, never takes anyone out (lesson 224).
-    None when there are no groups."""
+    None when there are no groups. Without an administrator nobody can say that (lesson 308)."""
     from tenant_verify import TenantCheck
     try:
         found = TenantCheck(auth, db, settings).groups()
     except Exception as exc:      # noqa: BLE001 - not read is never "the same"
         return {"status": UNKNOWN, "detail": f"They could not be read: {str(exc)[:160]}", "rows": []}
     n, differ = found["compared"], found["differenceCount"]
+    unseen = ("Google shows Bitport a group only when somebody who signed in is in it and may see who else is. Compare with the "
+              "client's own list of groups: after the switch, emails to one that is not in the new Workspace come back."
+              if getattr(settings, "source_auth", "admin") == "user" else "")
     if not n:
-        return None
+        return {"status": UNKNOWN, "rows": [], "detail": f"No group was seen. {unseen}"} if unseen else None
     return {"status": ACTION, "rows": [{"label": d["item"], "status": ACTION, "detail": "; ".join(d["diffs"]) + "."}
                                        for d in found["differences"]],
             "detail": (f"{differ} of {n} {'differs' if differ == 1 else 'differ'} from the old Workspace. Bitport takes nobody "
                        "out of a group: whoever is only in the new one has left the old one, or was added since." if differ else
                        f"{'The one group is' if n == 1 else f'All {n} are'} in the new Workspace with the same people.")
                       + " Who may write to a group is not migrated: for each one that gets emails from outside, such as sales@, "
-                        "check in the new Workspace (admin.google.com, Directory, Groups) that people outside may write to it."}
+                        "check in the new Workspace (admin.google.com, Directory, Groups) that people outside may write to it."
+                      + (f" {unseen}" if unseen else "")}
 
 
 def not_signed_in(settings) -> dict:
@@ -498,13 +502,18 @@ def _take(domain: str) -> list[str]:
             "address, and starts the last catch-up by itself, for whatever arrived since."]
 
 
-def _people_left(account_id: int) -> list[dict]:
-    """Who still has their old address while a switch is under way: domain_rename.auto_step's standing notice."""
+def _noticed(account_id: int, step: str, title: str) -> list[dict]:
+    """A standing notice of domain_rename's kind as a line of the list, while it is open."""
     with cpdb.ro() as c:
         row = c.execute("SELECT summary, last_seen_at FROM incidents WHERE fingerprint=? AND status IN ('open','acknowledged') "
-                        "ORDER BY id DESC LIMIT 1", (f"domain-rename:{account_id}:people",)).fetchone()
-    return [{"key": "people", "title": "People still on their old address", "status": ACTION, "rows": [],
-             "detail": row["summary"], "at": row["last_seen_at"]}] if row else []
+                        "ORDER BY id DESC LIMIT 1", (f"domain-rename:{account_id}:{step}",)).fetchone()
+    return [{"key": step, "title": title, "status": ACTION, "rows": [], "detail": row["summary"],
+             "at": row["last_seen_at"]}] if row else []
+
+
+def _people_left(account_id: int) -> list[dict]:
+    """Who still has their old address while a switch is under way (domain_rename.auto_step)."""
+    return _noticed(account_id, "people", "People still on their old address")
 
 
 def before(account_id: int, domain: str | None) -> list[dict]:
@@ -517,6 +526,7 @@ def before(account_id: int, domain: str | None) -> list[dict]:
     sig = saved.get("signatures", NOT_CHECKED)
     return [
         {"key": "parity", "title": "Everything matches", "rows": [], **_parity(account_id)},
+        *_noticed(account_id, "licences", "Who has no licence yet"),
         *([{"key": "signins", "title": "Who has not signed in", **(saved.get("signins") or NOT_CHECKED)}] if alone else []),
         switch_addresses.before(account_id, domain),
         *([{"key": "groups", "title": "Groups", **saved["groups"]}] if saved.get("groups") else []),
@@ -608,12 +618,14 @@ def check(account_id: int, *, settings=None, auth=None, events=None, lookup=mail
     if events is None:
         import third_party_scan
         events = lambda side: third_party_scan._reports_events(settings, side, 180)      # noqa: E731
-    from db import MigrationDB, mail_account
+    from db import MigrationDB, mail_account, not_there
     cfg = _config(account_id)
     db = MigrationDB(cfg["db_path"] or settings.db_path)
     try:      # people only (a group has no mailbox), each with the account their mail goes to (User map)
         pairs = [(r["source_email"], mail_account(db, r["source_email"], r["target_email"]))
                  for r in db.all_identities() if r["entity_type"] == "user" and r["target_email"]]
+        off = not_there(db.conn)
+        mailboxes = [p for p in pairs if (p[0], "gmail") not in off]      # the others have no signature there, and send nothing from it
         in_groups = None if sw or not settings.migrate_groups else groups(auth, db, settings)
         left = None if sw else by_hand(db, cfg["source"] or settings.source_domain)
     finally:
@@ -622,9 +634,9 @@ def check(account_id: int, *, settings=None, auth=None, events=None, lookup=mail
         domain = (sw["sides"].get("target") or {}).get("to") or cfg["domain"] or settings.target_domain
     else:
         domain = cfg["source"] or settings.source_domain
-    found, (alone, over) = signatures(auth, pairs), _alone(account_id)
+    found, (alone, over) = signatures(auth, mailboxes), _alone(account_id)
     if not sw:      # people still work in the old Workspace: name them, and write to them, by the address they use
-        found["rows"] = [{**r, "label": src} for (src, _), r in zip(pairs, found["rows"])]
+        found["rows"] = [{**r, "label": src} for (src, _), r in zip(mailboxes, found["rows"])]
     saved = {"checkedAt": _stamp(datetime.now(timezone.utc)), "dns": dns(domain, lookup), "signatures": found, "groups": in_groups,
              "byHand": left, "signins": not_signed_in(settings) if alone and not sw else None,
              "passwords": None if sw else first_passwords(auth, pairs),
@@ -632,7 +644,7 @@ def check(account_id: int, *, settings=None, auth=None, events=None, lookup=mail
     import switch_addresses
     (switch_addresses.look if sw else switch_addresses.note)(account_id, settings=settings, auth=auth)
     if sw and not over:
-        saved["oldAccounts"] = old_accounts(auth, pairs, sw["appliedAt"])
+        saved["oldAccounts"] = old_accounts(auth, mailboxes, sw["appliedAt"])
     path = _path(account_id) if sw else _before_path(account_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(saved, indent=1))

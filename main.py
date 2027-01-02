@@ -64,7 +64,7 @@ import run_phases
 import user_claims
 import config
 from config import Settings
-from db import MigrationDB, mail_account
+from db import MigrationDB, begun, let_go, mail_account, not_there
 from discovery import print_report, scan_user
 from drive_engine import DriveMigrator
 from gmail_engine import GmailMigrator
@@ -72,7 +72,7 @@ from tasks_engine import TasksMigrator
 from keep_engine import KeepMigrator
 from resilience import DailyQuotaGuard, QuotaExhausted
 from resources import cached_probe, pressure_severe
-from verification_reads import status_of
+from verification_reads import off_there, status_of
 
 log = logging.getLogger("migrate")
 
@@ -193,6 +193,8 @@ def _install_signal_handlers() -> None:
 # licences, one unlicensed account on each side. Two users failed with an
 # HTTP 400 that named no cause anyone could act on.
 _NO_MAILBOX = ("mail service not enabled", "failedprecondition")
+# Calendar's word for it, and for a Calendar switched off for that person: 403 notACalendarUser (lesson 313).
+_NO_CALENDAR = ("must be signed up for google calendar",)
 
 # The SAME root cause, seen from Drive instead of Gmail. An account with no
 # Workspace licence has no Drive either, and drive/v3/files/root answers 401
@@ -225,7 +227,6 @@ _MAYBE_UNLICENSED = ("exhausted", "retries", "active session is invalid")
 # failed migration with exactly this message, reported as a generic FAILED
 # with nothing connecting it back to the licence problem that caused it.
 _NO_TARGET_ACCOUNT = ("invalid_grant", "invalid email or user id")
-
 
 def _licence_of(settings, source_user: str) -> tuple[str | None, str]:
     """That user's licence SKU, or None if they have none. ("", reason) when
@@ -314,7 +315,7 @@ def reconcile_service_markers(db, only=None) -> list[tuple]:
     return reopened
 
 
-def _services_that_succeeded(services: dict) -> list[str]:
+def _services_that_succeeded(services: dict, there=lambda name: False) -> list[str]:
     """Which services may be recorded as done for this user.
 
     A service is skipped on the next run once it is marked done, so marking
@@ -330,6 +331,10 @@ def _services_that_succeeded(services: dict) -> list[str]:
     done -- the per-item ledger already skips what landed and retries what
     did not, so those users are not stranded. It is the all-or-nothing
     failure that has to stay un-marked.
+
+    `there(name)`: something of theirs is migrated. A run that finds it all there has finished the service too: whose first
+    run ended with another service's failure was never marked for their email, and read "not all of their email was migrated"
+    once their old account had lost it (lesson 316).
     """
     done = []
     for name, stats in (services or {}).items():
@@ -353,11 +358,18 @@ def _services_that_succeeded(services: dict) -> list[str]:
                     and "fail" not in k.lower() and "skip" not in k.lower())
         if moved > 0:
             done.append(name)                 # actually migrated something
-        elif failed == 0 and skipped == 0:
-            done.append(name)                 # nothing at all to process
+        elif failed == 0 and (skipped == 0 or there(name)):
+            done.append(name)                 # nothing at all to process, or nothing new
         # else: moved nothing while items were skipped/failed -> not "done",
         # because "done" in the report reads as "migrated", and it did not.
     return done
+
+
+def _through(engine, stats: dict) -> dict:
+    """What an engine did, unless the old account lost the service meanwhile: that is how it ended then (lesson 316)."""
+    if getattr(engine, "gone", ""):
+        raise RuntimeError(engine.gone)
+    return stats
 
 
 def _service_unreachable(message) -> bool:
@@ -381,6 +393,7 @@ def is_blocked_externally(exc: Exception) -> bool:
     """
     low = str(exc).lower()
     return (all(k in low for k in _NO_MAILBOX)
+            or all(k in low for k in _NO_CALENDAR)
             or all(k in low for k in _MAYBE_UNLICENSED)
             or all(k in low for k in _NO_TARGET_ACCOUNT))
 
@@ -468,6 +481,7 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
     Run the requested services for one user pair. Executed inside a worker
     thread; must never raise.
     """
+    import people_left
     threading.current_thread().name = source_user.split("@")[0][:14]
     result: dict = {"source": source_user, "target": target_user, "services": {}}
     started = time.time()
@@ -512,7 +526,13 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
     # for a person to start a full run for them (lesson 274). Google's import has its own days, so elsewhere it is said.
     unread = ({"gmail", "calendar"} & services) - db.services_done(source_user) if delta and \
         prior_status not in ("DONE", "AWAITING_DMS", "") else set()
-    whole = set() if getattr(settings, "mail_only_with_links", False) else unread
+    # What their account in the old Workspace did not have the last time takes one light question now, not a minute of tries.
+    # Once it is there it is read whole: a catch-up's days leave out what came before or meanwhile (lessons 315, 316).
+    off = {s for _, s in not_there(db.conn, source_user)} & services
+    still_off = {s for s in off if off_there(auth, source_user, s) is not False}
+    whole = (set() if getattr(settings, "mail_only_with_links", False) else unread) | (off - still_off)
+    acceptance_services = acceptance_services - still_off
+    acceptance_enabled = acceptance_enabled and bool(acceptance_services)
     if delta:
         import account_in_use
         if account_in_use.in_use(auth, db, source_user, target_user):
@@ -531,7 +551,7 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
         # file came from whom.
         if db.sources_for_target(target_user) > 1:
             dm.consolidate_under = source_user
-        stats = dm.run(delta=delta)
+        stats = _through(dm, dm.run(delta=delta))
         if checkpoints and not SHUTDOWN.is_set() and not delta:
             from migration_checks import drive_completion, reopen_missing_mappings
             check = drive_completion(auth, db, settings, source_user, target_user)
@@ -575,9 +595,9 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
 
     def _gmail():
         _held("mail")
-        stats = GmailMigrator(auth, db, settings, source_user, mail_user).run(
-            delta=delta and "gmail" not in whole, since_epoch_days=delta_days,
-            drive_in_scope="drive" in services)
+        gm = GmailMigrator(auth, db, settings, source_user, mail_user)
+        stats = _through(gm, gm.run(delta=delta and "gmail" not in whole, since_epoch_days=delta_days,
+                                    drive_in_scope="drive" in services))
         # A narrow delta intentionally leaves older mail outside its scope;
         # a full migration must cover every live source ID before completion.
         if (checkpoints or settings.mail_only_with_links) and not SHUTDOWN.is_set() and not delta:
@@ -612,9 +632,8 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
             updated_min = (
                 datetime.now(timezone.utc) - timedelta(days=delta_days)
             ).strftime("%Y-%m-%dT%H:%M:%SZ")
-        return CalendarMigrator(auth, db, settings, source_user,
-                                target_user).run(delta=bool(updated_min),
-                                                 updated_min=updated_min)
+        cal = CalendarMigrator(auth, db, settings, source_user, target_user)
+        return _through(cal, cal.run(delta=bool(updated_min), updated_min=updated_min))
 
     # Order matters twice over. Drive first, because Gmail rewrites Drive
     # links through the mappings Drive creates. Chat last, because it is the
@@ -644,9 +663,25 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
     # result["services"] because _services_that_succeeded reads that to
     # decide what may be marked done -- a dict with no counts in it looks
     # like a clean run to that function.
-    no_access: dict[str, str] = {}
-    off_at_source: set[str] = set()     # refused while reading the source: off for this person there, not a target licence
+    no_access: dict[str, str] = {s: "not in the old Workspace" for s in still_off}
+    off_at_source: set[str] = set(still_off)     # off for this person in the old Workspace, not a licence missing in the new one
     failures: dict[str, str] = {}
+    unlicensed = ""      # why nothing more is tried for them: their new account has no licence
+
+    def lacks(name: str) -> bool:
+        """Google says that their old account does not have it: on the record from now on, and the rest goes on."""
+        if not off_there(auth, source_user, name):
+            return False
+        some = begun(db.conn, source_user, name)
+        no_access[name] = (f"{source_user} has no {people_left.CALLED[name]} in the old Workspace{' any more' if some else ''}: "
+                           "no licence there, or it is switched off for them"
+                           + ("" if not some else ". What was migrated before stays" if name in db.services_done(source_user)
+                              else ". Not all of it was migrated before"))
+        db.log_audit(source_user, source_user, name, config.NO_SERVICE, no_access[name])
+        let_go(db, source_user, name)
+        off_at_source.add(name)
+        log.info("[%s] %s; the rest goes on", source_user, no_access[name])
+        return True
 
     try:
         if acceptance_enabled:
@@ -657,11 +692,13 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
             acceptance = Acceptance(auth,db,settings,source_user,target_user,acceptance_services)
             result["acceptanceRunId"] = acceptance.run_id
             if not acceptance.ready():
-                unreachable = {s: e for s, e in acceptance.errors.items() if _service_unreachable(e)}
+                unreachable = {s: e for s, e in acceptance.errors.items() if lacks(s) or _service_unreachable(e)}
                 if not unreachable or len(unreachable) != len(acceptance.errors):
                     raise RuntimeError("Source manifest could not be completed: "+json.dumps(acceptance.errors))
                 # Only services the account cannot reach: skip and record them, migrate the rest.
                 for name, why in unreachable.items():
+                    if name in no_access:
+                        continue
                     no_access[name] = str(why)
                     off_at_source.add(name)
                     log.warning("[%s] no access to %s (%s) — skipping it and continuing with the rest",
@@ -681,10 +718,11 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
         # came back FAILED having migrated nothing, though five of the six
         # services were available to them. Migrate what the account has.
         for name, wanted, run_service in plan:
-            if not wanted or SHUTDOWN.is_set() or name in no_access:
+            if not wanted or SHUTDOWN.is_set() or name.removesuffix("_settings") in no_access:
                 continue
             try:
-                result["services"][name] = run_service()
+                with progress.at_work(source_user):
+                    result["services"][name] = run_service()
                 if isinstance(result["services"][name], dict) and result["services"][name].get("completion_incomplete"):
                     failures[name] = "Full source/destination ID coverage is incomplete; findings scheduled for repair"
                     # On the record per service, so a later pass cannot promote the user past it
@@ -713,11 +751,16 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
                     # re-run fixes -- recorded, skipped, and deliberately
                     # never added to services_done, so the moment a licence
                     # is assigned the next run picks this service back up.
-                    no_access[name] = detail
-                    log.warning("[%s] no %s on this account — skipping it and "
-                                "continuing with the rest", source_user, name)
+                    if lacks(name.removesuffix("_settings")):
+                        continue
+                    unlicensed = people_left.no_licence(db, settings, source_user, target_user) if track_status else ""
+                    no_access[name] = detail = "\n".join(filter(None, (unlicensed, detail)))
                     db.log_audit(source_user, source_user, name,
                                  "SKIPPED_NO_ACCESS", detail)
+                    if unlicensed:      # nobody can use such an account: the rest comes with its licence (lesson 313)
+                        break
+                    log.warning("[%s] no %s on this account — skipping it and "
+                                "continuing with the rest", source_user, name)
                 elif SHUTDOWN.is_set():
                     # Stopped by the operator mid-service: the user ends INTERRUPTED (below) and
                     # the next run resumes it. Logged as a stop, not a failure with a traceback --
@@ -730,6 +773,8 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
                     db.log_audit(source_user, source_user, name, "FAILED", detail)
 
         if acceptance is not None:
+            acceptance = acceptance.without(no_access)
+        if acceptance is not None and not unlicensed:
             result["acceptance"] = acceptance.finish(repair=True,
                 progress=lambda message: log.info("[%s] acceptance: %s", source_user,message))
             if not result["acceptance"]["complete"]:
@@ -753,7 +798,7 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
                     if name in failures or (isinstance(stats, dict) and stats.get("completion_incomplete")):
                         continue
                     prior = db.get_audit(source_user, source_user, name)
-                    if prior and str(prior["status"]).startswith("FAILED"):
+                    if prior and str(prior["status"]).startswith(("FAILED", "SKIPPED_NO_ACCESS", config.NO_SERVICE)):
                         db.log_audit(source_user, source_user, name, "SUCCESS", "cleared: a later run finished it")
             except Exception as exc:      # noqa: BLE001 - bookkeeping never fails a finished user
                 log.debug("[%s] could not clear an old service failure: %s", source_user, exc)
@@ -763,7 +808,7 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
             status = "FAILED"
         elif any(isinstance(v, dict) and v.get("awaiting_dms") for v in result["services"].values()) and status == "DONE":
             status = "AWAITING_DMS"
-        elif no_access and not result["services"] and set(no_access) - off_at_source:
+        elif unlicensed or no_access and not result["services"] and set(no_access) - off_at_source:
             # Nothing this account has was in scope. BLOCKED, not FAILED:
             # waiting on a licence, not on a fix here.
             status = "BLOCKED"
@@ -823,8 +868,10 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
                 # Only what actually ran. The skipped services stay absent,
                 # which is what makes _already_done return False and bring
                 # this user back once the licence is there.
-                db.mark_services_done(source_user,
-                                      _services_that_succeeded(result["services"]))
+                db.mark_services_done(source_user, _services_that_succeeded(
+                    result["services"], lambda name: db.conn.execute(
+                        f"SELECT 1 FROM id_mapping WHERE source_user=? AND type IN ({','.join('?' * len(_SERVICE_ITEMS.get(name, ())))}) LIMIT 1",
+                        (source_user, *_SERVICE_ITEMS.get(name, ()))).fetchone() is not None))
             elif unread:
                 done = set(_services_that_succeeded(result["services"])) - unread
                 if done:
@@ -832,6 +879,8 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
             result["status"] = status
         else:
             result["status"] = status
+        if unlicensed:
+            people_left.leave_out(db, settings, source_user, unlicensed)
         if no_access:
             result["no_access"] = no_access
         if failures:
@@ -954,8 +1003,10 @@ def _standing_failures(db, source_user: str, ran: set) -> dict:
         return {}
     rows = db.conn.execute(
         "SELECT item_type, error_message FROM audit_log WHERE source_user=? AND item_id=? "
-        "AND status LIKE 'FAILED%'", (source_user, source_user)).fetchall()
-    return {r["item_type"]: (r["error_message"] or "failed") for r in rows if r["item_type"] in names}
+        "AND (status LIKE 'FAILED%' OR status=?)", (source_user, source_user, config.NO_SERVICE)).fetchall()
+    # What the old account stopped giving out half way is not migrated; what it never had, or all of which is there, is no failure.
+    fine = {s for (who, s), some in not_there(db.conn).items() if who == source_user and (not some or s in db.services_done(who))}
+    return {r["item_type"]: (r["error_message"] or "failed") for r in rows if r["item_type"] in names - fine}
 
 
 SERVICE_EVIDENCE = {
@@ -1161,7 +1212,6 @@ def run_batch(auth: AuthManager, db: MigrationDB, settings: Settings,
                 # leak from ordinary concurrency cost: per-user state should
                 # be gone by now, so anything still held is held wrongly.
                 memtrace.user_finished(src)
-                progress.finish(src)
                 metrics.METRICS.worker_finished()
 
         claimed, why = user_claims.acquire(account_id, src, services=svc_label)
@@ -1179,7 +1229,6 @@ def run_batch(auth: AuthManager, db: MigrationDB, settings: Settings,
         try:
             out = migrate_user(auth, db, settings, src, tgt,
                                services, delta, delta_days)
-            progress.finish(src)
             # migrate_user never raises: its status says whether the user is finished. Claimed DONE, a failed or
             # stopped one was "already migrated" to every later run (lesson 164).
             ended = str((out or {}).get("status") or "")
@@ -1188,7 +1237,6 @@ def run_batch(auth: AuthManager, db: MigrationDB, settings: Settings,
             memtrace.user_finished(src)
             return out
         except BaseException as exc:
-            progress.finish(src)
             # Record the failure against the claim before re-raising, so the
             # user shows as FAILED rather than sitting CLAIMED until the
             # lease lapses and looking like a live node still working on it.
@@ -1540,6 +1588,17 @@ def _after_drive(db, auth, settings, only, more_passes: bool, delta: bool = Fals
                      mk["carried"], len(mk["errors"]), "; ".join(mk["errors"][:3]))
     except Exception as exc:      # noqa: BLE001
         log.warning("stars and folder colours on colleagues' items not carried: %s", str(exc)[:200])
+    if not more_passes:      # files alone were asked for
+        return
+    # An email of before whose file came only now: its owner signed in later, or Google refused it until today (lesson 317).
+    try:
+        import repair
+        rl = repair.relink_pending_mail(auth, db, settings, apply=True)
+        if rl["relinked"] or rl["errors"]:
+            log.info("replaced %d email(s) with links to files that came since, %d error(s): %s",
+                     rl["relinked"], len(rl["errors"]), "; ".join(rl["errors"][:3]))
+    except Exception as exc:      # noqa: BLE001
+        log.warning("emails with links to files that came since not corrected: %s", str(exc)[:200])
 
 
 def _run_with_memory_pause(auth, db, settings, services, delta, delta_days,
@@ -1649,6 +1708,7 @@ def _run_with_memory_pause(auth, db, settings, services, delta, delta_days,
                         db, rec, pn, lambda: _run_pass(auth, db, settings, one, delta, delta_days, only))
                 failpoints.hit("run.pass_done")
                 results += pass_results
+                people_left.say_what_is_not_there(db, settings)      # of everybody at once: one person alone is another story
                 if "drive" in one and i < len(plan):
                     # Read by migrate_user, in this process and in every shard of the
                     # next pass: a user whose Drive did not migrate keeps their mail
@@ -1959,9 +2019,10 @@ def _ensure_run_accounts(auth, db, settings, only=None, services=frozenset(), de
     them -- created, and waited on until usable, before anything moves. In a catch-up, and for who is
     finished already in a full run, what was changed in the new Workspace since stays (lesson 225)."""
     wanted = {u.lower() for u in only} if only else None
+    import people_left
     try:
         pairs = [(r["source_email"], r["target_email"]) for r in db.all_identities()
-                 if r["entity_type"] == "user"
+                 if (r["entity_type"] == "user" or people_left.waits(r))      # there may be a free licence by now
                  and (wanted is None or r["source_email"].lower() in wanted)]
         todo = set() if delta else {s for s, _ in _pass_user_pairs(db, settings, services, False, only)}
         for catch_up in (False, True):
@@ -2045,8 +2106,11 @@ def _license_run_accounts(settings: Settings, emails: list[str], db=None) -> lis
             done.append(e)
         else:
             why = "none is free" if "enough available licenses" in msg else f"Google's answer: {msg}"
-    _say_who_has_no_licence(settings, db, {e for e, sku in held.items() if sku} | {e.lower() for e in done},
-                            [e for e in missing if e not in done], why)
+    have = {e for e, sku in held.items() if sku} | {e.lower() for e in done}
+    if db is not None:
+        import people_left
+        people_left.take_back(db, have)
+    _say_who_has_no_licence(settings, db, have, [e for e in missing if e not in done], why)
     return done
 
 
@@ -2054,6 +2118,7 @@ def _say_who_has_no_licence(settings: Settings, db, held: set[str], without: lis
     """Without one an account has no Drive, email or calendar, and only somebody of the client's can add one: that stood in
     the log alone (lesson 277). Closed once nobody whose email is still to come lacks one."""
     import domain_rename
+    import people_left
     try:
         if without:
             n, more = len(without), f" and {len(without) - 10} more" if len(without) > 10 else ""
@@ -2063,7 +2128,7 @@ def _say_who_has_no_licence(settings: Settings, db, held: set[str], without: lis
                 "Drive, email or calendar, so nothing can be migrated into it. Add one for each of them, where the new Workspace "
                 "was bought or under Billing on admin.google.com. The next catch-up then hands them out and goes on by itself."))
         elif db is not None and all(r["target_email"].lower() in held or "gmail" in db.services_done(r["source_email"])
-                                    for r in db.all_identities() if r["entity_type"] == "user" and r["target_email"]):
+                                    for r in db.all_identities() if (r["entity_type"] == "user" or people_left.waits(r)) and r["target_email"]):
             domain_rename._close(settings.account_id, ("licences",), "everybody in this migration has a licence now")
     except Exception as exc:      # noqa: BLE001 - a notice never stops a run
         log.warning("could not say who has no licence: %s", str(exc)[:200])
@@ -2417,13 +2482,15 @@ def _ensure_target_chat_app(settings) -> str:
 
 def _groups_due(db) -> bool:
     """A catch-up looks for new groups and rooms once a day (every group's members are read), and always when it is the
-    last one after a domain switch. A Workspace without groups costs three lists, so it is asked every time."""
+    last one after a domain switch, or when Google did not answer the last time. A Workspace without groups costs three
+    lists, so it is asked every time."""
     try:
-        last = db.conn.execute("SELECT MAX(timestamp) FROM audit_log WHERE source_user='groups'").fetchone()[0]
+        last, unanswered = db.conn.execute("SELECT MAX(timestamp), MAX(status='FAILED' AND error_message LIKE '%exhausted % retries on %') "
+                                           "FROM audit_log WHERE source_user='groups'").fetchone()      # resilience's words
     except Exception as exc:      # noqa: BLE001 - never stops a catch-up: the next one asks again
         log.warning("could not see when groups were last looked at: %s", exc)
         return False
-    return not last or os.getenv("MAIL_GAP_FINAL") == "1" or last < (
+    return not last or bool(unanswered) or os.getenv("MAIL_GAP_FINAL") == "1" or last < (
         datetime.now(timezone.utc) - timedelta(hours=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -2463,10 +2530,10 @@ def _sync_calendar_subscriptions(db, auth, settings, only=None) -> None:
     import calendar_engine
 
     wanted = {u.lower() for u in only} if only else None
-    total = 0
+    total, off = 0, not_there(db.conn)
     for row in db.all_identities():
         src, tgt = row["source_email"], row["target_email"]
-        if row["entity_type"] == "left" or not tgt:
+        if row["entity_type"] == "left" or not tgt or (src, "calendar") in off:
             continue
         if wanted is not None and src.lower() not in wanted:
             continue
@@ -2478,9 +2545,10 @@ def _sync_calendar_subscriptions(db, auth, settings, only=None) -> None:
 
 
 def _users_whose_drive_failed(results: list[dict]) -> list[str]:
-    """Users a Drive pass attempted and failed: FAILED, with no Drive result."""
-    return sorted({r["source"] for r in results
-                   if r.get("status") == "FAILED" and "drive" not in (r.get("services") or {})})
+    """Users a Drive pass attempted and failed: FAILED, with no Drive result. Not who has no Drive there: their email would
+    wait for good (lesson 316)."""
+    return sorted({r["source"] for r in results if r.get("status") == "FAILED"
+                   and "drive" not in {**(r.get("services") or {}), **(r.get("no_access") or {})}})
 
 
 def _start_link_inventory(auth, db, settings, only) -> threading.Thread:

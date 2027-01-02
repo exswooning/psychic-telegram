@@ -98,6 +98,7 @@ _ERRORS = {
                     **dict.fromkeys(("gmail.draft_differs", "calendar.extra_grant", "calendar.grant_missing", "calendar.settings",
                                      "calendar.missing_on_target", "contacts.differs", "tasks.missing_on_target", "tasks.differs"),
                                     "something changed by hand on the copy; the unit test changes each thing there is"),
+                    "run.service_off": "needs an account that loses its licence in the middle of a run; the rehearsal takes it away",
                     "run.backend_500": "Google's own 500 on an upload; nothing on our side causes it",
                     "run.signin_withdrawn": "needs a migration without admin rights (per-person sign-in) and a person who then "
                                             "removes Bitport's access; a. -> b. runs on admin delegation",
@@ -188,6 +189,7 @@ UNIT_TESTS = {
     "run.resource_key": "tests/test_resource_keys.py",
     "run.api_disabled": "tests/test_known_issues_run_kinds_dns.py",    # named (Keep on the target project, 29 Nov 2026)
     "run.not_calendar_user": "tests/test_known_issues_run_kinds_dns.py",
+    "run.service_off": "tests/test_adminless_rehearsal.py",
     "run.copy_blocked": "tests/test_client_issue_gaps.py",
     "run.outsider_share_refused": "tests/test_known_issues_run_kinds_dns.py",
     "drive.daily_cap": "tests/test_client_issue_gaps.py",

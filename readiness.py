@@ -31,6 +31,7 @@ import re
 import sys
 
 import domain_guard
+from verification_reads import no_service, status_of
 
 G = "https://www.googleapis.com/auth/"
 
@@ -78,7 +79,8 @@ def app_services(settings, people: list[str], auth=None) -> list[dict]:
     """Adminless: is each Google service switched on in the sign-in app's own Cloud project? Setup sees to that in the
     projects it makes; this one somebody at the client made by hand, and a forgotten service fails for everybody, hours into
     the run (lesson 234). Asked as somebody who signed in. What is wrong with that person only (no Calendar, a sign-in taken
-    back) says nothing about the project, so the next one is asked, five at most."""
+    back) says nothing about the project, so the next one is asked, five at most. None of them having it is no reason to refuse
+    a run, but the page says it (`none`) before the start: the old Workspace may no longer be paid for (lesson 315)."""
     from concurrent.futures import ThreadPoolExecutor
     if not people:
         return []
@@ -92,18 +94,22 @@ def app_services(settings, people: list[str], auth=None) -> list[dict]:
 
     def one(ask) -> dict:
         name, api, call = ask
-        said = ""
+        said, none = "", 0
         for who in people[:5]:
             try:
                 call(auth.api("source", api, who), who)
                 return _row(f"service: {name}", True, "answers")
             except Exception as exc:      # noqa: BLE001 - Google's answer IS the result
-                said = str(exc)
+                said, none = str(exc), none + no_service(exc)
             if page := _switched_off(said):
                 return _row(f"service: {name}", False, f"Google {name} is switched off in the Google Cloud project the sign-in "
                                                        f"file comes from. Open {page} and press Enable, then try again in a few minutes")
             if name in _DOCUMENT_CALLS and re.search(r"HttpError 40[04]", said):
                 return _row(f"service: {name}", True, "answers")
+        if none == len(people[:5]):
+            whom = f"any of the {none} people who were asked" if none > 1 else "the one person who was asked"
+            return {**_row(f"service: {name}", None, f"Google gives out no {name} for {whom}: no licence in the old Workspace, it is "
+                           "switched off for them, or the subscription there has ended or was suspended"), "none": True}
         return _row(f"service: {name}", None, "could not check: " + said[:160])
     with ThreadPoolExecutor(max_workers=len(asks)) as pool:
         return list(pool.map(one, asks))
@@ -115,13 +121,14 @@ def _plain(exc: Exception) -> tuple[bool | None, str]:
     msg = str(exc)
     if "unauthorized_client" in msg:
         return False, "not delegated to this key"
-    if "Active session is invalid" in msg or "returned 401" in msg or "HttpError 401" in msg:
-        return False, "refused (401): the tenant's licence or this service is off for its admin"
-    if "notACalendarUser" in msg:
-        return False, "the admin is not signed up for Calendar (licence or service off)"
+    if no_service(exc) or "notACalendarUser" in msg:
+        return False, ("its administrator has none: no licence there, it is switched off for them, or the Workspace's subscription "
+                       "has ended")
+    if "returned 401" in msg or "HttpError 401" in msg:
+        return False, "refused (401): " + msg[-160:]
     if "invalid_grant" in msg:
         return False, "Google refused the admin (deleted, suspended, or not in this domain)"
-    if "HttpError 403" in msg or "returned 403" in msg:
+    if status_of(exc) == 403 or "returned 403" in msg:
         return False, "refused (403): " + msg[-160:]
     return None, "could not check: " + msg[:160]
 
@@ -307,17 +314,18 @@ def gate(settings) -> None:
     could not be made is logged and the run goes on -- a blip must not cost a start."""
     if getattr(settings, "dry_run", False) or os.environ.get("BITPORT_READINESS_GATE", "1") == "0":
         return
-    fails = []
+    fails: dict[tuple[str, str], list[str]] = {}      # read by whoever runs the migration too (run_watch.not_ready)
     for side in ("source", "target"):
         out = check(settings, side, "migrate", gate=True)
         for r in out["checks"]:
             if r["ok"] is False:
-                fails.append(f"{side} {out['domain'] or '?'}: {r['name']} -- {r['detail']}")
+                where = f"the {'old' if side == 'source' else 'new'} Workspace, {out['domain'] or 'not set up'}"
+                fails.setdefault((where, r["detail"]), []).append(r["name"].removeprefix("service: "))
             elif r["ok"] is None:
                 print(f"READINESS: {side} {r['name']} could not be checked ({r['detail']}); running anyway",
                       flush=True)
     if fails:
-        print("NOT READY: " + " | ".join(fails), flush=True)
+        print("NOT READY: " + "; ".join(f"{where}: {', '.join(names)}: {why}" for (where, why), names in fails.items()), flush=True)
         raise SystemExit(2)
     print("READINESS: both tenants ready for this migration", flush=True)
 

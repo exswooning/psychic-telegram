@@ -7,6 +7,7 @@
 """
 import verify_sample as V
 from tests.conftest import SRC_USER, TGT_USER
+from tests.fakes import http_error
 
 
 def _own_folder_with(src, owner):
@@ -191,6 +192,45 @@ def test_bitports_own_staged_copies_are_not_an_outsiders_share(migrator, auth, d
     assert staged not in rows and theirs in rows, rows
 
 
+def test_a_drive_google_says_nothing_about_is_left_for_the_next_run(migrator, auth, db, settings, monkeypatch):
+    """Lesson 309: no answer read as "not Bitport's own", so copies on their way could be shared one by one once more."""
+    import auth as auth_mod
+    monkeypatch.setattr(auth_mod, "_GRANT_DOMAINS", set())
+    settings.migrate_external_shares, settings.external_shares_mode = True, "access"
+    src = auth.source_drive(SRC_USER)
+    fid = _shared_in(src, "carls event.mp4", "nobody@example.org", can_share=True)
+    src.store[fid]["owners"], src.store[fid]["driveId"] = [], "0AOtherOrg"
+    migrator.src, migrator.tgt = src, auth.target_drive(TGT_USER)
+    src.fail_next("drives.get", 503, "backendError", settings.max_retries + 1)
+    said = lambda: dict(db.conn.execute("SELECT item_id, status FROM audit_log WHERE item_type='outsider_access'").fetchall())      # noqa: E731
+    migrator._external_access(migrator.tgt.root_id)
+    assert said() == {}
+    migrator._external_access(migrator.tgt.root_id)
+    assert list(said()) == [fid]
+
+
+def test_nobodys_shared_drive_file_is_an_outsiders_while_the_drives_cannot_be_listed(migrator, auth, db, settings, monkeypatch):
+    """The old Workspace's own drives were not known in such a run, and single files of them were shared again with the new
+    account, or copied into its My Drive, beside the drive's own copy (lesson 306)."""
+    import auth as auth_mod
+    monkeypatch.setattr(auth_mod, "_GRANT_DOMAINS", set())
+    settings.migrate_external_shares, settings.external_shares_mode, settings.max_retries = True, "access", 0
+    src, admin = auth.source_drive(SRC_USER), auth.source_drive(settings.source_admin)
+    for name, drive in (("budget.xlsx", "0ASales"), ("their plan.pdf", "0AOtherOrg")):
+        fid = _shared_in(src, name, "nobody@example.org", can_share=True)
+        src.store[fid]["owners"], src.store[fid]["driveId"] = [], drive
+    admin.shared_drives["0ASales"] = {"id": "0ASales", "name": "Sales"}      # they are told of their own Workspace's alone
+    migrator.src, migrator.tgt = src, auth.target_drive(TGT_USER)
+    seen = lambda: [r[0].split('"name": "')[1].split('"')[0] for r in db.conn.execute(      # noqa: E731
+        "SELECT error_message FROM audit_log WHERE item_type='outsider_access'")]
+    admin.fail_next("drives.list", 500, "backendError", 1)
+    migrator._external_access(migrator.tgt.root_id)
+    assert seen() == []
+    db.__dict__.pop("_our_drives")      # the next run
+    migrator._external_access(migrator.tgt.root_id)
+    assert seen() == ["their plan.pdf"]
+
+
 def test_the_verifier_counts_bitports_own_link_shortcuts_as_its_own(migrator, auth, db, settings, identity, monkeypatch):
     """infinexcreation.com, 26 Dec 2026: the shortcuts made in "Shared with you by others" for outsiders' files
     opened by link read as 15 extras, so no such person could be at parity (lesson 117)."""
@@ -237,6 +277,27 @@ def test_outsiders_files_reached_by_grant_or_link_are_verified_where_they_live(m
         d["differences"]
 
 
+def test_who_holds_nothing_but_files_of_a_partners_drive_is_finished_too(migrator, auth, db, settings, identity, monkeypatch):
+    """Who may open a partner's file is the partner's to say and is not compared. With no file of their own there was no
+    sharing left to compare at all, and the person was "not verified" for good, with nothing named (lesson 302)."""
+    import auth as auth_mod
+    monkeypatch.setattr(auth_mod, "_GRANT_DOMAINS", set())
+    settings.migrate_external_shares, settings.external_shares_mode = True, "access"
+    src = auth.source_drive(SRC_USER)
+    fid = _shared_in(src, "Prices.pdf", "client@gmail.com", can_share=False)
+    src.store[fid]["owners"], src.store[fid]["driveId"] = [], "0APartner"
+    migrator.run()
+
+    def verdict():
+        r = V.run(auth, db, settings, [SRC_USER], ("drive",), progress=lambda *_: None)
+        return r["verdict"], r["users"][SRC_USER]["drive"]["checked"]
+    assert verdict() == ("IDENTICAL", 1)
+    src.add_binary("own.pdf", data=b"mine")      # one of their own whose sharing was not compared is no proof
+    migrator.run()
+    monkeypatch.setattr(V.Verifier, "_sharing", lambda *a: [])
+    assert verdict() == ("INCOMPLETE", 2)
+
+
 def test_a_catch_up_goes_on_with_what_outsiders_share(migrator, auth, db, settings, identity, monkeypatch):
     """Played for the route without an administrator, where a first run failed for want of licences and the catch-up that
     finished it left a partner's file behind: only a first run ever looked at what outsiders share (lesson 281)."""
@@ -275,3 +336,39 @@ def test_a_catch_up_goes_on_with_what_outsiders_share(migrator, auth, db, settin
     before = len(src.calls)
     assert catch_up()[refused] == "GRANTED"
     assert not [c for c in src.calls[before:] if c[0] == "permissions.list"]      # who may only look is not told who else may
+
+
+def test_what_google_does_not_answer_about_an_outsiders_file_is_asked_again(migrator, auth, db, settings, identity, monkeypatch):
+    """Lesson 309: no answer read as "the new account may not open it" (a copy of what it can open) and as "no room for it",
+    and like a refusal none of it was asked about again for a day."""
+    import auth as auth_mod
+    from drive_engine import DriveMigrator
+    from resilience import DailyQuotaGuard
+    monkeypatch.setattr(auth_mod, "_GRANT_DOMAINS", set())
+    settings.migrate_external_shares, settings.external_shares_mode = True, "access"
+    src, tgt = auth.source_drive(SRC_USER), auth.target_drive(TGT_USER)
+    shared = _shared_in(src, "Plan.pdf", "client@gmail.com", can_share=True)
+    by_link, closed = (_shared_in(src, n, "client@gmail.com", can_share=False) for n in ("Brochure.pdf", "Terms.pdf"))
+    tgt.store[by_link] = {**src.store[by_link], "ownedByMe": False}      # "anyone with the link": the new account opens it
+    every_try = settings.max_retries + 1
+    src.fail_next("permissions.create", 503, "backendError", every_try)
+    tgt.fail_next("about.get", 503, "backendError", every_try)
+
+    def run(delta=True):
+        DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, DailyQuotaGuard(db, TGT_USER, 10**12)).run(delta=delta)
+        return dict(db.conn.execute("SELECT item_id, status FROM audit_log WHERE item_type='outsider_access'").fetchall())
+    real, silent = tgt.files, {by_link}
+
+    def files():
+        f = real()
+        if silent:
+            get = f.get
+            f.get = lambda fileId=None, **kw: (_ for _ in ()).throw(http_error(503, "backendError")) if fileId in silent \
+                else get(fileId=fileId, **kw)
+        return f
+    monkeypatch.setattr(tgt, "files", files)
+    assert run(delta=False) == {shared: "FAILED", by_link: "FAILED", closed: "FAILED"}
+    assert not db.get_target_id(SRC_USER, by_link, "file") and not db.get_target_id(SRC_USER, closed, "file")
+    silent.clear()
+    assert run() == {shared: "GRANTED", by_link: "LINK_ACCESS", closed: "COPIED"}      # half an hour later, not a day
+    assert not db.get_target_id(SRC_USER, by_link, "file")

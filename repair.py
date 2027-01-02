@@ -33,6 +33,7 @@ import logging
 
 from pagination import every_permission
 from verification_reads import status_of
+from db import not_there
 
 log = logging.getLogger("repair")
 
@@ -494,7 +495,7 @@ def repair_verified_gmail_labels(auth, db, settings, report: dict,
                         # rewrite_raw takes the base64 text, not bytes (passed bytes it did nothing, so every message whose
                         # links were rewritten was held), and the copy the target names counts when it is one of the file's
                         # genuine copies (one source file shared with many users has a copy per user): the verifier's rule
-                        expected = rewrite_raw(expected, V.copy_lookup(db, decode(actual)))[0]
+                        expected = rewrite_raw(expected, V.copy_lookup(db, V.mail_text(decode(actual))))[0]
                     expected = decode(expected)
                     if V.compare_message(expected, decode(actual))[0] == "different":
                         raise RuntimeError("Fresh message content differs; label repair held")
@@ -569,14 +570,17 @@ def repair_verified_native_links(auth, db, settings, report: dict, apply: bool =
     document. Recheck the mapping, type and ownership role immediately before use.
     """
     from drive_engine import _NATIVE_KIND, _native_project_limiter
+    import account_in_use
     import link_rewrite
     import shared_drives
+    from resilience import retry_on_google_error
     out = {"candidates": 0, "inspected": 0, "changed": 0, "requests": 0, "errors": []}
+    call = lambda fn, **_: retry_on_google_error(max_retries=settings.max_retries)(fn)()      # noqa: E731
     for user, services in (report.get("users") or {}).items():
         inside = None
         for item in (services.get("drive") or {}).get("differences") or []:
             diffs = item.get("diffs") or []
-            if not diffs or not all(d.startswith("links inside still point at the source (") for d in diffs):
+            if not diffs or not all(d.startswith(link_rewrite.OLD_LINKS_INSIDE) for d in diffs):
                 continue
             sid, tid = item.get("source"), item.get("target")
             if not sid or not tid or sid == tid:
@@ -602,8 +606,17 @@ def repair_verified_native_links(auth, db, settings, report: dict, apply: bool =
                 if not kind or target.get("trashed") or source.get("mimeType") != target.get("mimeType"):
                     raise RuntimeError("native type changed or target is unavailable")
                 out["inspected"] += 1
+                svc, used = at.target_drive(target_user), account_in_use.keeps(settings)
+                theirs = used and account_in_use.copy_edited(db, svc, call, user, sid, tid, by_time=True)
                 count = link_rewrite.rewrite_native(kind, at.api("target", kind, target_user), tid,
                     db.target_for_source_id, pace=lambda op: _native_project_limiter(kind, op).acquire(), apply=True)
+                if count and used:      # elsewhere fix_modified_times puts the time back
+                    if not theirs:      # or this write would read as an edit of the person's
+                        account_in_use.content_written(db, user, sid)
+                    when = theirs or db.last_synced_modified_time(user, sid, "file")
+                    if when:
+                        call(lambda: svc.files().update(fileId=tid, body={"modifiedTime": when}, supportsAllDrives=True,
+                                                        fields="id").execute())
                 out["changed"] += int(count > 0)
                 out["requests"] += count
             except Exception as exc:
@@ -871,9 +884,11 @@ def retry_unreadable_reads(auth, db, settings, apply: bool = False) -> dict:
     # And Google's bare 403 "Forbidden" (reason 'forbidden', not a named permission refusal): t20's comment lists answered
     # it 44 times on 2 Dec 2026 (a. -> b.) and read fine on 7 Dec, while the failures held t20's mail for days.
     # _sync_comments reconciles before it writes, so a retry never posts a comment twice.
+    # And what came while somebody's old account had no Drive for a while (lesson 316): asked about once it has one again.
+    off = not_there(db.conn)
     rows = [r[:3] for r in rows if NOT_FOUND in (r[3] or "") or FORBIDDEN_BARE in (r[3] or "")
             or resilience.network_down(RuntimeError(r[3] or ""))
-            or known_issues.classify_failure(r[2], r[3] or "") == "run.reply_lost"]
+            or known_issues.classify_failure(r[2], r[3] or "") in ("run.reply_lost", "run.service_off") and (r[0], "drive") not in off]
     out = {"candidates": len(rows), "fixed": 0, "errors": []}
     if not apply or not rows:
         return out
@@ -1002,23 +1017,29 @@ def relink_pending_mail(auth, db, settings, apply: bool = False) -> dict:
     """Repoint mail written while a Drive file it links had no copy yet (`link_pending` rows, written by the
     Gmail engine), now that at least one of those files has one: the engine's own redo -- the old target copy
     trashed, the rewritten one inserted and checked. A link to a file that never maps (outside both tenants)
-    leaves its row alone. ponytail: `already_repaired` lets a message be redone once; a second late file
-    stays on the source link until a redo run (REDO_UNREWRITTEN_LINKS) for that user."""
+    leaves its row alone. The row names what is still left of its links, so an email whose files come one by one
+    (everybody signs in on a day of their own, lesson 317) is replaced once for each."""
     import copy
+    from concurrent.futures import ThreadPoolExecutor
     from gmail_engine import GmailMigrator
+    from resilience import shutdown_requested
     out = {"pending": 0, "relinked": 0, "errors": []}
     rows = db.conn.execute(
-        "SELECT source_user, item_id, error_message FROM audit_log WHERE item_type='link_pending' AND status='LINK_PENDING'"
+        "SELECT source_user, item_id, error_message FROM audit_log WHERE item_type='link_pending' AND status='LINK_PENDING' "
+        "AND source_user IN (SELECT source_email FROM identity_map WHERE entity_type='user')"      # who is left out waits
     ).fetchall()
     due: dict = {}
+    off = not_there(db.conn)
     for user, mid, ids in rows:
         out["pending"] += 1
+        if (user, "gmail") in off:      # no mailbox there to read it from: it waits too
+            continue
         try:
             if any(db.target_for_source_id(i) for i in json.loads(ids or "[]")):
                 due.setdefault(user, []).append(mid)
         except ValueError:
             continue
-    if not apply or settings.dry_run:
+    if not due or not apply or settings.dry_run:
         out["due"] = sum(map(len, due.values()))
         return out
     st = copy.copy(settings)
@@ -1034,10 +1055,10 @@ def relink_pending_mail(auth, db, settings, apply: bool = False) -> dict:
                 raise ValueError("no target account mapped")
             gm = GmailMigrator(auth, db, st, user, target)
             gm.sync_labels()
-            for mid in mids:
-                before = gm.stats["links_rewritten"]
-                gm._migrate_one_message({"id": mid})
-                out["relinked"] += gm.stats["links_rewritten"] > before
+            gm.due_again = True      # replaced once already or not: the record says that a link is left
+            with ThreadPoolExecutor(max(1, int(getattr(st, "mail_workers", 1) or 1))) as pool:
+                list(pool.map(lambda mid: shutdown_requested() or gm._migrate_one_message({"id": mid}), mids))
+            out["relinked"] += gm.stats["inserted"]
         except Exception as exc:      # noqa: BLE001 - one user's failure does not stop the others
             out["errors"].append(f"relink mail {user}: {str(exc)[:160]}")
     return out
@@ -1817,6 +1838,8 @@ def carry_marks(auth, db, settings, only=None) -> dict:
         import oauth_store
         signed_in = set(oauth_store.signed_in(settings.user_token_dir))
         people = [p for p in people if p[0] in signed_in]
+    off = not_there(db.conn)
+    people = [p for p in people if (p[0], "drive") not in off]      # no Drive in the old Workspace, as this pass was told
     if only:
         wanted = {u.lower() for u in only}
         people = [p for p in people if p[0].lower() in wanted]

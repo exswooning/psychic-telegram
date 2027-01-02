@@ -91,9 +91,10 @@ DRIVE_SCOPE = [
               "A Drive URL names a file by id, and files.copy mints a new one, "
               "so a copied link still points at the source file and dies with "
               "the source tenant. REWRITE_DRIVE_LINKS is ON by default and "
-              "repoints them as the mail passes through -- Drive must migrate "
-              "first, and the engine refuses to start otherwise rather than "
-              "quietly copying dead links. Mail migrated BEFORE rewriting was "
+              "repoints them as the mail passes through. An email that comes "
+              "before a file it names is replaced once that file has a copy; "
+              "beside Google's import it is held back until then. Mail "
+              "migrated BEFORE rewriting was "
               "switched on cannot be fixed in place (Gmail cannot edit a "
               "delivered message); REDO_UNREWRITTEN_LINKS replaces those "
               "copies instead, which is destructive and opt-in. Links held by "
@@ -303,10 +304,10 @@ CALENDAR_SCOPE = [
               "Same rot as mail: 'agenda is in <drive link>' names a file that "
               "dies with the source tenant. Rewritten on copy under "
               "REWRITE_DRIVE_LINKS. Unlike mail an event can be edited, so "
-              "repair_calendar_links.py fixes already-migrated events in "
-              "place -- no delete-and-recreate, and idempotent by "
-              "construction. Chat messages and links inside Drive documents "
-              "are still NOT rewritten"),
+              "the check names a link whose file came later and the repair "
+              "after it corrects that link in place; "
+              "repair_calendar_links.py does it for all of them at once. "
+              "Links in chat messages are still NOT rewritten"),
     ScopeItem("calendar", "Drive attachments on events", PARTIAL,
               "Remapped through id_mapping. Dropped if the underlying file has "
               "not migrated — a dead link is worse than none. Migrate Drive first"),
@@ -395,7 +396,7 @@ OTHER_SCOPE = [
               "directory once accounts exist"),
     ScopeItem("other", "Google Tasks", PARTIAL,
               "On by default (MIGRATE_TASKS=false turns it off): lists, tasks in their order "
-              "(a new order follows), notes, due dates, completion state and parent/child nesting. A task "
+              "(a new order follows), notes, the Drive links in them, due dates, completion state and parent/child nesting. A task "
               "assigned from a Doc or Chat arrives as the user's own. `updated` is "
               "server-assigned, so every task shows today as last-modified — "
               "cosmetic, since the dates people read (due, completed) survive"),

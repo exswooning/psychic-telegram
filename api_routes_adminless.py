@@ -89,7 +89,7 @@ async def user_signin_callback(state: str = "", code: str = "", error: str = "")
 async def adminless_signins(account_id: int | None = None, check: bool = False, op: core.Operator = core.Depends(core.operator)):
     """For the operator: whether this migration's source is adminless, the return address its sign-in app needs, the link to
     send, who has signed in and who has not. `check` also asks Google whether each kept sign-in still works (a person can
-    withdraw it) and which of its services are switched off in the app's Cloud project."""
+    withdraw it), which of its services are switched off in the app's Cloud project and which none of them has there."""
     core.require_login(op)
     aid = account_id if account_id is not None else op.account_id
     core._require_account_access(aid, op)
@@ -103,7 +103,7 @@ async def adminless_signins(account_id: int | None = None, check: bool = False, 
         if check:
             import readiness
             works = [who for who, (bad, _) in user_signin.tried(s).items() if bad == ""]
-            about["off"] = [r["detail"] for r in readiness.app_services(s, works) if r["ok"] is False]
+            about["off"] = [r["detail"] for r in readiness.app_services(s, works) if r["ok"] is False or r.get("none")]
         rows, known = user_signin.everybody(s, fresh=check)
         rows = [{**r, "link": user_signin.link(s, r["user"])} for r in rows]
         return {**about, "link": user_signin.link(s), "people": rows, "signedIn": sum(r["signedIn"] for r in rows),

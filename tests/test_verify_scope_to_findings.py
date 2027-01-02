@@ -1,6 +1,7 @@
 """The repair backlog re-reads only the services with something open (account 3: Gmail was 54 of 165 verify
 hours, and it.department@'s repairs re-read the whole mailbox for Drive-only findings). A run without the
 scope -- every UI run -- still checks every service it was asked for."""
+import sqlite3
 import types
 
 import verification_repairs as R
@@ -27,6 +28,8 @@ class _Verifier:
 
 
 class _DB:
+    conn = sqlite3.connect(":memory:", check_same_thread=False)      # nothing on record
+
     def all_identities(self):
         return [{"entity_type": "user", "source_email": u, "target_email": u + ".t"} for u in ("a@s", "b@s")]
 

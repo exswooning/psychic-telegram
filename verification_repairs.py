@@ -13,7 +13,8 @@ import os
 import sqlite3
 import time
 
-from db import utc_now
+from db import not_there, utc_now
+from link_rewrite import OLD_LINKS_INSIDE
 from verification_reads import status_of
 
 TERMINAL_QUEUE_STATES = ("RESOLVED", "OUT_OF_SCOPE")
@@ -479,8 +480,9 @@ def due_users(db):
     grouped = {}
     allowed = allowed_services(db)
     left = {r["source_email"] for r in db.all_identities() if r["entity_type"] == "left"}      # nobody can open their account
+    off = not_there(db.conn)      # nor this service of it: it is checked again once it is there
     for row in db.user_verifications():
-        if row["user"] in left:
+        if row["user"] in left or (row["user"], row.get("service")) in off:
             continue
         if allowed is None or row.get("service") in allowed or row.get("service") == "directory":
             grouped.setdefault(row["user"], []).append(row)
@@ -503,8 +505,8 @@ def due_users(db):
             continue
         due.append(user)
     try:
-        due += [r[0] for r in db.conn.execute("SELECT DISTINCT source_user FROM verification_repair_queue "
-                                             "WHERE state='RECHECK_REQUIRED'")]
+        due += [u for u, s in db.conn.execute("SELECT DISTINCT source_user, service FROM verification_repair_queue "
+                                              "WHERE state='RECHECK_REQUIRED'") if (u, s) not in off]
     except Exception:
         pass
     return sorted(set(due) - left)
@@ -665,7 +667,7 @@ def scoped_repair(auth, db, settings, user, per, progress=print):
         import draft_recovery
         out["missing_drafts"] = draft_recovery.recover(auth, db, st, user, per["gmail"], progress)
     drive = per.get("drive") or {}
-    if any(any(d.startswith("links inside still point at the source (") for d in item.get("diffs", []))
+    if any(any(d.startswith(OLD_LINKS_INSIDE) for d in item.get("diffs", []))
            for item in drive.get("differences", [])):
         out["native_links"] = repair.repair_verified_native_links(
             auth, db, st, {"users": {user: per}}, apply=True)

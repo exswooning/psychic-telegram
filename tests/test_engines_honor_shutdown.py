@@ -130,7 +130,7 @@ class TestTasksStopsMidListAndMidTree:
         m._read_target = lambda: None
         m._main_list = lambda *a: None
         m.src = None
-        m.db = SimpleNamespace(get_target_id=lambda *a: None)
+        m.db = SimpleNamespace(get_target_id=lambda *a: None, get_audit=lambda *a: None)
         return m
 
     def test_stops_before_the_next_list_once_flagged(self, settings, monkeypatch):

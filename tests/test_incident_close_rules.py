@@ -102,6 +102,23 @@ def test_an_unexplained_pass_failure_closes_when_none_of_it_is_left_in_the_ledge
     assert "none of these failures is left" in _sweep(ledger)[i]
 
 
+def test_a_stalled_retry_closes_when_what_it_went_on_trying_is_gone(cp, ledger):
+    """Once Google answered again the next catch-up brought every one of them, and the notice stayed open for good
+    (lesson 305)."""
+    def say(item, kind, status, text=""):
+        d = MigrationDB(ledger)
+        d.log_audit("u@a.test", item, kind, status, text)
+        d.close()
+    unavailable = "exhausted 4 retries on HTTP 503 (backendError): Service Unavailable"
+    say("f1", "file", "FAILED", unavailable)
+    say("f2", "file", "FAILED", "no known kind")
+    say("e1", "event", "FAILED", unavailable)
+    i = _open("pass_retry_stalled", "1 failed item(s) did not move", job="migrate", fp="pass_retry_stalled:drive")
+    assert _sweep(ledger) == {}
+    say("f1", "file", "SUCCESS")
+    assert "none of these failures is left" in _sweep(ledger)[i]      # the rest has a notice of its own, or is another pass's
+
+
 def test_an_older_incident_of_the_same_recurring_condition_is_superseded_by_the_newest(cp, ledger):
     a = _open("parity_gate", "Not at parity: NOT_PARITY", job="verify", fp="parity_gate:2")
     with cpdb.rw() as c:                                                                  # seen again after the 6 h dedupe window

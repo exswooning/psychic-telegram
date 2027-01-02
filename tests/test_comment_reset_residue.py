@@ -55,7 +55,8 @@ def test_stale_reply_mapping_requires_proof_it_belongs_to_another_target_copy(
             return {'id':'new-reply'}
         return SimpleNamespace(execute=execute)
     migrator=SimpleNamespace(db=db,settings=settings,source_user=SRC_USER,target_user=TGT_USER,
-                             src=None,tgt=SimpleNamespace(replies=lambda: SimpleNamespace(create=create)))
+                             src=None,tgt=SimpleNamespace(replies=lambda: SimpleNamespace(create=create)),
+                             _retry=lambda fn, **k: fn())
     if allowed:
         assert comments.reconcile(migrator,'source-file','new-target')==1
         assert comments.reconcile(migrator,'source-file','new-target')==0

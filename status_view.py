@@ -15,7 +15,9 @@ from datetime import datetime, timezone
 
 STATUS_LABEL = {"DONE": "Migrated", "RUNNING": "In progress", "FAILED": "Not finished", "PENDING": "Waiting",
                 "BLOCKED": "Needs you", "INTERRUPTED": "In progress", "AWAITING_DMS": "Migrated, email pending"}
+from db import not_there
 from mail_completion import OK_VERDICTS as MAIL_OK
+from people_left import CALLED, listed
 CLEAN_VERDICTS = ("IDENTICAL", "EMPTY")
 # More in the new mailbox than the old one held: new mail and Google's welcome. The old mail is there all the same.
 MAIL_THERE = (*MAIL_OK, "TARGET_HAS_EXTRAS")
@@ -34,6 +36,8 @@ def plain_note(note: str | None, status: str) -> str:
         return "Being migrated now"
     if status == "PENDING":
         return "Waiting its turn"
+    if status == "BLOCKED" and "no licence" in n:
+        return "The new account has no licence yet. Add one in the new Workspace, and the next catch-up goes on by itself"
     if status == "BLOCKED":
         return ("Google does not let Bitport open this account. Check that it is switched on and has a licence, in the old "
                 "and the new Workspace")
@@ -175,14 +179,21 @@ def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, st
     """`active`: a job of this migration runs (or is about to). `switch`: the domain switch is "due" or "done"; None when
     this migration has none (the new Workspace keeps its own domain)."""
     now = now or datetime.now(timezone.utc)
-    users = _q(db, "SELECT source_email, target_email, status, notes, services_done FROM identity_map "
-                   "WHERE entity_type='user' ORDER BY source_email")
+    people = "SELECT source_email, target_email, status, notes, services_done FROM identity_map WHERE {} ORDER BY source_email"
+    # Left out of the runs until they have a licence (people_left), and still to be migrated: nothing here is finished without them.
+    wait = "entity_type='left' AND notes LIKE '%has no licence yet'"
+    users = _q(db, people.format(f"entity_type='user' OR {wait}"))
+    nobody = [] if users else _q(db, people.format("entity_type='left'"))      # everybody is left out for now: what they have still counts
+    users = users or nobody
+    users = [(e, t, "BLOCKED" if (nt or "").endswith("has no licence yet") else st, nt, sd) for e, t, st, nt, sd in users]
     if not active:          # a run that died leaves its people RUNNING: with no job, nobody is being migrated now
         users = [(e, t, "PENDING" if st in ("RUNNING", "INTERRUPTED") else st, nt, sd) for e, t, st, nt, sd in users]
     # A complete one-to-one check that found a service identical is stronger evidence than a count marker or a pass
     # note: a. -> b. read "Email 295 of 300" from 5 stale count verdicts while all 5 mailboxes were identical (13 Dec 2026).
     clean_svc = {(u, s) for u, s, v in _q(db, "SELECT source_user, service, verdict FROM user_verification")
                  if v in CLEAN_VERDICTS}
+    off = not_there(getattr(db, "conn", db))
+    clean_svc |= {k for k, some in off.items() if not some}      # the old account never had it: nothing of it is missing (lesson 316)
     total = len(users)
     by_status: dict[str, int] = {}
     svc = {"drive": 0, "contacts": 0, "tasks": 0, "calendar": 0}
@@ -193,14 +204,20 @@ def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, st
         for k in svc:
             svc[k] += k in have or (email, k) in clean_svc
         note = plain_note(notes, status)
+        if status in ("DONE", "FAILED") and (lacks := [CALLED[s] for s in CALLED if (email, s) in off]):
+            part = [CALLED[s] for s in CALLED if off.get((email, s)) and s not in have]
+            note = (f"Their old account has no {listed(lacks)}" + (" any more" if any(off.get((email, s)) for s in CALLED) else "")
+                    + (f", and not all of their {listed(part, 'and')} was migrated" if part else ""))
         rows.append({"user": email.split("@")[0], "status": STATUS_LABEL.get(status, status.title()), "note": note})
-        if status in ("FAILED", "BLOCKED"):      # BLOCKED: nothing Bitport does again can open it, a person has to act
+        # BLOCKED: nothing Bitport does again can open it, a person has to act. One notice names all without a licence.
+        if status in ("FAILED", "BLOCKED") and "no licence" not in (notes or ""):
             attention.append({"user": email.split("@")[0], "note": note, "who": "Needs you" if status == "BLOCKED" else "Bitport"})
     done_users = {u[0] for u in users if u[2] == "DONE"}
     # Old ledgers kept no per-service note for some finished accounts (55 on a. -> b.): their records are the evidence, the same
     # rule the engine uses (main.SERVICE_EVIDENCE) -- never a reason to read an account as not moved.
     mapped = {r[0] for r in _q(db, "SELECT DISTINCT source_user FROM id_mapping WHERE type IN ('file','folder')")}
-    svc["drive"] = sum(1 for e, _t, st, _n, sd in users if "drive" in (sd or "").split(",") or (st == "DONE" and e in mapped))
+    svc["drive"] = sum(1 for e, _t, st, _n, sd in users if "drive" in (sd or "").split(",") or (st == "DONE" and e in mapped)
+                       or off.get((e, "drive")) is False)
     latest = _mail_checks(db)
     mail_ok = sum(1 for e, *_ in users if (latest.get(e) or {}).get("verdict") in MAIL_THERE or (e, "gmail") in clean_svc)
     ver: dict[str, list[str]] = {}
@@ -222,8 +239,9 @@ def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, st
                       else "Not checked yet" if per_user else "")
         r["checkNote"] = "; ".join(notes_of.get(r["user"], []))
     # Who left the company, or whose account or sign-in is gone for now, counts in nothing below; the runs go on without them.
-    out = _q(db, "SELECT source_email, notes FROM identity_map WHERE entity_type='left' ORDER BY source_email")
-    rows += [{"user": e.split("@")[0], "status": "Left out", "note": why or "", "check": "", "checkNote": ""} for e, why in out]
+    out = [(e, nt) for e, _t, _st, nt, _sd in _q(db, people.format(f"entity_type='left' AND NOT ({wait})"))]
+    rows = ([] if nobody else rows) + [{"user": e.split("@")[0], "status": "Left out", "note": why or "", "check": "",
+                                        "checkNote": ""} for e, why in out]
     stages = [
         _stage("prepare", "Preparation", sum(1 for u in users if u[1]), total, "Accounts created and linked"),
         _stage("files", "Files and folders", svc["drive"], total),
@@ -246,6 +264,9 @@ def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, st
         headline = {"state": "empty", "text": "No people in this migration yet."}
     elif approved_at:
         headline = {"state": "approved", "text": "Approved: the migration is complete."}
+    elif nobody:
+        headline = {"state": "on_track", "text": f"Nobody can be migrated right now: {_people(total)} "
+                    f"{'is' if total == 1 else 'are'} left out. It goes on by itself once {'they are' if total == 1 else 'one of them is'} back."}
     elif not unfinished and check and check["verdict"] == "PARITY":
         headline = {"state": "all_moved", "text": "Everything is migrated and matches on both sides. Next: "
                     + ("the domain switch, then your approval." if switch == "due" else "your approval.")}
@@ -271,6 +292,13 @@ def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, st
                     + (f" {_people(failed)} will need another try." if failed else "")}
     if out and headline["state"] == "all_moved":      # no names here: the client's own page shows this line too
         headline["text"] += f" {_people(len(out))} {'is' if len(out) == 1 else 'are'} left out for now."
+    # What nobody has there: switched off for everybody, or the old Workspace's subscription has ended (lesson 315).
+    none = [s for s in CALLED if total and all((u[0], s) in off for u in users)]
+    if none and headline["state"] == "all_moved":
+        what = f"Nobody has their {listed([CALLED[s] for s in none], 'and')} in the old Workspace"
+        headline["text"] = (f"{headline['text']} {what} any more: what is new there is no longer migrated."
+                            if any(off[u[0], s] for u in users for s in none) else
+                            f"{what}, so none of it was migrated. {headline['text'].replace('Everything is', 'Everything else is', 1)}")
     return {
         "generatedAt": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": domains[0], "target": domains[1], "headline": headline, "running": active, "wakeAt": paused,

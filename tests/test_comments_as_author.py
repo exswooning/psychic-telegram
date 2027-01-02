@@ -3,11 +3,12 @@ naming the author, only when Google refuses that (operator, 21 Nov 2026)."""
 from types import SimpleNamespace
 
 import pytest
-from fakes import FakePeople
+from fakes import FakePeople, http_error
 
 import migration_comments as mc
 import oauth_store
 import user_signin
+from resilience import retry_on_google_error
 
 
 class _Exec(SimpleNamespace):
@@ -21,8 +22,9 @@ class _Refused(Exception):
 
 class Drive:
     """One file's comments, shared by every account's client, each posting under its own name."""
-    def __init__(self, store, who, perms=(), allowed=True):
+    def __init__(self, store, who, perms=(), allowed=True, answers=None):
         self.store, self.who, self.perms, self.allowed = store, who, list(perms), allowed
+        self.answers = answers if answers is not None else []      # what Google says to this account's next comments
 
     def comments(self):
         drive = self
@@ -35,10 +37,24 @@ class Drive:
                 def go():
                     if not drive.allowed:
                         raise _Refused()
+                    says = drive.answers.pop(0) if drive.answers else None
+                    if says and "landed" not in str(says):
+                        raise says
                     c = {"id": f"c{len(drive.store)}", "content": body["content"], "author": {"displayName": drive.who},
                          "replies": [], **{k: body[k] for k in ("anchor",) if k in body}}
                     drive.store.append(c)
+                    if says:
+                        raise says
                     return {"id": c["id"]}
+                return _Exec(fn=go)
+
+            def update(self, fileId, commentId, body, **kw):
+                def go():
+                    c = next(c for c in drive.store if c["id"] == commentId)
+                    if c["author"]["displayName"] != drive.who:
+                        raise _Refused()
+                    c["content"] = body["content"]
+                    return {"id": commentId}
                 return _Exec(fn=go)
         return C()
 
@@ -62,23 +78,24 @@ class Drive:
         return SimpleNamespace(list=lambda **kw: _Exec(fn=lambda: {"permissions": drive.perms}))
 
 
-def _migrator(db, settings, source_comments, allowed=("carol@b.test",)):
+def _migrator(db, settings, source_comments, allowed=("carol@b.test",), carol=(), dave=()):
     settings.source_domain = "a.test"
     db.conn.execute("INSERT OR REPLACE INTO identity_map (source_email, target_email) VALUES ('carol@a.test', 'carol@b.test')")
     db.record_mapping("dave@a.test", "S1", "T1", "file")
     src = Drive(source_comments, "src", perms=[{"id": "p-carol", "type": "user", "emailAddress": "carol@a.test"},
                                                {"id": "p-out", "type": "user", "emailAddress": "x@elsewhere.test"}])
     shared = []
-    tgt = Drive(shared, "Dave B")
+    carol, tgt = list(carol), Drive(shared, "Dave B", answers=list(dave))
     people = [{"primaryEmail": "carol@a.test", "name": {"fullName": "Carol"}},
               {"primaryEmail": "ram1@a.test", "name": {"fullName": "Ram Sharma"}},
               {"primaryEmail": "ram2@a.test", "name": {"fullName": "Ram Sharma"}}]
     directory = SimpleNamespace(users=lambda: SimpleNamespace(list=lambda **kw: _Exec(fn=lambda: {"users": people})))
     mc._NAMES.clear()
-    auth = SimpleNamespace(target_drive=lambda who: Drive(shared, who, allowed=who in allowed),
+    auth = SimpleNamespace(target_drive=lambda who: Drive(shared, who, allowed=who in allowed, answers=carol),
                            source_directory=lambda: directory)
     return SimpleNamespace(settings=settings, db=db, src=src, tgt=tgt, auth=auth, source_user="dave@a.test",
-                           target_user="dave@b.test", _retry=lambda fn, **kw: fn()), shared
+                           target_user="dave@b.test",
+                           _retry=lambda fn, **kw: retry_on_google_error(max_retries=2, base_delay=0)(fn)()), shared
 
 
 def _comment(cid, text, author, when="2026-11-17T13:58:40Z", replies=()):
@@ -157,3 +174,75 @@ def test_without_an_administrator_the_author_is_still_found(db, settings, tmp_pa
     # With the whole directory there are two of that name, and it is not guessed which one wrote it.
     assert [(c["author"]["displayName"], c["content"]) for c in target] == [
         ("carol@b.test", "Mine."), ("Dave B", "[Ram Sharma, 2026-11-17] Ours.") if shown else ("ram1@b.test", "Ours.")]
+
+
+_BUSY = (403, "userRateLimitExceeded", "User Rate Limit Exceeded")
+
+
+def _attempts(db):
+    return [tuple(r) for r in db.conn.execute("SELECT item_key, state FROM comment_delivery_attempts ORDER BY item_key")]
+
+
+@pytest.mark.parametrize("says", [(401, "authError", "Active session is invalid. Error code: 4"), (403, "forbidden", "Forbidden"),
+                                  (404, "notFound", "File not found"), (400, "invalid", "Invalid value")])
+def test_whom_google_refuses_is_named_by_the_owner_at_once(db, settings, says):
+    """401 is what Google says for an account without a licence. It was taken for an answer that got lost: the comment never
+    arrived, and a person was to look at it for ever (lesson 314)."""
+    src = [_comment("a", "Too high?", {"displayName": "Carol"})]
+    m, target = _migrator(db, settings, src, carol=[http_error(*says)])
+    assert mc.reconcile(m, "S1", "T1") == 1
+    assert [(c["author"]["displayName"], c["content"]) for c in target] == [("Dave B", "[Carol, 2026-11-17] Too high?")]
+    assert _attempts(db) == [("S1::a", "CONFIRMED")] and mc.reconcile(m, "S1", "T1") == 0 and len(target) == 1
+
+
+def test_slow_down_is_waited_out_as_the_author(db, settings):
+    m, target = _migrator(db, settings, [_comment("a", "Too high?", {"displayName": "Carol"})], carol=[http_error(*_BUSY)])
+    mc.reconcile(m, "S1", "T1")
+    assert [(c["author"]["displayName"], c["content"]) for c in target] == [("carol@b.test", "Too high?")]
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_what_nobody_may_write_now_is_written_by_the_next_run(db, settings, busy):
+    """Every way refused, or "slow down" to the end: nothing was written, so nothing has to be cleared up first."""
+    no = http_error(*_BUSY) if busy else http_error(403, "fileLockedError", "a locked file takes no comments")
+    src = [_comment("a", "One.", {"displayName": "Dave", "me": True}), _comment("b", "Two.", {"displayName": "Dave", "me": True})]
+    m, target = _migrator(db, settings, src, dave=[no] * (10 if busy else 2))
+    with pytest.raises(RuntimeError, match="userRateLimit|locked") as said:
+        mc.reconcile(m, "S1", "T1")
+    assert [c["content"] for c in target] == ([] if busy else ["Two."])      # one refusal keeps no other comment back
+    assert said.value.written == len(target) and ("S1::a", "REFUSED") in _attempts(db)
+    m.tgt.answers.clear()
+    mc.reconcile(m, "S1", "T1")
+    assert sorted(c["content"] for c in target) == ["One.", "Two."]
+
+
+@pytest.mark.parametrize("landed", [False, True])
+def test_a_lost_answer_is_looked_at_again_and_never_written_twice(db, settings, landed):
+    """What is not there ten minutes later was never written. It used to wait for a person for ever."""
+    lost = ConnectionResetError("reply lost" + (", it landed" if landed else ""))
+    m, target = _migrator(db, settings, [_comment("a", "Too high?", {"displayName": "Carol"})], carol=[lost])
+    with pytest.raises(ConnectionResetError):
+        mc.reconcile(m, "S1", "T1")
+    assert len(target) == landed
+    if not landed:
+        with pytest.raises(RuntimeError, match="Prior uncertain"):      # it may still be on its way
+            mc.reconcile(m, "S1", "T1")
+        db.conn.execute("UPDATE comment_delivery_attempts SET updated_at='2026-12-31T00:00:00Z'")
+    mc.reconcile(m, "S1", "T1")
+    assert [c["content"] for c in target] == ["Too high?"] and _attempts(db) == [("S1::a", "CONFIRMED")]
+
+
+def test_a_comments_link_follows_to_a_file_that_comes_later(db, settings):
+    """It was called somebody's edit, for the old comment had not changed, and waited for a person (lesson 319)."""
+    old, new = "1AbCdEfGhIjKlMnOpQrStUvWxYz012345", "1ZyXwVuTsRqPoNmLkJiHgFeDcBa987654"
+    link = "https://drive.google.com/file/d/{}/view".format
+    m, target = _migrator(db, settings, [_comment("a", "See " + link(old), {"displayName": "Carol"})])
+    mc.reconcile(m, "S1", "T1")
+    assert [c["content"] for c in target] == ["See " + link(old)]
+    db.record_mapping("erin@a.test", old, new, "file")
+    assert mc.reconcile(m, "S1", "T1") == 1 and mc.reconcile(m, "S1", "T1") == 0
+    assert [(c["content"], c["author"]["displayName"]) for c in target] == [("See " + link(new), "carol@b.test")]
+    target[0]["content"] = "Mine now: " + link(old)
+    with pytest.raises(RuntimeError, match="preserve possible target edits"):
+        mc.reconcile(m, "S1", "T1")
+    assert target[0]["content"] == "Mine now: " + link(old)

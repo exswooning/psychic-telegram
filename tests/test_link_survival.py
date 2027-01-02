@@ -207,7 +207,9 @@ class TestATimedShareStaysTimed:
 # ----------------------------------------------------------------------
 class TestMailWillNotRunAheadOfDrive:
     def test_it_refuses_before_inserting_anything(self, gmail_migrator, settings):
-        settings.rewrite_drive_links = True
+        """Beside Google's import, where an email with a link to a file that has no copy is held. Where Bitport migrates all
+        the mail itself it goes, and its link follows once the file is there (lesson 320, test_relink_pending_mail)."""
+        settings.rewrite_drive_links = settings.mail_only_with_links = True
         with pytest.raises(RuntimeError, match="no Drive files have migrated"):
             gmail_migrator.run()
 

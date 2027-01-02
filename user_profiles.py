@@ -18,7 +18,7 @@ import sqlite3
 import time
 from datetime import datetime, timezone
 
-from verification_reads import status_of
+from verification_reads import no_service, status_of
 
 # Seconds between read-backs of an updated profile (Directory shows writes late).
 CREATION_PAUSES = (5, 10, 20, 40, 60)
@@ -283,10 +283,17 @@ def _create(writer, target, wanted) -> list:
 def _own_names(auth, source) -> list[dict]:
     """What a person's own account calls them, for their new one, the best first. Google wants a first and a last name of at
     most 60 characters, and no page of its says whether a lone "." is a last name."""
+    import user_signin
     from provision import _split_name
 
-    about = auth.source_drive(source).about().get(fields="user(displayName)").execute(num_retries=3)
-    words = ((about.get("user") or {}).get("displayName") or "").split()
+    try:
+        about = auth.source_drive(source).about().get(fields="user(displayName)").execute(num_retries=3)
+        name = (about.get("user") or {}).get("displayName")
+    except Exception as exc:      # noqa: BLE001 - no Drive there: who works there is listed by name, or their address gives one (lesson 316)
+        if not no_service(exc):
+            raise
+        name = user_signin.colleagues(auth.settings, auth).get(source)
+    words = (name or "").split()
     names = ([(" ".join(words[:-1]), words[-1])] if len(words) > 1 else
              [(words[0], "."), (words[0], "User")] if words and "@" not in words[0] else [_split_name(source)])
     return [{"givenName": given[:60], "familyName": family[:60]} for given, family in names]

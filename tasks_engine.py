@@ -39,6 +39,7 @@ from sample_budget import Budget
 from pagination import next_page_token
 
 from account_in_use import edited_there, follows, keeps, kept_time, taken_along, written_now
+from link_rewrite import rewrite_fields
 from verification_reads import status_of
 from resilience import (PermanentAPIError, RateLimiter, retry_on_google_error,
                         shutdown_requested)
@@ -48,6 +49,7 @@ log = logging.getLogger(__name__)
 # Writable on insert. `id`, `updated`, `selfLink` and `position` are server
 # owned; sending them is rejected or ignored.
 TASK_FIELDS = ["title", "notes", "due", "status", "completed", "deleted"]
+LINKS_IN = ("title", "notes")
 # What a listing has to be asked for. One assigned from a Doc or a Chat space is left out otherwise; it arrives as a task
 # of the person's own, for nobody can assign it again from there.
 SHOWN = {"showCompleted": True, "showHidden": True, "showDeleted": False, "showAssigned": True}
@@ -203,6 +205,13 @@ class TasksMigrator:
         rows = {t["id"]: (list_id, t) for t in self._iter_tasks(list_id, client=self.tgt)}
         self._where = {**{t: at for t, at in (self._where or {}).items() if at[0] != list_id}, **rows}
 
+    def _linked(self, task: dict) -> dict:
+        """The task with its links opening the copies, as in emails and meetings. Until lesson 319 they went on opening the
+        old files, and nobody said so."""
+        if not getattr(self.settings, "rewrite_drive_links", False):
+            return task
+        return rewrite_fields(task, LINKS_IN, self.db.target_for_source_id)
+
     def _main_list(self, client, lists: list[dict]) -> str | None:
         """The list Google itself gave the account ("My Tasks"), where Gmail and Calendar put a new task."""
         try:
@@ -310,12 +319,15 @@ class TasksMigrator:
 
     def _migrate_tasks(self, src_list: str, tgt_list: str | None) -> None:
         try:
-            tasks = list(self._iter_tasks(src_list))
+            tasks = [self._linked(t) for t in self._iter_tasks(src_list)]
         except (PermanentAPIError, RuntimeError) as exc:
             self.db.log_audit(self.source_user, src_list, "task_list",
                               "FAILED", f"could not list tasks: {exc}")
             self.stats["failed"] += 1
             return
+        if (self.db.get_audit(self.source_user, src_list, "task_list") or {"status": ""})["status"] == "FAILED":
+            # An empty one leaves no other record: an outage's stood as "not copied" for good (lesson 307).
+            self.db.log_audit(self.source_user, src_list, "task_list", "SUCCESS", "read since")
         if tgt_list is None:      # no such list there any more: only a task whose copy stands in another one is kept up
             for t in tasks:
                 copy = self.db.get_target_id(self.source_user, t["id"], "task")
@@ -508,7 +520,8 @@ class TasksMigrator:
             # days and people keep working their lists throughout, so the
             # target ended up holding a to-do list frozen at the moment each
             # task was first copied.
-            if self._is_stale(src_id, task):
+            there = (self._where or {}).get(existing, (None, {}))[1]
+            if self._is_stale(src_id, task) or self._linked(there) != there:      # or a file it links to came since
                 self._patch_existing(src_id, existing, task, tgt_list)
             else:
                 self.stats["skipped"] += 1

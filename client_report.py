@@ -22,7 +22,7 @@ import os
 import sys
 from datetime import datetime, timezone
 
-from config import HANDED_OVER, OVER_DAILY_CAP, OWED_GRANT, WITH_A_COLLEAGUE, no_copy
+from config import HANDED_OVER, NO_SERVICE, OVER_DAILY_CAP, OWED_GRANT, WITH_A_COLLEAGUE, no_copy
 
 OPEN_URL = "https://drive.google.com/open?id="
 
@@ -118,7 +118,7 @@ def collect(conn, target_domain: str = "") -> dict:
         why, _, how = why.partition(": ") if st.startswith("SKIPPED") else (why, "", "")
         todo = k[5] if k else how[:1].upper() + how[1:] or {
             "SKIPPED_UNEXPORTABLE": "No API copies it: rebuild it, or export it by hand from the old account.",
-            OVER_DAILY_CAP: "Over Google's daily copy allowance: the next run copies it."}.get(
+            OVER_DAILY_CAP: "Over Google's daily allowance: the next run migrates it."}.get(
             st, "The next run retries it; if it stays, open it from the old account.")
         if st == "SKIPPED_NO_DOWNLOAD":
             todo += ". Somebody else's file: its owner allows it, or shares it with the new address"
@@ -171,7 +171,7 @@ def collect(conn, target_domain: str = "") -> dict:
                                                "OR status IN (" + ",".join("?" * len(gmail_by_hand)) + "))",
                                                tuple(gmail_by_hand))]
 
-    no_service = [[T(u), typ, _first_line(err)] for u, sid, typ, st, err in audit("status='SKIPPED_NO_ACCESS'")]
+    no_service = [[T(u), typ, _first_line(err)] for u, sid, typ, st, err in audit("status IN ('SKIPPED_NO_ACCESS', ?)", (NO_SERVICE,))]
     why_there = {"SKIPPED_PARENT_NOT_MIGRATED": "Its folder belonged to someone outside the migration; it is in the owner's My Drive.",
                  "SKIPPED_PARENT_READ_ONLY": "Its owner may no longer edit the colleague's folder it was in; it is in the owner's "
                                              "My Drive, and that folder has a shortcut to it."}
@@ -210,8 +210,8 @@ SECTIONS = [  # key, title, what it is, header
     ("forms", "Forms to finish by hand", "What the Forms API cannot create (file-upload questions and the like).",
      ["Owner", "Form", "To add", "Link"]),
     ("gmail", "Gmail settings to finish by hand", "", ["User", "Setting", "Detail", "What to do"]),
-    ("no_service", "Services an account does not have", "No licence, or the service is off for it: nothing was "
-     "moved; assign it and the next run moves it.", ["User", "Service", "Detail"]),
+    ("no_service", "Services an account does not have", "No licence, or the service is switched off for it. Once the account "
+     "has it, the next catch-up migrates it.", ["User", "Service", "Detail"]),
     ("at_root", "Items left in their owner's My Drive", "", ["Owner", "Item", "Why", "Link"]),
     ("handed_over", "Handed to a colleague after it was migrated", "In the old Workspace each belongs to somebody else by now. "
      "Nothing is missing.", ["User", "Item", "What happened", "What to do", "Link"]),

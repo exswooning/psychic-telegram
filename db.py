@@ -669,6 +669,43 @@ def _pid_alive(pid: int) -> bool:
 # unresolved (c01, control run a. -> b., 18 Nov 2026).
 DRIVE_ITEM_TYPES = ("file", "folder", "shortcut")
 
+_ITEMS_OF = {"drive": DRIVE_ITEM_TYPES, "gmail": ("message", "draft", "label"), "calendar": ("event", "calendar")}
+
+
+def begun(conn, who: str, service: str) -> bool:
+    """Something of this person's service has been migrated, or was tried."""
+    kinds = _ITEMS_OF[service]
+    return any(conn.execute(f"SELECT 1 FROM {table} IN ({','.join('?' * len(kinds))}) AND source_user=? LIMIT 1", (*kinds, who)).fetchall()
+               for table in ("id_mapping WHERE type", "audit_log WHERE item_id<>source_user AND item_type"))
+
+
+def not_there(conn, person: str | None = None) -> dict[tuple[str, str], bool]:
+    """{(person, service): begun}, for what somebody's account in the old Workspace does not have, as the last run was told:
+    no licence there, or the service is switched off for them (lesson 316). Everybody's, or one person's."""
+    from config import NO_SERVICE
+    try:
+        rows = conn.execute("SELECT source_user, item_type FROM audit_log WHERE status=?" + (" AND source_user=?" if person else ""),
+                            (NO_SERVICE, *([person] if person else []))).fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc):      # nothing ran yet
+            return {}
+        raise
+    return {(who, s): begun(conn, who, s) for who, s in rows if s in _ITEMS_OF}
+
+
+def let_go(db, who: str, service: str) -> None:
+    """What Google refused while this service of theirs went away was never reached, as after a stopped run: no failure of an item
+    that has no copy. The refusals about what has one (its comments, its shares) stay: they are asked about again once it is back."""
+    from verification_reads import no_service
+    kinds = _ITEMS_OF[service]
+    rows = db.conn.execute(
+        f"SELECT item_id, item_type, error_message FROM audit_log a WHERE source_user=? AND status='FAILED' AND item_id<>source_user "
+        f"AND item_type IN ({','.join('?' * len(kinds))}) AND NOT EXISTS (SELECT 1 FROM id_mapping m WHERE "
+        "m.source_user=a.source_user AND m.source_id=a.item_id AND m.type=a.item_type)", (who, *kinds)).fetchall()
+    for kind in kinds:
+        db.forget_grants(who, [i for i, k, why in rows if k == kind and no_service(why)], kind)
+
+
 _MAPPED_FAILPOINT = {"file": "drive.mapped", "folder": "drive.mapped", "shortcut": "drive.mapped",
                      "message": "gmail.mapped"}
 
@@ -1654,7 +1691,7 @@ class MigrationDB:
 
     def requeue_mail_linking(self, file_id: str) -> int:
         """A file was copied again (a new target id): every mapped email linking it goes back to the relink
-        (repair.relink_pending_mail), its one-redo mark cleared, so its links follow the new copy (lesson 73)."""
+        (repair.relink_pending_mail), so its links follow the new copy (lesson 73)."""
         import json as _json
         try:
             pairs = {tuple(r) for r in self.conn.execute(
@@ -1666,9 +1703,6 @@ class MigrationDB:
             if not self.conn.execute("SELECT 1 FROM id_mapping WHERE source_user=? AND source_id=? AND type='message'",
                                      (user, mid)).fetchone():
                 continue          # not on the target (reset, or never inserted): nothing to repoint
-            with self.write() as conn:
-                conn.execute("DELETE FROM audit_log WHERE source_user=? AND item_id=? AND item_type='link_repair'",
-                             (user, mid))
             self.log_audit(user, mid, "link_pending", "LINK_PENDING", _json.dumps([file_id]))
             queued += 1
         return queued

@@ -4,6 +4,7 @@ import types
 import chat_engine
 import groups_engine
 import oauth_store
+from tests.fakes import http_error
 
 
 class _Call:
@@ -19,36 +20,45 @@ class _CI:
     def memberships(self): return self
     def searchDirectGroups(self, parent, query, pageToken=None):
         if self.refuse:
-            raise RuntimeError("insufficient scopes")
+            raise http_error(*self.refuse)
         assert parent == "groups/-" and self.person in query
         return _Call({"memberships": self.direct})
     def list(self, parent, view, pageToken=None):
         return _Call({"memberships": self.members[parent]})
 
 
-def _mig(people, refusers=()):
-    m = object.__new__(groups_engine.GroupMigrator)
-    m.settings = types.SimpleNamespace(source_auth="user", user_token_dir="/x")
-    m.db = types.SimpleNamespace(audits=[], log_audit=lambda u, i, t, st, msg="": m.db.audits.append((i, st)))
+def _mig(db, settings, people, refusers):
+    settings.source_auth, settings.user_token_dir = "user", "/x"
+    m = groups_engine.GroupMigrator(None, db, settings)
     members = {"groups/1": [{"preferredMemberKey": {"id": "Ann@a.test"}, "roles": [{"name": "MEMBER"}, {"name": "OWNER"}],
                              "type": "USER"},
                             {"preferredMemberKey": {"id": "sub@a.test"}, "type": "GROUP"}]}
-    m._ci = lambda person: _CI(person, people[person], members, refuse=person in refusers)
-    m.auth = None
+    m._ci = lambda person: _CI(person, people[person], members, refuse=refusers.get(person, False))
     return m
 
 
-def test_groups_are_found_through_their_signed_in_members_and_read_as_them(monkeypatch):
+def test_groups_are_found_through_their_signed_in_members_and_read_as_them(db, settings, monkeypatch):
+    import main
     sales = {"groupKey": {"id": "Sales@a.test"}, "displayName": "Sales", "group": "groups/1", "description": "Sales team"}
     monkeypatch.setattr(oauth_store, "signed_in", lambda d: ["ann@a.test", "bob@a.test", "cy@a.test"])
-    m = _mig({"ann@a.test": [sales], "bob@a.test": [sales], "cy@a.test": []}, refusers={"cy@a.test"})
+    refusers = {"cy@a.test": (403, "insufficientPermissions")}
+    m = _mig(db, settings, {"ann@a.test": [sales], "bob@a.test": [sales], "cy@a.test": []}, refusers)
     assert m.read_groups("source") == [{"email": "sales@a.test", "name": "Sales", "description": "Sales team"}]
     assert m._readers["sales@a.test"] == ("ann@a.test", "groups/1")
     assert m.read_members("source", "sales@a.test") == [
         {"email": "ann@a.test", "role": "OWNER", "type": "USER"},
         {"email": "sub@a.test", "role": "MEMBER", "type": "GROUP"}]
     # Cy unticked the Groups permission: skipped by name, the pass goes on.
-    assert ("groups-of:cy@a.test", "SKIPPED") in m.db.audits
+    of = lambda who: (db.get_audit("groups", f"groups-of:{who}@a.test", "group") or {"status": ""})["status"]      # noqa: E731
+    assert of("cy") == "SKIPPED" and not main._groups_due(db)
+    # Google does not answer for Bob: no refusal of his, and the next catch-up asks again (lesson 308). Ann signs out meanwhile.
+    refusers["bob@a.test"] = (503, "backendError")
+    m.read_groups("source")
+    assert of("bob") == "FAILED" and of("cy") == "SKIPPED" and main._groups_due(db)
+    refusers.clear()
+    monkeypatch.setattr(oauth_store, "signed_in", lambda d: ["bob@a.test"])
+    assert m.read_groups("source") and m._readers["sales@a.test"][0] == "bob@a.test"
+    assert of("bob") == of("cy") == ""
 
 
 def test_a_chat_sender_is_named_through_the_persons_own_directory_view():

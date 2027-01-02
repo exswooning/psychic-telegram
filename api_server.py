@@ -2715,7 +2715,7 @@ def _repair_policy(aid: int, enabled: bool | None = None) -> bool:
 
 
 def _migration_checks_view(account_id, offset=0):
-    out = {"accountId": account_id, "storage": [], "repairQueue": [], "queueTotals": [], "repairActions": [], "actionTotals": [], "mailRecovery": [], "offset": offset,"acceptanceRuns":[],"manifestTotals":[],"receiptTotals":[],"transferRoutes":[]}
+    out = {"accountId": account_id, "storage": [], "repairQueue": [], "queueTotals": [], "repairActions": [], "actionTotals": [], "offset": offset,"acceptanceRuns":[],"manifestTotals":[],"receiptTotals":[],"transferRoutes":[]}
     path = _ledger_path(account_id)
     if not os.path.isfile(path):
         return out
@@ -2738,10 +2738,6 @@ def _migration_checks_view(account_id, offset=0):
                 "SELECT state,COUNT(*) AS count FROM finding_repair_actions GROUP BY state")]
             out["repairActions"] = [{**dict(r), "detail": json.loads(r["detail"])} for r in conn.execute(
                 "SELECT * FROM finding_repair_actions ORDER BY checked_at DESC,source_user,service,item_id LIMIT 200 OFFSET ?", (offset,))]
-        if "mail_recovery_attempts" in tables:
-            out["mailRecovery"] = [dict(r) for r in conn.execute(
-                "SELECT source_user,source_id,target_user,state,target_id,updated_at FROM mail_recovery_attempts "
-                "ORDER BY updated_at DESC LIMIT 200 OFFSET ?", (offset,))]
         if "verification_repair_queue" in tables:
             out["queueTotals"] = [dict(r) for r in conn.execute(
                 "SELECT state,COUNT(*) AS count FROM verification_repair_queue GROUP BY state")]

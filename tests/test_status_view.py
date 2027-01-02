@@ -7,6 +7,7 @@ import pytest
 
 import api_server as A
 import status_view as S
+from config import NO_SERVICE
 from db import MigrationDB, bulk_seed_identities
 
 USERS = [f"u{i}@a.test" for i in range(1, 6)]
@@ -205,6 +206,25 @@ def test_an_empty_ledger_is_not_on_track(tmp_path):
         d.close()
 
 
+@pytest.mark.parametrize("n, says", [(1, "1 person is left out. It goes on by itself once they are back."),
+                                     (2, "2 people are left out. It goes on by itself once one of them is back.")])
+def test_everybody_left_out_for_now_is_no_empty_migration(tmp_path, n, says):
+    """Two people, one signed out and the other's new account deleted: the page said that nobody was in this migration yet and
+    offered to set it up (lesson 304)."""
+    d = MigrationDB(str(tmp_path / "ledger.db"))
+    try:
+        bulk_seed_identities(d, [(u, u.replace("@a.", "@b.")) for u in USERS[:n]])
+        d.conn.execute("UPDATE identity_map SET status='DONE', services_done='drive', entity_type='left', notes='was deleted'")
+        d.conn.commit()
+        out = S.build(d)
+        assert out["headline"] == {"state": "on_track", "text": f"Nobody can be migrated right now: {says}"}
+        assert out["accounts"]["moved"] == out["accounts"]["total"] == n                  # what they have is still there
+        assert [(r["status"], r["note"]) for r in out["accountList"]] == [("Left out", "was deleted")] * n
+        assert S.build(d, approved_at="2026-12-31T00:00:00Z")["headline"]["state"] == "approved"
+    finally:
+        d.close()
+
+
 def _all_done(d):
     for u in USERS:
         d.set_identity_status(u, "DONE", "")
@@ -259,6 +279,36 @@ def test_everyone_migrated_but_email_not_confirmed_is_said_so(sdb):
     _mail(sdb, [{"source": u, "verdict": "COUNTS_MATCH" if u != USERS[0] else "TARGET_SHORT", "targetMessages": 1} for u in USERS])
     head = S.build(sdb, active=False)["headline"]
     assert head == {"state": "all_moved", "text": "Everyone is migrated. Not confirmed yet: email for 1 person."}
+
+
+@pytest.mark.parametrize("who, gate, says", [
+    (["u6@a.test", "u7@a.test"], PARITY, "Nobody has their Drive in the old Workspace, so none of it was migrated. Everything else is migrated and "
+                                         "matches on both sides. Next: your approval."),
+    (USERS, PARITY, "Everything is migrated and matches on both sides. Next: your approval. Nobody has their Drive in the old Workspace any "
+                    "more: what is new there is no longer migrated."),
+    (USERS[:4], PARITY, "Everything is migrated and matches on both sides. Next: your approval."),      # one still has it
+])
+def test_what_nobody_has_in_the_old_workspace_is_in_the_headline(sdb, who, gate, says):
+    """An old Workspace that was no longer paid for read "Everything is migrated", and what came after was never read (lesson 315)."""
+    if who[0] not in USERS:      # two others, who never had a Drive there
+        sdb.conn.execute("DELETE FROM identity_map")
+        sdb.conn.execute("DELETE FROM id_mapping")
+        bulk_seed_identities(sdb, [(u, u.replace("@a.", "@b.")) for u in who])
+        for u in who:
+            sdb.set_identity_status(u, "DONE", "")
+            sdb.mark_services_done(u, {"contacts", "tasks", "calendar"})
+    else:
+        _all_done(sdb)
+        for u in USERS:
+            sdb.record_mapping(u, f"own-{u}", f"new-{u}", "file")
+    for u in who:
+        sdb.log_audit(u, u, "drive", NO_SERVICE, "")
+    people = who if who[0] not in USERS else USERS
+    _mail(sdb, [{"source": u, "verdict": "COUNTS_MATCH", "targetMessages": 1} for u in people])
+    out = S.build(sdb, gate={**gate, "users": len(people), "usersAtParity": len(people)}, active=False)
+    assert out["headline"] == {"state": "all_moved", "text": says}
+    note = {r["user"]: r["note"] for r in out["accountList"]}
+    assert note[who[0].split("@")[0]].startswith("Their old account has no Drive")
 
 
 def test_new_mail_on_top_is_migrated_mail_all_the_same_and_never_counted_as_it(sdb):

@@ -28,6 +28,7 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
 from google.auth.exceptions import RefreshError  # noqa: E402
 
+from db import MigrationDB  # noqa: E402
 from tests.fakes import CALLED, FakeAuth, FakeService, _FakeNativeReader, http_error  # noqa: E402
 
 OLD, NEW = "old.example", "i.old.example"      # the new Workspace has a name under the domain it will take over
@@ -253,6 +254,12 @@ class Nobody:
         raise http_error(403, "forbidden", f"{self.what}: Not Authorized to access this resource/api")
 
 
+NO_SUCH = {      # Google's words for an account without a licence, or with the service switched off for it
+    "gmail": (400, "failedPrecondition", "Mail service not enabled"),
+    "drive": (401, "authError", "Active session is invalid. Error code: 4"),
+    "calendar": (403, "notACalendarUser", "The user must be signed up for Google Calendar.")}
+
+
 class World:
     """Both Workspaces. The old one answers only who signed in, each for themselves; the new one its administrator's key."""
 
@@ -262,6 +269,7 @@ class World:
         self.names, self.withdrawn, self.seats, self.odd, self.outside = {}, set(), 50, [], []
         self.domains, self.today, self.holds, self.subs = {NEW}, {"source": {}, "target": {}}, {}, {}
         self.shy = False      # the old Workspace keeps its directory from apps
+        self.off = set()      # (who, service) that an account of the old Workspace does not have
         self.granted = set()      # what the new Workspace's administrator lets Bitport do there
         self.waited = {"usable": 0, "mail": 0}      # seconds a run stood still for a new account, and for its mailbox
         self.signing_in = None
@@ -345,16 +353,14 @@ class World:
         if tenant == "source":
             if creds.refresh_token in self.withdrawn:
                 raise invalid("Token has been expired or revoked.")
+            if (who, api) in self.off:
+                raise http_error(*NO_SUCH[api])
             return
         creds.given()
         if who not in self.accounts:
             raise invalid("Invalid email or User ID")
-        if not self.licences.get(who):
-            refused = {"gmail": (400, "failedPrecondition", "Mail service not enabled"),
-                       "drive": (401, "authError", "Active session is invalid. Error code: 4"),
-                       "calendar": (403, "notACalendarUser", "The user must be signed up for Google Calendar.")}.get(api)
-            if refused:
-                raise http_error(*refused)
+        if not self.licences.get(who) and api in NO_SUCH:
+            raise http_error(*NO_SUCH[api])
 
     def service(self, tenant, api, who, creds):
         # A sign-in belongs to the account, whatever Bitport calls it; a key acts as whoever it names.
@@ -604,7 +610,7 @@ def bitport(tmp_path, monkeypatch, auth):
     MigrationDB(path).close()
     cpdb.apply_migrations()
     with cpdb.rw() as c:      # numbers of its own: what a migration leaves in logs/ and keys/ is swept afterwards
-        first = 900_000_000 + int(os.getenv("PYTEST_XDIST_WORKER", "gw0")[2:]) * 1000 + os.getpid() % 1000
+        first = 900_000_000 + int(os.getenv("PYTEST_XDIST_WORKER", "gw0")[2:]) * 1_000_000 + os.getpid() % 1000 * 1000
         if not c.execute("UPDATE sqlite_sequence SET seq=? WHERE name='accounts'", (first,)).rowcount:
             c.execute("INSERT INTO sqlite_sequence VALUES ('accounts', ?)", (first,))
     aid = accounts_auth.create_account("operator@bitport.example", "a long password", "The operator")
@@ -664,6 +670,8 @@ def bitport(tmp_path, monkeypatch, auth):
             getattr(main, f"_wait_until_{name}"), now=lambda name=name: world.waited[name],
             sleep=lambda s, name=name: world.waited.__setitem__(name, world.waited[name] + s)))
     monkeypatch.setattr("resilience._wait", lambda _: None)      # between two tries of a refused request
+    monkeypatch.setattr("pass_retry._wait", lambda *_: None)      # a quarter of an hour, before what Google's limit stopped
+    monkeypatch.setattr(main, "pressure_severe", lambda *_a, **_k: False)      # this computer's memory: a run pauses, for 90 seconds or more
     monkeypatch.setattr(drive_engine, "STAGING_SETTLE_SEC", 0)
     monkeypatch.setattr(drive_engine, "MTIME_RECHECK_ROUNDS", 1)
     made = Settings.__post_init__
@@ -796,11 +804,11 @@ def said(w, name, fid):
     return [(c["author"]["displayName"], c["content"]) for c in w.new("drive", name).comment_store[fid]]
 
 
-def begin(b):
+def begin(b, *people):
     """As Get started does it: the sign-in file, everybody's link, the list of people, Start."""
     r = b.client.put(f"/api/v2/signins/client?account_id={b.aid}&domain={OLD}", json=CLIENT)
     assert r.status_code == 200, r.text
-    for who in ("ann", "ben"):
+    for who in people or ("ann", "ben"):
         assert "is connected" in b.sign_in(who).text
     b.post("identities/auto-map", include_missing=True)
     b.settle()
@@ -947,6 +955,9 @@ def test_who_signs_in_later_is_taken_in_and_their_shared_drive_with_them(started
     assert there["everybody"] and {p["user"].split("@")[0]: p["signedIn"] for p in there["people"]} == {
         "ann": True, "ben": True, "cat": False, "dan": False}
     b.sign_in("dan")
+    b.catch_up()      # his shared drive comes at once, he himself on a person's word (lesson 303)
+    assert shared(w)["Archive"] == {"admin": "organizer", "ben": "reader"} and list(b.needs_you()) == [
+        "1 signed in after the start and waits for your word"]
     b.post("identities/auto-map", include_missing=True)      # "Migrate them too", on the Sign-ins card
     b.settle()
     b.post("migrate/start", services=["all"], users=[at("dan", OLD)], dry_run=False)
@@ -965,6 +976,50 @@ def test_who_signs_in_later_is_taken_in_and_their_shared_drive_with_them(started
     assert b.get("parity-gate")["verdict"] == "PARITY" and b.incidents() == [] and b.needs_you() == {}
     assert b.get("status")["headline"]["text"] == (
         "Everything is migrated and matches on both sides. Next: the domain switch, then your approval.")
+
+
+@pytest.mark.parametrize("at_work", [False, True])
+def test_what_names_a_file_opens_its_copy_also_when_its_owner_signs_in_later(company, at_work):
+    """An email, a meeting, a to-do and a comment of Ann's name files of Ben's and of Cat's, who sign in on later days: the
+    links went on opening the old files, and where she works already nothing was put right (lessons 317, 319)."""
+    b, w = company.b, company.w
+    old = {who: next(i for i, f in w.old("drive", who).store.items() if f["name"] == name)
+           for who, name in (("ben", "Photo.jpg"), ("cat", "Thesis.pdf"))}
+    links = " ".join(f"https://drive.google.com/file/d/{i}/view" for i in old.values())
+    for n, subject in enumerate(("Both", "Deleted"), 11):
+        w.old("gmail", "ann").add_message(mail(at("ben", OLD), at("ann", OLD), subject, links, n), ["INBOX", "UNREAD"])
+    [event], [task] = w.old("calendar", "ann").store.values(), sum(w.old("tasks", "ann").task_store.values(), [])
+    event["description"] = task["notes"] = links
+    w.old("drive", "ann").add_comment(company.budget, links, author="Ben")
+    begin(b, "ann")
+    b.every_half_hour()
+    assert b.get("parity-gate")["verdict"] == "PARITY"
+    if at_work:
+        w.accounts[at("ann", NEW)]["lastLoginTime"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + 60))
+        letters(w, "ann")["Both"]["labelIds"] = ["STARRED"]
+        letters(w, "ann")["Deleted"]["labelIds"] = ["TRASH"]
+    for who in old:
+        b.sign_in(who)
+        b.catch_up()
+        b.post("identities/auto-map", include_missing=True)
+        b.settle()
+        b.post("migrate/start", services=["all"], users=[at(who, OLD)], dry_run=False)
+        b.settle()
+        b.catch_up()
+    there = [next(i for i, f in w.new("drive", who).store.items() if f["name"] == name)
+             for who, name in (("ben", "Photo.jpg"), ("cat", "Thesis.pdf"))]
+    budget = next(i for i, f in w.new("drive", "ann").store.items() if f["name"] == "Budget.pdf")
+    [meeting], [todo] = w.new("calendar", "ann").store.values(), sum(w.new("tasks", "ann").task_store.values(), [])
+    inbox = {k: m for k, m in letters(w, "ann").items() if "TRASH" not in m["labelIds"]}
+    texts = [base64.urlsafe_b64decode(inbox["Both"]["raw"] + "===").decode(), meeting["description"], todo["notes"],
+             said(w, "ann", budget)[1][1]]
+    assert all(i in text for text in texts for i in there) and not any(i in text for text in texts for i in old.values())
+    assert [g["email"] for g in meeting["attendees"]] == [at("ann", NEW), at("ben", NEW), at("dan", OLD)]
+    assert inbox["Both"]["labelIds"] == (["STARRED"] if at_work else ["INBOX", "UNREAD"])
+    assert ("Deleted" in inbox) is not at_work      # what she deleted there stays deleted
+    left = {k["kind"] for k in b.get("status")["check"]["left"]}
+    assert left == ({"shared_drive.not_copied", "gmail.labels_added"} if at_work else {"shared_drive.not_copied"})
+    assert b.needs_you() == {}
 
 
 def test_who_ends_their_sign_in_is_left_out_and_said_once(started):
@@ -1004,16 +1059,22 @@ def test_with_nobodys_sign_in_left_it_waits_and_says_so(started):
     assert b.needs_you() == {} and {i["kind"] for i in b.incidents()} == {"parity_gate"}      # Dan's drive
 
 
-def test_a_deleted_new_account_is_left_out_until_it_is_back(started):
-    b, w = started.b, started.w
+@pytest.mark.parametrize("lost, says", [("accounts", "was deleted"), ("licences", "has no licence")])
+def test_whose_new_account_is_deleted_or_loses_its_licence_is_left_out_until_it_is_back(started, lost, says):
+    b, w, who = started.b, started.w, at("ann", NEW)
     b.every_half_hour()
-    gone = w.accounts.pop(at("ann", NEW))
+    there = getattr(w, lost)
+    gone = there.pop(who)
+    w.old("gmail", "ann").add_message(mail(at("ben", OLD), at("ann", OLD), "New one", "since then", 9), ["INBOX"])
+    for _ in range(2):      # said once, and it is nobody's but the client's to give it back (lessons 225, 226, 313)
+        b.catch_up()
+        assert jobs()[-2:] == [("delta", 0), ("verify_sample", 0)] and who not in there
+        [(what, todo)] = b.needs_you().items()
+        assert what == "Someone's account can no longer be used" and f"{who} {says} in the new Workspace" in todo
+    assert b.get("status")["headline"]["text"] == f"{LEFT} 1 person is left out for now."
+    there[who] = gone
     b.catch_up()
-    assert jobs()[-2:] == [("delta", 0), ("verify_sample", 0)] and at("ann", NEW) not in w.accounts
-    [(what, todo)] = b.needs_you().items()
-    assert what == "Someone's account was switched off or deleted" and f"{at('ann', NEW)} was deleted" in todo
-    w.accounts[at("ann", NEW)] = gone
-    b.catch_up()
+    assert "New one" in letters(w, "ann")
     assert b.needs_you() == {} and b.get("status")["headline"]["text"] == LEFT
 
 
@@ -1033,6 +1094,92 @@ def test_without_a_free_licence_it_is_said_and_goes_on_once_there_is_one(company
     assert drive(w, "ben") == {"Photo.jpg": {"ann": "reader"}, "Leads.pdf": {}}      # a partner's file too (lesson 281)
     assert set(letters(w, "ann")) == {"Budget", "Hello", "Bye"}
     assert b.needs_you() == {} and b.get("status")["headline"]["text"] == LEFT
+
+
+def test_who_has_no_licence_waits_for_one_and_everybody_else_goes_on(company):
+    """Google refuses Ben's new account Drive, email and calendar, and whatever he writes there. It read "Migrated" once his
+    contacts were in, was tried again in every pass, and his comment kept Ann's file from matching (lessons 313, 314)."""
+    b, w = company.b, company.w
+    w.seats = 2      # the administrator's own and Ann's
+    begin(b)
+    b.every_half_hour()
+    for _ in range(2):
+        for asked in w.held._svcs.values():
+            asked.calls.clear()
+        b.catch_up()
+        assert jobs()[-2:] == [("delta", 0), ("verify_sample", 0)]
+        assert not [c.calls for (side, _, who), c in w.held._svcs.items() if (side, who) == ("target", at("ben", NEW)) and c.calls]
+        [(what, todo)] = b.needs_you().items()
+        assert what == "1 person has no licence in the new Workspace" and f"{at('ben', NEW)}: Bitport could not give them one" in todo
+    page = b.get("status")
+    assert page["headline"]["text"] == "Nothing is running now. 1 of 2 people are migrated; 1 could not be finished."
+    assert [(p["user"], p["status"]) for p in page["accountList"]] == [("ann", "Migrated"), ("ben", "Needs you")]
+    assert at("ben", NEW) in b.switch_list()["licences"]["detail"]
+    [there] = [i for i, f in w.new("drive", "ann").store.items() if f["name"] == "Budget.pdf"]
+    assert said(w, "ann", there) == [(at("ann", NEW), "[Ben, 2024-03-04] Too high?")] and page["check"]["atParity"] == 1
+    w.seats = 50
+    b.catch_up()
+    assert drive(w, "ben") == {"Photo.jpg": {"ann": "reader"}, "Leads.pdf": {}} and set(letters(w, "ben")) == {"Bye"}
+    assert b.needs_you() == {} and b.get("status")["headline"]["text"] == LEFT and "licences" not in b.switch_list()
+    assert not b.ledger("SELECT * FROM audit_log WHERE status='SKIPPED_NO_ACCESS'")      # the client's report would name it
+
+
+SOME = "Some people have no Drive, email or calendar in the old Workspace"
+
+
+@pytest.mark.parametrize("people, what, since, said, ben_is, page", [
+    ("ben", "drive gmail calendar", "the start", SOME, "Migrated: Their old account has no Drive, email or calendar",
+     "Everything is migrated and matches on both sides. Next: the domain switch, then your approval."),
+    ("ann ben", "drive", "the start", "Nobody has their Drive in the old Workspace", "Migrated: Their old account has no Drive",
+     "Nobody has their Drive in the old Workspace, so none of it was migrated. Everything else is migrated and matches on both "
+     "sides. Next: the domain switch, then your approval."),
+    ("ben", "drive", "the middle", SOME, "Not finished: Their old account has no Drive any more, and not all of their Drive was migrated",
+     "Nothing is running now. 1 of 2 people are migrated; 1 could not be finished."),
+    ("ann ben", "drive gmail calendar", "the end", "Nobody has their Drive, email and calendar in the old Workspace any more",
+     "Migrated: Their old account has no Drive, email or calendar any more", f"{LEFT} Nobody has their Drive, email and calendar "
+     "in the old Workspace any more: what is new there is no longer migrated.")])
+def test_what_an_old_account_does_not_have_is_said_once_and_comes_once_it_has_it(
+        company, monkeypatch, people, what, since, said, ben_is, page):
+    """No licence in the old Workspace, a service switched off there, or its subscription has ended: before the first run, in
+    the middle of it, or after it. It read "Everything is migrated", or nobody else came to an end either (lessons 315, 316)."""
+    b, w, ben = company.b, company.w, at("ben", OLD)
+    off = {(at(who, OLD), api) for who in people.split() for api in what.split()}
+    for n in range(6):
+        w.old("drive", "ben").add_binary(f"More {n}.pdf", data=b"%d" % n)
+    w.old("people", "ben").add_contact("Supplier", email="supplier@partner.com")
+    if since == "the start":
+        w.off = off
+    elif since == "the middle":
+        keep = MigrationDB.record_mapping
+
+        def recorded(db, who, sid, tid, kind, *a, **kw):
+            keep(db, who, sid, tid, kind, *a, **kw)
+            if who == ben and len(db.mapped_ids(ben, ("file",))) == 2:
+                w.off = off
+        monkeypatch.setattr(MigrationDB, "record_mapping", recorded)
+    begin(b, "ann", "ben")
+    b.every_half_hour()
+    w.off = off
+    w.old("gmail", "ann").add_message(mail(ben, at("ann", OLD), "New one", "since then", 9), ["INBOX"])
+    for _ in range(2):
+        for asked in w.held._svcs.values():
+            asked.calls.clear()
+        b.catch_up()
+        assert jobs()[-2:] == [("delta", 0), ("verify_sample", 0)] and list(b.needs_you()) == [said]
+        now = b.get("status")
+        assert now["headline"]["text"] == page
+        assert [f"{p['status']}: {p['note']}" for p in now["accountList"] if p["user"] == "ben"] == [ben_is]
+    # Known since the last run: each place asks once, never for a whole series of tries.
+    assert max(len(s.calls) for (side, api, who), s in w.held._svcs.items() if side == "source" and (who, api) in off) <= 8
+    assert "supplier@partner.com" in str(w.new("people", "ben").contacts)
+    w.off = set()
+    b.catch_up()
+    assert set(letters(w, "ann")) == {"Budget", "Hello", "Bye", "New one"} and set(letters(w, "ben")) == {"Bye"}
+    assert {*(f"More {n}.pdf" for n in range(6)), "Photo.jpg"} <= set(drive(w, "ben"))
+    there = next(i for i, f in w.new("drive", "ann").store.items() if f["name"] == "Budget.pdf")
+    assert there in base64.urlsafe_b64decode(letters(w, "ann")["Budget"]["raw"] + "===").decode()      # lesson 320
+    assert b.needs_you() == {} and b.get("status")["headline"]["text"] == LEFT
+    assert not b.ledger("SELECT * FROM audit_log WHERE status IN ('FAILED', 'SKIPPED_NO_SERVICE')")
 
 
 def test_only_the_old_companys_own_accounts_are_taken(company):

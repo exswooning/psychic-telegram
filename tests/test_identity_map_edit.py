@@ -195,7 +195,7 @@ def test_mail_repairs_write_a_split_persons_mail_to_their_mail_account(tmp_path,
     seen = []
 
     class GM:
-        def __init__(self, auth, db, st, source, target): seen.append(target); self.stats = {"links_rewritten": 0}
+        def __init__(self, auth, db, st, source, target): seen.append(target); self.stats = {"links_rewritten": 0, "inserted": 0}
         def sync_labels(self): pass
         def _migrate_one_message(self, ref): pass
     monkeypatch.setattr(gmail_engine, "GmailMigrator", GM)

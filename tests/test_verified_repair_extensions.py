@@ -57,6 +57,22 @@ def test_native_link_repair_only_writes_exact_mapped_target(monkeypatch):
     assert calls==[('target','docs','u@target'),('target-api','tid',True)]
 
 
+@pytest.mark.parametrize('edited',[None,'2027-01-02T03:00:00.000Z'])
+def test_a_link_put_right_where_somebody_works_is_not_taken_for_their_edit(monkeypatch,edited):
+    """Nor does it hide an edit they had made before: that one keeps its time, and Bitport's own write gives the file its old one."""
+    import account_in_use
+    auth,db,report,_=setup_native(monkeypatch)
+    wrote,times,files=[],[],auth.target_drive('u').files()
+    files.update=lambda **kw:SimpleNamespace(execute=lambda:times.append(kw['body']['modifiedTime']))
+    auth.target_drive=lambda u:SimpleNamespace(files=lambda:files)
+    monkeypatch.setattr(account_in_use,'copy_edited',lambda *a,**kw:edited)
+    monkeypatch.setattr(account_in_use,'content_written',lambda db,user,sid:wrote.append(sid))
+    db.last_synced_modified_time=lambda *a:'2026-12-01T00:00:00.000Z'
+    r=repair.repair_verified_native_links(auth,db,SimpleNamespace(dry_run=False,keep_deletions=True,max_retries=0),report,apply=True)
+    assert r['changed']==1 and r['errors']==[]
+    assert (wrote,times)==(([],[edited]) if edited else (['sid'],['2026-12-01T00:00:00.000Z']))
+
+
 @pytest.mark.parametrize('kind',['mapping','content','same-id','dry-run'])
 def test_native_link_repair_refuses_unsafe_scope(monkeypatch,kind):
     auth,db,report,calls=setup_native(monkeypatch,mapping='other' if kind=='mapping' else 'tid',

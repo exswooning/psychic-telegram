@@ -24,6 +24,8 @@ import time
 
 import known_issues
 import repair
+from db import not_there
+from verification_reads import no_service
 
 log = logging.getLogger("pass_retry")
 
@@ -81,13 +83,16 @@ def failures(db, users: list[str], services) -> dict[str, list[tuple[str, str]]]
         return out
     marks = ",".join("?" for _ in users)
     tmarks = ",".join("?" for _ in types)
+    off = {who for who, service in not_there(db.conn) if service in services}
     for r in db.conn.execute(
             f"SELECT source_user, item_type, error_message FROM audit_log WHERE status='FAILED' "
             f"AND source_user IN ({marks}) AND item_type IN ({tmarks})", (*users, *types)).fetchall():
         text = r["error_message"] or ""
         if "Mail link scan blocked" in text:
             text = _scan_block_cause(db, r["source_user"], text)
-        out[classify(r["item_type"], text)].append((r["source_user"], r["error_message"] or ""))
+        # What is left of a service their old account lost meanwhile waits for the account, not for another round (lesson 316).
+        cls = "explained" if r["source_user"] in off and no_service(text) else classify(r["item_type"], text)
+        out[cls].append((r["source_user"], r["error_message"] or ""))
     return out
 
 

@@ -1575,6 +1575,9 @@ class _GmailMessages:
             return "CHAT" in (m.get("labelIds") or [])
         if term.startswith("in:sent after:"):      # the API takes seconds; internalDate is in milliseconds
             return "SENT" in (m.get("labelIds") or []) and int(_dated(m)) >= int(term.rsplit(":", 1)[1]) * 1000
+        if term.startswith("after:"):      # seconds too
+            first, last = (int(t.split(":")[1]) * 1000 for t in term.split())
+            return first <= int(_dated(m)) < last
         if term.startswith("filename:"):
             ext = term.split(":", 1)[1].encode()
             return bool(_re.search(rb'filename="?[^"\r\n]*\.' + ext + rb'"?', raw, _re.I))
@@ -2255,12 +2258,12 @@ class _CalEvents:
 
     def _list(self, calendarId: str = "primary", maxResults: int = 250,
               pageToken: Optional[str] = None, showDeleted: bool = False,
-              updatedMin: Optional[str] = None, syncToken: Optional[str] = None, **_):
+              updatedMin: Optional[str] = None, syncToken: Optional[str] = None, iCalUID: Optional[str] = None, **_):
         # `store` is the primary calendar; secondary calendars keep their own
         # event dicts, so existing single-calendar tests are unaffected.
         source = (self.s.store if calendarId == "primary"
                  else self.s.cal_events[calendarId])
-        rows = list(source.values())
+        rows = [e for e in source.values() if not iCalUID or e.get("iCalUID") == iCalUID]
         if syncToken is not None:
             if self.s.sync_expired:
                 raise http_error(410, "fullSyncRequired", "Sync token is no longer valid")
@@ -3208,9 +3211,9 @@ class FakeTasks(FakeService):
         return self.add_list(title)
 
     def add_task(self, list_id: str, title: str, parent: Optional[str] = None,
-                 status: str = "needsAction", due: Optional[str] = None) -> str:
+                 status: str = "needsAction", due: Optional[str] = None, updated: str = "2026-01-01T00:00:00.000Z") -> str:
         tid = self._new_id("tk")
-        rec = {"id": tid, "title": title, "status": status}
+        rec = {"id": tid, "title": title, "status": status, "updated": updated}      # Google says it of every task
         if parent:
             rec["parent"] = parent
         if due:
@@ -3310,8 +3313,14 @@ class _TaskLists:
 
 
 class _Tasks:
+    """Every write moves the task's own time, also a mere move to another place, and never back."""
+
     def __init__(self, svc):
         self.s = svc
+
+    @staticmethod
+    def _now(rec: dict) -> str:
+        return max(rec.get("updated") or "", datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"))
 
     def list(self, **kw):
         return _Call(self.s, "tasks.list", self._list, kw)
@@ -3349,7 +3358,7 @@ class _Tasks:
     def _patch(self, tasklist: str, task: str, body: dict, **_):
         for t in self.s.task_store.get(tasklist, []):
             if t["id"] == task:
-                t.update({k: v for k, v in body.items() if v is not None})
+                t.update({k: v for k, v in body.items() if v is not None}, **({"updated": self._now(t)} if body else {}))
                 for k in [k for k, v in body.items() if v is None]:      # null clears a field
                     t.pop(k, None)
                 return copy.deepcopy(t)
@@ -3371,6 +3380,7 @@ class _Tasks:
                 store[tasklist].remove(t)
                 store[to].append(t)
         rec.pop("parent", None)
+        rec["updated"] = self._now(rec)
         if parent:
             rec["parent"] = parent
         self.s._put(to, rec, previous)
@@ -3390,8 +3400,7 @@ class _Tasks:
             # what makes ordering load-bearing rather than cosmetic.
             raise http_error(400, "invalidArgument", f"unknown parent {parent}")
         tid = self.s._new_id("tk")
-        rec = dict(body)
-        rec["id"] = tid
+        rec = {**body, "id": tid, "updated": self._now({})}
         if parent:
             rec["parent"] = parent
         self.s._put(tasklist, rec, previous)

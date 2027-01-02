@@ -39,6 +39,8 @@ PLACE_PENDING = "PLACE_PENDING"
 # their own, which is the current one, and this one stays as it was that day.
 WITH_A_COLLEAGUE = "SKIPPED_WITH_A_COLLEAGUE"
 HANDED_OVER = "SKIPPED_HANDED_OVER"
+# On the record of a service as a whole: the person's account in the old Workspace does not have it (lesson 316).
+NO_SERVICE = "SKIPPED_NO_SERVICE"
 
 # How a Chat space gets built on the target.
 #
@@ -948,10 +950,11 @@ class Settings:
     # died at once -- with no way back, because the source file is gone and
     # the target copy has a different id.
     #
-    # Turning it on can only fail loudly: gmail_engine refuses to start when
-    # Drive has not migrated yet, and says to migrate Drive first. A loud
-    # refusal before the run beats a clean-looking run that quietly cost the
-    # customer every link in their mail.
+    # Mail that comes before a file it names is put right once the file has a
+    # copy (link_pending). Split mode holds such mail instead, so there
+    # gmail_engine refuses to start when Drive has not migrated yet: a loud
+    # refusal beats a clean-looking run that quietly cost the customer every
+    # link in their mail.
     rewrite_drive_links: bool = field(
         default_factory=lambda: _env_bool("REWRITE_DRIVE_LINKS", True)
     )

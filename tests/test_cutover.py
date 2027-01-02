@@ -332,6 +332,13 @@ def test_the_list_names_who_differs_in_a_group_and_asks_who_may_write_to_it(sett
     assert cutover.groups(None, db, settings)["detail"].startswith("The one group is in the new Workspace with the same people.")
     there["source"].clear()
     assert cutover.groups(None, db, settings) is None                  # no groups: nothing to say
+    # Without an administrator Google leaves out a group that nobody who signed in may look into, and says nothing (lesson 308).
+    settings.source_auth = "user"
+    unseen = cutover.groups(None, db, settings)
+    assert unseen["status"] == "unknown" and "Compare with the client's own list of groups" in unseen["detail"]
+    there["source"]["team@x.example"] = ["a@x.example"]
+    seen = cutover.groups(None, db, settings)
+    assert seen["status"] == "action" and seen["detail"].endswith("one that is not in the new Workspace come back.")
     monkeypatch.setattr(GroupMigrator, "read_groups", lambda self, side: 1 / 0)
     assert cutover.groups(None, db, settings)["status"] == "unknown"
 

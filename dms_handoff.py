@@ -82,8 +82,15 @@ def risky(gmail, ids: list[str]) -> list[str]:
     return out
 
 
+def no_mailbox(conn) -> dict[str, str]:
+    """{user: why} for whose account in the old Workspace has no mailbox (any more). There is nothing the DMS could read, and
+    nobody waits for them: one such person was held back at every catch-up, which ended with 2 and no check followed (lesson 316)."""
+    from db import not_there
+    return {who.lower(): "no mailbox in the old Workspace" for who, service in not_there(conn) if service == "gmail"}
+
+
 def nothing_owed(conn, notes: dict[str, str]) -> dict[str, str]:
-    """{user: why} for the users the DMS has nothing to carry for: no mail deferred to it by a split run
+    """{user: why} for the users the DMS has nothing to carry for: no mailbox to read, or no mail deferred to it by a split run
     (config.DEFERRED_TO_DMS) and no new source mail since their pass (assess's notes). Left out of the
     import map: an import for a user whose mail the engine already moved adds second copies of what
     Google does not recognise as the same email (a. -> b., 17 Nov 2026: 2 per user, 5 users)."""
@@ -91,10 +98,10 @@ def nothing_owed(conn, notes: dict[str, str]) -> dict[str, str]:
     owed = {r[0].lower() for r in conn.execute(
         "SELECT DISTINCT source_user FROM audit_log WHERE status=? AND item_type IN ('message','draft')",
         (DEFERRED_TO_DMS,))}
-    out = {}
+    out = no_mailbox(conn)
     for (user,) in conn.execute("SELECT source_email FROM identity_map WHERE entity_type='user' ORDER BY 1"):
         key = user.lower()
-        if key not in owed and key not in notes:
+        if key not in owed and key not in notes and key not in out:
             out[key] = "nothing owed to the DMS: no deferred mail and no new mail since its pass"
     return out
 
@@ -111,17 +118,18 @@ def assess(conn, source_gmail: Callable[[str], object],
     37 hours): the DMS carries every message now, link mail included, and dms_link_rewrite.py replaces each link email once its
     Drive is on the target. No mail pass runs first, so a user's RUNNING status is no reason to hold it, and no message is
     read to look for a link (231k raw reads); BLOCKED (cannot receive mail) and failed mail still hold."""
-    held = ledger_holds(conn)
+    off = no_mailbox(conn)
+    held = {u: why for u, why in ledger_holds(conn).items() if u not in off}
     notes: dict[str, str] = {}
     if link_mail_later:
         held = {u: why for u, why in held.items() if not why.startswith("status RUNNING")}
         for (user,) in conn.execute("SELECT source_email FROM identity_map WHERE entity_type='user' ORDER BY 1"):
-            if user.lower() not in held:
+            if user.lower() not in held and user.lower() not in off:
                 notes[user.lower()] = LINK_LATER_NOTE
         return held, notes
     for (user,) in conn.execute("SELECT source_email FROM identity_map WHERE entity_type='user' ORDER BY 1"):
         key = user.lower()
-        if key in held:
+        if key in held or key in off:
             continue
         try:
             gmail = source_gmail(user)

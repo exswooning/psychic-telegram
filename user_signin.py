@@ -151,8 +151,8 @@ def everybody(settings, fresh: bool = False) -> tuple[list[dict], bool]:
     return sorted(rows, key=lambda r: r["user"]), bool(there)
 
 
-def tried(settings) -> dict[str, tuple[str | None, str]]:
-    """Every kept sign-in, asked of Google: {address it is kept under: ("", the account's address today) while it works,
+def tried(settings, only: str = "") -> dict[str, tuple[str | None, str]]:
+    """Every kept sign-in (`only`: this one), asked of Google: {address it is kept under: ("", the account's address today) while it works,
     (AGAIN, Google's words) once it does not, (None, why) when Google did not say}. People end one in their Google account or
     with a new password; whoever runs the old Workspace, for everybody at once. Who has to sign in again counts as not signed
     in from here on (oauth_store)."""
@@ -180,7 +180,7 @@ def tried(settings) -> dict[str, tuple[str | None, str]]:
         # Each renewal brings an ID token that names the account as it is called now (measured 1 Jan 2027).
         said = _claims({"id_token": creds.id_token}) if creds.id_token else {}
         return "", (said.get("email") or who).lower()
-    asks = {who: end for end in (oauth_store.REFUSED, ".json") for who in oauth_store.signed_in(where, end)}
+    asks = {who: end for end in (oauth_store.REFUSED, ".json") for who in oauth_store.signed_in(where, end) if only in ("", who)}
     with ThreadPoolExecutor(max_workers=8) as pool:
         return dict(zip(asks, pool.map(one, asks, asks.values())))
 

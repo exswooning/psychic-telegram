@@ -58,3 +58,24 @@ def test_mail_follows_a_file_that_is_copied_again(auth, db, settings, identity, 
     tgt = auth.target_gmail(TGT_USER)
     live = [b for m, b in zip(tgt.messages.values(), _bodies(tgt)) if "TRASH" not in (m.get("labelIds") or [])]
     assert len(live) == 1 and newer.encode() in live[0] and TFID.encode() not in live[0]
+
+
+def test_an_email_the_old_mailbox_does_not_give_keeps_its_copy_and_waits(auth, db, settings, identity, monkeypatch):
+    """Its copy was put in the Trash before the old email was read: a mailbox that did not answer left nothing (lesson 317)."""
+    import domain_guard
+    monkeypatch.setattr(domain_guard, "source_domains", lambda: {settings.source_domain})
+    settings.rewrite_drive_links = True
+    settings.mail_only_with_links = False
+    box = auth.source_gmail(SRC_USER)
+    sid = box.add_message(b"Message-ID: <late@test>\r\nSubject: plan\r\nContent-Type: text/plain\r\n\r\n"
+                          b"https://docs.google.com/document/d/" + FID.encode() + b"/edit", ["INBOX"])
+    db.record_mapping(SRC_USER, "other-file", "other-copy", "file")
+    G.GmailMigrator(auth, db, settings, SRC_USER, TGT_USER).run()
+    db.record_mapping(SRC_USER, FID, TFID, "file")
+    live = lambda: [m for m in auth.target_gmail(TGT_USER).messages.values() if "TRASH" not in (m.get("labelIds") or [])]      # noqa: E731
+    box.fail_next("messages.get", 503, "backendError", times=50)
+    repair.relink_pending_mail(auth, db, settings, apply=True)
+    assert len(live()) == 1 and db.get_audit(SRC_USER, sid, "link_pending")["status"] == "LINK_PENDING"
+    box._faults.clear()
+    assert repair.relink_pending_mail(auth, db, settings, apply=True)["relinked"] == 1 and len(live()) == 1
+    assert db.get_audit(SRC_USER, sid, "link_pending")["status"] == "LINK_RESOLVED"

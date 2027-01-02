@@ -129,6 +129,8 @@ export const SigninsPanel: React.FC<{ accountId: number; onLoad?: (s: Signins) =
         {signed === 0 && ' Try it with one person first: once their page says "Done, thank you", send it to everyone.'}
         {signed > 0 && s.everybody === false && ` Google does not show Bitport who else has an account there, so compare this list
           with the client's own: people, and mailboxes such as info@.`}
+        {signed > 0 && ` A shared drive, or a group such as sales@, shows only when somebody in it has signed in: ask the client which
+          ones there are.`}
       </Typography>
       {s.localOnly && (
         <Alert severity="warning" sx={{ mb: 1 }}>

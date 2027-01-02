@@ -34,6 +34,11 @@ from typing import Callable
 
 log = logging.getLogger(__name__)
 
+# What the check says about a copy whose link names a file that came after it. Bitport's to put right, also where somebody
+# works by now (account_in_use.only_never_arrived).
+OLD_LINK = "a link opens the old file although that has a copy"
+OLD_LINKS_INSIDE = "links inside still point at the source ("
+
 # Every shape Drive hands out: /d/<id> for docs and files, /folders/<id>,
 # and the ?id= / &id= of the older open and uc links. `&amp;` because in an
 # HTML part the query separator arrives entity-encoded.
@@ -189,6 +194,11 @@ def rewrite_text(text: str, lookup: Callable[[str], str | None]) -> tuple[str, i
         return text, 0
     out, n = rewrite_bytes(text.encode("utf-8", "surrogatepass"), lookup)
     return out.decode("utf-8", "replace"), n
+
+
+def rewrite_fields(item: dict, fields, lookup: Callable[[str], str | None]) -> dict:
+    """A copy of `item` with the Drive links in these of its texts rewritten."""
+    return {**item, **{f: rewrite_text(item[f], lookup)[0] for f in fields if item.get(f)}}
 
 
 def rewrite_raw(raw_b64: str, lookup: Callable[[str], str | None]) -> tuple[str, int]:

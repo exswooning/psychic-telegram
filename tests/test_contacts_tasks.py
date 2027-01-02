@@ -207,6 +207,22 @@ class TestTasks:
         assert len(tgt.lists) == 1
 
 
+def test_a_list_google_could_not_show_for_a_moment_is_no_failure_for_good(tasks, auth, db, settings):
+    """Lesson 307: an empty list has no task whose record could take the failure's place, so it stood as "not copied" for good."""
+    import tasks_engine
+    import verify_sample
+    src = auth.source_tasks(SRC_USER)
+    src.add_list("Move")
+    src.fail_next("tasks.list", 503, "backendError", settings.max_retries + 1)
+    failed = lambda: [tuple(r) for r in db.conn.execute("SELECT item_type, error_message FROM audit_log WHERE status='FAILED'")]      # noqa: E731
+    tasks.run()
+    assert failed()[0][1].startswith("could not list tasks: ")
+    tasks_engine.TasksMigrator(auth, db, settings, SRC_USER, TGT_USER).run()
+    assert not failed()
+    check = verify_sample.Verifier(auth, db, settings, SRC_USER, TGT_USER).tasks()
+    assert not check["notCopied"] and not check["errors"]
+
+
 class TestAnExistingContactGroupIsAdopted:
     """People rejects a duplicate group name with 409 ALREADY_EXISTS rather
     than returning the existing group. Without handling that, a re-run fails
@@ -368,7 +384,7 @@ def test_the_tasks_check_names_an_unrecorded_second_copy():
         tasklists=lambda: SimpleNamespace(list=lambda **kw: SimpleNamespace(execute=lambda: {"items": [{"id": "S"}]})))
     v = V.Verifier.__new__(V.Verifier)
     v.db = SimpleNamespace(conn=SimpleNamespace(execute=lambda *a: []))
-    v.src_user, v.tgt_user, v.evidence = SRC_USER, TGT_USER, []
+    v.src_user, v.tgt_user, v.evidence, v.settings = SRC_USER, TGT_USER, [], SimpleNamespace(rewrite_drive_links=False)
     v.auth = SimpleNamespace(source_tasks=lambda u: svc, target_tasks=lambda u: svc)
     v._x = lambda fn, **kw: fn()
     v._report_progress = v._note_sample = lambda *a, **k: None

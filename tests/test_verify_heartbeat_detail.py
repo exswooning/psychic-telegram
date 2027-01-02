@@ -1,4 +1,5 @@
 """Exercise the real heartbeat callback before any item detail is available."""
+import sqlite3
 import threading
 from types import SimpleNamespace
 
@@ -58,7 +59,8 @@ def test_heartbeat_survives_initialisation_and_reports_later_item(monkeypatch):
             return r
 
     monkeypatch.setattr(V, 'Verifier', Verifier)
-    db = SimpleNamespace(all_identities=lambda: [dict(entity_type='user', source_email='u@s', target_email='u@t')])
+    db = SimpleNamespace(conn=sqlite3.connect(':memory:'),
+                         all_identities=lambda: [dict(entity_type='user', source_email='u@s', target_email='u@t')])
     lines = []
     result = V.run(None, db, SimpleNamespace(source_domain='s', target_domain='t'),
                    services=('contacts', 'tasks'), progress=lines.append)
@@ -117,7 +119,8 @@ def test_a_file_compared_inside_a_batch_is_progress(monkeypatch):
             return r
 
     monkeypatch.setattr(V, 'Verifier', Verifier)
-    db = SimpleNamespace(all_identities=lambda: [dict(entity_type='user', source_email='u@s', target_email='u@t')])
+    db = SimpleNamespace(conn=sqlite3.connect(':memory:'),
+                         all_identities=lambda: [dict(entity_type='user', source_email='u@s', target_email='u@t')])
     lines = []
     V.run(None, db, SimpleNamespace(source_domain='s', target_domain='t'), services=('tasks',), progress=lines.append)
     beat = next(line for line in lines if line.startswith('verify: heartbeat'))

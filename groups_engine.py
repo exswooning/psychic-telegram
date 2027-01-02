@@ -94,12 +94,13 @@ class GroupMigrator:
         import oauth_store
         self._readers: dict[str, tuple[str, str]] = {}
         out: dict[str, dict] = {}
+        met: set[str] = set()
         for person in oauth_store.signed_in(self.settings.user_token_dir):
-            token, seen = None, set()
+            token, seen, note = None, set(), f"groups-of:{person}"
             try:
                 while True:
-                    resp = self._ci(person).groups().memberships().searchDirectGroups(
-                        parent="groups/-", query=f"member_key_id == '{person}'", pageToken=token).execute()
+                    resp = self._ask(lambda p=person, t=token: self._ci(p).groups().memberships().searchDirectGroups(
+                        parent="groups/-", query=f"member_key_id == '{p}'", pageToken=t).execute())
                     for m in resp.get("memberships", []):
                         email = ((m.get("groupKey") or {}).get("id") or "").lower()
                         if email and email not in out:
@@ -111,8 +112,14 @@ class GroupMigrator:
                         break
             except Exception as exc:  # noqa: BLE001 - one person's refusal must not end the pass
                 log.warning("[groups] %s: their groups are unreadable, skipped (%s)", person, exc)
-                self.db.log_audit(LEDGER_USER, f"groups-of:{person}", "group", "SKIPPED",
-                                  f"no Groups permission from this person's sign-in: {exc}")
+                self.db.log_audit(LEDGER_USER, note, "group", *(
+                    ("FAILED", f"the groups of {person} could not be read: {exc}") if isinstance(exc, RuntimeError) else      # no answer
+                    ("SKIPPED", f"no Groups permission from this person's sign-in: {exc}")))
+                met.add(note)
+        # What an earlier look met is over, also for somebody who no longer signs in.
+        self.db.forget_grants(LEDGER_USER, [r[0] for r in self.db.conn.execute(
+            "SELECT item_id FROM audit_log WHERE source_user=? AND item_id LIKE 'groups-of:%'", (LEDGER_USER,))
+            if r[0] not in met], "group")
         return list(out.values())
 
     def _adminless_members(self, group_email: str) -> list[dict]:
@@ -124,7 +131,8 @@ class GroupMigrator:
         person, name = self._readers[group_email.lower()]
         out, token, seen = [], None, set()
         while True:
-            resp = self._ci(person).groups().memberships().list(parent=name, view="FULL", pageToken=token).execute()
+            resp = self._ask(lambda t=token: self._ci(person).groups().memberships().list(
+                parent=name, view="FULL", pageToken=t).execute())
             for m in resp.get("memberships", []):
                 roles = [r.get("name", "MEMBER") for r in m.get("roles", [])] or ["MEMBER"]
                 out.append({"email": ((m.get("preferredMemberKey") or {}).get("id") or "").lower(),
@@ -140,8 +148,8 @@ class GroupMigrator:
         svc = self._dir(tenant)
         out, token, seen = [], None, set()
         while True:
-            resp = svc.groups().list(customer="my_customer", maxResults=200,
-                                     pageToken=token).execute()
+            resp = self._ask(lambda t=token: svc.groups().list(customer="my_customer", maxResults=200,
+                                                               pageToken=t).execute())
             token = next_page_token(resp, token, seen, "Directory group inventory")
             out.extend(resp.get("groups", []))
             if not token:
@@ -153,8 +161,8 @@ class GroupMigrator:
         svc = self._dir(tenant)
         out, token, seen = [], None, set()
         while True:
-            resp = svc.members().list(groupKey=group_email, maxResults=200,
-                                      pageToken=token).execute()
+            resp = self._ask(lambda t=token: svc.members().list(groupKey=group_email, maxResults=200,
+                                                                pageToken=t).execute())
             token = next_page_token(resp, token, seen, "Directory group-member inventory")
             out.extend(resp.get("members", []))
             if not token:
@@ -171,8 +179,9 @@ class GroupMigrator:
         local = (source_email or "").split("@")[0]
         return f"{local}@{self.settings.target_domain}"
 
-    def _write(self, call):
-        """One Directory write, retried as every other service's is: a 503 on one insert used to cost the member."""
+    def _ask(self, call):
+        """One call, tried again as every other service's is: a 503 on one insert used to cost the member, and on one list
+        everybody in the group for a day (lesson 308)."""
         return retry_on_google_error(max_retries=self.settings.max_retries, base_delay=self.settings.base_backoff,
                                      max_delay=self.settings.max_backoff, label="groups")(call)()
 
@@ -245,7 +254,7 @@ class GroupMigrator:
                 if g.get(k):
                     body[k] = g[k]
             try:
-                created = self._write(lambda b=body: self._dir("target", write=True).groups().insert(body=b).execute())
+                created = self._ask(lambda b=body: self._dir("target", write=True).groups().insert(body=b).execute())
                 failpoints.hit("groups.created", created)
             except Exception as exc:  # noqa: BLE001
                 self.db.log_audit(LEDGER_USER, src_email, "group", "FAILED", str(exc))
@@ -263,7 +272,7 @@ class GroupMigrator:
             members = self.read_members("source", src_email)
         except Exception as exc:  # noqa: BLE001
             self.db.log_audit(LEDGER_USER, src_email, "group", "FAILED",
-                              f"members unreadable: {exc}")
+                              f"its members could not be read: {exc}")
             self.stats["failed"] += 1
             return
         if catch_up:
@@ -303,7 +312,7 @@ class GroupMigrator:
                 # Raised to the source's role, never lowered: the target's own admin may have promoted someone.
                 if _RANK.get(role, 0) > _RANK.get(already[mapped.lower()], 0):
                     try:
-                        self._write(lambda who=mapped, r=role: self._dir("target", write=True).members().patch(
+                        self._ask(lambda who=mapped, r=role: self._dir("target", write=True).members().patch(
                             groupKey=tgt_email, memberKey=who, body={"role": r}).execute())
                     except Exception as exc:  # noqa: BLE001
                         self.db.log_audit(LEDGER_USER, key, "group_member", "FAILED", f"role {role} not set: {exc}")
@@ -318,7 +327,7 @@ class GroupMigrator:
                 continue
             body = {"email": mapped, "role": m.get("role", "MEMBER")}
             try:
-                created = self._write(lambda b=body: self._dir("target", write=True).members().insert(
+                created = self._ask(lambda b=body: self._dir("target", write=True).members().insert(
                     groupKey=tgt_email, body=b).execute())
                 failpoints.hit("groups.member.created", created)
             except Exception as exc:  # noqa: BLE001

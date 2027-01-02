@@ -41,9 +41,8 @@ ISSUES = [
     ("gmail.no_message_id", "gmail", lambda t: "Missing Message-ID" in t,
      "Old email with no Message-ID header",
      "Nothing to look the copy up by, so it was not inserted blind (duplicate risk).",
-     "Match by the whole MIME tree's hash against every unclaimed target email; one exact "
-     "match is adopted, none is inserted once with a durable attempt record "
-     "(mail_identity.insert_without_message_id).", True),
+     "Match by the whole MIME tree's hash against every unclaimed target email; an exact "
+     "match is adopted, without one it is inserted like any other (mail_identity.landed).", True),
     ("gmail.unmapped_source", "gmail", lambda t: "UNMAPPED_SOURCE" in t or "has no migration mapping" in t,
      "Source email with no copy",
      "Arrived after the run, or the run stopped before it.",
@@ -452,7 +451,8 @@ def classify(service: str, item) -> str:
 
 # Bump when classification rules change. Unknown is a result, not an instruction
 # to rescan every historical finding for every newly checked message.
-CLASSIFIER_VERSION = 7       # 7: run.shared_drive_deleted, run.shared_drive_no_way_in (lesson 248)
+CLASSIFIER_VERSION = 8       # 8: run.service_off (lesson 316)
+                             # 7: run.shared_drive_deleted, run.shared_drive_no_way_in (lesson 248)
                              # 6: calendar.event_differs (lesson 244)
                              # 5: a Sheet's "cell content/style differs" is drive.native_structure (lesson 149)
 CLASSIFY_BATCH = 5000
@@ -727,6 +727,13 @@ RUN_KINDS = [
      "Before the old account goes: the user opens it from the old account and downloads it if allowed, or asks the "
      "owner to share it with the new address. Listed in the client report. Not automatic: only the owner can "
      "allow a copy.", False),
+    ("run.service_off", None,
+     lambda t: "Active session is invalid" in t or "Mail service not enabled" in t,
+     "An account had no Drive or no mailbox while this was read",
+     "Google's words for an account without a licence, or with the service switched off for it. It happens in the middle of a "
+     "run when a subscription ends or somebody takes the licence away.",
+     "Bitport leaves the service out and says so (people_left); once the account has it again the next run reads it whole, and "
+     "repair asks again for the comments and shares that were refused (retry_unreadable_reads).", True),
     ("run.not_calendar_user", None,
      lambda t: "notACalendarUser" in t or "must be signed up for Google Calendar" in t,
      "The account cannot use Google Calendar",
@@ -749,8 +756,9 @@ RUN_KINDS = [
      "kept when its Doc was copied again to a new target file, so the old copy's record blocked the new "
      "copy's comments (finance@ and it.department@, account 3, 7 Nov 2026).",
      "Fixed 2026-11-08: only an attempt against the same target file blocks (migration_comments.reconcile); "
-     "the next run copies the comments to the new file. An attempt on the SAME file is still left for a "
-     "person, since a duplicate comment is worse than a late one.", True),
+     "the next run copies the comments to the new file. On the SAME file the comment is looked for again: what is not "
+     "there ten minutes later was never written, and the next check's repair writes it. What was there and is gone was "
+     "taken out by somebody in the new Workspace, and stays so.", True),
     ("run.mail_owed_to_dms", ("message", "draft"),
      lambda t: any(m in t for m in ("Ambiguous destination Message-ID", "Unresolved Drive link mapping")),
      "Link mail left to Google's DMS",

@@ -146,9 +146,10 @@ def main(argv=None):
     db = MigrationDB(settings.db_path)
     try:
         auth = AuthManager(settings)
-        from db import mail_account
+        from db import mail_account, not_there
+        off = not_there(db.conn)
         users = [(r["source_email"], mail_account(db, r["source_email"], r["target_email"])) for r in db.all_identities()
-                 if r["entity_type"] == "user"]
+                 if r["entity_type"] == "user" and (r["source_email"], "gmail") not in off]
         if args.verify_user:
             if args.verify_user not in dict(users):
                 parser.error(f"mailbox is outside account {ACCOUNT}'s identity map")

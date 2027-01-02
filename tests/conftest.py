@@ -83,11 +83,10 @@ def settings(tmp_path) -> Settings:
     s.drive_write_qps = s.drive_read_qps = s.drive_project_qps = 10_000.0
     s.dry_run = False
     s.owned_only = True
-    # Off here, on in production. gmail_engine refuses to start when this is
-    # on and no Drive has migrated -- correct for a real run, and it would
-    # otherwise fail every mail test that never asked about rewriting. Tests
-    # that DO ask set it True and seed a Drive mapping; the production
-    # default is pinned in test_rewrite_toggle.py, not here.
+    # Off here, on in production. In split mode gmail_engine refuses to start
+    # when this is on and no Drive has migrated. Tests that DO ask about
+    # rewriting set it True; the production default is pinned in
+    # test_rewrite_toggle.py, not here.
     s.rewrite_drive_links = False
     # Same again: on in production (a user is verified as they finish), off here so a
     # migration test does not grow a checker thread it never asked for. The default is

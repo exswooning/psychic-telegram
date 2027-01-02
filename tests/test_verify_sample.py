@@ -9,6 +9,8 @@ shown to fail.
 """
 import base64
 import hashlib
+import quopri
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,6 +20,7 @@ import drive_engine
 import gmail_engine
 import tasks_engine
 import verify_sample as V
+from link_rewrite import OLD_LINK
 from tests.conftest import SRC_USER, TGT_USER
 from tests.fakes import FakePeople
 
@@ -640,6 +643,31 @@ class TestFalsePositivesFoundOnTheFirstLiveVerification:
         src = self._event(f"Agenda: https://drive.google.com/drive/folders/{self.SRC_ID}")
         tgt = self._event("Agenda: https://drive.google.com/drive/folders/1WrongWrongWrongWrongWrong12345")
         assert any("description" in d for d in V.compare_event(src, tgt, self.ident, {self.SRC_ID: self.TGT_ID}.get))
+
+    def test_a_link_that_still_opens_the_old_file_is_named_whatever_else_differs(self):
+        """It read as the same text on both sides, so as done, when its file came after it (lesson 319)."""
+        src, lookup = self._event(f"Agenda: https://drive.google.com/file/d/{self.SRC_ID}/view"), {self.SRC_ID: self.TGT_ID}.get
+        named = f"description: {OLD_LINK}"
+        assert V.compare_event(src, src, self.ident, lookup) == [named]
+        assert V.compare_event(src, src, self.ident, lookup, links=False) == []      # a migration that leaves links alone
+        edited = V.compare_event(src, self._event("Mine. " + src["description"]), self.ident, lookup)
+        assert edited[0] == named and len(edited) == 2 and "Mine." in edited[1]
+        db = SimpleNamespace(targets_for_source_id=lambda i: [self.TGT_ID] * (i == self.SRC_ID), target_for_source_id=lookup)
+        task = {"title": "Read it", "notes": src["description"], "status": "needsAction"}
+        assert V.compare_task(task, task) == [] and len(V.compare_task(task, task, db)) == 1
+        assert V.compare_task(task, {**task, "notes": task["notes"].replace(self.SRC_ID, self.TGT_ID)}, db) == []
+
+    @pytest.mark.parametrize("how", ["7bit", "base64", "quoted-printable"])
+    def test_a_link_to_any_copy_is_right_however_the_email_is_packed(self, how):
+        """A file with two copies: the one an email names was not seen in a packed text, as every email in Nepali is, so its
+        link was called wrong (lesson 318)."""
+        text = f"{'x' * 30} https://drive.google.com/file/d/{self.TGT_ID}/view".encode()      # packed, its id goes over two lines
+        pack = {"7bit": bytes, "base64": base64.encodebytes, "quoted-printable": quopri.encodestring}[how]
+        raw = b"Subject: s\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: " + how.encode() + b"\r\n\r\n" + pack(text)
+        assert how == "7bit" or self.TGT_ID.encode() not in raw
+        db = SimpleNamespace(targets_for_source_id=lambda i: ["1FirstCopyFirstCopyFirstCopy0000", self.TGT_ID],
+                             target_for_source_id=lambda i: "1FirstCopyFirstCopyFirstCopy0000")
+        assert V.copy_lookup(db, V.mail_text(raw))(self.SRC_ID) == self.TGT_ID
 
     def test_without_a_lookup_the_text_must_match_exactly(self):
         src = self._event(f"see {self.SRC_ID}")

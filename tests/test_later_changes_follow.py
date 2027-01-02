@@ -177,6 +177,24 @@ def test_a_calendar_switched_off_or_on_in_the_list_follows(team, settings, used)
     assert [k in there for k in ("hidden", "summaryOverride", "selected")] == [used] * 3, "where somebody works there, it is theirs"
 
 
+def test_a_copy_google_did_not_show_for_a_moment_still_gets_its_new_guest(team, settings):
+    """Lesson 309: unread, it was taken for a copy without guests or a Meet link. The new guest never came."""
+    old, new, _, _, catch_up = team
+    bob = {"email": BOB, "responseStatus": "accepted"}
+    plan = old.add_event("Plan", ical="plan@google.com", attendees=[bob])
+    catch_up()
+    copy = next(e for e in new.store.values() if e["iCalUID"] == "plan@google.com")
+    copy["conferenceData"] = meet = {"conferenceId": "abc-defg-hij"}
+    guests = lambda: {a["email"] for e in new.store.values() if e["iCalUID"] == "plan@google.com" for a in e["attendees"]}      # noqa: E731
+    old.edit_event(plan, attendees=[bob, {"email": EVE, "responseStatus": "needsAction"}])
+    new.fail_next("events.get", 503, "backendError", settings.max_retries + 1)
+    catch_up()
+    assert guests() == {NEW_BOB}      # nothing on a guess
+    catch_up()
+    assert guests() == {NEW_BOB, NEW_EVE}
+    assert next(e for e in new.store.values() if e["iCalUID"] == "plan@google.com")["conferenceData"] == meet
+
+
 def test_a_calendar_that_becomes_theirs_later_brings_its_older_events(team, auth, db, settings):
     """A catch-up asks for what changed since the last one. Of a calendar it had not seen before, that left out every older
     event (lesson 265)."""

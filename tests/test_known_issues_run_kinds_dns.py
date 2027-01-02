@@ -98,3 +98,11 @@ def test_an_outsiders_share_google_refused_is_named():
          '"rohan@new.example", "error": "HTTP 404 (notFound): File not found"}')
     assert known_issues.classify_failure("outsider_access", t) == "run.outsider_share_refused"
     assert known_issues.classify_failure("file", t) != "run.outsider_share_refused"
+
+
+def test_an_account_that_lost_a_service_meanwhile_is_named():
+    """Google's words while a licence is taken away in the middle of a run: no fault of the file, the comment or the email."""
+    for kind, text in (("comment", 'exhausted 6 retries on HTTP 401 (authError): "Active session is invalid. Error code: 4"'),
+                       ("message", "HTTP 400 (failedPrecondition): Mail service not enabled")):
+        assert known_issues.classify_failure(kind, text) == "run.service_off", text
+    assert "run.service_off" in {i[0] for i in known_issues.RUN_KINDS if i[-1]}      # it is asked for again by itself

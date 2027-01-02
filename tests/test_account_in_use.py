@@ -5,9 +5,13 @@ import json
 import pytest
 
 import account_in_use
+import finding_repairs
 import main
 import verification_repairs as R
-from db import utc_now
+import verify_sample as V
+from calendar_engine import CalendarMigrator
+from db import bulk_seed_identities, utc_now
+from link_rewrite import OLD_LINK, OLD_LINKS_INSIDE
 from tests.conftest import SRC_USER, TGT_USER
 from tests.test_verification_repairs import blank
 
@@ -210,3 +214,41 @@ def test_an_automatic_repair_leaves_their_changes_and_an_operators_request_does_
     assert R.due_users(db) == []                              # held back once, not checked again every minute
     R.finished_user(auth, db, settings, SRC_USER, per, None, lambda f: f, lambda m: None, requested=True)
     assert seen[1][0]["differences"] == [read] and not seen[1][1]
+
+
+def test_what_bitport_still_owes_is_told_from_what_they_may_have_changed():
+    """Links and a guest's new address are Bitport's own; until lesson 319 nothing of it was put right once somebody had
+    signed in, and the new administrator nearly always has."""
+    link, guest = f"description: {OLD_LINK}", f"attendees: ['a'] -> ['b'] ({account_in_use.GUEST_SINCE})"
+    inside = f"{OLD_LINKS_INSIDE}2 rewrite(s) due)"
+    found = {"link": [link], "both": [link, guest], "moved by them": ["start: 10 -> 11", link, guest], "theirs": ["summary: 'x' -> 'y'"],
+             "Doc": [inside, "modified time not preserved: 1 -> 2"]}
+    left = account_in_use.only_never_arrived({"any": {"missing": [1], "duplicates": [1], "differences": [
+        *({"item": k, "diffs": d} for k, d in found.items()), {"item": "file", "scope": "drive-comments", "diffs": ["comment replies differ"]}]}})
+    assert {i["item"]: i["diffs"] for i in left["any"]["differences"]} == {
+        "link": [link], "both": [link, guest], "moved by them": [link], "Doc": [inside], "file": ["comment replies differ"]}
+    assert left["any"]["missing"] == left["any"]["duplicates"] == []
+
+
+@pytest.mark.parametrize("theirs", [False, True])
+def test_a_guest_who_gets_an_account_later_is_let_into_a_meeting_of_somebody_at_work(auth, db, settings, identity, theirs):
+    """Their own answer and reminders stay. A series in which they changed a day is left alone: an import would cancel it."""
+    settings.source_read_only = True
+    src, tgt = auth.source_calendar(SRC_USER), auth.target_calendar(TGT_USER)
+    eid = src.add_event("Weekly", ical="weekly@google.com", organizer=SRC_USER, recurrence=["RRULE:FREQ=WEEKLY"], attendees=[
+        {"email": SRC_USER, "responseStatus": "accepted"}, {"email": "ben@tenanta.com", "responseStatus": "needsAction"}])
+    CalendarMigrator(auth, db, settings, SRC_USER, TGT_USER).run()
+    [copy] = tgt.store.values()
+    copy["attendees"][0]["responseStatus"], copy["reminders"] = "declined", {"useDefault": False, "overrides": [{"method": "popup", "minutes": 5}]}
+    if theirs:
+        tgt.add_event("Weekly, later that day", ical="weekly@google.com", organizer=TGT_USER, recurring_event_id=copy["id"])
+    bulk_seed_identities(db, [("ben@tenanta.com", "ben@tenantb.com")])
+    said = lambda: V.compare_event(src.store[eid], tgt.store[copy["id"]], lambda who: db.resolve_identity(who) or who)      # noqa: E731
+    assert account_in_use.GUEST_SINCE in said()[0]
+    found = account_in_use.only_never_arrived({"calendar": {"differences": [{"source": eid, "target": copy["id"], "diffs": said()}]}})
+    got = finding_repairs.repair_calendar(auth, db, account_in_use.careful(settings), SRC_USER, found["calendar"], apply=True)
+    now = tgt.store[copy["id"]]
+    assert not got["errors"] and bool(said()) is theirs and got["changed"] == (not theirs)
+    assert [(a["email"], a["responseStatus"]) for a in now["attendees"]] == [
+        (TGT_USER, "declined"), ("ben@tenanta.com" if theirs else "ben@tenantb.com", "needsAction")]
+    assert now["reminders"]["overrides"][0]["minutes"] == 5 and len([e for e in tgt.store.values() if e["status"] != "cancelled"]) == 1 + theirs

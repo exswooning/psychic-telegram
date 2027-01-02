@@ -22,6 +22,9 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from config import NO_SERVICE
+from db import not_there
+
 HERE = Path(__file__).resolve().parent
 SERVICES = ("drive", "gmail", "calendar", "contacts", "tasks", "directory")
 BUCKETS = ("missing", "extras", "differences", "duplicates", "notCopied", "errors")      # of a saved check
@@ -95,6 +98,7 @@ REMAINDER = {
                            "current copy, and this person's stays as it was that day",
     "SKIPPED_ORPHAN_EXCEPTION": "a changed day of a repeating event whose series is not on the target",
     "SKIPPED_NO_ACCESS": "the person has no licence or mailbox for that service",
+    NO_SERVICE: "the person's account in the old Workspace does not have that service (any more)",
     "SKIPPED_SERVICE_UNAVAILABLE": "the service is off for that person on the target",
     "OWED_STORAGE": "waits for storage on the target",
     "LINK_SCAN_ENCRYPTED": "an encrypted email: its links cannot be read, so it went through Google's import as it is",
@@ -153,8 +157,9 @@ def assess(conn, accepted: list[dict] | None = None, dms_failed: int | None = No
     def note(user, service, t):
         if t and t > last_write.get((user, service), ""):
             last_write[(user, service)] = t
-    for u, kind, t in _rows(conn, "SELECT source_user, item_type, MAX(timestamp) FROM audit_log "
-                                  "GROUP BY source_user, item_type") or []:
+    off = not_there(conn)
+    for u, kind, t in _rows(conn, "SELECT source_user, item_type, MAX(timestamp) FROM audit_log WHERE status<>? "
+                                  "GROUP BY source_user, item_type", (NO_SERVICE,)) or []:
         note(u, SERVICE_OF.get(kind), t)
     for u, t in _rows(conn, "SELECT source_user, MAX(checked_at) FROM mail_reconciliation_items GROUP BY source_user") or []:
         note(u, "gmail", t)
@@ -170,6 +175,8 @@ def assess(conn, accepted: list[dict] | None = None, dms_failed: int | None = No
     for user in sorted(users):
         state = "PARITY"
         for svc in services:
+            if off.get((user, svc)) is False:      # the old account never had it: nothing to migrate, nothing to compare
+                continue
             row = checks.get((user, svc))
             verdict = row["verdict"] if row else "NOT_VERIFIED"
             changed = max(last_write.get((user, svc), ""), last_write.get((user, None), ""))

@@ -14,7 +14,7 @@ import logging
 import re
 import sqlite3
 
-from account_in_use import content_written
+from account_in_use import content_written, keeps
 from db import utc_now
 from pagination import every_permission
 from verification_reads import error_detail, status_of
@@ -52,11 +52,13 @@ def record(db, user, service, item, state, detail):
 
 
 def repair_tasks(auth, db, settings, user, result, apply=False):
+    from link_rewrite import rewrite_fields
     from verify_sample import compare_task, _stop_check
 
     out = {"candidates": 0, "changed": 0, "verified": 0, "errors": []}
     target = _target(db, settings, user)
     src, tgt = auth.source_tasks(user), auth.target_tasks(target)
+    linked = db if settings.rewrite_drive_links else None
     lists = list(
         db.conn.execute(
             "SELECT source_id,target_id FROM id_mapping WHERE source_user=? AND type='task_list'",
@@ -103,8 +105,9 @@ def repair_tasks(auth, db, settings, user, result, apply=False):
             )
             if source.get("parent") and not desired_parent:
                 raise RuntimeError("Parent task is not mapped; repair the parent first")
-            differences = compare_task(source, before)
-            body = {f: source.get(f) or "" for f in ("title", "notes", "status")}
+            differences = compare_task(source, before, linked)
+            texts = rewrite_fields(source, ("title", "notes"), db.target_for_source_id) if linked else source
+            body = {f: texts.get(f) or "" for f in ("title", "notes", "status")}
             body["due"] = source.get(
                 "due"
             )  # explicit null clears a target-only due date
@@ -140,7 +143,7 @@ def repair_tasks(auth, db, settings, user, result, apply=False):
                     db.record_mapping(user, sid, tid, "task")
                 out["changed"] += 1
             after = tgt.tasks().get(tasklist=pair["target_id"], task=tid).execute()
-            remaining = compare_task(source, after)
+            remaining = compare_task(source, after, linked)
             if (after.get("parent") or None) != desired_parent:
                 remaining.append("parent task differs")
             fresh = src.tasks().get(tasklist=pair["source_id"], task=sid).execute()
@@ -1561,6 +1564,7 @@ def readd_cancelled_guests(auth, db, settings, user, result, apply=False) -> dic
 def repair_calendar(auth, db, settings, user, result, apply=False):
     """Repair exact calendar mappings, subscriptions, settings and missing ACLs."""
     from calendar_engine import CalendarMigrator, googles_own, list_settings, whom
+    from link_rewrite import OLD_LINK
     from verification_coverage import pages
     from types import SimpleNamespace
     from verify_sample import _stop_check
@@ -1600,9 +1604,12 @@ def repair_calendar(auth, db, settings, user, result, apply=False):
                 raise RuntimeError("Event mapping changed before its copy was repaired")
             cal, _, eid = row[0].partition("::")
             before = gm.stats["updated"]
-            gm._patch_existing(eid, item["target"], gm._retry(
-                lambda: gm.src.events().get(calendarId=cal, eventId=eid).execute()),
-                "primary" if cal == "primary" else db.get_target_id(user, cal, "calendar"), cal)
+            there = "primary" if cal == "primary" else db.get_target_id(user, cal, "calendar")
+            if all(OLD_LINK in str(d) for d in item["diffs"]):
+                gm.relink(item["target"], there)
+            else:
+                (gm.let_guest_in if keeps(settings) else gm._patch_existing)(eid, item["target"], gm._retry(
+                    lambda: gm.src.events().get(calendarId=cal, eventId=eid).execute()), there, cal)
             out["changed"] += gm.stats["updated"] - before
         except Exception as exc:      # noqa: BLE001 - one event failing never stops the rest
             out["errors"].append(error_detail(exc))

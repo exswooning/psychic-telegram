@@ -41,7 +41,7 @@ from sample_budget import Budget
 from pagination import next_page_token
 from people_left import ended_there
 from link_rewrite import rewrite_raw
-from verification_reads import error_detail, status_of
+from verification_reads import error_detail, status_of, until_gone
 from resilience import (PermanentAPIError, RateLimiter, TransportExhausted,
                         retry_on_google_error, shutdown_requested)
 
@@ -162,6 +162,7 @@ class GmailMigrator:
     # safe for every instance -- including ones built without __init__ (tests do).
     # __init__ replaces it with the run's own when a sample is asked for.
     budget = Budget(None)
+    gone = ""      # verification_reads.until_gone
 
     def __init__(self, auth, db, settings: Settings, source_user: str, target_user: str):
         # A person split on the User map: mail goes to its own account. A tool that hands any other
@@ -242,13 +243,14 @@ class GmailMigrator:
         progress.tick(self.source_user, "gmail", n)      # the heartbeat oversight's stall check reads
 
     def _retry(self, fn, before_retry=None, label=None):
-        return retry_on_google_error(
-            max_retries=self.settings.max_retries,
-            base_delay=self.settings.base_backoff,
-            max_delay=self.settings.max_backoff,
-            before_retry=before_retry,
-            label=label or "gmail",
-        )(fn)()
+        with until_gone(self, "gmail"):
+            return retry_on_google_error(
+                max_retries=self.settings.max_retries,
+                base_delay=self.settings.base_backoff,
+                max_delay=self.settings.max_backoff,
+                before_retry=before_retry,
+                label=label or "gmail",
+            )(fn)()
 
     # -- labels: created parent-first so 'Clients/Acme/2024' resolves ----------
     def sync_labels(self) -> None:
@@ -350,6 +352,17 @@ class GmailMigrator:
                 self.db.setting_carried(self.source_user, key, look(l), look({**copy, **body, **(done or {})}))
             self.stats["labels_followed"] = self.stats.get("labels_followed", 0) + 1
 
+    def _labels_there(self, tid: str) -> list[str] | None:
+        """The labels a copy has by now, None for one that somebody deleted. No API sets a coloured star."""
+        try:
+            labels = self._retry(lambda: self.tgt.users().messages().get(
+                userId="me", id=tid, format="minimal").execute(), label="gmail.messages.get").get("labelIds") or []
+        except PermanentAPIError as exc:
+            if status_of(exc) != 404:
+                raise
+            return None
+        return None if "TRASH" in labels else [l for l in labels if l not in SUPERSTARS]
+
     def _map_label_ids(self, label_ids: list[str]) -> list[str]:
         label_map = self.db.get_label_map(self.source_user)
         out = []
@@ -439,6 +452,8 @@ class GmailMigrator:
             return None
         found = [m["id"] for m in (resp.get("messages") or [])
                  if m["id"] != ignore]
+        if ignore is not None:      # nor the one the repair before this put there: an email can be due more than once (lesson 317)
+            found = [i for i in found if self._labels_there(i) is not None]
         if getattr(self, "recover_unmapped", False):
             if found:
                 # Gmail returns at most 100 candidates. Probe just those IDs
@@ -580,7 +595,9 @@ class GmailMigrator:
         def adopt_if_already_delivered():
             nonlocal replacing
             if not msgid:
-                return None
+                from mail_identity import landed
+                existing = landed(self, source_id, raw)
+                return {"id": existing, "adopted": True} if existing else None
             existing = self._find_by_message_id(msgid, ignore=replacing)
             if not existing:
                 return None
@@ -634,11 +651,8 @@ class GmailMigrator:
             userId="me", body=body, media_body=media,
             internalDateSource="dateHeader").execute(), user=self.source_user)
         try:
-            if not msgid:
-                if self.settings.mail_only_with_links or not source_id:
-                    raise RuntimeError("Missing-ID delivery requires a source identity and qualified non-split path")
-                from mail_identity import insert_without_message_id
-                return insert_without_message_id(self, source_id, raw, insert)
+            if not msgid and (self.settings.mail_only_with_links or not source_id):
+                raise RuntimeError("Missing-ID delivery requires a source identity and qualified non-split path")
             if (getattr(self, "recover_unmapped", False) or self.settings.mail_only_with_links
                     or self._may_have_landed(source_id) or self._target_holds_unknown_mail()):
                 adopted = adopt_if_already_delivered()
@@ -808,6 +822,11 @@ class GmailMigrator:
             from verification_reads import gmail_raw
             _, full = gmail_raw(self.src, mid, lambda fn: self._retry(fn, label="gmail.messages.get"))
         except (PermanentAPIError, RuntimeError) as exc:
+            if already:      # only its links were to be corrected: the copy stands, and so does its record
+                if self._source_message_gone(exc):
+                    self.db.log_audit(self.source_user, mid, "link_pending", "LINK_RESOLVED", "deleted in the old mailbox since")
+                self._bump("failed")
+                return
             if self._source_message_gone(exc):
                 self._record_source_gone(mid, exc)
             else:
@@ -853,7 +872,7 @@ class GmailMigrator:
             # files had not migrated yet) is not retried once its row
             # exists. Re-check the TARGET copy for source ids if that
             # becomes real; it costs one extra fetch per message.
-            if self.db.already_repaired(self.source_user, mid):
+            if self.db.already_repaired(self.source_user, mid) and not getattr(self, "due_again", False):
                 self._bump("skipped")
                 return
             _, would = rewrite_raw(raw, self._drive_link_target)
@@ -861,6 +880,13 @@ class GmailMigrator:
                 self._bump("skipped")
                 return
             try:
+                # Whoever reads it there has the last word: what they deleted stays deleted, and the corrected copy
+                # keeps what they made of the first one (read, starred, put away, labelled) (lesson 317).
+                there = self._labels_there(already)
+                if there is None:
+                    self.db.log_audit(self.source_user, mid, "link_pending", "LINK_RESOLVED", "deleted in the new mailbox")
+                    self._bump("skipped")
+                    return
                 # Trash, not delete: recoverable for 30 days if this turns out
                 # to be the wrong call. The corrected copy is inserted below.
                 self._retry(lambda t=already: self.tgt.users().messages().trash(
@@ -879,8 +905,9 @@ class GmailMigrator:
             # "message" let the message's own SUCCESS row overwrite it
             # moments later -- the repair erased its own record, and the
             # check that looks for repairs reported none while 38 had run.
-            self.db.log_audit(self.source_user, mid, "link_repair", "SUCCESS",
-                              f"{would} link(s) needed repointing; old copy trashed {already}")
+            before = self.db.get_audit(self.source_user, mid, "link_repair")      # those an earlier repair put there stay known
+            self.db.log_audit(self.source_user, mid, "link_repair", "SUCCESS", "; ".join(filter(None, (
+                f"{would} link(s) needed repointing; old copy trashed {already}", before and before["error_message"]))))
         # `raw` is already base64url, and `body["raw"]` wants base64url --
         # decoding it only to re-encode the identical bytes doubled peak
         # memory per message and burned CPU on every one. The decode is now
@@ -943,7 +970,7 @@ class GmailMigrator:
                                   f"{rewritten} Drive link(s) repointed at "
                                   f"the target copy")
         approx_bytes = (len(raw) * 3) // 4
-        mapped_labels = self._map_label_ids(label_ids)
+        mapped_labels = there if already else self._map_label_ids(label_ids)
 
         if self.settings.dry_run:
             log.info("[DRY RUN] would insert message %s", mid)
@@ -1408,16 +1435,15 @@ class GmailMigrator:
 
     def run(self, delta: bool = False, since_epoch_days: int = 0,
             drive_in_scope: bool = True) -> dict:
-        # Link rewriting resolves source file ids through id_mapping, so Drive
-        # has to have run first. Checked here, before a single message is
-        # inserted, because the damage is not recoverable by re-running: an
-        # inserted message is skipped by the dedup on every later pass, so
-        # mail migrated ahead of Drive keeps links pointing at the source
-        # tenant permanently, and the run reports full success while doing it.
+        # Link rewriting resolves source file ids through id_mapping, so Drive goes first. An email that comes before its
+        # file notes the link (link_pending) and is put right once the file has a copy (repair.relink_pending_mail), also
+        # when nobody's file has one yet: the first person to sign in may have none of their own (lesson 320).
         #
-        # A flag that silently does nothing is worse than one that is off --
-        # off is at least honest about it.
-        if self.settings.rewrite_drive_links and not self.db.has_drive_mappings():
+        # Not in split mode: an email whose link cannot be resolved is held there, and with no file migrated that is every
+        # one. Checked here, before a single message is inserted. A flag that silently does nothing is worse than one that
+        # is off -- off is at least honest about it.
+        if (self.settings.rewrite_drive_links and self.settings.mail_only_with_links
+                and not self.db.has_drive_mappings()):
             # Only a problem when Drive is coming. Drive runs before Gmail in
             # the same dispatch, so if it was in scope its mappings exist by
             # now and this never fires. If it is NOT in this migration at all

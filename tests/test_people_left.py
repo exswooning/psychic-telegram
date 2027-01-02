@@ -176,6 +176,24 @@ def test_a_new_account_deleted_later_is_said_although_they_had_left_already(run)
     assert (status, times) == ("open", 2) and "rohan@x.example is switched off in the old Workspace and rohan.b@" in said
 
 
+def test_nobody_is_left_out_for_a_licence_google_says_nothing_about(run, monkeypatch):
+    """An Education Workspace's licences are not on the list Bitport can read, and a list that cannot be read names nobody."""
+    def google(says):
+        monkeypatch.setattr("tenant_inventory.licenses", says)
+        return people_left.no_licence(run.db, run.st, ROHAN, NEW_ROHAN)
+    assert google(lambda *_: ({}, "")) == google(lambda *_: ({}, "HTTP 403")) == google(lambda *_: 1 / 0) == ""
+    assert google(lambda *_: ({NEW_ROHAN: "Business"}, "")) == ""
+    why = google(lambda *_: ({"boss@new.x.example": "Business"}, ""))
+    assert why == f"{NEW_ROHAN} has no licence in the new Workspace"      # it had one: the email is there
+    people_left.leave_out(run.db, run.st, ROHAN, why)
+    assert run.go().people == [BOSS] and "give the account a licence again" in _said()[0][2]
+    google(lambda *_: ({}, "HTTP 403"))
+    assert run.go().people == [BOSS] and _said()[0][0] == "open"      # not known is not "there is one again"
+    google(lambda *_: ({NEW_ROHAN: "Business"}, ""))
+    got = run.go()
+    assert got.people == [BOSS, ROHAN] and got.days == _days_since_the_full_run() and _said()[0][0] == "resolved"
+
+
 def test_who_has_not_been_migrated_yet_is_tried_by_a_full_run(run):
     """Their first run makes the new account, and says itself what it could not read."""
     with run.db.write() as c:
@@ -358,17 +376,20 @@ def test_whether_it_was_ended_is_not_guessed(run, monkeypatch):
     assert _ended(run, ROHAN) == [None]
 
 
-def test_without_an_administrator_only_their_own_sign_in_tells(run):
-    run.st.source_auth = "user"
-
-    def signed_in(who):
-        if who != ROHAN:
-            raise RuntimeError(f"{who} has not signed in")
-        about = SimpleNamespace(get=lambda fields: SimpleNamespace(execute=lambda num_retries=0: {
-            "user": {"emailAddress": who.title()}}))
-        return SimpleNamespace(about=lambda: about)
-    run.day.auth.source_drive = signed_in
-    assert _ended(run, ROHAN, BOSS) == [True, None]
+def test_without_an_administrator_only_their_own_sign_in_tells(alone, monkeypatch):
+    """The sign-in itself, whatever their account has: with their Drive switched off in the old Workspace, every share with
+    them that was ended stayed in the new one (lesson 322)."""
+    monkeypatch.setattr(alone.day.auth, "source_drive", lambda who: pytest.fail("their Drive can be switched off"), raising=False)
+    assert _ended(alone, ROHAN, NEW_ROHAN, NINA) == [True, True, True]                 # Nina: nobody this migration knows
+    alone.called[ROHAN] = "rohan@elsewhere.example"                                    # has another address there now
+    assert _ended(alone, ROHAN, BOSS) == [False, True]
+    alone.called.clear()
+    alone.google[ROHAN] = OSError("no network")
+    assert _ended(alone, ROHAN) == [None] and alone.signed_in() == [BOSS, ROHAN]
+    alone.google[ROHAN] = ENDED
+    assert _ended(alone, ROHAN, BOSS) == [None, True] and alone.signed_in() == [BOSS]
+    alone.google.clear()                                                               # and it works again
+    assert _ended(alone, ROHAN) == [True] and alone.signed_in() == [BOSS, ROHAN]
 
 
 # -- without an administrator of the old Workspace (lesson 274) ---------------------------------------------------------
@@ -445,6 +466,21 @@ def test_who_never_signed_in_is_taken_in_once_they_do(alone):
     assert got.people == got.accounts == [BOSS, NINA, ROHAN]
 
 
+def test_whose_sign_in_only_brought_a_shared_drive_has_lost_no_account(alone):
+    """Somebody signs in after the start and the next catch-up migrates the shared drive only they are in: it stands under their
+    name before they have an account, and that read as an account deleted since (lesson 303)."""
+    alone.sign_in(NINA)
+    for what, to, kind, lies_in in (("d", "D", "shared_drive", None), ("f", "F", "folder", "D"), ("x", "X", "file", "F"),
+                                    ("x::1", "C", "comment", None)):
+        alone.db.record_mapping(NINA, what, to, kind, parent_target_id=lies_in)
+    with alone.db.write() as c:
+        c.execute("INSERT INTO identity_map(source_email, target_email) VALUES (?, 'nina@new.x.example')", (NINA,))
+    got = alone.go(delta=False, only=[NINA])
+    assert got.people == got.accounts == [NINA] and _said() == [] and _row(alone, NINA)["entity_type"] == "user"
+    alone.db.record_mapping(NINA, "own", "OWN", "file", parent_target_id="nina's My Drive")
+    assert alone.go().people == [BOSS, ROHAN] and "nina@new.x.example was deleted" in _said()[0][2]      # now it did go
+
+
 def test_without_an_administrator_an_account_deleted_in_the_new_workspace_is_not_made_again(alone):
     """Nothing was looked at on this route, so every catch-up would have made it again, empty and with a licence."""
     alone.go()
@@ -474,9 +510,33 @@ def test_without_an_administrator_another_address_in_the_old_workspace_is_follow
     assert alone.db.resolve_identity("rohan@moved.example") == NEW_ROHAN
 
 
-def test_everyone_signed_out_at_once_marks_nobody(alone):
-    """An app removed or blocked: the check before a run stops it (readiness), and the watch says it once."""
+def test_everyone_signed_out_at_once_is_left_out_until_they_are_back(alone):
+    """An app removed or blocked: the check before a run stops it (readiness), unless somebody signed in whom nobody took in yet.
+    Then everyone was tried at every catch-up, without a sign-in, and failed (lesson 304)."""
     alone.go()
     alone.google.update(dict.fromkeys((BOSS, ROHAN), ENDED))
-    alone.go()
-    assert alone.signed_in() == [] and [_row(alone, w)["entity_type"] for w in (BOSS, ROHAN)] == ["user", "user"]
+    got = alone.go()
+    assert got.people == got.accounts == [] and alone.signed_in() == [] and _said() == []
+    alone.google.clear()
+    assert alone.go().people == [BOSS, ROHAN]
+
+
+@pytest.mark.parametrize("others", ["switched off in the old Workspace", "there are none", "the old Workspace ended"])
+def test_a_deleted_new_account_is_not_made_again_when_nobody_else_is_left_either(run, others):
+    """Two people, both out of reach at the same time: that was "everybody at once", so nobody was left out, and the deleted
+    account was made again, empty and with a licence, where the real one could have come back (lesson 304)."""
+    run.go()
+    key, theirs = run.day.new.find(NEW_ROHAN)
+    del run.day.new.all[key]
+    if others == "there are none":
+        with run.db.write() as c:
+            c.execute("DELETE FROM identity_map WHERE source_email=?", (BOSS,))
+    else:
+        run.day.old.off |= {BOSS, ROHAN} if others == "the old Workspace ended" else {BOSS}
+    tried = [BOSS] if others == "the old Workspace ended" else []      # and failed, so a person hears of it
+    for delta in (True, False):
+        got = run.go(delta=delta)
+        assert got.people in (tried, []) and got.accounts == tried and _row(run, ROHAN)["entity_type"] == "left"
+    run.day.new.all[key] = theirs
+    run.day.old.off.clear()
+    assert run.go().people == ([ROHAN] if others == "there are none" else [BOSS, ROHAN])

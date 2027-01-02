@@ -311,6 +311,12 @@ class Acceptance:
     def ready(self):
         return not self.errors
 
+    def without(self, services):
+        """This, for what is left once `services` cannot be read any more; None when nothing is."""
+        self.services = tuple(s for s in self.services if s not in services)
+        self.before = {key: v for key, v in self.before.items() if key[0] not in services}
+        return self if self.services else None
+
     def finish(self, *, repair=True, progress=print):
         import verify_sample as V
         import verification_repairs as R
@@ -380,7 +386,7 @@ class Acceptance:
                 else "modified",
             }
             for key in sorted(set(self.before) | set(after))
-            if self.before.get(key) != after.get(key)
+            if self.before.get(key) != after.get(key) and key[0] not in read_errors      # not read to its end: nothing was "removed"
         ]
         verdict, reasons = V.verdict_of({self.source: per}, wanted)
         # Service success cannot certify an item that never reached the ledger.

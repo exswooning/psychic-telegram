@@ -47,7 +47,9 @@ def test_only_googles_404_reads_as_gone(error, gone):
 
 @pytest.mark.parametrize("text, status", [
     (f"HTTP 404 (notFound): File not found: {ID}.", 404), (f"<HttpError 403 when requesting https://x/files/{ID}>", 403),
-    (f"exhausted 6 retries on HTTP 503 (backendError): {ID}", 503), (f"Unresolved Drive link mapping: {ID}", None), (None, None)])
+    (f"exhausted 6 retries on HTTP 503 (backendError): {ID}", 503),
+    (f"exhausted 6 retries on HTTP 403 (userRateLimitExceeded): {ID}", 429),      # "slow down" refuses nothing (lesson 310)
+    (f"HTTP 403 (storageQuotaExceeded): {ID}", 403), (f"Unresolved Drive link mapping: {ID}", None), (None, None)])
 def test_a_text_on_record_reads_like_the_error_itself(text, status):
     assert status_of(text) == status
 

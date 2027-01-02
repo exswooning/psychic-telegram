@@ -266,9 +266,9 @@ def _migrate_log(tmp_path, lines):
 
 def _beat(minute, rate, user="ward12@s.example", stalled=30):
     import progress
-    progress._reset()
-    progress.start(user, "drive", now=0)
-    line = progress.heartbeat_lines({"driveTargetRate": rate}, now=stalled)[0]
+    with progress.at_work(user):
+        progress.tick(user, "drive", now=0)
+        line = progress.heartbeat_lines({"driveTargetRate": rate}, now=stalled)[0]
     return f"2026-11-09 11:{minute:02d}:00,000 INFO    [heartbeat] migrate: {line}\n"
 
 
@@ -294,6 +294,20 @@ def test_a_migrating_user_with_no_progress_is_caught_by_the_existing_stall_check
     c = ctx(db, tmp_path, active_jobs=lambda: [{"account_id": 3, "job_name": "migrate"}])
     [f] = O.watch_slow_file(c)
     assert "no progress for 700s on ward12@s.example" in f["title"]
+
+
+def test_who_is_through_is_not_called_stuck_while_the_next_pass_runs():
+    """8 Dec 2026, notices 730, 763 and 768: a line about somebody whose Drive was done went on counting during the mail pass,
+    because a repair had counted something for them afterwards. Nor is anybody stuck as whom a shared drive was read."""
+    import progress
+    lines = lambda: [s["user"] for s in progress.snapshot()]  # noqa: E731
+    with progress.at_work("ann@old.example"), progress.at_work("ann@old.example"):      # two shared drives read as one person
+        progress.tick("ann@old.example", "drive", 3)
+        progress.tick("ben@old.example", "drive", 1)      # a repair after Ben's pass
+        assert lines() == ["ann@old.example"]
+    assert lines() == []
+    progress.tick("ann@old.example", "drive")
+    assert lines() == []
 
 
 # -- faults a run survives: fallbacks and dropped settings ---------------------------------------------

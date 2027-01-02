@@ -9,6 +9,7 @@ import drive_engine
 import main
 import parity_gate
 import shared_drives
+from config import NO_SERVICE
 from db import bulk_seed_identities
 
 OLD, NEW = "{}@tenanta.com".format, "{}@tenantb.com".format
@@ -72,6 +73,62 @@ def test_whose_a_drive_is(w, members, changed_by, asked):
     assert got == {who: ["sales"] if who == asked else [] for who in (ANN, BEN)}
 
 
+@pytest.mark.parametrize("unread, as_what", [("permissions.list", "writer"), ("drives.list", "writer"), ("files.list", "reader")])
+def test_what_google_does_not_answer_decides_nothing(w, unread, as_what):
+    """A partner's drive in which Ann works. While Google did not say who manages it, the next best question made it ours: the
+    partner's whole drive would have arrived as the client's own. Where that failed too, it stood among the failures for good
+    (lesson 306)."""
+    w.drive("partner", {THEM: "organizer", ANN: as_what}, [ANN if as_what == "writer" else THEM])
+    w.src.fail_next(unread, 500, "backendError", 1)
+    main._migrate_shared_drives(w.db, w.auth, w.settings)
+    assert w.new() == []
+    [left] = parity_gate.assess(w.db.conn)["differences"]      # not settled, and said so, until a run can tell
+    assert left["kind"] == "run.failed" and "could not be read" in left["detail"]
+    # Nor is it an outsider's meanwhile, whose files are seen to one by one.
+    assert "partner" in set(shared_drives.ours(*w.args)) | shared_drives.undecided(w.db, {"partner"})
+    w.sign_in()
+    main._migrate_shared_drives(w.db, w.auth, w.settings, True)
+    assert w.new() == [] and not parity_gate.assess(w.db.conn)["differences"]
+    assert w.ours() == {} and not shared_drives.undecided(w.db, {"partner"})
+
+
+def test_an_own_drive_google_says_nothing_about_comes_with_the_next_run(w):
+    w.drive("sales", {DAN: "organizer", ANN: "writer", BEN: "writer"}, [BEN])
+    w.src.fail_next("permissions.list", 500, "backendError", 2)      # Ann's question and Ben's
+    main._migrate_shared_drives(w.db, w.auth, w.settings)
+    assert w.new() == []
+    w.sign_in()
+    main._migrate_shared_drives(w.db, w.auth, w.settings, True)
+    assert w.new() == ["Sales"] and not parity_gate.assess(w.db.conn)["differences"]
+
+
+def test_who_lost_their_drive_is_asked_nothing_more(w, monkeypatch):
+    """Ann's Drive goes away between the list of her drives and the question whose they are: Ben, who is in Sales too, is asked, and
+    from the next run on nobody acts as her (lesson 316)."""
+    w.drive("sales", {DAN: "organizer", ANN: "writer", BEN: "reader"}, [BEN])
+    real = shared_drives.SharedDriveMigrator._members
+
+    def members(mig, drive_id, *a, **k):
+        if mig.admin_user == ANN:
+            raise RuntimeError('exhausted 6 retries on HTTP 401 (authError): "Active session is invalid. Error code: 4"')
+        return real(mig, drive_id, *a, **k)
+    with monkeypatch.context() as m:
+        m.setattr(shared_drives.SharedDriveMigrator, "_members", members)
+        assert w.ours() == {"sales": BEN}
+    w.db.log_audit(ANN, ANN, "drive", NO_SERVICE, "")
+    mig = next(m for m in shared_drives.migrators(*w.args) if m.admin_user == BEN)
+    assert mig._can_act(BEN) and not mig._can_act(ANN)
+
+
+def test_one_migrated_stays_ours_when_everybody_in_it_signed_out(w):
+    """Ben holds a file of it. With Ann gone nobody was told of the drive any more, and his file was an outsider's."""
+    w.drive("sales", {ANN: "organizer"}, [ANN])
+    main._migrate_shared_drives(w.db, w.auth, w.settings)
+    (w.signed / f"{ANN}.json").unlink()
+    w.src.shared_drives.pop("sales")      # what Ben is told
+    assert w.ours() == {"sales": ""} and w.new() == ["Sales"]
+
+
 def test_one_already_migrated_stays_ours(w):
     """Its manager of ours left it and a partner's people took over: what changes in it still has to follow."""
     w.drive("sales", {THEM: "organizer", ANN: "writer"}, [THEM])
@@ -86,6 +143,9 @@ def test_bitports_own_drives_over_there_are_not_the_old_workspaces(w):
     """Copies pass through a drive of the new Workspace in which the old account is a manager."""
     w.drive("passing", {ANN: "organizer"}, [ANN])
     w.tgt.shared_drives["passing"] = w.src.shared_drives["passing"]
+    assert w.ours() == {}
+    w.src.shared_drives["passing"]["name"] = "MIGRATION-STAGING-ann"      # the new side's list cannot be had: its name tells
+    w.auth.target_drive = lambda *a: 1 / 0
     assert w.ours() == {}
 
 

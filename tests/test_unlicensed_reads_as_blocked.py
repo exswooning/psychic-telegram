@@ -53,6 +53,11 @@ class TestWhatCountsAsBlocked:
     def test_the_gmail_symptom_still_is(self):
         assert main.is_blocked_externally(GMAIL_NO_MAILBOX)
 
+    def test_calendars_word_for_it_is_too(self):
+        """Read as a failure, an account without a licence was FAILED by its calendar alone (lesson 313)."""
+        assert main.is_blocked_externally(RuntimeError(
+            'HTTP 403 (notACalendarUser): The user must be signed up for Google Calendar.'))
+
     def test_a_target_account_that_was_never_created_is_too(self):
         assert main.is_blocked_externally(NO_TARGET_ACCOUNT)
 

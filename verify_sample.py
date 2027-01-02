@@ -49,10 +49,11 @@ from email.utils import parsedate_to_datetime
 from email.parser import BytesHeaderParser
 from googleapiclient.http import MediaIoBaseDownload
 import user_signin
+from account_in_use import GUEST_SINCE
 from config import HANDED_OVER, WITH_A_COLLEAGUE
 from contacts_engine import ALSO, PERSON_FIELDS, STARRED, _contact_write_body, _groups_of, _photo, _source
 from domain_guard import since_switch
-from db import DRIVE_ITEM_TYPES
+from db import DRIVE_ITEM_TYPES, not_there
 from drive_engine import handed_to, shares_since
 from pagination import as_called_now
 from people_left import ended_there
@@ -496,19 +497,24 @@ def _norm_when(t: dict | None) -> str:
     return t.get("date") or ""
 
 
-def compare_event(src: dict, tgt: dict, translate, lookup=None, notes: list | None = None) -> list[str]:
+def compare_event(src: dict, tgt: dict, translate, lookup=None, notes: list | None = None, links: bool = True) -> list[str]:
     """`lookup` maps a source Drive id to its target id. The engine repoints Drive links in an
     event's description and location, so those two fields are equal when the source text put
-    through the engine's OWN rewriter is exactly the target's -- said in `notes`, not hidden."""
+    through the engine's OWN rewriter is exactly the target's -- said in `notes`, not hidden.
+    `links` False: this migration leaves links as they are (REWRITE_DRIVE_LINKS)."""
     if src.get("status") == "cancelled":      # of one Google promises little more than its name
         return [] if tgt.get("status") == "cancelled" else [f"status: 'cancelled' -> {tgt.get('status')!r}"]
     out = []
     usual = {"transparency": "opaque", "visibility": "default"}      # Google leaves these out, or says them once they were set
     for f in ("summary", "description", "location", "status", "transparency", "visibility", "colorId"):
         a, b = (None if x.get(f) in ("", usual.get(f)) else x.get(f) for x in (src, tgt))
-        if a != b and lookup and f in ("description", "location") and a and b:
-            from link_rewrite import rewrite_text
-            if rewrite_text(a, lookup)[0] == b:
+        if lookup and f in ("description", "location") and b:
+            from link_rewrite import OLD_LINK, rewrite_text
+            linked = rewrite_text(b, lookup)[0]
+            if links and linked != b:      # its file came after it: named on its own, whatever else differs (lesson 319)
+                out.append(f"{f}: {OLD_LINK}")
+                b = linked
+            if a and a != b and rewrite_text(a, lookup)[0] == b:
                 if notes is not None:
                     notes.append(f"{f}: Drive links repointed at the copies on the target, as intended")
                 continue
@@ -527,7 +533,7 @@ def compare_event(src: dict, tgt: dict, translate, lookup=None, notes: list | No
     b = sorted({e for x in tgt.get("attendees") or [] for e in [since_switch((x.get("email") or "").lower(), "target")]
                 if e in a or not x.get("self")})
     if a != b:
-        out.append(f"attendees: {a} -> {b}")
+        out.append(f"attendees: {a} -> {b}" + (f" ({GUEST_SINCE})" if a == sorted({translate(e) for e in b}) else ""))
     if lookup:
         # Each attached file that has a copy must be attached as that copy; one with none is left out on purpose.
         there = {x.get("fileId") for x in tgt.get("attachments") or []}
@@ -623,7 +629,11 @@ def compare_contact(src: dict, tgt: dict, translate) -> list[str]:
     return out
 
 
-def compare_task(src: dict, tgt: dict) -> list[str]:
+def compare_task(src: dict, tgt: dict, db=None) -> list[str]:
+    """`db`: Drive links in its title and notes have to open the copies."""
+    if db is not None:
+        from link_rewrite import rewrite_fields
+        src = rewrite_fields(src, ("title", "notes"), copy_lookup(db, json.dumps(tgt).encode()))
     out = []
     for f in ("title", "notes", "status", "completed"):
         a, b = src.get(f) or None, tgt.get(f) or None
@@ -715,6 +725,12 @@ def drive_content_cache_put(db, user, sid, tid, sm, tm, diffs, ev=None) -> None:
                        datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")))
     except Exception as exc:      # noqa: BLE001 - a cache that cannot be written only costs time
         log.warning("drive comparison cache not written for %s: %s", sid, exc)
+
+
+def mail_text(raw: bytes) -> bytes:
+    """An email with each of its parts decoded behind it: a base64 or quoted-printable body hides the ids in it."""
+    return b"\n".join([raw, *(p.get_payload(decode=True) or b"" for p in email.message_from_bytes(raw).walk()
+                              if not p.is_multipart())])
 
 
 def copy_lookup(db, target_bytes: bytes):
@@ -1449,7 +1465,8 @@ class Verifier:
             res["notes"].append(f"{n} item(s) handed to a colleague in the old Workspace since, who has a copy of their own: this "
                                 "person's copy stays as it was that day, not compared")
         if res.get("not_owner"):
-            res["notes"].append(f"{res.pop('not_owner')} file(s) shared with this user by someone "
+            res["sharingTheirs"] = res.pop("not_owner")
+            res["notes"].append(f"{res['sharingTheirs']} file(s) shared with this user by someone "
                                 "else: their sharing and folder belong to the owner, not compared")
         res["notCopied"] = self._failed(("file", "folder", "drive"))
         from migration_checks import drive_completion
@@ -1876,7 +1893,7 @@ class Verifier:
         n = self._x(lambda: link_rewrite.rewrite_native(
             k, self.auth.api("target", k, self.tgt_user), tid, self.db.target_for_source_id,
             pace=lambda op: self._native_pace(k, op), apply=False))
-        return [f"links inside still point at the source ({n} rewrite(s) due)"] if n else []
+        return [f"{link_rewrite.OLD_LINKS_INSIDE}{n} rewrite(s) due)"] if n else []
 
     def _native_pace(self, kind: str, op: str) -> None:
         """This user's own per-minute quota AND the project's, as the engine paces its link
@@ -2385,12 +2402,14 @@ class Verifier:
                 expected, linked, old_links = None, None, 0
                 if sid in rewritten or self.settings.rewrite_drive_links:
                     b64 = base64.urlsafe_b64encode(sraw).decode().rstrip("=")
-                    # decoded parts too: a base64 or quoted-printable body hides the ids
-                    lookup, linked = copy_lookup(self.db, traw + normalise_message(traw)[1]), set()
+                    text = mail_text(traw)
+                    lookup, linked = copy_lookup(self.db, text), set()
+                    # Nobody follows a link in the Trash, and Bitport leaves what was deleted there as it is (lesson 317).
+                    binned = "TRASH" in (tm.get("labelIds") or [])
 
-                    def recording(file_id, _lookup=lookup, _seen=linked):
+                    def recording(file_id, _lookup=lookup, _seen=linked, _old=text if binned else b""):
                         _seen.add(file_id)      # what this email's expected content depends on (the cache)
-                        return _lookup(file_id)
+                        return None if file_id.encode() in _old else _lookup(file_id)
                     new_b64, n = rewrite_raw(b64, recording)
                     if n or sid in rewritten:
                         expected = base64.urlsafe_b64decode(new_b64 + "=" * (-len(new_b64) % 4))
@@ -2435,7 +2454,7 @@ class Verifier:
         bitport_trashed = {m.group(1) for (msg,) in self.db.conn.execute(
             "SELECT error_message FROM audit_log WHERE source_user=? AND ((item_type='dms_duplicate' "
             "AND status='TRASHED') OR (item_type='dms_draft_duplicate' AND status='TRASHED') OR (item_type='link_repair' AND status='SUCCESS'))", (self.src_user,))
-            for m in [_re.search(r"trashed ([\w-]+)", msg or "")] if m}
+            for m in _re.finditer(r"trashed ([\w-]+)", msg or "")}
         kept_trash = 0
         try:
             scanned = 0
@@ -2741,7 +2760,8 @@ class Verifier:
                 else:
                     res["errors"].append(f"event {tid}: could not read the TARGET: {error_detail(exc)}")
                 continue
-            diffs = compare_event(sev, tev, self._translate, copy_lookup(self.db, json.dumps(tev).encode()), ev_notes)
+            diffs = compare_event(sev, tev, self._translate, copy_lookup(self.db, json.dumps(tev).encode()), ev_notes,
+                                  links=self.settings.rewrite_drive_links)
             self.evidence.append({"service": "calendar", "name": sev.get("summary"), "opened": True, "how": "fields compared"})
             if diffs:
                 res["differences"].append({"item": sev.get("summary"), "source": eid, "target": tid, "diffs": diffs})
@@ -3071,7 +3091,8 @@ class Verifier:
                 if tt is None:
                     res["missing"].append({"source": sid, "target": tid, "name": st.get("title"), "why": "not on the target"})
                     continue
-                diffs = compare_task(st, tt) + ([f"in another list than {title!r}"] if at != tlist else [])
+                diffs = (compare_task(st, tt, self.db if self.settings.rewrite_drive_links else None)
+                         + ([f"in another list than {title!r}"] if at != tlist else []))
                 sp, tp = st.get("parent"), tt.get("parent")
                 if bool(sp) != bool(tp) or (sp and task_map.get(sp) != tp):
                     diffs.append("parent task differs")
@@ -3224,9 +3245,9 @@ def run(auth, db, settings, users: list[str] | None = None, services=ALL_SERVICE
         retire_chat(db, no_chat)
     # Each user's own services: all of them, or (services_for, the repair backlog) only those with something
     # open -- a user whose findings are all in Drive does not have its whole mailbox re-read before a repair.
-    expected = {}
+    expected, off = {}, not_there(db.conn)      # what the old account does not have (any more) keeps its last verdict (lesson 316)
     for u in chosen:
-        allowed = tuple(x for x in services if x != "chat" or u not in no_chat)
+        allowed = tuple(x for x in services if (u, x) not in off and (x != "chat" or u not in no_chat))
         mine = tuple(x for x in allowed if services_for is None or x in set(services_for(u)))
         expected[u] = mine or allowed
     report = {"generatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -3534,7 +3555,7 @@ def run(auth, db, settings, users: list[str] | None = None, services=ALL_SERVICE
             for k in ("differences", "missing", "duplicates", "extras", "notCopied", "errors"):
                 tot[k] += len(r[k])
     report["totals"] = tot
-    if not chosen or not services:
+    if not any(expected.values()):
         report["verdict"] = "INCOMPLETE"
         report["reasons"].append("no mapped users or services were selected for verification")
     # verdict_of already rejects unconfirmed zero checks. A source explicitly

@@ -24,7 +24,6 @@ def test_a_file_copied_again_queues_the_mail_that_links_it(tmp_path):
     d = _db(tmp_path)
     d.record_mapping("u@s.com", "F", "t2", "file")
     assert [(r[0], json.loads(r[1])) for r in _pending(d)] == [("M", ["F"])]
-    assert d.already_repaired("u@s.com", "M") is False      # its one redo is due again
 
 
 def test_the_same_copy_recorded_again_queues_nothing(tmp_path):

@@ -48,7 +48,7 @@ from db import DRIVE_ITEM_TYPES
 from sample_budget import Budget
 from pagination import every_permission, next_page_token
 from people_left import ended_there
-from verification_reads import status_of
+from verification_reads import status_of, until_gone
 from resilience import (AdaptiveRateLimiter, DailyQuotaGuard, PermanentAPIError,
                         QuotaExhausted, RateLimiter, retry_on_google_error,
                         shutdown_requested)
@@ -667,6 +667,7 @@ class DriveMigrator:
     # safe for every instance -- including ones built without __init__ (tests do).
     # __init__ replaces it with the run's own when a sample is asked for.
     budget = Budget(None)
+    gone = ""      # verification_reads.until_gone
     # Set by shared_drives.py (and the mirror): who reads the drive -- a member; the admin
     # may not be one -- and who may copy out of it. Google charges a copy's bytes to the
     # account that makes it, not to the drive it lands in and not to whoever moves it
@@ -871,20 +872,21 @@ class DriveMigrator:
             # `_write_limiter`, and reading it here keeps that hook working.
             self._write_limiter.acquire()
         try:
-            return retry_on_google_error(
-                max_retries=self.settings.max_retries if max_retries is None else max_retries,
-                base_delay=self.settings.base_backoff,
-                max_delay=self.settings.max_backoff,
-                label=label or "drive",
-                before_retry=before_retry,
-                # Learn from the FIRST rejection inside this call's own retry ladder, not
-                # only from a ladder that gave up. A single grant's ladder runs ~4 minutes
-                # deaf to its own rejections otherwise, and a concurrent sibling under the
-                # same project limiter keeps sending at the pre-rejection rate the whole
-                # time -- see resilience.retry_on_google_error's own docstring.
-                on_quota_rejection=project.penalise,
-                quota_reasons=PROJECT_QUOTA_REASONS,
-            )(fn)()
+            with until_gone(self, "drive") if tenant == "source" else contextlib.nullcontext():
+                return retry_on_google_error(
+                    max_retries=self.settings.max_retries if max_retries is None else max_retries,
+                    base_delay=self.settings.base_backoff,
+                    max_delay=self.settings.max_backoff,
+                    label=label or "drive",
+                    before_retry=before_retry,
+                    # Learn from the FIRST rejection inside this call's own retry ladder, not
+                    # only from a ladder that gave up. A single grant's ladder runs ~4 minutes
+                    # deaf to its own rejections otherwise, and a concurrent sibling under the
+                    # same project limiter keeps sending at the pre-rejection rate the whole
+                    # time -- see resilience.retry_on_google_error's own docstring.
+                    on_quota_rejection=project.penalise,
+                    quota_reasons=PROJECT_QUOTA_REASONS,
+                )(fn)()
         except Exception as exc:
             # The limiter cannot adapt to pushback it never hears about.
             # Only quota rejections count: a 404 or a permission error says
@@ -1156,8 +1158,10 @@ class DriveMigrator:
         try:
             name = self._retry(lambda: self.src.drives().get(driveId=drive_id, fields="name").execute(),
                                label="drive.drives.get", write=False, tenant="source").get("name") or ""
-        except (PermanentAPIError, RuntimeError):      # this user holds single files of it and is not in it
+        except PermanentAPIError:      # this user holds single files of it and is not in it
             return False
+        except RuntimeError:      # no answer: nobody's until the next run (lesson 309)
+            return True
         return name.startswith(self.settings.staging_drive_prefix)
 
     def _ensure_staging_drive(self) -> None:
@@ -1430,6 +1434,7 @@ class DriveMigrator:
         for f in items.values():
             self._follow_handed_over(f, tgt_root)
         org_drives = set(shared_drives.ours(self.auth, self.db, self.settings))
+        org_drives |= shared_drives.undecided(self.db, {f.get("driveId") for f in items.values()} - {None})
         # Bitport's own staging drives hold copies in transit, and the source user is an organizer there: they read as
         # another org's shares (infinexcreation.com, 26 Dec 2026, incident 961, lesson 114). Another engine's too, and
         # one that a stopped run left.
@@ -1439,22 +1444,24 @@ class DriveMigrator:
         here = self.db.mapped_ids(self.source_user, ("file", "folder"))      # a copy takes no more room
         sizes = outsider_access.subtree_bytes({i: {**f, "size": 0} if i in here else f for i, f in items.items()},
                                               [f["id"] for f in top])
-        was = {r[0]: (r[1], r[2]) for r in self.db.conn.execute(
-            "SELECT item_id, status, timestamp FROM audit_log WHERE source_user=? AND item_type='outsider_access'",
-            (self.source_user,))}
-        # What was refused, or had no room, a catch-up asks for again once a day, not every half hour.
+        was = {r[0]: r[1:] for r in self.db.conn.execute(
+            "SELECT item_id, status, timestamp, error_message LIKE '%exhausted % retries on %' FROM audit_log "
+            "WHERE source_user=? AND item_type='outsider_access'", (self.source_user,))}
+        # What was refused, or had no room, a catch-up asks for again once a day, not every half hour; what Google gave no
+        # answer to, it asks at once (lesson 309).
         day_ago = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        done = {sid for sid, (status, at) in was.items()
-                if status in ("GRANTED", "COPIED", "LINK_ACCESS") or self.delta and at > day_ago}
+        done = {sid for sid, (status, at, unanswered) in was.items()
+                if status in ("GRANTED", "COPIED", "LINK_ACCESS") or self.delta and at > day_ago and not unanswered}
         grants_allowed = not self.settings.dry_run and not domain_guard.is_government(self.settings.source_domain or "")
+        room_unread = None
         try:
             q = self._retry(lambda: self.tgt.about().get(fields="storageQuota").execute(), write=False)["storageQuota"]
             free = float("inf") if not q.get("limit") else int(q["limit"]) * 0.9 - int(q.get("usage") or 0)
-        except Exception:      # noqa: BLE001 - unknown storage: copy nothing, owe it (never fill a pool blind)
-            free = 0
+        except Exception as exc:      # noqa: BLE001 - unknown storage: copy nothing, owe it (never fill a pool blind)
+            free, room_unread = 0, exc
         # What the user may not re-share, the new account may still open: shared by link ("anyone with the link").
         # designzgenius.com, 11 Dec 2026: sonamgears@gmail.com's 223 GB folder, view-only for creative@, opened so.
-        opens = set()
+        opens, unread = set(), []
         for f in top:
             if f["id"] in done or (grants_allowed and (f.get("capabilities") or {}).get("canShare")):
                 continue
@@ -1462,8 +1469,11 @@ class DriveMigrator:
                 self._retry(lambda f=f: self.tgt.files().get(fileId=f["id"], fields="id",
                                                              supportsAllDrives=True).execute(), write=False)
                 opens.add(f["id"])
-            except Exception:      # noqa: BLE001 - not open to the new account: a copy or owed
+            except PermanentAPIError:      # not open to the new account: a copy or owed
                 pass
+            except Exception as exc:      # noqa: BLE001 - no answer is not a no
+                unread.append((f, exc))
+                done.add(f["id"])
         again = []
         for f in top:
             if was.get(f["id"], ("",))[0] == "COPIED" and sizes[f["id"]] <= free:
@@ -1482,6 +1492,8 @@ class DriveMigrator:
                 {"owner": owner, "name": f.get("name"), "role": outsider_access.role_of(f),
                  "folder": f.get("mimeType") == FOLDER_MIME, "link": f.get("webViewLink"),
                  "bytes": sizes.get(f["id"], 0), "grantee": self.target_user, **extra}))
+        for f, exc in unread:
+            record(f, "FAILED", error=f"whether the new account may open it could not be read: {exc}"[:300])
         if grant:
             from auth import allow_grants_to
             allow_grants_to(self.settings.target_domain)
@@ -1518,7 +1530,10 @@ class DriveMigrator:
         for f in again:
             self._sync_shared_item(f, tgt_root, depth=1)
         for f in owed:
-            record(f, "OWED_STORAGE")
+            if room_unread:
+                record(f, "FAILED", error=f"how much room there is for it could not be read: {room_unread}"[:300])
+            else:
+                record(f, "OWED_STORAGE")
 
     LINKS_FOLDER = "Shared with you by others"
 
@@ -3582,11 +3597,17 @@ class DriveMigrator:
             if kind != "shortcut":
                 moved = self._delta_shares(item, target_id, have) or moved
             looks = {} if keep else {k: v for k, v in _looks(item).items() if v != have.get(k, _LOOKS[k])}
-            if not keep and kind != "file" and (item.get("modifiedTime") or "")[:19] != (have.get("modifiedTime") or "")[:19]:
+            # A folder's or shortcut's time. Shared there with somebody who has no account here, it is all that changes: where
+            # somebody works in the new account it follows too, each time it moves there, and never goes over theirs (lesson 323).
+            seen = kind != "file" and self.db.last_synced_modified_time(self.source_user, item["id"], kind)
+            when = item.get("modifiedTime") or ""
+            if kind != "file" and when[:19] != (have.get("modifiedTime") or "")[:19] and (not keep or seen and when > seen):
                 moved = True
             if moved or looks:
                 self._their_edit(item, target_id)
                 self._restore_modified_time(target_id, item, 1, also=looks)
+                if seen:
+                    self.db.source_time_seen(self.source_user, item["id"], kind, when)
         if kind == "file":
             self._maybe_delta_update(item, target_id, str(item.get("mimeType", "")).startswith("application/vnd.google-apps."))
         if lock and not have.get("lock"):

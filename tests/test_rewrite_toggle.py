@@ -9,11 +9,7 @@ UI exists for. It travels as environment rather than argv because main.py
 has no flag for it: the engine reads it off Settings(), which reads the
 environment.
 
-Default off, deliberately. The engine refuses to start a mail pass with
-this on before Drive has migrated (an inserted message is skipped by dedup
-forever, so links rewritten too late stay wrong permanently), which means
-a toggle left on by accident turns a mail-only migration into a hard
-failure rather than a slow one.
+On by default: off meant that doing nothing lost every link in the mail.
 """
 
 from __future__ import annotations
@@ -35,8 +31,7 @@ class TestTheToggle:
     def test_it_is_on_by_default(self):
         """Off meant that doing nothing produced the unrecoverable outcome:
         links in migrated mail kept naming source files, and died with the
-        source tenant. On can only fail loudly -- gmail_engine refuses to
-        start if Drive has not migrated yet."""
+        source tenant."""
         assert webui._RUN_STATE["rewrite_drive_links"] is True
 
     def test_the_engine_default_agrees_with_the_toolbar(self):

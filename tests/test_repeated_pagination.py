@@ -146,11 +146,11 @@ def test_calendar_subscription_inventory_stops_on_a_repeated_token(cal_migrator)
     assert pages.calls == 2
 
 
-def test_directory_group_inventory_stops_on_a_repeated_token():
+def test_directory_group_inventory_stops_on_a_repeated_token(settings):
     import groups_engine
 
     pages = _RepeatingPages("groups")
-    migrator = object.__new__(groups_engine.GroupMigrator)
+    migrator = groups_engine.GroupMigrator(None, None, settings)
     migrator._dir = lambda _tenant: SimpleNamespace(groups=lambda: pages)
 
     with pytest.raises(RuntimeError, match="repeated.*page token"):

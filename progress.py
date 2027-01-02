@@ -10,9 +10,30 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import Counter
+from contextlib import contextmanager
 
 _LOCK = threading.Lock()
+_AT_WORK: Counter = Counter()         # whose service, or shared drive, is being migrated now
 _USERS: dict[str, dict] = {}          # user -> {service, items, changed, started}
+
+
+@contextmanager
+def at_work(user: str):
+    """While one of somebody's services, or a shared drive read as them, is migrated. Only then do their items make a line:
+    what a later try, a repair or the placing in folders counted for somebody whose pass was over opened one that nothing
+    closed, and ten minutes on they read as stuck while the next pass was at work (8 Dec 2026, notices 730, 763 and 768;
+    lesson 311)."""
+    with _LOCK:
+        _AT_WORK[user] += 1
+    try:
+        yield
+    finally:
+        with _LOCK:
+            _AT_WORK[user] -= 1
+            if not _AT_WORK[user]:
+                del _AT_WORK[user]
+                _USERS.pop(user, None)
 
 
 def tick(user: str, service: str, n: int = 1, now: float | None = None) -> None:
@@ -21,23 +42,13 @@ def tick(user: str, service: str, n: int = 1, now: float | None = None) -> None:
         return
     t = time.time() if now is None else now
     with _LOCK:
+        if user not in _AT_WORK:
+            return
         u = _USERS.setdefault(user, {"service": service, "items": 0, "changed": t, "started": t})
         if u["service"] != service:
             u.update(service=service, items=0, started=t)
         u["items"] += n
         u["changed"] = t
-
-
-def start(user: str, service: str, now: float | None = None) -> None:
-    """A user's service began: it is active from now, with nothing done yet."""
-    t = time.time() if now is None else now
-    with _LOCK:
-        _USERS[user] = {"service": service, "items": 0, "changed": t, "started": t}
-
-
-def finish(user: str) -> None:
-    with _LOCK:
-        _USERS.pop(user, None)
 
 
 def snapshot(now: float | None = None) -> list[dict]:
@@ -55,8 +66,3 @@ def heartbeat_lines(rates: dict | None = None, now: float | None = None) -> list
     return [f"heartbeat {s['user']} | service={s['service']} | operation=migrate {s['service']} | "
             f"items={s['items']} | serviceElapsed={s['elapsed']}s | noItemProgress={s['noItemProgress']}s{extra}"
             for s in snapshot(now)]
-
-
-def _reset() -> None:          # tests
-    with _LOCK:
-        _USERS.clear()

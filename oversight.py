@@ -423,7 +423,7 @@ def watch_tenant_ready(ctx: Context) -> list[dict]:
             if res.get("ready") is False and res.get("failed"):
                 out.append(finding("watch_tenant_ready", aid, side,
                                    f"{a[f'{side}_domain']} ({side}) is not ready any more",
-                                   "Asked of Google as that domain's admin: " + "; ".join(res["failed"][:6])
+                                   "Asked of Google: " + "; ".join(res["failed"][:6])
                                    + ". A run started now fails on this; one already running may be failing.",
                                    "error"))
     return out

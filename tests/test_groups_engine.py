@@ -6,7 +6,10 @@ already resolves an assignment's target group by email and skips the
 assignment when it is missing -- so the gap was visible from inside the
 codebase before anything migrated a group.
 """
+from types import SimpleNamespace
+
 import groups_engine
+from tests.fakes import http_error
 
 
 class _DB:
@@ -184,6 +187,52 @@ class TestACatchUp:
         assert [b["email"] for _, b in tgt.created] == ["new@target.test"]
         assert [(g, b["email"]) for g, b in tgt.added] == [("eng@target.test", "c@target.test"),
                                                            ("new@target.test", "a@target.test")]
+
+
+class TestGoogleNotAnswering:
+    def test_a_passing_failure_costs_no_group_its_people_for_a_day(self, settings, db):
+        """Lesson 308: lists were asked once only, so one 503 left a new group empty until the next day's look."""
+        import main
+        from db import bulk_seed_identities
+        settings.source_domain, settings.target_domain = "source.test", "target.test"
+        bulk_seed_identities(db, [(f"{p}@source.test", f"{p}@target.test") for p in "ab"])
+
+        class Shaky(_Svc):
+            down = {}                        # {group: so many more lists of its members are answered with a 503}
+            def list(self, customer=None, groupKey=None, **kw):
+                if self.down.get(groupKey):
+                    self.down[groupKey] -= 1
+                    return SimpleNamespace(execute=lambda: (_ for _ in ()).throw(http_error(503, "backendError")))
+                return super().list(customer=customer, groupKey=groupKey, **kw)
+        src = Shaky(groups={"list": [{"email": "eng@source.test"}]},
+                    members={f"{g}@source.test": [{"email": f"{p}@source.test", "role": "MEMBER", "type": "USER"} for p in "ab"]
+                             for g in ("eng", "ops")})
+        tgt = _Svc()
+        people = lambda g: sorted(b["email"] for key, b in tgt.added if key == f"{g}@target.test")      # noqa: E731
+        failed = lambda: db.conn.execute("SELECT item_id FROM audit_log WHERE status='FAILED'").fetchall()      # noqa: E731
+        src.down = {"eng@source.test": settings.max_retries}
+        assert _mig(settings, db, src, tgt).migrate()["failed"] == 0 and people("eng") == ["a@target.test", "b@target.test"]
+        assert not main._groups_due(db)      # looked at today
+
+        # For longer than Bitport keeps trying: the next catch-up asks again, not tomorrow's.
+        src._groups["list"].append({"email": "ops@source.test"})
+        src.down = {"ops@source.test": settings.max_retries + 1}
+        assert _mig(settings, db, src, tgt).migrate(catch_up=True)["failed"] == 1 and not people("ops")
+        assert [r[0] for r in failed()] == ["ops@source.test"] and main._groups_due(db)
+        assert _mig(settings, db, src, tgt).migrate(catch_up=True)["failed"] == 0
+        assert people("ops") == ["a@target.test", "b@target.test"] and not failed() and not main._groups_due(db)
+
+    def test_a_refusal_is_asked_about_once_a_day(self, settings, db):
+        """Half-hourly catch-ups would read every group's members again and again for an answer that stays no."""
+        import main
+        settings.source_domain, settings.target_domain = "source.test", "target.test"
+
+        class Closed(_Svc):
+            def members(self):
+                return SimpleNamespace(list=lambda **kw: SimpleNamespace(
+                    execute=lambda: (_ for _ in ()).throw(http_error(403, "forbidden"))))
+        src = Closed(groups={"list": [{"email": "eng@source.test"}]})
+        assert _mig(settings, db, src, _Svc()).migrate()["failed"] == 1 and not main._groups_due(db)
 
 
 class TestDryRun:

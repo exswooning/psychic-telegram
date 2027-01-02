@@ -118,6 +118,9 @@ def permissions_status(result: dict) -> str:
                 or result["externalSharing"].get("notChecked")))
         else "MATCHED"
         if sharing.get("filesCompared", 0)
+        # All they have is others', whose sharing is theirs: until lesson 302 such a person was never finished.
+        else "EMPTY"
+        if result.get("sharingTheirs") and result["sharingTheirs"] + result.get("carriedIn", 0) >= result.get("checked", 0)
         else "NOT_VERIFIED"
     )
 

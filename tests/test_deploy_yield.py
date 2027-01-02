@@ -3,6 +3,7 @@ batches of four users ran until the slowest finished and the dispatcher started 
 60-second idle gap appeared for hours. A deploy flag stops new batches and new users; a batch holds more users
 than workers so a freed worker takes the next user at once."""
 import os
+import sqlite3
 import threading
 import time
 import types
@@ -39,6 +40,8 @@ class _Verifier:
 
 
 class _DB:
+    conn = sqlite3.connect(":memory:", check_same_thread=False)      # nothing on record
+
     def all_identities(self):
         return [{"entity_type": "user", "source_email": f"u{i}@s", "target_email": f"u{i}@t"} for i in range(3)]
 
