@@ -476,6 +476,35 @@ class TestNoMessageId:
         assert not db.conn.execute("SELECT item_id, error_message FROM audit_log WHERE status LIKE 'FAILED%'").fetchall()
         assert len({r[0] for r in db.conn.execute("SELECT target_id FROM id_mapping WHERE type='message'")}) == 3
 
+    def test_two_that_are_the_same_keep_one_copy_each_also_side_by_side(self, auth, db, settings, identity, monkeypatch):
+        """Google says no to the first of them while the second one's copy has just arrived and is not on record yet: the
+        first took it for its own, and only one of the two was there in the end (lesson 324)."""
+        import time
+
+        import gmail_engine
+        from tests import fakes
+        from tests.conftest import SRC_USER, TGT_USER
+
+        old, new = auth.source_gmail(SRC_USER), auth.target_gmail(TGT_USER)
+        for _ in range(2):
+            old.add_message(b"From: scan@x.example\r\nSubject: scan\r\nDate: Tue, 01 Dec 2026 10:00:00 +0000\r\n\r\none", ["INBOX"])
+        put, asked, brought = fakes._GmailMessages._insert, [], threading.Event()
+
+        def insert(box, **kw):
+            asked.append(1)
+            if len(asked) == 1:
+                brought.wait(0.2)
+                raise fakes.http_error(503, "backendError")
+            out = put(box, **kw)
+            brought.set()
+            time.sleep(0.1)
+            return out
+        monkeypatch.setattr(fakes._GmailMessages, "_insert", insert)
+        settings.mail_workers = 2
+        gmail_engine.GmailMigrator(auth, db, settings, SRC_USER, TGT_USER).run()
+        assert len(asked) == 3 and len(new.messages) == 2
+        assert len({r[0] for r in db.conn.execute("SELECT target_id FROM id_mapping WHERE type='message'")}) == 2
+
 
 class TestTransportExhaustedIsDistinguishable:
     def test_it_is_still_a_runtime_error(self):

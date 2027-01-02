@@ -849,6 +849,8 @@ with a handler if one can be automatic. What the live kinds taught:
   `gmail_engine._message_id_header` reads to the blank line that ends the headers, never a
   fixed window -- an 8 KB one read them as missing, and a body line as a header. An email without one goes the way of every other
   email; whether it arrived already is told by all that is in it (`mail_identity.landed`, lesson 312).
+  Two that are the same to the letter go one after the other (`mail_identity.alike`, lesson 324): side by side the one took the
+  copy the other had brought a moment before.
 - **Profile and group dependencies are findings, not gates**: `migration_acceptance.
   dependency_preflight` returns them (`result["dependencyFindings"]`); as a gate it refused
   every Drive re-walk on dharan, so the six flagged files were never copied.

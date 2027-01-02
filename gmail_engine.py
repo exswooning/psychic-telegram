@@ -980,7 +980,8 @@ class GmailMigrator:
         # read together would each find no target thread and start their own.
         # Different conversations still run side by side.
         src_thread = full.get("threadId")
-        with self._conversation_lock(src_thread):
+        from mail_identity import alike
+        with self._conversation_lock(src_thread), contextlib.nullcontext() if self._message_id_header(raw) else alike(self, raw):
             self._deliver(mid, raw, mapped_labels, approx_bytes, already, src_thread)
 
     @staticmethod
