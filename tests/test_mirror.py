@@ -11,12 +11,14 @@ What must hold, each against the fakes' own change feeds:
 """
 from __future__ import annotations
 
+import base64
 import os
 
 import pytest
 
 import mirror
 from contacts_engine import ContactsMigrator
+from db import bulk_seed_identities
 from tasks_engine import TasksMigrator
 from tests.conftest import SRC_USER, TGT_USER
 
@@ -142,6 +144,35 @@ class TestDrive:
         src.remove_permission(world["pdf"], "carol@partner.com")
         cycle(auth, db, settings)
         assert tgt.perms[pdf_t] == []
+
+    def test_a_role_is_compared_as_the_file_itself_was_shared(self, auth, db, settings, migrator):
+        """In a shared drive a member has the drive's role on every file: read as the file's own, it was written over in
+        every cycle that saw another share change."""
+        from types import SimpleNamespace
+        src, tgt = auth.source_drive(SRC_USER, writable=True), auth.target_drive(TGT_USER)
+        for svc, drive, who in ((src, "old", SRC_USER), (tgt, "new", TGT_USER)):
+            svc.shared_drives[drive] = {"id": drive, "name": "Finance"}
+            svc.add_permission(drive, "user", "organizer", email=who)
+            svc.add_permission(drive, "user", "writer", email="carol@partner.com")
+        a, b = src.add_binary("a.pdf", parent="old"), tgt.add_binary("a.pdf", parent="new")
+        for svc, fid in ((src, a), (tgt, b)):
+            svc.add_permission(fid, "user", "reader", email="carol@partner.com")
+        src.add_permission(a, "user", "reader", email="dave@partner.com")
+        migrator.shared_drive = "old"
+        sync = mirror.DriveSync(SimpleNamespace(settings=settings, db=db), migrator, key_user=SRC_USER, target_user=TGT_USER,
+                                service="drive:old", owner=None, drive_id="old")
+        assert sync._sharing_diff({"id": a, "name": "a.pdf"}, b) == 1
+        assert {p["emailAddress"]: p["role"] for p in tgt.perms[b]} == {"carol@partner.com": "reader", "dave@partner.com": "reader"}
+
+    def test_a_grant_that_went_with_the_old_account_stays(self, world, auth, db, settings):
+        src, tgt = world["src"], world["tgt"]
+        bulk_seed_identities(db, [("bob@tenanta.com", "bob@tenantb.com")])
+        src.add_permission(world["pdf"], "user", "reader", email="bob@tenanta.com")
+        cycle(auth, db, settings)
+        src.remove_permission(world["pdf"], "bob@tenanta.com")
+        auth.gone_accounts.add("bob@tenanta.com")
+        cycle(auth, db, settings)
+        assert [p["emailAddress"] for p in tgt.perms[tid(db, world["pdf"])]] == ["bob@tenantb.com"]
 
     def test_a_comment_alone_sends_no_content(self, world, auth, db, settings):
         src, tgt = world["src"], world["tgt"]
@@ -276,6 +307,20 @@ class TestDeletions:
         assert mirror.decide_held(auth, db, "apply") == {"applied": 6, "failed": 0, "kept": 0}
         assert all(tgt.store[tid(db, f)]["trashed"] for f in made)
 
+    def test_an_approval_never_bins_a_file_live_on_the_source(self, world, auth, db, settings):
+        """dharan, 29 Nov 2026: 60 proposals for files live on the source; approving all held would have binned them."""
+        src, tgt = world["src"], world["tgt"]
+        made = self._trash(world, 2)
+        cycle(auth, db, settings)
+        for f in made:
+            src.trash(f)
+        cycle(auth, db, settings, deletions_paused=True)
+        src.store[made[1]]["trashed"] = False          # the reading was wrong, or the person restored it
+        assert mirror.decide_held(auth, db, "apply") == {"applied": 1, "failed": 1, "kept": 0}
+        assert tgt.store[tid(db, made[0])]["trashed"] is True
+        assert not tgt.store[tid(db, made[1])].get("trashed")
+        assert "live on the source" in db.mirror_deletions("failed")[0]["detail"]
+
     def test_the_cap_counts_only_the_users_it_follows(self, world, auth, db, settings):
         src = world["src"]
         made = self._trash(world, 3)
@@ -337,6 +382,20 @@ class TestOneAtATime:
 
 # -- mail, calendar, contacts, tasks ---------------------------------------------------
 class TestOtherServices:
+    def test_a_drive_only_mirror_leaves_mail_to_the_dms(self, world, auth, db, settings, gmail_migrator):
+        """dharan (29 Nov 2026): its mail goes by the DMS; a mirror's mail would go through the engine."""
+        g = auth.source_gmail(SRC_USER)
+        g.add_message(RAW_1, ["INBOX"])
+        gmail_migrator.run()
+        cycle(auth, db, settings)                      # the mail baseline
+        m2 = g.add_message(RAW_2, ["INBOX"])
+        src = auth.source_drive(SRC_USER)
+        new = src.add_binary("fresh.pdf", data=b"new")
+        out = cycle(auth, db, settings, services={"drive"})
+        assert db.get_target_id(SRC_USER, m2, "message") is None, "no mail through the engine"
+        assert "gmail" not in out["by_service"]
+        assert db.get_target_id(SRC_USER, new, "file"), "Drive still followed"
+
     def test_mail_labels_new_mail_and_a_deletion(self, world, auth, db, settings, gmail_migrator):
         g = auth.source_gmail(SRC_USER)
         m1 = g.add_message(RAW_1, ["INBOX", "UNREAD"])
@@ -377,8 +436,8 @@ class TestOtherServices:
         g.edit_draft(d, RAW_2)
         cycle(auth, db, settings)
         assert db.get_target_id(SRC_USER, d, "draft") == td
-        assert auth.target_gmail(TGT_USER).drafts[td]["message"]["raw"] == \
-            g.drafts[d]["message"]["raw"]
+        body = lambda svc, i: base64.urlsafe_b64decode(svc.drafts[i]["message"]["raw"]).partition(b"\r\n\r\n")[2]
+        assert body(auth.target_gmail(TGT_USER), td) == body(g, d) != b""
 
     def test_an_edited_event_is_patched_in_place(self, world, auth, db, settings, cal_migrator):
         c = auth.source_calendar(SRC_USER)
@@ -396,6 +455,19 @@ class TestOtherServices:
         out = cycle(auth, db, settings, cap_pct=100)
         assert out["deletions"]["applied"] == 1
         assert auth.target_calendar(TGT_USER).store[te]["status"] == "cancelled"
+
+    def test_one_day_of_a_series_cancelled_is_an_edit_not_a_deletion(self, world, auth, db, settings, cal_migrator):
+        c = auth.source_calendar(SRC_USER)
+        e = c.add_event("Weekly", ical="w@tenanta.com", recurrence=["RRULE:FREQ=WEEKLY"])
+        cal_migrator.run()
+        cycle(auth, db, settings)
+        day = f"{e}_20240610T090000Z"
+        c.add_event("Weekly", ical="w@tenanta.com", recurring_event_id=e, original_start="2024-06-10T09:00:00Z",
+                    event_id=day, status="cancelled")
+        out = cycle(auth, db, settings)
+        copy = db.get_target_id(SRC_USER, cal_migrator._event_key("primary", day), "event")
+        assert copy and auth.target_calendar(TGT_USER).store[copy]["status"] == "cancelled"
+        assert not any(v for v in out["deletions"].values() if isinstance(v, int)), out["deletions"]
 
     def test_an_expired_calendar_token_is_a_full_sync(self, world, auth, db, settings, cal_migrator):
         c = auth.source_calendar(SRC_USER)
@@ -435,6 +507,17 @@ class TestOtherServices:
         assert [t["title"] for t in tt if t["id"] == db.get_target_id(SRC_USER, milk, "task")] == ["Buy oat milk"]
         assert out["by_service"]["tasks"]["deletion_unsupported"] == 1
         assert len(tt) == 2                                   # nothing deleted: no bin
+
+    def test_a_list_put_in_another_order_follows(self, world, auth, db, settings):
+        s, t = auth.source_tasks(SRC_USER), auth.target_tasks(TGT_USER)
+        todo = s.add_list("Todo")
+        ids = [s.add_task(todo, n) for n in ("a", "b", "c")]
+        TasksMigrator(auth, db, settings, SRC_USER, TGT_USER).run()
+        cycle(auth, db, settings)
+        s.tasks().move(tasklist=todo, task=ids[0], previous=ids[2]).execute()
+        s.edit_task(todo, ids[0])      # Google dates a moved task, which the mirror asks for
+        cycle(auth, db, settings)
+        assert [x["title"] for x in t.in_order(db.get_target_id(SRC_USER, todo, "task_list"))] == ["b", "c", "a"]
 
 
 class TestAMirrorThatFollowsOneMigration:

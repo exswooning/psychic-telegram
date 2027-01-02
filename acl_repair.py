@@ -14,7 +14,7 @@ migration.
 
 This closes that loop by calling _sync_acls directly on the affected files.
 Reusing the engine rather than reimplementing it matters more than it looks:
-identity translation, the inherited-ACL density decision, per-tenant rate
+identity translation, which shares are the item's own, per-tenant rate
 limiting, batching, and the audit upsert that lets a recovery overwrite its
 own earlier failure all live there. A second implementation would drift from
 the first, and the drift would show up as sharing that differs depending on

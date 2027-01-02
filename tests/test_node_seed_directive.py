@@ -44,7 +44,7 @@ class TestTheDirectiveCarriesWhatKindOfWork:
 
         src = inspect.getsource(api_server.set_node_directive)
         assert "webui.seed_argv(req.seed" in src
-        assert "raise HTTPException(400, err)" in src
+        assert "HTTPException(400, err)" in src  # may be core.HTTPException after the split
 
     def test_a_bad_kind_is_refused_outright(self):
         import api_server

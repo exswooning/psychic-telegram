@@ -1,0 +1,15 @@
+[Unit]
+Description=Bitport host sampler (CPU and network every 5 s, one file per UTC day, read by phase_binding.py)
+After=network.target
+
+[Service]
+WorkingDirectory=/root/migration
+# Always on, so every run has its samples (it ran by hand before: infinexcreation.com's run, 26 Dec 2026, had none).
+# %% is systemd's escape for a literal %: the file is logs/sampler-YYYYMMDD.jsonl, 30 days kept.
+ExecStart=/root/migration/.venv/bin/python sampler.py --interval 5 --output logs/sampler-%%Y%%m%%d.jsonl
+Restart=always
+RestartSec=30
+Nice=19
+
+[Install]
+WantedBy=multi-user.target

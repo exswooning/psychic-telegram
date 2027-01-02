@@ -46,6 +46,39 @@ RUNNER_WEBUI = "webui"
 RUNNER_API = "api"
 
 
+# A queued payload sat in the control-plane database in plain text, so every queued DMS job stored the
+# Admin console passwords (8 Nov 2026). Secrets are never stored: the dispatcher re-reads them from
+# /etc/bitport when the job really starts (webui._queue_starter), and a typed password is never queued.
+SECRET_MARKERS = ("PASSWORD", "SECRET", "TOKEN")
+
+
+def is_secret(name: str) -> bool:
+    return any(m in name.upper() for m in SECRET_MARKERS)
+
+
+def without_secrets(payload: dict) -> dict:
+    env = payload.get("env")
+    if not env:
+        return payload
+    return {**payload, "env": {k: v for k, v in env.items() if not is_secret(k)}}
+
+
+def scrub_secrets() -> int:
+    """Remove secrets from payloads already stored. Returns the rows changed."""
+    changed = 0
+    with cpdb.rw() as conn:
+        for row in conn.execute("SELECT id, payload FROM job_queue").fetchall():
+            try:
+                data = json.loads(row["payload"])
+            except (TypeError, ValueError):
+                continue
+            clean = without_secrets(data)
+            if clean != data:
+                conn.execute("UPDATE job_queue SET payload=? WHERE id=?", (json.dumps(clean), row["id"]))
+                changed += 1
+    return changed
+
+
 class QueueFull(RuntimeError):
     """This account already has this job waiting."""
 
@@ -70,7 +103,7 @@ def enqueue(account_id: int | None, job_name: str, payload: dict,
             cur = conn.execute(
                 "INSERT INTO job_queue (account_id, job_name, payload, "
                 "requested_by, reason, runner) VALUES (?,?,?,?,?,?)",
-                (account_id, job_name, json.dumps(payload), requested_by,
+                (account_id, job_name, json.dumps(without_secrets(payload)), requested_by,
                  reason, runner))
             qid = int(cur.lastrowid)
     except sqlite3.IntegrityError as exc:
@@ -153,18 +186,31 @@ def dispatch_one(starter: Callable[[int | None, str, dict], tuple[bool, str]],
         # Only this process's own rows: the other launcher writes its
         # child's output where a different UI reads it, so starting its job
         # here would run the work correctly into a log nothing is watching.
-        row = conn.execute(
+        rows = conn.execute(
             "SELECT id, account_id, job_name, payload FROM job_queue "
-            "WHERE status='queued' AND runner=? ORDER BY " + _priority(conn) + ",id LIMIT 1",
-            (runner,)).fetchone()
-    if row is None:
-        return None
+            "WHERE status='queued' AND runner=? ORDER BY " + _priority(conn) + ",id",
+            (runner,)).fetchall()
 
     # Ask admission BEFORE claiming: a claimed row whose start is then
     # refused has to be un-claimed, and a crash in that window strands it
     # as 'running' forever with no process behind it.
-    ok, why = job_admission.try_admit(row["account_id"], row["job_name"])
-    if not ok:
+    #
+    # One account's job waiting for that account's own run holds back only that account (its later jobs too, so
+    # its order stands); the next account's starts. A full box holds everyone (lesson 156).
+    held: set = set()
+    for row in rows:
+        if row["account_id"] in held:
+            continue
+        ok, why = job_admission.try_admit(row["account_id"], row["job_name"])
+        if ok:
+            break
+        if why.startswith(job_admission.FINISHED):      # approved while it waited: it never runs (lesson 247)
+            _finish(row["id"], "failed", why)
+            continue
+        if why.startswith(job_admission.CAPACITY_FULL):
+            return None
+        held.add(row["account_id"])
+    else:
         return None
     with cpdb.rw() as conn:
         claimed = conn.execute(

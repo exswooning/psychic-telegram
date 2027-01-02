@@ -18,6 +18,7 @@ import json
 
 import full_setup
 import signin_challenge
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 
 class TestTheHookReachesTheProgressFile:
@@ -116,6 +117,6 @@ class TestTheApiCarriesIt:
 
         import api_server
 
-        src = inspect.getsource(api_server)
+        src = server_source.source("api_server")
         assert src.count('challenge = prog.get("challenge") or None') == 2
         assert src.count('"challenge": challenge') == 2

@@ -38,7 +38,7 @@ const view = (over: Partial<MirrorView> = {}): MirrorView => ({
 })
 const show = () => render(<MemoryRouter initialEntries={['/mirror?account=3']}><Mirror /></MemoryRouter>)
 const confirm = async (reason = 'because the owners asked') => {
-  fireEvent.change(await screen.findByLabelText('Reason Code'), { target: { value: reason } })
+  fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: reason } })
   fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
 }
 

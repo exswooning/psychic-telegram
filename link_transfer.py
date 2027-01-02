@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS acl_backup (
     state         TEXT NOT NULL,   -- FLIPPED | RESTORED | RESTORE_FAILED
     saved_at      TEXT NOT NULL,
     restored_at   TEXT,
+    modified_time TEXT,            -- the file's own time: a sharing change moves it
     PRIMARY KEY (source_user, file_id)
 );
 CREATE INDEX IF NOT EXISTS idx_acl_backup_state ON acl_backup(state);
@@ -78,20 +79,23 @@ def ensure_schema(db: MigrationDB) -> None:
         for stmt in (s.strip() for s in SCHEMA.split(";")):
             if stmt:
                 con.execute(stmt)
+        if "modified_time" not in {r[1] for r in con.execute("PRAGMA table_info(acl_backup)")}:
+            con.execute("ALTER TABLE acl_backup ADD COLUMN modified_time TEXT")
 
 
 def save_acl(db: MigrationDB, user: str, file_id: str, name: str,
-             perms: list[dict]) -> None:
-    """Record the real ACL. Must succeed before anything is made public."""
+             perms: list[dict], modified_time: str | None = None) -> None:
+    """Record the real ACL (and the file's modifiedTime, which the flip moves). Must succeed before anything
+    is made public."""
     from datetime import datetime, timezone
 
     with db.write() as con:
         con.execute(
             "INSERT OR REPLACE INTO acl_backup "
-            "(source_user, file_id, file_name, permissions, state, saved_at) "
-            "VALUES (?,?,?,?,'PENDING',?)",
+            "(source_user, file_id, file_name, permissions, state, saved_at, modified_time) "
+            "VALUES (?,?,?,?,'PENDING',?,?)",
             (user, file_id, name, json.dumps(perms),
-             datetime.now(timezone.utc).isoformat(timespec="seconds")))
+             datetime.now(timezone.utc).isoformat(timespec="seconds"), modified_time))
 
 
 def mark_flipped(db: MigrationDB, user: str, file_id: str, perm_id: str) -> None:
@@ -144,7 +148,7 @@ def flip_to_public(drive, db: MigrationDB, user: str, item: dict) -> str:
         fields="permissions(id,type,role,emailAddress,domain,allowFileDiscovery)",
     ).execute().get("permissions", [])
 
-    save_acl(db, user, item["id"], item.get("name", ""), perms)
+    save_acl(db, user, item["id"], item.get("name", ""), perms, item.get("modifiedTime"))
 
     # Drive keeps a single `anyone` permission per file. If the file was
     # already link-shared, "creating" one returns that same permission -- and
@@ -173,7 +177,7 @@ def restore_one(drive, db: MigrationDB, row: dict) -> tuple[bool, str]:
     """
     file_id = row["file_id"]
     saved = db.conn.execute(
-        "SELECT permissions FROM acl_backup WHERE source_user=? AND file_id=?",
+        "SELECT permissions, modified_time FROM acl_backup WHERE source_user=? AND file_id=?",
         (row["source_user"], file_id)).fetchone()
     if not saved:
         return False, "no saved ACL"
@@ -213,6 +217,16 @@ def restore_one(drive, db: MigrationDB, row: dict) -> tuple[bool, str]:
                 return False, f"public grant still present: {exc}"
 
     mark_restored(db, row["source_user"], file_id, True)
+    # Adding and removing the public grant moved the SOURCE file's modifiedTime to the flip (measured on a.,
+    # 9 Dec 2026: all 12 flipped files read "modified today"). Put the owner's time back. The sharing is already
+    # restored, so a failure here is reported, never a failed restore.
+    if saved["modified_time"]:
+        try:
+            drive.files().update(fileId=file_id, body={"modifiedTime": saved["modified_time"]},
+                                 supportsAllDrives=True, fields="id").execute()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("link_flip: %s's modified time not put back (%s); it reads as the flip time", file_id, exc)
+            return True, f"restored; modified time not put back: {str(exc)[:80]}"
     return True, "restored"
 
 

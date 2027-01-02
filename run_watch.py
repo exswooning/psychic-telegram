@@ -40,11 +40,13 @@ session can tail.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import control_plane_db as cpdb
 import notify
@@ -67,6 +69,33 @@ RC_GRACE_SEC = 120
 # A tally is deliberately absent: it measures the tenants for a report, it is not
 # a run to be judged (it moves nothing, so it would score as "migrated nothing").
 MIGRATION_JOBS = {"migrate": "migration", "delta": "migration"}
+# A job that measures the tenants after the run: when it ends cleanly the latest migration's report is built
+# again, so its fidelity benchmarks read the new numbers (19 Nov 2026: a whole-tenant tally left six of them UNKNOWN).
+REGRADE_AFTER = {"user-tally", "tally", "dms"}
+
+
+def regrade_last_migration(aid, make_report, only_unverified: bool = False) -> None:
+    """A run's report is built when it exits, before its per-user tally follow-on has
+    counted anything, so it reads UNVERIFIED. When that tally finishes, the latest
+    migration's report is built again -- now graded against the users it ran
+    (run_report._run_users_fidelity) -- and replaces the ungraded one. After the parity
+    gate records, only a report still UNVERIFIED is built again (graded by the gate:
+    run_report._gate_fidelity), so every check does not rebuild a graded one (lesson 141)."""
+    last = next((r for r in list_runs(aid, limit=5000)
+                 if r["jobName"] in MIGRATION_JOBS and r.get("finishedAt")), None)
+    if not last:
+        return
+    if only_unverified:
+        import run_report
+        newest = next((r for r in run_report.list_reports(aid) if r.get("kind") == "migration"), None)
+        if not newest or newest.get("verdict") != "UNVERIFIED":
+            return
+    run = {"returnCode": last["rc"], "startedAt": last["startedAt"],
+           "finishedAt": last["finishedAt"], "name": last["jobName"]}
+    try:
+        make_report(aid, last["jobName"], "migration", run)
+    except Exception as exc:      # noqa: BLE001 - the earlier report stands
+        log.warning("regrading the report after the tally failed: %s", exc)
 
 
 def report_kind(job_name: str) -> str | None:
@@ -92,17 +121,92 @@ def _epoch(iso: str | None) -> float | None:
 # ---------------------------------------------------------------------------
 # Events
 # ---------------------------------------------------------------------------
-def record_started(account_id, job_name: str, pid=None, started_at=None) -> None:
+def chosen_users(argv) -> list[str]:
+    """The users a run was started for (`--user X` / `--user=X`), or [] for a whole-tenant run."""
+    if isinstance(argv, str):
+        try:
+            argv = json.loads(argv)
+        except ValueError:
+            return []
+    argv = list(argv or [])
+    out = [argv[i + 1] for i, a in enumerate(argv) if a == "--user" and i + 1 < len(argv)]
+    return out + [a.partition("=")[2] for a in argv if str(a).startswith("--user=")]
+
+
+WINDOWED = {"gmail", "calendar"}      # what a Delta's --days decides; Drive, contacts and tasks compare everything
+
+
+def partial_services(argv) -> list[str]:
+    """The run's services when they leave mail or calendar out, else []."""
+    if isinstance(argv, str):
+        try:
+            argv = json.loads(argv)
+        except ValueError:
+            return []
+    argv = list(argv or [])
+    said = [argv[i + 1] for i, a in enumerate(argv) if a == "--services" and i + 1 < len(argv)]
+    names = {s.strip().lower() for s in ",".join(said).split(",") if s.strip()}
+    return [] if not names or "all" in names or WINDOWED <= names else sorted(names)
+
+
+def last_full_run(account_id) -> datetime | None:
+    """Everybody's mail and calendar have been read up to here: the START of the newest Delta of everyone that exited 0. Before
+    there is one, of the first migrate run of any kind: a later one skips whoever is finished, so it says nothing about
+    them (lesson 228). None when none is recorded."""
+    with cpdb.ro() as c:
+        rows = c.execute(
+            "SELECT s.detail, COALESCE(s.started_at, s.at) began FROM run_events s WHERE s.event='started' "
+            "AND s.account_id=? AND s.job_name='delta' AND 0=(SELECT f.rc FROM run_events f "
+            "WHERE f.event='finished' AND f.job_name=s.job_name AND f.account_id=s.account_id "
+            "AND COALESCE(f.pid,-1)=COALESCE(s.pid,-1) AND f.id>s.id ORDER BY f.id LIMIT 1) ORDER BY s.id DESC",
+            (account_id,)).fetchall()
+        first = c.execute("SELECT COALESCE(started_at, at) FROM run_events WHERE event='started' AND account_id=? "
+                          "AND job_name='migrate' ORDER BY id LIMIT 1", (account_id,)).fetchone()
+    for r in rows:
+        try:
+            scope = json.loads(r["detail"]) if r["detail"] else {}
+        except ValueError:
+            scope = {}
+        if not (isinstance(scope, dict) and (scope.get("users") or scope.get("services"))):
+            return datetime.fromtimestamp(_epoch(r["began"]), timezone.utc)
+    return datetime.fromtimestamp(_epoch(first[0]), timezone.utc) if first else None
+
+
+def record_started(account_id, job_name: str, pid=None, started_at=None, users=None, services=None) -> None:
     with cpdb.rw() as c:
-        c.execute("INSERT INTO run_events(account_id, job_name, event, pid, started_at) "
-                  "VALUES(?,?,?,?,?)", (account_id, job_name, "started", pid, started_at))
+        _note_start(c, account_id, job_name, pid, started_at, users, services)
 
 
-def record_finished(account_id, job_name: str, rc, pid=None, started_at=None, detail: str = "") -> None:
+def _note_start(c, account_id, job_name: str, pid, started_at, users, services) -> None:
+    # The run's chosen users ride on its started row, so its report judges those users, not the whole ledger
+    # (VM, 29 Nov 2026: every one-user scenario run read "users_failed 13%" from earlier runs' rows).
+    # Its services too when it left mail or calendar out: such a run moves no look-back (last_full_run).
+    scope = {k: v for k, v in (("users", users), ("services", services)) if v}
+    detail = json.dumps(scope) if scope else ""
+    c.execute("INSERT INTO run_events(account_id, job_name, event, pid, started_at, detail) "
+              "VALUES(?,?,?,?,?,?)", (account_id, job_name, "started", pid, started_at, detail))
+
+
+def users_of_run(account_id, job_name: str, pid) -> list[str]:
+    """The chosen users recorded when this run started, or [] (whole tenant, or not known)."""
+    with cpdb.ro() as c:
+        r = c.execute("SELECT detail FROM run_events WHERE event='started' AND job_name=? AND "
+                      "COALESCE(account_id,-1)=COALESCE(?,-1) AND COALESCE(pid,-1)=COALESCE(?,-1) "
+                      "ORDER BY id DESC LIMIT 1", (job_name, account_id, pid)).fetchone()
+    try:
+        return list((json.loads(r["detail"]) or {}).get("users") or []) if r and r["detail"] else []
+    except (ValueError, AttributeError):
+        return []
+
+
+def record_finished(account_id, job_name: str, rc, pid=None, started_at=None, detail: str = "", argv=None) -> None:
     """One finished event per run. A second call for the same run (the launcher
     saw the exit and so did the observer) is ignored rather than doubled -- and
     the first one wins, which is the launcher's, because it holds the real exit
-    code and the observer only knows the process is gone."""
+    code and the observer only knows the process is gone.
+
+    `argv`: the launcher's command line. A run that was over before the observer's first look had no start on record, and what
+    goes by starts never saw it: the last catch-up of a small Workspace read "has not started" (lesson 285)."""
     same = "job_name=? AND COALESCE(account_id,-1)=COALESCE(?,-1) AND COALESCE(pid,-1)=COALESCE(?,-1)"
     key = (job_name, account_id, pid)
     with cpdb.rw() as c:
@@ -111,6 +215,8 @@ def record_finished(account_id, job_name: str, rc, pid=None, started_at=None, de
                 f"SELECT 1 FROM run_events WHERE event='finished' AND {same} AND id > ?",
                 (*key, start)).fetchone():
             return
+        if start is None and argv is not None:
+            _note_start(c, account_id, job_name, pid, started_at, chosen_users(argv), partial_services(argv))
         c.execute("INSERT INTO run_events(account_id, job_name, event, pid, rc, started_at, detail) "
                   "VALUES(?,?,?,?,?,?,?)", (account_id, job_name, "finished", pid, rc, started_at, detail))
 
@@ -138,8 +244,8 @@ def mark_handled(event_id: int) -> None:
         c.execute("UPDATE run_events SET handled_at=? WHERE id=?", (_now_iso(), event_id))
 
 
-def list_runs(account_id, limit: int = 200) -> list[dict]:
-    """Every run this account has had, newest first -- for a History page, not for
+def list_runs(account_id, limit: int | None = 200, skip: tuple = ()) -> list[dict]:
+    """Every run this account has had, newest first, `skip`ped kinds aside -- for a History page, not for
     anything that decides an incident (open_runs/unhandled_finished above still own
     that). Paired the same way a finished event is matched to its own started one
     elsewhere in this module: same (job_name, pid), oldest unmatched started row
@@ -156,6 +262,8 @@ def list_runs(account_id, limit: int = 200) -> list[dict]:
     open_by_key: dict[tuple, list[dict]] = {}
     runs: list[dict] = []
     for r in rows:
+        if r["job_name"] in skip:
+            continue
         key = (r["job_name"], r["pid"])
         if r["event"] == "started":
             open_by_key.setdefault(key, []).append(r)
@@ -174,8 +282,39 @@ def list_runs(account_id, limit: int = 200) -> list[dict]:
                 "startedAt": started["started_at"] or started["at"],
                 "finishedAt": None, "rc": None, "detail": "", "running": True,
             })
-    runs.sort(key=lambda x: x["startedAt"] or "", reverse=True)
+    runs.sort(key=lambda run: started if (started := _epoch(run["startedAt"])) is not None
+              else float("-inf"), reverse=True)
     return runs[:limit]
+
+
+# What a catch-up or a mirror runs, time after time.
+REPEATING = ("delta", "dms", "verify", "mirror")
+
+
+def fold_repeats(runs: list[dict]) -> list[dict]:
+    """Runs of a kind in REPEATING that ended clean, one after another, as one row: the newest, with how many (`times`)
+    and when the first of them began (`since`). Any other run between two of them keeps them apart. `runs` newest first.
+    At one catch-up every half hour they filled the History's latest 200 within two days (lesson 215)."""
+    out, newest = [], {}
+    for r in runs:
+        name = r["jobName"]
+        if name not in REPEATING or r["rc"] != 0:
+            newest = {}
+        elif name in newest:
+            newest[name].update(times=newest[name].get("times", 1) + 1, since=r["startedAt"])
+            continue
+        else:
+            newest[name] = r
+        out.append(r)
+    return out
+
+
+def _scheduled_catch_up(aid, name: str) -> bool:
+    """A Delta of a client with a catch-up schedule: up to 48 a day, so a clean one is no news (lesson 215)."""
+    if name != "delta" or aid is None:
+        return False
+    import catch_up
+    return bool(catch_up.state(aid).get("everyHours"))
 
 
 # ---------------------------------------------------------------------------
@@ -211,14 +350,16 @@ def open_incident(*, kind: str, title: str, summary: str, account_id, job_name: 
     Returns (id, is_new). Only a NEW incident writes a brief and notifies."""
     cutoff = _now_iso(datetime.now(timezone.utc) - timedelta(hours=DEDUPE_HOURS))
     with cpdb.rw() as c:
+        c.execute("BEGIN IMMEDIATE")      # two threads that say it in the same instant each found none open: two notices
+        # Written for a person, it is the same one until it is closed: a day later a second one stood beside it (lesson 316).
         row = c.execute("SELECT id, severity FROM incidents WHERE fingerprint=? AND status IN "
-                        "('open','acknowledged') AND last_seen_at >= ? ORDER BY id DESC LIMIT 1",
+                        "('open','acknowledged') AND (last_seen_at >= ? OR kind='domain_rename') ORDER BY id DESC LIMIT 1",
                         (fingerprint, cutoff)).fetchone()
         if row:
             worse = severity == "error" and row["severity"] != "error"
-            c.execute("UPDATE incidents SET occurrences=occurrences+1, last_seen_at=?, summary=?,"
+            c.execute("UPDATE incidents SET occurrences=occurrences+1, last_seen_at=?, title=?, summary=?,"
                       " severity=CASE WHEN ? THEN 'error' ELSE severity END WHERE id=?",
-                      (_now_iso(), summary, 1 if worse else 0, row["id"]))
+                      (_now_iso(), title, summary, 1 if worse else 0, row["id"]))
             return row["id"], False
         cur = c.execute("INSERT INTO incidents(account_id, job_name, kind, severity, fingerprint,"
                         " title, summary, run_id) VALUES(?,?,?,?,?,?,?,?)",
@@ -245,7 +386,9 @@ def open_incident(*, kind: str, title: str, summary: str, account_id, job_name: 
     return inc_id, True
 
 
-def list_incidents(status: str | None = None, account_id=None, limit: int = 100) -> list[dict]:
+def list_incidents(status: str | None = None, account_id=None, limit: int | None = 100) -> list[dict]:
+    """Newest first. limit=None reads them all: a sweep or gate that decides on the list must see every one
+    (lesson 118: the newest 100 or 500 left older incidents unclosed and a not-ready tenant unseen)."""
     q, args = "SELECT * FROM incidents", []
     where = []
     if status:
@@ -254,8 +397,10 @@ def list_incidents(status: str | None = None, account_id=None, limit: int = 100)
         where.append("account_id=?"); args.append(account_id)
     if where:
         q += " WHERE " + " AND ".join(where)
-    q += " ORDER BY last_seen_at DESC LIMIT ?"
-    args.append(limit)
+    q += " ORDER BY last_seen_at DESC"
+    if limit is not None:
+        q += " LIMIT ?"
+        args.append(limit)
     with cpdb.ro() as c:
         return [dict(r) for r in c.execute(q, args).fetchall()]
 
@@ -276,7 +421,15 @@ def set_status(incident_id: int, status: str, note: str = "") -> bool:
         return cur.rowcount > 0
 
 
-STOP_ACTIONS = ("job.stop", "job.force-stop", "stop job", "stop job (force)", "source-guard.auto-stop")
+def close_account(account_id: int, note: str) -> int:
+    """Resolve every open or acknowledged incident of one client: its migration was approved as finished."""
+    with cpdb.rw() as c:
+        return c.execute("UPDATE incidents SET status='resolved', note=?, resolved_at=? WHERE account_id=? "
+                         "AND status IN ('open','acknowledged')", (note, _now_iso(), account_id)).rowcount
+
+
+STOP_ACTIONS = ("job.stop", "job.force-stop", "stop job", "stop job (force)", "source-guard.auto-stop",
+                "domain-rename.stop", "cap-schedule.stop", "cap-schedule.force-stop", "source-guard.kill")
 
 
 def stopped_by(pid, since: str | None) -> str | None:
@@ -306,13 +459,33 @@ def _run_started(ev: dict) -> str | None:
     return r["at"] if r else None
 
 
+NO_START = {"delta": "A catch-up could not start", "migrate": "The migration could not start"}      # refused before it began
+
+
+def not_ready(rc, lines) -> str:
+    """Why a run never began: readiness.gate's own words, "" when it ended for another reason."""
+    return next((t[len("NOT READY: "):].strip() for t in reversed(lines or []) if t.startswith("NOT READY: ")), "") if rc == 2 else ""
+
+
+def waiting_for_a_person(account_id) -> list[dict]:
+    """The open problems that are written for whoever runs the migration, and that only they can end: Home names them under
+    "Needs you". The others are the job monitor's, and a domain switch has its own list (cutover.py). A run that was refused
+    before it began is among them, since nothing goes on until a person acts, unless the sign-ins' own notice says why."""
+    theirs = {f"domain-rename:{account_id}:{step}" for step in ("left", "joined", "licences", "services")}
+    found = [i for st in ("open", "acknowledged") for i in list_incidents(st, account_id=account_id, limit=None)
+             if i["kind"] == "watch_signins" or i.get("fingerprint") in theirs or i["title"] in NO_START.values()]
+    said = any(i.get("fingerprint") == f"oversight:watch_signins:{account_id}:nobody" for i in found)
+    return [i for i in found if not (said and i["title"] in NO_START.values())]
+
+
 # ---------------------------------------------------------------------------
 # Closing what has cleared
 # ---------------------------------------------------------------------------
 SWEEP_SEC = 60
 # A later run of the same job exiting 0 says the process no longer crashes, stalls or
-# throws. (A seed's warning burst is the same: its log is all there is to go on.)
-_CLEARED_BY_A_CLEAN_RUN = {"crashed", "stalled", "traceback"}
+# throws. (A seed's warning burst is the same: its log is all there is to go on.) Its follow-ons start with it, so
+# those an earlier run left out are owed no more (lesson 220).
+_CLEARED_BY_A_CLEAN_RUN = {"crashed", "stalled", "traceback", "follow_on_skipped"}
 
 
 def resolve(incident_id: int, reason: str) -> None:
@@ -334,6 +507,33 @@ def _later_run(inc: dict, event: str, clean: bool) -> str | None:
     return r["at"] if r else None
 
 
+DMS_SETTLE_SEC = 1800
+
+
+def _dms_under_way(inc: dict) -> str | None:
+    """The DMS is really going, not merely launched: it finished cleanly, it is still running half an hour on,
+    or a person stopped it (a decision). One stopped a minute after launch, while it was still signing in,
+    closed this as "started" and so the hourly retry never asked again (account 3, 8 Nov 2026). A run that
+    died on its own leaves it open, and the retry asks again."""
+    with cpdb.ro() as c:
+        start = c.execute("SELECT at, pid FROM run_events WHERE event='started' AND job_name=? AND "
+                          "COALESCE(account_id,-1)=COALESCE(?,-1) AND at > ? ORDER BY id DESC LIMIT 1",
+                          (inc["job_name"], inc["account_id"], inc["last_seen_at"])).fetchone()
+        if not start:
+            return None
+        end = c.execute("SELECT at, rc FROM run_events WHERE event='finished' AND job_name=? AND "
+                        "COALESCE(account_id,-1)=COALESCE(?,-1) AND COALESCE(pid,-1)=COALESCE(?,-1) AND at >= ? "
+                        "ORDER BY id LIMIT 1", (inc["job_name"], inc["account_id"], start["pid"], start["at"])).fetchone()
+    if end is None:
+        began = _epoch(start["at"])
+        return (f"the DMS has been running since {start['at']}"
+                if began and time.time() - began >= DMS_SETTLE_SEC else None)
+    if end["rc"] == 0:
+        return f"the DMS ran and finished at {end['at']}"
+    who = stopped_by(start["pid"], start["at"])
+    return f"the DMS started at {start['at']} was stopped by {who}" if who else None
+
+
 def _cleared(inc: dict, ledger_path_for) -> str | None:
     """Why this incident's condition no longer holds, or None while it still does.
     Only evidence closes one: a later run, the ledger, the mirror's or lifecycle's own
@@ -342,7 +542,12 @@ def _cleared(inc: dict, ledger_path_for) -> str | None:
     seed_burst = kind == "failing" and job.startswith("seed")
     if kind in _CLEARED_BY_A_CLEAN_RUN or seed_burst:
         at = _later_run(inc, "finished", clean=True)
-        return f"a later `{job}` run exited 0 at {at}" if at else None
+        if at:
+            return f"a later `{job}` run exited 0 at {at}"
+        if kind == "crashed" and job == "dms":
+            path = ledger_path_for(aid)
+            return _dms_exit_cleared(inc, path) if path and os.path.isfile(path) else None
+        return None
     if kind == "verdict_fail":
         # Cleared when a later report passes the very checks this one failed. Not
         # "a PASS": a run without a fresh tally is UNVERIFIED, never PASS, so that
@@ -361,26 +566,68 @@ def _cleared(inc: dict, ledger_path_for) -> str | None:
                 return f"a later report ({rep['id']}) passes {', '.join(sorted(failed))}"
         return None
     if kind == "dms_not_started":
-        at = _later_run(inc, "started", clean=False)
-        return f"the DMS was started at {at}" if at else None
+        return _dms_under_way(inc)
     if kind == "teardown":
         import lifecycle
         st = lifecycle.state(aid) if aid is not None else {}
         if st.get("torn_down_at"):
             return f"teardown completed at {st['torn_down_at']}"
         return None if st.get("approved_at") else "the approval was undone"
+    if kind == "disk_full":
+        import housekeeping
+        from config import Settings
+        pct = housekeeping.worst_disk(Settings().scratch_dir)["pct"]
+        return None if pct >= housekeeping.WARN_AT_PCT else f"the disk is {pct}% full again, under {housekeeping.WARN_AT_PCT}%"
     path = ledger_path_for(aid)
     if not path or not os.path.isfile(path):
         return None
-    if kind == "failing":
-        # failing:{account}:{job}:{normalised message}, from _watch_migration
-        family = inc["fingerprint"].split(":", 3)[-1]
+    if kind == "source_unreadable":
+        import lifecycle
+        if lifecycle.state(aid).get("approved_at"):
+            return "the migration was approved: nothing is owed from that source"
+        with cpdb.ro(path) as c:
+            last = c.execute("SELECT checked_at, report FROM source_guard_checks ORDER BY id DESC LIMIT 1").fetchone()
+        if last and last["checked_at"] > inc["last_seen_at"] and not json.loads(last["report"] or "{}").get("sourceUnreadable"):
+            return f"the source guard read the source again at {last['checked_at']}"
+        return None
+    if kind == "source_changed" and str(inc["fingerprint"] or "").startswith("source-guard"):
+        with cpdb.ro(path) as c:
+            last = c.execute("SELECT checked_at, verdict FROM source_guard_checks ORDER BY id DESC LIMIT 1").fetchone()
+        if last and last["verdict"] == "CLEAN" and last["checked_at"] > inc["last_seen_at"]:
+            return f"the source guard's check at {last['checked_at']} found the source clean"
+    if kind == "dms_user_held":
+        # The hold was a reason not to hand this mailbox to the DMS yet. Cleared once the DMS has delivered it: its newest
+        # count verdict, taken after the hold, is fine.
+        # One incident per DMS decision lists them all on its summary's first line (dms_pipeline.HELD_PREFIX); an older
+        # one names its single user in the title.
+        from mail_completion import OK_VERDICTS
+        first = (inc["summary"] or "").split("\n", 1)[0]
+        users = ([u.strip().lower() for u in first[len("held users: "):].split(",") if u.strip()]
+                 if first.startswith("held users: ") else [(inc["title"] or "").split(" ", 1)[0].lower()])
+        verdicts = _latest_mail_verdicts(path)
+        waiting = [u for u in users if not (verdicts.get(u) and verdicts[u][1] in OK_VERDICTS
+                                            and verdicts[u][0] > inc["last_seen_at"])]
+        if users and not waiting:
+            return (f"the DMS delivered {users[0]}'s mailbox" if len(users) == 1
+                    else f"the DMS delivered all {len(users)} held mailboxes")
+        return None
+    if kind in ("failing", "pass_unexplained"):
+        # failing:{account}:{job}:{normalised message}, from _watch_migration;
+        # pass_unexplained:{services}:{normalised message}, from pass_retry
+        family = inc["fingerprint"].split(":", 3 if kind == "failing" else 2)[-1]
         with cpdb.ro(path) as c:
             for r in c.execute("SELECT DISTINCT substr(COALESCE(error_message,'(no message)'),1,160) m "
                                "FROM audit_log WHERE status IN ('FAILED','BLOCKED')"):
                 if normalise(r["m"]) == family:
                     return None
         return "none of these failures is left in the ledger"
+    if kind == "pass_retry_stalled":
+        # pass_retry_stalled:{services}, from pass_retry: every kind it had gone on trying
+        import pass_retry
+        with cpdb.ro(path) as c:
+            who = [r[0] for r in c.execute("SELECT DISTINCT source_user FROM audit_log WHERE status='FAILED'")]
+            left = pass_retry.failures(SimpleNamespace(conn=c), who, inc["fingerprint"].split(":", 1)[1].split(","))
+        return None if left["transient"] or left["quota"] else "none of these failures is left in the ledger"
     if kind == "mirror_deletions_held":
         with cpdb.ro(path) as c:
             n = c.execute("SELECT COUNT(*) n FROM mirror_deletions WHERE status='awaiting'").fetchone()["n"]
@@ -403,12 +650,71 @@ def _cleared(inc: dict, ledger_path_for) -> str | None:
     return None
 
 
+# One recurring condition raises a new incident each time it is seen again (a gate that fails every night, a run stopped at
+# the daily limit every morning). The newest one stands for it; the older are history, not open problems.
+_SUPERSEDABLE = frozenset({"parity_gate", "dms_user_held", "crashed", "failing", "pass_unexplained"})
+
+
+def _latest_mail_verdicts(path: str) -> dict[str, tuple[str, str]]:
+    """Each mailbox's newest count verdict across every count check in the ledger: {source: (checked_at, verdict)}."""
+    out: dict[str, tuple[str, str]] = {}
+    try:
+        with cpdb.ro(path) as c:
+            rows = c.execute("SELECT checked_at, report FROM mail_count_checks ORDER BY checked_at DESC").fetchall()
+    except Exception:      # noqa: BLE001 - no count check yet: nothing to prove with
+        return out
+    for r in rows:
+        try:
+            for u in json.loads(r["report"]).get("users") or []:
+                out.setdefault((u.get("source") or "").lower(), (r["checked_at"], u.get("verdict") or ""))
+        except (ValueError, TypeError, AttributeError):
+            continue
+    out.pop("", None)
+    return out
+
+
+def _dms_exit_cleared(inc: dict, path: str) -> str | None:
+    """A DMS job that exited 2 because its count check blocked some mailboxes. Cleared when every mailbox that check blocked
+    now has a newer count verdict that is fine -- the job itself is not re-run just to prove it."""
+    from mail_completion import OK_VERDICTS
+    with cpdb.ro(path) as c:
+        try:
+            row = c.execute("SELECT checked_at, report FROM mail_count_checks WHERE checked_at <= ? "
+                            "ORDER BY checked_at DESC LIMIT 1", (inc["last_seen_at"],)).fetchone()
+        except Exception:      # noqa: BLE001
+            return None
+    if not row:
+        return None
+    try:
+        blocked = [u["source"].lower() for u in json.loads(row["report"]).get("users") or []
+                   if u.get("verdict") not in OK_VERDICTS and u.get("source")]
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return None
+    if not blocked:
+        return None            # it exited 2 for some other reason: nothing here proves that is fixed
+    now = _latest_mail_verdicts(path)
+    for u in blocked:
+        got = now.get(u)
+        if not got or got[1] not in OK_VERDICTS or got[0] <= row["checked_at"]:
+            return None
+    return f"the {len(blocked)} mailbox(es) its count check blocked now count fine (checked after {row['checked_at']})"
+
+
 def sweep_cleared(ledger_path_for) -> list[tuple[int, str]]:
     """Close every open or acknowledged incident whose condition has cleared."""
     closed = []
-    for inc in list_incidents("open", limit=500) + list_incidents("acknowledged", limit=500):
+    live = list_incidents("open", limit=None) + list_incidents("acknowledged", limit=None)
+    newest: dict[tuple, int] = {}
+    for inc in live:
+        if inc["kind"] in _SUPERSEDABLE and inc.get("fingerprint"):
+            key = (inc["kind"], inc["fingerprint"])
+            newest[key] = max(newest.get(key, 0), inc["id"])
+    for inc in live:
         try:
-            why = _cleared(inc, ledger_path_for)
+            if inc["kind"] in _SUPERSEDABLE and inc.get("fingerprint") and inc["id"] < newest[(inc["kind"], inc["fingerprint"])]:
+                why = f"superseded: #{newest[(inc['kind'], inc['fingerprint'])]} tracks the same condition"
+            else:
+                why = _cleared(inc, ledger_path_for)
         except Exception as exc:      # noqa: BLE001 - one unreadable condition must not stop the rest
             log.warning("could not check whether incident %s cleared: %s", inc["id"], exc)
             continue
@@ -521,6 +827,18 @@ class Watcher:
         self._offset: dict = {}          # (account, job) -> bytes of log already scanned
         self._swept_at = 0.0             # when sweep_cleared last ran
         self._gone: dict = {}            # run key -> when it was first seen gone with no exit code
+        self._error_maintenance_at = 0.0
+
+    def _collect_errors(self, account_id, job_name):
+        try:
+            import error_resolution
+            path = self.log_path_for(account_id, job_name)
+            if path and os.path.isfile(path):
+                stamp = os.path.join(HERE, 'DEPLOYED_COMMIT')
+                version = open(stamp, encoding='utf-8').read().strip() if os.path.isfile(stamp) else 'unknown'
+                error_resolution.ingest_file(path, account_id, job_name, version)
+        except Exception as exc:
+            log.warning('structured error collection failed; legacy watcher continues: %s', exc)
 
     # -- who is running -------------------------------------------------
     def _observe(self) -> None:
@@ -531,7 +849,8 @@ class Watcher:
         opened = {(r["account_id"], r["job_name"], r["pid"]): r for r in open_runs()}
         for key, j in live.items():
             if key not in opened:
-                record_started(key[0], key[1], key[2], j.get("started_at"))
+                record_started(key[0], key[1], key[2], j.get("started_at"), chosen_users(j.get("argv")),
+                               partial_services(j.get("argv")))
         for key, r in opened.items():
             if key in live:
                 self._gone.pop(key, None)
@@ -627,27 +946,15 @@ class Watcher:
 
     # -- when a run ends ---------------------------------------------------
     def _regrade_last_migration(self, aid) -> None:
-        """A run's report is built when it exits, before its per-user tally follow-on has
-        counted anything, so it reads UNVERIFIED. When that tally finishes, the latest
-        migration's report is built again -- now graded against the users it ran
-        (run_report._run_users_fidelity) -- and replaces the ungraded one."""
-        last = next((r for r in list_runs(aid, limit=50)
-                     if r["jobName"] in MIGRATION_JOBS and r.get("finishedAt")), None)
-        if not last:
-            return
-        run = {"returnCode": last["rc"], "startedAt": last["startedAt"],
-               "finishedAt": last["finishedAt"], "name": last["jobName"]}
-        try:
-            self.make_report(aid, last["jobName"], "migration", run)
-        except Exception as exc:      # noqa: BLE001 - the earlier report stands
-            log.warning("regrading the report after the tally failed: %s", exc)
+        regrade_last_migration(aid, self.make_report)
 
     def _handle_finished(self, ev: dict) -> None:
         name, aid, rc = ev["job_name"], ev["account_id"], ev["rc"]
-        if name == "user-tally" and rc == 0 and aid is not None:
+        if name in REGRADE_AFTER and rc == 0 and aid is not None:
             self._regrade_last_migration(aid)
         kind = report_kind(name)
-        run = {"returnCode": rc, "startedAt": ev.get("started_at"), "finishedAt": ev["at"], "name": name}
+        run = {"returnCode": rc, "startedAt": ev.get("started_at"), "finishedAt": ev["at"], "name": name,
+               "users": users_of_run(aid, name, ev.get("pid"))}
         report = None
         if kind:
             try:
@@ -664,10 +971,13 @@ class Watcher:
             _feed(f"STOPPED account={aid} job={name} rc={rc} by {who}"
                   + (f" report={run_id}" if run_id else ""))
         elif rc not in (None, 0):
-            how = f"signal {-rc}" if rc < 0 else f"code {rc}"
+            how, why = f"signal {-rc}" if rc < 0 else f"code {rc}", not_ready(rc, transcript)
             title = f"{name} exited with {how}"
             summary = (f"`{name}` for account {aid} ended with exit {how}. "
                        + (f"Its report ({run_id}) verdict is {verdict}." if verdict else "No report could be built."))
+            if why:      # refused before it began, by the look that every run starts with: nothing crashed
+                title = NO_START.get(name, f"{name} could not start")
+                summary = f"{why[0].upper()}{why[1:]}. Nothing was changed. Once that is put right, the next one goes on from there."
             brief = write_brief(incident_id=None, title=title, summary=summary, account_id=aid,
                                 job_name=name, kind="crashed", severity="error", report=report,
                                 transcript=transcript, rc=rc)
@@ -693,7 +1003,8 @@ class Watcher:
             _feed(f"FINISHED account={aid} job={name} rc={rc} verdict={verdict} report={run_id}")
             if kind:                      # a success is worth one quiet note, not an incident
                 try:
-                    notify.send(f"{name} finished: {verdict or 'no report'}", msg, "info")
+                    if not _scheduled_catch_up(aid, name):
+                        notify.send(f"{name} finished: {verdict or 'no report'}", msg, "info")
                 except Exception as exc:      # noqa: BLE001
                     log.warning("notify failed: %s", exc)
         mark_handled(ev["id"])
@@ -705,6 +1016,7 @@ class Watcher:
         watched = 0
         for (aid, name, _pid) in list(self._live):
             try:
+                self._collect_errors(aid, name)
                 if name in ("migrate", "delta"):
                     self._watch_migration(aid, name); watched += 1
                 elif name.startswith("seed"):
@@ -714,6 +1026,7 @@ class Watcher:
         finished = unhandled_finished()
         for ev in finished:
             try:
+                self._collect_errors(ev['account_id'], ev['job_name'])
                 self._handle_finished(ev)
             except Exception as exc:      # noqa: BLE001
                 log.warning("handling finished run %s failed: %s", ev.get("id"), exc)
@@ -721,5 +1034,16 @@ class Watcher:
         if self.now() - self._swept_at >= SWEEP_SEC:
             self._swept_at = self.now()
             closed = sweep_cleared(self.ledger_path_for)
+        try:
+            import error_resolution
+            stamp = os.path.join(HERE, 'DEPLOYED_COMMIT')
+            version = open(stamp, encoding='utf-8').read().strip() if os.path.isfile(stamp) else 'unknown'
+            error_resolution.drain_sources(version)
+            error_resolution.sweep_verified(self.ledger_path_for)
+            if self.now()-self._error_maintenance_at >= 3600:
+                error_resolution.prune_events()
+                self._error_maintenance_at=self.now()
+        except Exception as exc:
+            log.warning('error resolution observer failed: %s', exc)
         return {"live": len(self._live), "watched": watched, "finished": len(finished),
                 "closed": len(closed)}

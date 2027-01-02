@@ -120,8 +120,10 @@ const DifferencesBreakdown: React.FC<{ accountId: number; kinds: KnownIssueKind[
         <Box sx={{ mt: 1.5, p: 1.5, borderRadius: 1, border: '1px solid', borderColor: 'divider' }} data-testid="kind-detail">
           <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.5 }}>
             <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>{picked.title}</Typography>
-            <Chip size="small" variant="outlined" color={picked.auto ? 'success' : 'warning'}
-                  label={picked.auto ? 'Fixed automatically' : 'Needs a person'} />
+            {picked.accepted
+              ? <Chip size="small" variant="outlined" color="info" label="Accepted by you" title={picked.accepted} />
+              : <Chip size="small" variant="outlined" color={picked.auto ? 'success' : 'warning'}
+                      label={picked.auto ? 'Fixed automatically' : 'Needs a person'} />}
           </Stack>
           <Typography variant="body2"><strong>Why:</strong> {picked.cause || '—'}</Typography>
           <Typography variant="body2" sx={{ mt: 0.5 }}><strong>How it is fixed:</strong> {picked.fix}</Typography>

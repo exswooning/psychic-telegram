@@ -8,7 +8,8 @@ everything that gave this
 server access to the pair goes: each side's Cloud project is deleted (soft, recoverable
 for 30 days) and its delegation entry revoked (NOT undoable), signed in with the admin
 login kept for exactly this at setup (admin_secrets.save_teardown_login); then the
-account's key files, the kept logins, and every gcloud sign-in on the box.
+account's key files, the kept logins, and every gcloud sign-in on the box. Until then the
+access that is left only reads: approval ends every change in both Workspaces (domain_guard.finished).
 
 What it never does:
   * approve a migration -- only the operator's click does;
@@ -25,14 +26,17 @@ from __future__ import annotations
 import glob
 import json
 import os
+import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 import admin_secrets
 import control_plane_db as cpdb
+import domain_guard
 import gcloud_browser_auth
 import gcloud_signout
+import oauth_store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEARDOWN_DAYS = float(os.getenv("TEARDOWN_DAYS", "30"))
@@ -61,6 +65,19 @@ def state(account_id: int) -> dict:
     return dict(row) if row else {}
 
 
+def last_change(ledger: str) -> str | None:
+    """When Bitport last changed something in this pair's Workspaces, by its own records (lesson 247: the operator asked,
+    and only a person with scripts could answer). None: no such record, or it could not be read."""
+    try:
+        with cpdb.ro(ledger) as c:
+            fixes = c.execute("SELECT 1 FROM sqlite_master WHERE name='issue_fix_log'").fetchone()      # made by the first repair
+            return max((at for (at,) in c.execute(
+                "SELECT max(timestamp) FROM audit_log WHERE status='SUCCESS' UNION ALL SELECT max(created_at) FROM id_mapping"
+                + (" UNION ALL SELECT max(fixed_at) FROM issue_fix_log" if fixes else "")) if at), default=None)
+    except sqlite3.Error:
+        return None
+
+
 def _seen(account_id: int, now: datetime) -> None:
     with cpdb.rw() as c:
         c.execute("INSERT OR IGNORE INTO migration_lifecycle(account_id, first_seen_at) "
@@ -74,6 +91,7 @@ def approve(account_id: int, by: str, now: datetime | None = None) -> dict:
         c.execute("UPDATE migration_lifecycle SET approved_at=?, approved_by=?, "
                   "teardown_due_at=? WHERE account_id=? AND torn_down_at IS NULL",
                   (_iso(now), by, _iso(now + timedelta(days=TEARDOWN_DAYS)), account_id))
+    domain_guard.forget_finished()
     return state(account_id)
 
 
@@ -83,6 +101,7 @@ def undo(account_id: int) -> bool:
         n = c.execute("UPDATE migration_lifecycle SET approved_at=NULL, approved_by=NULL, "
                       "teardown_due_at=NULL WHERE account_id=? AND torn_down_at IS NULL",
                       (account_id,)).rowcount
+    domain_guard.forget_finished()
     return bool(n)
 
 
@@ -123,15 +142,29 @@ def key_in_use(project: str, client_id: str, exclude_account: int | None = None)
     return ""
 
 
+def _unfinished(account_id: int) -> dict:
+    """{side: {project_id, client_id}} a teardown could not finish. It deletes the key files whatever happens, so its
+    record is all that still names them (lesson 154)."""
+    try:
+        return json.loads(state(account_id).get("last_result") or "{}").get("unfinished") or {}
+    except (ValueError, AttributeError):
+        return {}
+
+
 def plan(account_id: int) -> list[dict]:
     """What a teardown of this account would do, side by side -- shown before it runs."""
-    out = []
+    out, unfinished = [], _unfinished(account_id)
+    signed_in = len({who for ending in (".json", oauth_store.REFUSED)
+                     for who in oauth_store.signed_in(os.path.join(HERE, "keys", str(account_id), "user-tokens"), ending)})
     for r in _configs(account_id):
-        k = _key(r["sa_key_path"])
+        key = _key(r["sa_key_path"])
+        k = key or unfinished.get(r["side"]) or {}
         project, client = k.get("project_id", ""), k.get("client_id", "")
         email, password = admin_secrets.teardown_login(account_id, r["side"])
         out.append({"side": r["side"], "domain": r["domain"], "project": project,
                     "clientId": client, "keyFile": r["sa_key_path"] or "",
+                    # No key: Bitport cannot get in, whatever is still set up in that Workspace's Google Cloud.
+                    "keyPresent": bool(key), "signIns": signed_in if r["side"] == "source" else 0,
                     "loginKept": bool(password), "adminEmail": email,
                     "leftBecause": key_in_use(project, client, exclude_account=account_id)})
     return out
@@ -145,7 +178,11 @@ def teardown(account_id: int, run_side: Callable[[str, str, str, str], dict]) ->
     Incomplete (a side that could not be torn down and was not left on purpose) keeps
     the account due, so the next sweep tries again.
     """
-    result = {"complete": True, "sides": {}, "keysDeleted": [], "signedOut": []}
+    result = {"complete": True, "sides": {}, "keysDeleted": [], "signedOut": [], "unfinished": {}}
+
+    def left_undone(side: dict) -> None:
+        result["complete"] = False
+        result["unfinished"][side["side"]] = {"project_id": side["project"], "client_id": side["clientId"]}
     for side in plan(account_id):
         if side["leftBecause"]:
             result["sides"][side["side"]] = f"left: {side['leftBecause']}"
@@ -155,14 +192,14 @@ def teardown(account_id: int, run_side: Callable[[str, str, str, str], dict]) ->
             continue
         email, password = admin_secrets.teardown_login(account_id, side["side"])
         if not password:
-            result["complete"] = False
-            result["sides"][side["side"]] = ("no admin login kept -- project and delegation "
-                                             "left; tear them down from GCP Teardown")
+            left_undone(side)
+            result["sides"][side["side"]] = ("no admin login kept that fits this Workspace today -- project and "
+                                             "delegation left; tear them down from GCP Teardown")
             continue
         r = run_side(side["project"], side["clientId"], email, password)
         result["sides"][side["side"]] = r.get("detail") or ("done" if r.get("ok") else "failed")
         if not r.get("ok"):
-            result["complete"] = False
+            left_undone(side)
     # The server's own access goes even when a console step must be retried: without
     # the key it cannot reach either tenant, whatever is left in Google's consoles.
     others = {r["sa_key_path"] for r in _configs() if r["account_id"] != account_id}
@@ -179,6 +216,8 @@ def teardown(account_id: int, run_side: Callable[[str, str, str, str], dict]) ->
             result["keysDeleted"].append(path)
         except OSError:
             pass
+    # An adminless source: each person's own sign-in is access too (lesson 174).
+    result["signInsRemoved"] = oauth_store.forget_users(os.path.join(HERE, "keys", str(account_id), "user-tokens"))
     if result["complete"]:
         admin_secrets.forget_teardown_logins(account_id)
     if not gcloud_signout.busy():

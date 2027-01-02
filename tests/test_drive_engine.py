@@ -14,9 +14,14 @@ production and invisible in a code review:
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
+import client_report
+import migration_acceptance
 from config import FOLDER_MIME
+from drive_engine import STRAY_GRANTS_LIMIT, DriveMigrator
 from resilience import PermanentAPIError, QuotaExhausted
 from tests.conftest import SRC_USER, TGT_USER
 from tests.fakes import http_error
@@ -162,11 +167,43 @@ def test_oversized_native_stays_skipped_when_the_copy_also_fails(
     assert auth.target_drive(TGT_USER).count() == 0
 
 
-def test_undownloadable_file_is_skipped(migrator, auth, db):
+def test_a_file_nobody_may_copy_is_named_and_comes_once_it_may_be(migrator, auth, db, settings, quota):
+    """dharan.gov.np left 5 behind with a count and no name (lesson 270)."""
     src = auth.source_drive(SRC_USER)
     fid = src.add_binary("dlp.pdf", can_download=False)
     migrator.run()
-    assert db.get_audit(SRC_USER, fid, "file")["status"] == "SKIPPED_NO_DOWNLOAD"
+    row = db.get_audit(SRC_USER, fid, "file")
+    assert row["status"] == "SKIPPED_NO_DOWNLOAD" and row["error_message"].startswith("file: dlp.pdf\nits owner, or a rule of")
+    (line,) = client_report.collect(db.conn)["not_copied"]
+    assert line[1] == "dlp.pdf" and line[3].startswith("its owner") and line[4].startswith("Once that is allowed") and "somebody else" in line[4].lower()
+    src.store[fid]["capabilities"]["canDownload"] = True
+    DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota).run(delta=True)
+    assert db.get_target_id(SRC_USER, fid, "file") and db.get_audit(SRC_USER, fid, "file")["status"] == "SUCCESS"
+
+
+@pytest.mark.parametrize("kind,says", [("map", "a My Map: its owner exports it to KML"), ("earth", "a Google Earth project: its owner exports it as a KML"),
+                                       ("site", "a Google Site: its owner rebuilds it"), ("newthing", "a file of this kind (newthing): its owner")])
+def test_what_google_gives_to_nobody_is_named_with_what_to_do(migrator, auth, db, kind, says):
+    """Google reads canDownload=false on a My Map to its own owner (c09's Ward Boundary Map, a. -> b., 18 Nov 2026), and on a
+    Google Earth project: 18 of dharan.gov.np's read as files their owners had closed (lesson 270)."""
+    src = auth.source_drive(SRC_USER)
+    fid = src.add_native("Ward Boundary Map", kind=kind)
+    src.store[fid]["capabilities"]["canDownload"] = False
+    migrator.run()
+    row = db.get_audit(SRC_USER, fid, "file")
+    assert row["status"] == "SKIPPED_UNEXPORTABLE" and row["error_message"].startswith(f"file: Ward Boundary Map\nno API can copy {says}")
+    assert "." not in row["error_message"].split("\n", 1)[1]      # the page shows its first sentence
+
+
+def test_a_record_from_before_gets_its_name_from_the_list_of_the_old_drive(db):
+    migration_acceptance.ensure(db)
+    with db.write() as c:
+        for sid, name, kind in (("e1", "Wards", "vnd.google-apps.earth"), ("p1", "Plan.pdf", "pdf")):
+            c.execute("INSERT INTO migration_source_manifest VALUES('r','drive','file',?,?,'PENDING',NULL,NULL)",
+                      (sid, json.dumps({"name": name, "mimeType": "application/" + kind})))
+    earth, pdf, gone = (client_report.name_and_reason(db.conn, sid, "capabilities.canDownload=false") for sid in ("e1", "p1", "gone"))
+    assert earth[0] == "Wards" and earth[1].startswith("no API can copy a Google Earth project")
+    assert pdf[0] == "Plan.pdf" and pdf[1].startswith("its owner") and gone == ("", pdf[1])
 
 
 def test_unexportable_native_types_fall_back_to_a_copy(migrator, auth, db):
@@ -440,68 +477,43 @@ def test_owner_permission_is_never_reapplied(migrator, auth):
     assert all(p["role"] != "owner" for p in _target_perms(auth, "mine.pdf"))
 
 
-def test_inherited_permissions_are_recreated_per_file(migrator, auth, db):
-    """A grant a document gets through its parent folder is made explicit on
-    the migrated document itself, so the share access does not depend on the
-    file staying put in the tree."""
+def test_what_the_folder_gives_is_not_given_to_each_file_again(migrator, auth, db):
+    """Google folds such a share into the folder's (60 of 60 files of a client, 31 Dec 2026): it cost a write and a
+    restored time a person a file -- 97% of all calls on a tenant that shares its folders -- and left a record of a
+    share the file never had."""
     from db import bulk_seed_identities
 
     bulk_seed_identities(db, [("bob@tenanta.com", "bob@tenantb.com")])
-    src = auth.source_drive(SRC_USER)
-    fid = src.add_binary("child.pdf")
-    src.add_permission(fid, "user", "reader", email="bob@tenanta.com",
-                       inherited=True)
+    src = auth.source_drive(SRC_USER, writable=True)
+    folder = src.add_folder("team")
+    fid = src.add_binary("child.pdf", parent=folder)
+    src.add_permission(folder, "user", "writer", email="bob@tenanta.com")
+    src.add_permission(fid, "user", "reader", email="jo@partner.com")
     migrator.run()
-    perms = _target_perms(auth, "child.pdf")
-    assert any(p["emailAddress"] == "bob@tenantb.com"
-               and p["role"] == "reader" for p in perms)
+    tgt = auth.target_drive(TGT_USER)
+    copy = db.get_target_id(SRC_USER, fid, "file")
+    assert {(p["emailAddress"], p["role"]) for p in tgt.access(copy)} == {
+        (TGT_USER, "owner"), ("bob@tenantb.com", "writer"), ("jo@partner.com", "reader")}
+    assert [c["body"]["emailAddress"] for c in tgt.calls_to("permissions.create") if c["fileId"] == copy] == ["jo@partner.com"]
+    assert db.get_audit(SRC_USER, f"{fid}:bob@tenantb.com", "acl") is None
 
 
-def test_a_heavily_shared_folder_is_not_copied_onto_each_file(migrator, auth, db):
-    """Live: the run-wide switch trips on a running average, so a corpus whose first
-    files were lightly shared copied 280,000 folder grants onto files -- an hour of a
-    16-user run -- before it tripped. A file inheriting more grantees than the limit
-    keeps its folder's sharing and its own direct grant; a lightly shared file still
-    gets its inherited grant made explicit."""
-    import drive_engine
+@pytest.mark.parametrize("people", [2, STRAY_GRANTS_LIMIT + 1])
+def test_a_copy_outside_its_colleagues_folder_has_the_folders_shares_itself(migrator, auth, db, people):
+    """It waits at the top of its owner's Drive until that folder is copied, or for good where its owner may not write
+    there any more: whoever opens it through the folder opens it there. Not for a folder a whole department is in."""
     from db import bulk_seed_identities
 
-    n = int(drive_engine.INHERIT_DENSITY_LIMIT) + 5
-    bulk_seed_identities(db, [(f"u{i}@tenanta.com", f"u{i}@tenantb.com") for i in range(n)]
-                         + [("bob@tenanta.com", "bob@tenantb.com")])
-    src = auth.source_drive(SRC_USER)
-    heavy = src.add_binary("heavy.pdf")
-    for i in range(n):
-        src.add_permission(heavy, "user", "reader", email=f"u{i}@tenanta.com", inherited=True)
-    src.add_permission(heavy, "user", "writer", email="bob@tenanta.com")
-    light = src.add_binary("light.pdf")
-    src.add_permission(light, "user", "reader", email="u0@tenanta.com", inherited=True)
+    bulk_seed_identities(db, [(f"u{i}@tenanta.com", f"u{i}@tenantb.com") for i in range(people)])
+    src = auth.source_drive(SRC_USER, writable=True)
+    src.store["carols"] = {"id": "carols", "name": "carol's", "mimeType": FOLDER_MIME, "parents": [], "trashed": False,
+                           "modifiedTime": "2024-01-01T00:00:00Z", "owners": [{"emailAddress": "carol@tenanta.com"}]}
+    for i in range(people):
+        src.add_permission("carols", "user", "reader", email=f"u{i}@tenanta.com")
+    fid = src.add_binary("mine.pdf", parent="carols")
     migrator.run()
-    assert [p["emailAddress"] for p in _target_perms(auth, "heavy.pdf")] == ["bob@tenantb.com"]
-    assert [p["emailAddress"] for p in _target_perms(auth, "light.pdf")] == ["u0@tenantb.com"]
-
-
-def test_inherited_permission_default_is_on():
-    from config import Settings
-
-    s = Settings()
-    assert s.recreate_inherited_acls is True
-
-
-def test_inherited_permissions_can_stay_folder_derived(
-        migrator, auth, db, settings):
-    """MIGRATE_INHERITED_ACLS=false returns to folder-derived sharing: no
-    per-file grant is recreated, only the parent folder's."""
-    from db import bulk_seed_identities
-
-    settings.recreate_inherited_acls = False
-    bulk_seed_identities(db, [("bob@tenanta.com", "bob@tenantb.com")])
-    src = auth.source_drive(SRC_USER)
-    fid = src.add_binary("child.pdf")
-    src.add_permission(fid, "user", "reader", email="bob@tenanta.com",
-                       inherited=True)
-    migrator.run()
-    assert _target_perms(auth, "child.pdf") == []
+    assert db.get_audit(SRC_USER, fid, "placement") is not None
+    assert len(_target_perms(auth, "mine.pdf")) == (people if people == 2 else 0)
 
 
 def test_permissions_never_send_notification_email(migrator, auth, db):
@@ -1993,6 +2005,28 @@ def test_the_staging_drive_is_looked_up_once_not_per_file(auth, db, settings, id
     assert tgt.call_count("drives.list") == 1
 
 
+def test_a_catch_up_makes_its_staging_drive_only_for_a_file_it_copies(auth, db, settings, identity, quota):
+    """infinexcreation.com, 26-30 Dec 2026: 100 of 106 came and went with nothing to copy, in both people's Drive, and a
+    catch-up every half hour makes that 48 times a day (lesson 216)."""
+    import drive_engine
+
+    _server_side(settings)
+    src, tgt = auth.source_drive(SRC_USER), auth.target_drive(TGT_USER)
+
+    def drives_made(**kw):
+        tgt.reset_calls()
+        drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota).run(**kw)
+        assert not tgt.shared_drives                                 # and none is left behind
+        return tgt.call_count("drives.create")
+    src.add_binary("first.pdf")
+    assert drives_made() == 1
+    assert drives_made(delta=True) == 0
+    for name in ("new.pdf", "newer.pdf"):
+        src.add_binary(name)
+    assert drives_made(delta=True) == 1
+    assert src.call_count("files.copy") == 3 and tgt.by_name("new.pdf") and tgt.by_name("newer.pdf")
+
+
 def test_a_stranded_staged_copy_is_adopted_not_copied_again(auth, db, settings, identity, quota):
     """A failed move left the copy in the staging drive; the retry copied the
     file again and the first copy became an orphan (128 of them on account 3)."""
@@ -2130,7 +2164,6 @@ def test_a_direct_grant_on_top_of_an_inherited_one_is_kept(migrator, auth, db, s
     nearly every user's sample."""
     from db import bulk_seed_identities
 
-    settings.recreate_inherited_acls = False
     bulk_seed_identities(db, [("sarah@tenanta.com", "sarah@tenantb.com")])
     src = auth.source_drive(SRC_USER)
     fid = src.add_binary("spec.pdf")
@@ -2147,7 +2180,6 @@ def test_the_direct_role_is_granted_not_the_effective_one(migrator, auth, db, se
     so the file gets reader -- the same grant the source file has on itself."""
     from db import bulk_seed_identities
 
-    settings.recreate_inherited_acls = False
     bulk_seed_identities(db, [("sarah@tenanta.com", "sarah@tenantb.com")])
     src = auth.source_drive(SRC_USER)
     fid = src.add_binary("plan.pdf")
@@ -2216,3 +2248,222 @@ class TestRestoreDirectGrants:
         out = repair.restore_direct_grants(auth, db, settings, apply=True, stop=stop)
         assert (out["items"], out["granted"]) == (0, 0)
         assert tgt.perms[tm] == []
+
+
+def test_a_target_that_arrives_with_files_is_reported_before_anything_is_copied(auth, db, settings, identity, quota, caplog):
+    """The target held files and folders from earlier tests (304 later quarantined as duplicates, account 3,
+    8 Nov 2026) and nothing said so until a one-to-one check found them."""
+    import logging
+    import drive_engine
+
+    _server_side(settings)
+    src = auth.source_drive(SRC_USER)
+    fid = src.add_binary("a.pdf")
+    src.store[fid]["createdTime"] = "2026-09-18T15:22:03.790Z"
+    tgt = auth.target_drive(TGT_USER)
+    tgt.add_binary("somebody's older file.pdf")
+    tgt.add_binary("another.pdf")
+    with caplog.at_level(logging.WARNING, logger="drive_engine"):
+        m = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+        m.run()
+    assert m.target_preexisting >= 2
+    assert any("already holds" in r.getMessage() and "before any was migrated" in r.getMessage() for r in caplog.records)
+
+
+def test_an_apps_script_projects_comments_404_is_a_skip_not_a_failure(auth, db, settings, identity, quota):
+    """Incident #41 (9 Nov 2026): Apps Script projects and Forms have no Drive comments; the 404 recurred
+    as a failure on every run since 3 Nov."""
+    import migration_comments
+    from drive_engine import DriveMigrator
+    from tests.conftest import SRC_USER, TGT_USER
+    src = auth.source_drive(SRC_USER)
+    fid = src.add_native("Untitled project", kind="script")
+    m = DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+
+    def boom(*_a, **_k):
+        raise Exception("HTTP 404 (notFound): <HttpError 404 when requesting .../comments")
+    orig = migration_comments.reconcile
+    migration_comments.reconcile = boom
+    try:
+        assert m._sync_comments(fid, "t1") == 0
+    finally:
+        migration_comments.reconcile = orig
+    assert db.get_audit(SRC_USER, fid, "comment")["status"] == "SKIPPED_NO_COMMENTS_API"
+
+
+def _file_writes(auth):
+    """The target writes on the copied file itself, in order: 'grant', 'move', 'restore' (not the staging drive's own grants)."""
+    calls = auth.target_drive(TGT_USER).calls
+    moved = next(kw["fileId"] for n, kw in calls if n == "files.update" and kw.get("removeParents"))
+    out = []
+    for n, kw in calls:
+        if kw.get("fileId") != moved:
+            continue
+        if n == "permissions.create":
+            out.append("grant")
+        elif n == "files.update":
+            out.append("move" if kw.get("removeParents") else "restore" if (kw.get("body") or {}).get("modifiedTime") else "update")
+    return out
+
+
+def test_finish_in_staging_grants_before_the_move_and_needs_no_separate_restore(auth, db, settings, identity, quota, monkeypatch):
+    """Phase 6, one target write per Drive file (DRIVE_FINISH_IN_STAGING): a shared, uncommented file gets its grant while
+    the copy is in the staging drive, then the move carries its modifiedTime: no restore call after it."""
+    import drive_engine
+    from db import bulk_seed_identities
+    bulk_seed_identities(db, [("bob@tenanta.com", "robert.jones@tenantb.com")])
+    monkeypatch.setenv("DRIVE_FINISH_IN_STAGING", "1")
+    _server_side(settings)
+    src = auth.source_drive(SRC_USER)
+    fid = src.add_binary("shared.bin", data=b"x" * 10)
+    src.add_permission(fid, "user", "writer", email="bob@tenanta.com")
+    drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota).run()
+    assert _file_writes(auth) == ["grant", "move"], _file_writes(auth)
+
+
+def test_without_the_switch_the_grant_follows_the_move_and_the_time_is_put_back(auth, db, settings, identity, quota, monkeypatch):
+    import drive_engine
+    from db import bulk_seed_identities
+    bulk_seed_identities(db, [("bob@tenanta.com", "robert.jones@tenantb.com")])
+    monkeypatch.delenv("DRIVE_FINISH_IN_STAGING", raising=False)
+    _server_side(settings)
+    src = auth.source_drive(SRC_USER)
+    fid = src.add_binary("shared.bin", data=b"x" * 10)
+    src.add_permission(fid, "user", "writer", email="bob@tenanta.com")
+    drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota).run()
+    assert _file_writes(auth) == ["move", "grant", "restore"], _file_writes(auth)
+
+
+def test_delta_carries_a_rename_and_a_move_in_place_without_copying_again(migrator, auth, db, settings, quota):
+    """A Delta used to re-send content only: a rename or a move between the bulk copy and the cutover stayed on the
+    source (a. -> b., 8 Dec 2026: 29 of 29 of each missed)."""
+    import drive_engine
+
+    src = auth.source_drive(SRC_USER)
+    a, b = src.add_folder("A"), src.add_folder("B")
+    fid = src.add_binary("old name.pdf", parent=a, data=b"same", mtime="2024-01-01T00:00:00Z")
+    migrator.run()
+    tgt = auth.target_drive(TGT_USER)
+    target_id = db.get_target_id(SRC_USER, fid, "file")
+    tgt_b = db.get_target_id(SRC_USER, b, "folder")
+    tgt.reset_calls()
+
+    src.rename(fid, "new name.pdf")
+    src.move(fid, b)
+    delta = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    delta.run(delta=True)
+
+    assert db.get_target_id(SRC_USER, fid, "file") == target_id, "the same target file, not a new one"
+    assert tgt.call_count("files.create") == 0 and tgt.call_count("files.copy") == 0
+    assert delta.stats.get("renamed") == 1
+    assert tgt.store[target_id]["name"] == "new name.pdf" and tgt.store[target_id]["parents"] == [tgt_b]
+    again = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    tgt.reset_calls()
+    again.run(delta=True)
+    assert tgt.call_count("files.update") == 0, "a second Delta finds nothing left to carry"
+
+
+def test_delta_carries_a_share_added_after_the_copy(migrator, auth, db, settings, quota):
+    import drive_engine
+    from db import bulk_seed_identities
+
+    bulk_seed_identities(db, [("bob@tenanta.com", "bob@tenantb.com")])
+    src = auth.source_drive(SRC_USER)
+    fid = src.add_binary("plan.pdf", data=b"same", mtime="2024-01-01T00:00:00Z")
+    migrator.run()
+    assert _target_perms(auth, "plan.pdf") == []
+    src.add_permission(fid, "user", "writer", email="bob@tenanta.com")
+    delta = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    delta.run(delta=True)
+    assert [(p["emailAddress"], p["role"]) for p in _target_perms(auth, "plan.pdf")] == [("bob@tenantb.com", "writer")]
+    again = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    again.run(delta=True)
+    assert len(_target_perms(auth, "plan.pdf")) == 1, "a second Delta adds nothing"
+
+
+def test_delta_takes_away_a_share_removed_on_the_source(migrator, auth, db, settings, quota):
+    """a. -> b. P5.7, 12 Dec 2026: a file's last share removed on a. stayed on b. (5 of 5). Only a migrated colleague's
+    grant goes; one the new account gave someone itself stays."""
+    import drive_engine
+    from db import bulk_seed_identities
+
+    bulk_seed_identities(db, [("bob@tenanta.com", "bob@tenantb.com")])
+    src, tgt = auth.source_drive(SRC_USER), auth.target_drive(TGT_USER)
+    fid = src.add_binary("plan.pdf", data=b"same", mtime="2024-01-01T00:00:00Z")
+    grant = src.add_permission(fid, "user", "writer", email="bob@tenanta.com")
+    migrator.run()
+    assert [p["emailAddress"] for p in _target_perms(auth, "plan.pdf")] == ["bob@tenantb.com"]
+    tgt.add_permission(db.get_target_id(SRC_USER, fid, "file"), "user", "reader", email="carol@elsewhere.com")
+    src.perms[fid].remove(grant)                                  # the last share, removed on the source
+    delta = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    delta.run(delta=True)
+    assert [p["emailAddress"] for p in _target_perms(auth, "plan.pdf")] == ["carol@elsewhere.com"]
+    assert delta.stats.get("shares_removed") == 1
+
+
+def test_delta_does_not_resend_a_file_whose_only_change_moved_its_time(migrator, auth, db, settings, quota):
+    """A share, rename or move moves the source's modifiedTime too; the bytes are the same (judy's PDF, 8 Dec 2026)."""
+    import drive_engine
+    src = auth.source_drive(SRC_USER)
+    fid = src.add_binary("shared.pdf", data=b"same bytes", mtime="2024-01-01T00:00:00Z")
+    migrator.run()
+    tgt = auth.target_drive(TGT_USER)
+    tid = db.get_target_id(SRC_USER, fid, "file")
+    tgt.reset_calls()
+    src.touch(fid, mtime="2026-12-08T03:33:25.139Z")          # shared: time moved, bytes did not
+    delta = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    delta.run(delta=True)
+    assert delta.stats["files"] == 0
+    assert not [c for c in tgt.calls_to("files.update") if c.get("media_body")]
+    assert tgt.store[tid]["modifiedTime"] == "2026-12-08T03:33:25.139Z"
+
+
+def test_delta_does_not_reimport_a_doc_with_no_newer_revision(migrator, auth, db, settings, quota):
+    """A re-import goes through .docx and changes how the Doc renders: only for a real edit."""
+    import drive_engine
+    src = auth.source_drive(SRC_USER)
+    fid = src.add_native("Plan", kind="document", mtime="2024-01-01T00:00:00Z")
+    src._new_revision(fid)
+    migrator.run()
+    tgt = auth.target_drive(TGT_USER)
+    tgt.reset_calls()
+    src.touch(fid, mtime="2026-12-08T04:00:00Z")                # renamed: no new revision
+    delta = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    delta.run(delta=True)
+    assert delta.stats["files"] == 0
+    assert not [c for c in tgt.calls_to("files.update") if c.get("media_body")]
+    src.edit_native(fid, b"edited text " * 10, "2026-12-08T05:00:00Z")   # a real edit still goes
+    again = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    again.run(delta=True)
+    assert again.stats["files"] == 1
+
+
+def test_a_full_disk_here_stops_the_fallbacks_and_leaves_the_file_for_the_retry(auth, db, settings, identity, quota, monkeypatch):
+    """F-disk, 13 Dec 2026: with this server's scratch full, each Doc fell through to the Docs API rebuild, which leaves
+    out inline images and drawings. A full disk is no route's fault: the file stays FAILED, nothing lossy is tried."""
+    import errno
+    import drive_engine
+
+    src = auth.source_drive(SRC_USER)
+    fid = src.add_binary("report.pdf")
+    m = drive_engine.DriveMigrator(auth, db, settings, SRC_USER, TGT_USER, quota)
+    tried = []
+
+    def full(item, parent):
+        tried.append("download_upload")
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def lossy(item, parent):
+        tried.append("native_api")
+        db.record_mapping(SRC_USER, item["id"], "rebuilt", "file")
+    def refused(item, parent):
+        tried.append("server_side")
+        raise RuntimeError("403 insufficientPermissions")
+    monkeypatch.setattr(m, "_strategies_for", lambda item, is_native: [("download_upload", full), ("server_side", refused),
+                                                                         ("native_api", lossy)])
+    monkeypatch.setattr(m, "_ensure_staging_drive", lambda: None)
+    m._sync_with_fallback(dict(src.store[fid]), auth.target_drive(TGT_USER).root_id, False)
+    # Drive's own copy needs no disk here and is still tried; the lossy rebuild is not
+    assert tried == ["download_upload", "server_side"] and db.get_target_id(SRC_USER, fid, "file") is None
+    row = db.get_audit(SRC_USER, fid, "file")
+    assert row["status"] == "FAILED" and "No space left" in row["error_message"]

@@ -228,6 +228,19 @@ def test_replies_go_back_into_their_thread(chat_migrator, auth, db, settings):
     assert threads[0] == threads[1] != threads[2]
 
 
+def test_replies_after_a_deleted_thread_stay_together(chat_migrator, auth, db, settings):
+    """The thread they belong to is gone: Google starts a new one, and the next reply joins that (lesson 209)."""
+    settings.chat_space_mode = "import"
+    src = auth.source_chat(SRC_USER)
+    space = src.add_space("Ops")
+    src.add_chat_message(space, "deploy?", SRC_USER, thread=f"{space}/threads/a")
+    db.record_mapping(SRC_USER, f"{space}/threads/a", "spaces/x/threads/deleted", "chat_thread")
+    src.add_chat_message(space, "done", SRC_USER, thread=f"{space}/threads/a")
+    chat_migrator.run()
+    posted = [m for msgs in auth.target_chat(TGT_USER).message_store.values() for m in msgs]
+    assert len(posted) == 2 and posted[0]["thread"]["name"] == posted[1]["thread"]["name"]
+
+
 def test_reactions_are_added_back_by_whoever_reacted(chat_migrator, auth, db, settings):
     from db import bulk_seed_identities
 
@@ -313,14 +326,15 @@ class TestHalfImportedSpacesCanBeFinished:
     def test_a_failed_import_is_detected_as_incomplete(self, chat_migrator, db):
         db.log_audit(SRC_USER, "spaces/S1", "chat_space",
                      "FAILED", "completeImport failed: boom")
-        assert chat_migrator._import_incomplete("spaces/S1") is True
+        assert chat_migrator._unfinished("spaces/S1") is True
 
     def test_a_successful_space_is_not_retried(self, chat_migrator, db):
         db.log_audit(SRC_USER, "spaces/S1", "chat_space", "SUCCESS")
-        assert chat_migrator._import_incomplete("spaces/S1") is False
+        assert chat_migrator._unfinished("spaces/S1") is False
 
-    def test_an_unknown_space_is_not_treated_as_incomplete(self, chat_migrator):
-        assert chat_migrator._import_incomplete("spaces/never-seen") is False
+    def test_a_space_with_no_recorded_end_is_unfinished(self, chat_migrator):
+        """Mapped (the caller checks) but killed before its end was written: it used to read as done."""
+        assert chat_migrator._unfinished("spaces/killed") is True
 
     def test_finishing_retries_only_the_completion(self, chat_migrator, auth, db):
         """It must not recreate the space — that would duplicate every
@@ -370,7 +384,7 @@ class TestHalfImportedSpacesCanBeFinished:
 
         row = db.get_audit(SRC_USER, "spaces/S1", "chat_space")
         assert row["status"] == "SUCCESS"
-        assert chat_migrator._import_incomplete("spaces/S1") is False
+        assert chat_migrator._unfinished("spaces/S1") is False
 
     def test_a_second_failure_stays_failed_and_retryable(self, chat_migrator, auth, db):
         db.log_audit(SRC_USER, "spaces/S1", "chat_space", "FAILED", "x")
@@ -386,7 +400,7 @@ class TestHalfImportedSpacesCanBeFinished:
 
         chat_migrator._finish_import("spaces/S1", "spaces/T1")
 
-        assert chat_migrator._import_incomplete("spaces/S1") is True
+        assert chat_migrator._unfinished("spaces/S1") is True
         assert chat_migrator.stats["failed"] >= 1
 
 

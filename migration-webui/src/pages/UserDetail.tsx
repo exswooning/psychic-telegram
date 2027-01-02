@@ -1,142 +1,56 @@
-import React from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
-import {
-  Box,
-  Typography,
-  Button,
-  Card,
-  CardContent,
-  CardHeader,
-  Grid,
-  LinearProgress,
-  Chip,
-  Stack,
-  Avatar,
-  Paper,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  Alert,
-  AlertTitle,
-  Tooltip,
-} from '@mui/material'
-import { ArrowBack as ArrowBackIcon, Refresh as RefreshIcon, PlayArrow as PlayIcon, Pause as PauseIcon, Error as ErrorIcon } from '@mui/icons-material'
+import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom'
+import { Alert, Avatar, Box, Button, Chip, LinearProgress, List, ListItem, ListItemText, Paper, Stack, Typography } from '@mui/material'
+import { ArrowBack as ArrowBackIcon } from '@mui/icons-material'
 import { useMigrationStore } from '@/store'
-import { statusLabel, statusColor, statusIcon } from '@/utils/formatters'
+import { SERVICE_WORDS, statusColor, statusLabel } from '@/utils/formatters'
 import ReopenUser from '@/components/ReopenUser'
+import { useWorkspaceContext } from '@/components/WorkspaceContext'
+import { chosenMigration } from '@/api/migration'
 import { tint } from '@/theme'
+import type { ServiceProgress } from '@/types'
 
-const UserDetail: React.FC = () => {
+const count = (s: ServiceProgress) => s.itemsTotal > s.itemsCompleted
+  ? `${s.itemsCompleted.toLocaleString()} of ${s.itemsTotal.toLocaleString()} migrated` : `${s.itemsCompleted.toLocaleString()} migrated`
+
+const UserDetail = () => {
   const { email } = useParams<{ email: string }>()
   const navigate = useNavigate()
-  const { users } = useMigrationStore()
+  const { users, isLoading } = useMigrationStore()
+  const own = useWorkspaceContext()?.account?.id, id = Number(chosenMigration()) || own
   const user = users.find((u) => u.email === email)
+  const back = <Button startIcon={<ArrowBackIcon />} onClick={() => navigate(-1)} variant="outlined" size="small" sx={{ mb: 3 }}>Back</Button>
+  if (!user) return <Box>{back}{isLoading ? <LinearProgress aria-label="Loading" /> : <Alert severity="info"
+    action={<Button component={RouterLink} to="/users" color="inherit" size="small">See everyone</Button>}>{email} is not in this migration.</Alert>}</Box>
 
-  if (!user) {
-    return (
-      <Box>
-        <Button startIcon={<ArrowBackIcon />} onClick={() => navigate(-1)} sx={{ mb: 2 }} variant="outlined" size="small">Back</Button>
-        <Alert severity="error"><AlertTitle>User Not Found</AlertTitle>No user found for {email}</Alert>
-      </Box>
-    )
-  }
-
-  const config = { color: statusColor(user.status), label: statusLabel(user.status) }
-
-  const serviceEntries = user.details ? Object.entries(user.details) : []
+  // The words for "verification" are the check's own, on the migration's page: here it was a zero that never moved.
+  const kinds = Object.entries(user.details ?? {}).filter(([k]) => SERVICE_WORDS[k]) as [string, ServiceProgress][]
+  const found = kinds.filter(([, s]) => s.itemsTotal > 0 || s.itemsCompleted > 0), none = kinds.filter((k) => !found.includes(k)).map(([k]) => SERVICE_WORDS[k])
 
   return (
     <Box>
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, mb: 3 }}>
-        <Button startIcon={<ArrowBackIcon />} onClick={() => navigate(-1)} variant="outlined" size="small">
-          Back
-        </Button>
-      </Box>
+      {back}
+      <Stack direction="row" gap={2} alignItems="center" flexWrap="wrap" useFlexGap>
+        <Avatar sx={[{ width: 56, height: 56, fontSize: 24 }, tint(statusColor(user.status))]}>{user.name.charAt(0)}</Avatar>
+        <Box sx={{ minWidth: 0, wordBreak: 'break-word' }}>
+          <Typography variant="h4" component="h1" sx={{ fontWeight: 700 }}>{user.name}</Typography>
+          <Typography color="text.secondary">{user.email}</Typography>
+        </Box>
+        <Chip label={statusLabel(user.status)} color={statusColor(user.status)} variant="outlined" />
+      </Stack>
+      <Typography sx={{ mt: 2 }}>{user.currentOperation}</Typography>
+      {user.progress > 0 && user.progress < 100 && <LinearProgress variant="determinate" value={user.progress}
+        aria-label={`${user.progress}% of what was found is migrated`} sx={{ mt: 1.5, height: 10, borderRadius: 5, maxWidth: 560 }} />}
+      {user.errors > 0 && <Alert severity="warning" sx={{ mt: 3 }}
+        action={id ? <Button component={RouterLink} to={`/migrations/${id}?tab=checks`} color="inherit" size="small">See what is left</Button> : undefined}>
+        {user.errors === 1 ? '1 item is' : `${user.errors.toLocaleString()} items are`} not migrated yet. Bitport tries again by itself in the next run.</Alert>}
 
-      <Card elevation={0} sx={{ borderRadius: 2, border: '1px solid', borderColor: 'divider', mb: 3 }}>
-        <CardContent sx={{ p: 3 }}>
-          <Grid container spacing={3} alignItems="center">
-            <Grid item>
-              <Avatar sx={[{ width: 56, height: 56, fontSize: 24 }, tint(config.color)]}>
-                {user.name.charAt(0)}
-              </Avatar>
-            </Grid>
-            <Grid item xs>
-              <Typography variant="h5" sx={{ fontWeight: 700 }}>{user.name}</Typography>
-              <Typography variant="body2" color="text.secondary">{user.email}</Typography>
-            </Grid>
-            <Grid item>
-              <Chip label={config.label} color={config.color} variant="filled" />
-            </Grid>
-            <Grid item>
-              <Typography variant="h3" sx={{ fontWeight: 700 }}>{user.progress}%</Typography>
-              <Typography variant="caption" color="text.secondary">Overall</Typography>
-            </Grid>
-          </Grid>
-          <Box sx={{ mt: 2 }}>
-            <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.5 }}>
-              <Typography variant="body2">{user.currentOperation}</Typography>
-              <Typography variant="caption" color="text.secondary">ETA: {user.estimatedTimeRemaining}</Typography>
-            </Box>
-            <LinearProgress variant="determinate" value={user.progress} sx={{ height: 10, borderRadius: 5 }} />
-          </Box>
-          <Stack direction="row" spacing={2} sx={{ mt: 2 }}>
-            <Chip label={`${user.retries} retries`} size="small" color={user.retries > 0 ? 'warning' : 'default'} variant="outlined" />
-            <Chip label={`${user.warnings} warnings`} size="small" color={user.warnings > 0 ? 'warning' : 'default'} variant="outlined" />
-            <Chip label={`${user.errors} errors`} size="small" color={user.errors > 0 ? 'error' : 'default'} variant="outlined" />
-          </Stack>
-        </CardContent>
-      </Card>
+      <Typography variant="h5" component="h2" sx={{ mt: 4, mb: 1.5 }}>What is migrated</Typography>
+      {found.length > 0 && <Paper variant="outlined"><List disablePadding>{found.map(([k, s], i) =>
+        <ListItem key={k} divider={i < found.length - 1}><ListItemText primary={SERVICE_WORDS[k]} secondary={count(s)} primaryTypographyProps={{ fontWeight: 500 }} /></ListItem>)}</List></Paper>}
+      {none.length > 0 && <Typography color="text.secondary" sx={{ mt: found.length ? 1.5 : 0 }}>
+        {user.status === 'completed' ? 'Nothing was found for' : 'Nothing yet for'}: {none.join(', ')}.</Typography>}
 
-      <ReopenUser email={user.email} />
-
-      <Typography variant="h6" sx={{ fontWeight: 600, mb: 2 }}>Service Progress</Typography>
-      <Grid container spacing={2}>
-        {serviceEntries.map(([key, service]) => {
-          const s = service
-          const sConfig = { color: statusColor(s.status), label: statusLabel(s.status) }
-          return (
-            <Grid item xs={12} sm={6} md={4} key={key}>
-              <Card elevation={0} sx={{ borderRadius: 2, border: '1px solid', borderColor: 'divider', height: '100%' }}>
-                <CardContent>
-                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1 }}>
-                    <Typography variant="subtitle2" fontWeight={600} sx={{ textTransform: 'capitalize' }}>{key}</Typography>
-                    <Chip label={sConfig.label} size="small" color={sConfig.color} variant="outlined" />
-                  </Box>
-                  <LinearProgress variant="determinate" value={s.progress} sx={{ height: 8, borderRadius: 4, mb: 1 }} />
-                  <Typography variant="caption" color="text.secondary">
-                    {s.itemsCompleted}/{s.itemsTotal} items
-                  </Typography>
-                  {s.currentItem && (
-                    <Typography variant="caption" display="block" sx={{ mt: 0.5 }}>
-                      {s.currentItem}
-                    </Typography>
-                  )}
-                  {s.speed && (
-                    <Typography variant="caption" color="text.secondary">Speed: {s.speed}</Typography>
-                  )}
-                  {s.eta && (
-                    <Typography variant="caption" color="text.secondary">ETA: {s.eta}</Typography>
-                  )}
-                </CardContent>
-              </Card>
-            </Grid>
-          )
-        })}
-      </Grid>
-
-      {user.errors > 0 && (
-        <Alert severity="error" sx={{ mt: 3 }}>
-          <AlertTitle>Errors Detected</AlertTitle>
-          {user.errors} error(s) found for this user. Click "Retry" to attempt recovery.
-          <Button variant="contained" color="error" size="small" sx={{ ml: 2 }} startIcon={<RefreshIcon />}>
-            Retry
-          </Button>
-        </Alert>
-      )}
+      <Box sx={{ mt: 4 }}><ReopenUser email={user.email} /></Box>
     </Box>
   )
 }

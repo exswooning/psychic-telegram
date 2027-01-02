@@ -126,7 +126,7 @@ describe('what is found', () => {
 describe('Tally now', () => {
   const confirm = async (reason = 'checking after the fix') => {
     fireEvent.click(await screen.findByTestId('tally-now'))
-    fireEvent.change(await screen.findByLabelText('Reason Code'), { target: { value: reason } })
+    fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: reason } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
   }
 

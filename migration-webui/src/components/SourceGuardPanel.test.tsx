@@ -37,4 +37,10 @@ describe('the source guard', () => {
     render(<SourceGuardPanel accountId={5} />)
     expect(await screen.findByTestId('source-guard-verdict')).toHaveTextContent('No baseline')
   })
+  it('renders a short WRITER report (a seed was writing) instead of taking the page down', async () => {
+    g.value = { snapshotTakenAt: '2026-12-01T15:11:50Z', snapshotUsers: 300, latest: {
+      checkedAt: '2026-12-01T16:33:47Z', since: '2026-12-01T16:33:47Z', verdict: 'WRITER' } }
+    render(<SourceGuardPanel accountId={5} sourceDomain="a.sarafgloabalexim.com" />)
+    expect(await screen.findByTestId('source-guard')).toBeInTheDocument()
+  })
 })

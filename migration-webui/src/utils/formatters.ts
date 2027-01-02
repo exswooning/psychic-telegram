@@ -8,6 +8,17 @@ export function formatDuration(ms: number): string {
   return `${minutes}m`
 }
 
+/** How often a catch-up can run, in hours; 0 is off. */
+export const CATCH_UP_EVERY = [0, 0.5, 1, 2, 4, 8, 12, 24]
+export const catchUpWords = (h: number) => h === 0 ? 'Off' : h === 0.5 ? 'Every half hour' : h === 1 ? 'Every hour' : `Every ${h} hours`
+
+/** "less than an hour", "about 3 hours", "about 2 days": an estimate never carries minutes. */
+export function roughTime(hours: number): string {
+  if (hours < 1) return 'less than an hour'
+  const [v, unit] = hours < 36 ? [Math.round(hours), 'hour'] : [Math.round(hours / 24), 'day']
+  return `about ${v} ${unit}${v === 1 ? '' : 's'}`
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes === 0) return '0 B'
   const k = 1024
@@ -30,15 +41,20 @@ export function formatPercentage(value: number): string {
   return `${value.toFixed(1)}%`
 }
 
+/** What a person calls each kind of data. */
+export const SERVICE_WORDS: Record<string, string> = { drive: 'Files', gmail: 'Email', mailbox: 'Email', gmail_settings: 'Email settings', calendar: 'Calendar',
+  contacts: 'Contacts', tasks: 'Tasks', chat: 'Chat', permissions: 'Sharing' }
+
+/** Where a person stands, in the words status_view.py uses, so no two pages name one state differently. */
 export function statusLabel(status: string): string {
   const labels: Record<string, string> = {
-    not_started: 'Not Started',
+    not_started: 'Not started',
     waiting: 'Waiting',
-    in_progress: 'In Progress',
+    in_progress: 'In progress',
     retrying: 'Retrying',
-    completed: 'Completed',
-    failed: 'Failed',
-    needs_attention: 'Needs Attention',
+    completed: 'Migrated',
+    failed: 'Not finished',
+    needs_attention: 'Needs you',
     paused: 'Paused',
     verified: 'Verified',
     mismatch: 'Mismatch',
@@ -79,4 +95,26 @@ export function statusIcon(status: string): string {
     pending: '○',
   }
   return icons[status] || '○'
+}
+
+/** "17 Nov 2026": for things that happened long enough ago that the year matters and the hour does not. */
+export const spokenDay = (iso: string | null | undefined) => {
+  const d = new Date(iso ?? NaN)
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
+}
+
+/** "Today, 8:12 pm", "Yesterday, 2:30 pm", "12 Dec, 9:33 pm": the reader's own time zone, no seconds. */
+export const spokenTime = (iso: string | null | undefined, now: Date = new Date()) => {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
+  const ago = Math.round((day(now) - day(d)) / 86_400_000)
+  if (ago === 0) return `Today, ${time}`
+  if (ago === -1) return `Tomorrow, ${time}`
+  if (ago === 1) return `Yesterday, ${time}`
+  const date = d.toLocaleDateString(undefined, { day: 'numeric', month: 'short',
+    ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) })
+  return `${date}, ${time}`
 }

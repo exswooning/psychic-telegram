@@ -11,6 +11,19 @@ import uuid
 
 from db import utc_now
 
+# What no API can copy (config.BY_HAND) or nobody may: recorded once with its name and listed for a person
+# (api_server.UNCOPYABLE, Migration detail). Not a mapping gap: counting it failed c09 on a. -> b. five times over one
+# My Map (7 Dec 2026). Owed statuses (OVER_DAILY_CAP, OWED_*) stay gaps -- those still move.
+HAND_WORK = ("SKIPPED_UNEXPORTABLE", "SKIPPED_NO_DOWNLOAD")
+
+
+def _hand_work(db, source: str, sid: str, kind: str) -> bool:
+    try:
+        row = db.get_audit(source, sid, kind)
+    except Exception:      # noqa: BLE001 - unknown is a gap, never an excuse
+        return False
+    return bool(row) and row["status"] in HAND_WORK
+
 
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
@@ -75,6 +88,11 @@ def inventory(auth, db, settings, source, target, services):
                             not getattr(settings, "migrate_external_shares", False)
                             or not owners
                             or settings.source_domain.lower() in owners
+                            # A server-side copy stays readable by its source caller, so our own TARGET copies
+                            # show up in the source user's Drive. The walk never takes them back
+                            # (drive_engine._walk_shared_with_me); counting them here left them "owed a copy"
+                            # for ever -- 14 for environment@, 243 for it.department@ (account 3, 8 Nov 2026).
+                            or (settings.target_domain or "").lower() in owners
                         ):
                             continue
                     mime = item.get("mimeType", "")
@@ -130,6 +148,8 @@ def inventory(auth, db, settings, source, target, services):
                     ):
                         add(service, "message", message["id"], message)
             elif service == "calendar":
+                from calendar_engine import own_calendar
+
                 svc = auth.source_calendar(source)
                 calendars = list(
                     pages(
@@ -146,7 +166,7 @@ def inventory(auth, db, settings, source, target, services):
                 for cal in calendars:
                     primary = cal.get("primary")
                     cid = "primary" if primary else cal["id"]
-                    if not primary and cal.get("accessRole") != "owner":
+                    if not primary and not own_calendar(db, source, cal, claim=not settings.dry_run):
                         add(service, "calendar_subscription", cid, cal)
                         continue
                     if not primary and not getattr(
@@ -197,6 +217,7 @@ def inventory(auth, db, settings, source, target, services):
                             pageToken=t,
                             showCompleted=True,
                             showHidden=True,
+                            showAssigned=True,
                             showDeleted=False,
                         ),
                         "items",
@@ -247,7 +268,9 @@ class Acceptance:
     def __init__(self, auth, db, settings, source, target, services):
         self.auth, self.db, self.settings = auth, db, settings
         self.source, self.target = source, target
-        self.services = tuple(sorted(set(services) | {"directory"}))
+        # The directory profile is read as the source's admin: an adminless source (each person signs in) has none.
+        extra = set() if getattr(settings, "source_auth", "admin") == "user" else {"directory"}
+        self.services = tuple(sorted(set(services) | extra))
         self.run_id = uuid.uuid4().hex
         ensure(db)
         with db.write() as c:
@@ -287,6 +310,12 @@ class Acceptance:
 
     def ready(self):
         return not self.errors
+
+    def without(self, services):
+        """This, for what is left once `services` cannot be read any more; None when nothing is."""
+        self.services = tuple(s for s in self.services if s not in services)
+        self.before = {key: v for key, v in self.before.items() if key[0] not in services}
+        return self if self.services else None
 
     def finish(self, *, repair=True, progress=print):
         import verify_sample as V
@@ -357,7 +386,7 @@ class Acceptance:
                 else "modified",
             }
             for key in sorted(set(self.before) | set(after))
-            if self.before.get(key) != after.get(key)
+            if self.before.get(key) != after.get(key) and key[0] not in read_errors      # not read to its end: nothing was "removed"
         ]
         verdict, reasons = V.verdict_of({self.source: per}, wanted)
         # Service success cannot certify an item that never reached the ledger.
@@ -368,6 +397,7 @@ class Acceptance:
             {"service": service, "kind": kind, "id": sid}
             for service, kind, sid in sorted(set(self.before) | set(after))
             if kind in mapping_kinds and not self.db.get_target_id(self.source, sid, kind)
+            and not _hand_work(self.db, self.source, sid, kind)
         ]
         # Persist independent manifest findings through the same durable queue
         # and saved service results as content findings. They cannot be hidden
@@ -479,20 +509,22 @@ def dependency_preflight(auth, db, settings, source, target):
     import logging
     import user_profiles
 
-    result = user_profiles.sync_profiles(
-        auth,
-        db,
-        settings,
-        [(source, target)],
-        apply=not settings.dry_run,
-        create_missing=False,
-        progress=lambda _: None,
-    )
-    findings = [
-        "Profile not reconciled: " + str(r.get("error") or r.get("status"))
-        for r in result["profiles"]
-        if r.get("status") not in ("MATCHED", "UPDATED")
-    ]
+    findings = []
+    if getattr(settings, "source_auth", "admin") != "user":      # only an administrator can read a profile there
+        result = user_profiles.sync_profiles(
+            auth,
+            db,
+            settings,
+            [(source, target)],
+            apply=not settings.dry_run,
+            create_missing=False,
+            progress=lambda _: None,
+        )
+        findings += [
+            "Profile not reconciled: " + str(r.get("error") or r.get("status"))
+            for r in result["profiles"]
+            if r.get("status") not in ("MATCHED", "UPDATED")
+        ]
     if getattr(settings, "migrate_groups", False):
         from tenant_verify import TenantCheck
 

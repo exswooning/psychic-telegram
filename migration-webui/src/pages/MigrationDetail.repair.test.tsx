@@ -1,15 +1,20 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import MigrationDetail from './MigrationDetail'
+import { setFullView } from '@/components/WorkspaceContext'
 
 const fetchMigrationDetail = vi.fn()
 const runRepair = vi.fn()
 
 vi.mock('@/components/RunReports', () => ({ default: () => null }))
+vi.mock('@/components/SharingPanel', () => ({ default: () => null }))
+vi.mock('@/components/RunPhasesCard', () => ({ default: () => null }))
 vi.mock('@/components/QuickVerification', () => ({ default: () => null }))
 vi.mock('@/components/CopySafetyCard', () => ({ default: () => null }))
+vi.mock('@/components/ParityGateCard', () => ({ default: () => null }))
 vi.mock('@/components/OneToOneSummary', () => ({ default: () => null }))
 vi.mock('@/api/controlPlane', () => ({
+  fetchDmsPerUser: () => Promise.resolve({ at: null, users: [] }),
   fetchSourceGuard: () => Promise.resolve({ snapshotTakenAt: null, snapshotUsers: 0, latest: null }),
   runSourceGuard: () => Promise.resolve({ ok: true, actionId: 1, detail: '' }),
   fetchUserProfiles: () => Promise.resolve({ profiles: [] }),
@@ -50,7 +55,7 @@ const survey = (over: Record<string, unknown> = {}) => ({
     },
     {
       key: 'gmail_invalid_label', count: 32967,
-      label: 'messages rejected — label pointed at a deleted mailbox',
+      label: 'emails rejected — label pointed at a deleted mailbox',
       fix: 'retried on the next migration',
     },
   ],
@@ -263,7 +268,7 @@ describe('MigrationDetail reports what was skipped', () => {
     }))
     render(<MigrationDetail />)
     const panel = await screen.findByTestId('uncopyable-panel')
-    expect(panel).toHaveTextContent("Bitport can't move these — do them by hand (3)")
+    expect(panel).toHaveTextContent('A person has to look at these (3)')
     expect(panel).toHaveTextContent('Team site — f@tenanta.com — no export mapping')
     // Only the first sentence: the account's address has full stops in it.
     expect(panel).toHaveTextContent('disk.vmdk — f@tenanta.com — 800 GB, more than one account may '
@@ -275,13 +280,17 @@ describe('MigrationDetail reports what was skipped', () => {
 
   it('says before a run what only a person can move, and after it which forms to relink', async () => {
     fetchMigrationDetail.mockResolvedValue(detail({
-      handWork: { scanned: 2, totals: { site: 1, map: 2, jam: 0, form: 1, oversized: 0 },
+      handWork: { scanned: 2, totals: { site: 1, map: 2, earth: 18, jam: 0, form: 1, oversized: 0 },
                   users: [{ user: 'u@a.com', site: 1, map: 2, jam: 0, form: 1, oversized: 0 }] },
       relink: [{ user: 'u@a.com', formName: 'Signup', formTargetId: 'TF', sheetName: 'Signup (Responses)', sheetTargetId: 'TS' }],
     }))
     render(<MigrationDetail />)
     expect(await screen.findByTestId('hand-map')).toHaveTextContent('My Maps: 2 — no API at all')
+    expect(screen.getByTestId('hand-earth')).toHaveTextContent('Google Earth projects: 18 — Google offers no way to migrate one')
     expect(screen.queryByTestId('hand-jam')).toBeNull()
+    // Bitport has linked the new form itself since October when it can sign in as the new Workspace's admin.
+    expect(screen.getByTestId('hand-form')).toHaveTextContent('Bitport links the new form to it when it keeps an admin sign-in')
+    expect(screen.getByText(/The next check sees the link and takes the form off this list/)).toBeInTheDocument()
     expect(screen.getByText('Signup').closest('a')?.getAttribute('href')).toBe('https://docs.google.com/forms/d/TF/edit')
     expect(screen.getByText('Signup (Responses)').closest('a')?.getAttribute('href'))
       .toBe('https://docs.google.com/spreadsheets/d/TS/edit')
@@ -321,7 +330,8 @@ describe('MigrationDetail reports what was skipped', () => {
 })
 
 describe('MigrationDetail says how old its numbers are', () => {
-  beforeEach(() => { fetchMigrationDetail.mockReset() })
+  beforeEach(() => { fetchMigrationDetail.mockReset(); setFullView(true) })
+  afterEach(() => setFullView(false))
 
   it('shows the age of a cached payload', async () => {
     // The payload is served from a 15s server cache. On a run moving 40

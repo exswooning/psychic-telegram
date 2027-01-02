@@ -25,6 +25,52 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import gcloud_browser_auth as ga  # noqa: E402
 
 
+class TestSigninScreenSummary:
+    def test_unrecognized_prompt_offers_ui_handoff_after_one_minute(self, monkeypatch):
+        monkeypatch.setattr(ga, "HANDOFF", lambda v: None)
+        assert not ga._device_handoff_due(None, False, 100)
+        assert not ga._device_handoff_due(0, False, 59)
+        assert ga._device_handoff_due(0, False, 60)
+        assert not ga._device_handoff_due(0, True, 100)
+        monkeypatch.setattr(ga, "HANDOFF", None)
+        assert not ga._device_handoff_due(0, False, 100)
+    def test_context_reaches_the_ui_log_without_tokens_or_codes(self):
+        page = type("Page", (), {"inner_text": lambda self, selector:
+            "Verify it's you\nEnter code 123456\nhttps://accounts.google.com/auth?code=secret\nabcdefghijklmnopqrstuvwxyz0123456789"})()
+        summary = ga._signin_screen_summary([page])
+        assert "Verify it's you" in summary
+        assert "123456" not in summary and "code=secret" not in summary
+        assert "abcdefghijklmnopqrstuvwxyz" not in summary
+
+    def test_terminal_auth_code_page_is_never_logged(self):
+        page = type("Page", (), {"inner_text": lambda self, selector:
+            "Sign in to the gcloud CLI\ncopy this verification code: SECRET-CODE"})()
+        assert "SECRET-CODE" not in ga._signin_screen_summary([page])
+
+    def test_navigation_failure_is_not_reported_as_success(self):
+        assert "could not be read" in ga._signin_screen_summary([])
+
+    def test_browser_timeout_does_not_fall_through_to_another_wait(self, monkeypatch):
+        import types
+        import dwd_helper
+        page = types.SimpleNamespace(goto=lambda *a, **k: None,
+                                     inner_text=lambda selector: "Choose how to verify",
+                                     screenshot=lambda **k: None)
+        browser = types.SimpleNamespace(new_page=lambda: page,
+            contexts=[types.SimpleNamespace(pages=[page])], close=lambda: None)
+        class Context:
+            def __enter__(self): return object()
+            def __exit__(self, *args): return False
+        monkeypatch.setitem(sys.modules, "playwright.sync_api",
+                            types.SimpleNamespace(sync_playwright=Context))
+        monkeypatch.setattr(dwd_helper, "_installed_browser_launch", lambda *a, **k: browser)
+        monkeypatch.setattr(ga.signin_challenge, "Watcher", lambda log:
+                            types.SimpleNamespace(check=lambda pages: ""))
+        result = ga._drive_browser(types.SimpleNamespace(poll=lambda: None),
+                                   "https://accounts.google.com/", "admin@example.test", "not-a-secret", 0)
+        assert result.startswith("Sign-in timed out.")
+
+
 class _FakeLocator:
     """Mirrors test_dwd_helper.py's _FakeLocator, extended with the
     is_visible/is_enabled/click/type surface _fill_visible actually uses."""
@@ -245,7 +291,7 @@ class TestLogin:
 
         seen = {}
 
-        def fake_drive(proc, url, email, password, timeout):
+        def fake_drive(proc, url, email, password, timeout, console_terms=True):
             seen["email"] = email
             seen["password"] = password
 
@@ -288,176 +334,6 @@ class TestCleanup:
         monkeypatch.setattr(ga.subprocess, "run", lambda *a, **k: called.update(n=called["n"] + 1))
         ga.cleanup("")
         assert called["n"] == 0
-
-
-class _FakeCheckbox:
-    def __init__(self, container_text: str):
-        self._text = container_text
-        self._checked = False
-
-    def is_visible(self):
-        return True
-
-    def locator(self, xpath):
-        return self  # container == self is enough for inner_text() below
-
-    def inner_text(self, timeout=None):
-        return self._text
-
-    def is_checked(self):
-        return self._checked
-
-    def check(self, timeout=None):
-        self._checked = True
-
-
-class _FakeCheckboxLocator:
-    def __init__(self, texts: list):
-        self._boxes = [_FakeCheckbox(t) for t in texts]
-
-    def count(self):
-        return len(self._boxes)
-
-    def nth(self, i):
-        return self._boxes[i]
-
-
-class _FakeButton:
-    def __init__(self, matches: bool, page, starts_disabled: bool = False):
-        self._matches = matches
-        self._page = page
-        self._starts_disabled = starts_disabled
-
-    def count(self):
-        return 1 if self._matches else 0
-
-    @property
-    def first(self):
-        return self
-
-    def is_visible(self):
-        return True
-
-    def is_enabled(self):
-        return (not self._starts_disabled) or self._page.any_checkbox_checked()
-
-    def click(self):
-        self._page.clicked = True
-
-
-class _FakeTosPage:
-    """Just enough of a Playwright Page for _accept_cloud_console_tos's
-    own logic -- goto, one checkbox locator, one button-by-role lookup.
-    The real click-through against Google's actual console DOM is
-    exercised live (confirmed against a real, previously-blocked trial
-    account), same reasoning as this file's own module docstring.
-
-    The checkbox locator is built ONCE and reused, not rebuilt on every
-    `.locator()` call -- otherwise a checkbox checked on one poll of the
-    real function's loop would forget it was checked the next time
-    around, which a real Playwright locator never does."""
-
-    def __init__(self, checkbox_texts=(), continue_label=None, button_starts_disabled=False):
-        self._checkboxes = _FakeCheckboxLocator(list(checkbox_texts))
-        self.continue_label = continue_label
-        self.button_starts_disabled = button_starts_disabled
-        self.clicked = False
-        self.goto_calls = []
-
-    def any_checkbox_checked(self) -> bool:
-        return any(b.is_checked() for b in self._checkboxes._boxes)
-
-    def goto(self, url, wait_until=None, timeout=None):
-        self.goto_calls.append(url)
-
-    def locator(self, selector):
-        assert selector == 'input[type="checkbox"]'
-        return self._checkboxes
-
-    def get_by_role(self, role, name=None):
-        assert role == "button"
-        return _FakeButton(name == self.continue_label, self,
-                           starts_disabled=self.button_starts_disabled)
-
-    def wait_for_timeout(self, ms):
-        pass
-
-
-class TestAcceptCloudConsoleTos:
-    def _fast_forward(self, monkeypatch):
-        """_accept_cloud_console_tos tries multiple candidate URLs in
-        turn, each running its own independent copy of the same
-        wait-for-a-checkbox loop with its own freshly-captured `start` --
-        a fixed "0 then some big number" fake time.time() only works for
-        ONE such loop and spins forever on the second, since every call
-        after its own `start` would see zero elapsed time. A steadily
-        advancing clock instead guarantees both the 5s "no checkbox at
-        all" grace period and the overall `timeout` deadline eventually
-        clear, no matter how many times a fresh `start` gets captured."""
-        monkeypatch.setattr(ga.time, "sleep", lambda s: None)
-        state = {"t": 0.0}
-
-        def fake_time():
-            state["t"] += 2.0
-            return state["t"]
-        monkeypatch.setattr(ga.time, "time", fake_time)
-
-    def test_not_needed_when_no_tos_checkbox_ever_appears(self, monkeypatch):
-        """The ordinary case, every time after the very first: every
-        candidate URL just loads normally, nothing to accept anywhere."""
-        self._fast_forward(monkeypatch)
-        page = _FakeTosPage(checkbox_texts=[])
-        outcome = ga._accept_cloud_console_tos(page, timeout=30)
-        assert outcome == "not_needed"
-        assert page.goto_calls == list(ga._TOS_CANDIDATE_URLS)
-
-    def test_unrelated_checkboxes_are_left_alone(self, monkeypatch):
-        """A page with SOME checkbox that has nothing to do with the ToS
-        (e.g. an unrelated preference) must not be treated as the gate --
-        only text actually naming the Terms of Service counts."""
-        self._fast_forward(monkeypatch)
-        page = _FakeTosPage(checkbox_texts=["Send me product updates"])
-        outcome = ga._accept_cloud_console_tos(page, timeout=30)
-        assert outcome == "not_needed"
-
-    def test_accepts_when_a_tos_checkbox_and_button_are_present(self, monkeypatch):
-        page = _FakeTosPage(
-            checkbox_texts=["Yes, I have read and agree to the Terms of Service"],
-            continue_label="Agree and continue")
-        outcome = ga._accept_cloud_console_tos(page, timeout=30)
-        assert outcome == "accepted"
-        assert page.clicked is True
-
-    def test_a_button_disabled_until_checked_is_not_clicked_prematurely(self, monkeypatch):
-        """Confirmed live against Google's real "New Project" welcome
-        modal: "Agree and continue" renders disabled until the ToS
-        checkbox above it is checked. The button-only fallback branch
-        (for consent pages with no checkbox at all) used to try clicking
-        it on the very first pass regardless -- Playwright raises on a
-        click against a disabled element, which this must not do, and
-        must still reach "accepted" once the checkbox is actually
-        checked."""
-        page = _FakeTosPage(
-            checkbox_texts=["I agree to the Google Cloud Platform Terms of Service"],
-            continue_label="Agree and continue", button_starts_disabled=True)
-        outcome = ga._accept_cloud_console_tos(page, timeout=30)
-        assert outcome == "accepted"
-        assert page.clicked is True
-
-    def test_checkbox_found_but_no_matching_button_reports_could_not_find_prompt(self, monkeypatch):
-        """A future console redesign changing the button's wording must
-        degrade to a clear, distinguishable outcome -- not silently look
-        like success."""
-        page = _FakeTosPage(
-            checkbox_texts=["Terms of Service"], continue_label="Some New Wording")
-        outcome = ga._accept_cloud_console_tos(page, timeout=30)
-        assert outcome == "could_not_find_prompt"
-
-    def test_a_goto_failure_is_reported_not_raised(self, monkeypatch):
-        class BoomPage:
-            def goto(self, *a, **k):
-                raise Exception("net::ERR_CONNECTION_RESET")  # noqa: TRY002
-        assert ga._accept_cloud_console_tos(BoomPage(), timeout=5) == "could_not_find_prompt"
 
 
 class _FakeNameField:
@@ -653,7 +529,64 @@ def test_a_handed_over_sign_in_takes_the_code_pasted_on_the_card(monkeypatch, tm
             pasted.append(code_file.write_text("4/0AbC-d_e\n"))
     monkeypatch.setattr(g.time, "sleep", _sleep)
     proc = _Proc()
-    g._await_device(proc, "https://accounts.google.com/o/oauth2/auth?x", 60)
+    assert g._await_device(proc, "https://accounts.google.com/o/oauth2/auth?x", 60)
     assert proc.stdin.getvalue() == "4/0AbC-d_e\n"
-    assert seen == [{"kind": "signin", "url": "https://accounts.google.com/o/oauth2/auth?x"}, None]
+    assert seen[0]["kind"] == "signin"
+    assert seen[0]["url"] == "https://accounts.google.com/o/oauth2/auth?x"
+    assert seen[0]["expiresAt"] > 0
+    assert seen[-1] is None
     assert not code_file.exists()
+
+
+def test_authentication_details_redact_complete_and_truncated_parameters():
+    detail = ga._safe_auth_detail('Google error https://accounts.google.com/auth?state=private state=leftover code_challenge=private ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890')
+    assert 'Google error' in detail
+    assert 'private' not in detail and 'leftover' not in detail
+    assert 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' not in detail
+
+
+def test_legal_and_access_buttons_are_not_generic_navigation():
+    assert ga._CONSENT_LABELS == ('Continue',)
+
+class TestCloudTermsReview:
+    def test_new_review_is_requested_after_signin_without_legacy_auto_accept(self, monkeypatch):
+        from types import SimpleNamespace
+        events = []
+        page = SimpleNamespace(goto=lambda *a, **k: events.append('open'), wait_for_timeout=lambda n: None)
+        monkeypatch.setattr(ga, 'HANDOFF', lambda v: None)
+        monkeypatch.setattr(ga, 'NOTICE_FILE', '/private/test-response')
+        calls = [dict(category='cloud_console_terms'), None]
+        monkeypatch.setattr(ga.setup_notices, 'current_notice', lambda *a: calls.pop(0))
+        def review(*args):
+            assert args[2] is None
+            events.append('review')
+            return 'approved'
+        monkeypatch.setattr(ga.setup_notices, 'await_review', review)
+        assert ga._review_cloud_console_terms(page, 'nest@target.example', 60) == ''
+        assert events == ['open', 'review']
+
+    def test_declined_terms_stop_setup_and_no_prompt_does_nothing(self, monkeypatch):
+        from types import SimpleNamespace
+        page = SimpleNamespace(goto=lambda *a, **k: None, wait_for_timeout=lambda n: None,
+            inner_text=lambda _: 'Cloud project form', get_by_role=lambda *a, **k: SimpleNamespace(
+                count=lambda: 1 if a[0] == 'textbox' else 0, is_visible=lambda: True))
+        monkeypatch.setattr(ga, 'HANDOFF', lambda v: None)
+        monkeypatch.setattr(ga, 'NOTICE_FILE', '/private/test-response')
+        monkeypatch.setattr(ga.setup_notices, 'current_notice', lambda *a: dict(category='cloud_console_terms'))
+        monkeypatch.setattr(ga.setup_notices, 'await_review', lambda *a: 'declined')
+        assert 'declined' in ga._review_cloud_console_terms(page, 'nest@target.example', 60)
+        monkeypatch.setattr(ga.setup_notices, 'current_notice', lambda *a: None)
+        assert ga._review_cloud_console_terms(page, 'nest@target.example', 60) == ''
+
+    def test_console_loading_is_not_mistaken_for_absent_terms(self, monkeypatch):
+        from types import SimpleNamespace
+        waits = []
+        page = SimpleNamespace(goto=lambda *a, **k: None, wait_for_timeout=waits.append,
+            get_by_role=lambda *a, **k: SimpleNamespace(count=lambda: 0, is_visible=lambda: False))
+        notices = [None] * 4 + [dict(category='cloud_console_terms'), None]
+        monkeypatch.setattr(ga, 'HANDOFF', lambda v: None)
+        monkeypatch.setattr(ga, 'NOTICE_FILE', '/private/test-response')
+        monkeypatch.setattr(ga.setup_notices, 'current_notice', lambda *a: notices.pop(0))
+        monkeypatch.setattr(ga.setup_notices, 'await_review', lambda *a: 'approved')
+        assert ga._review_cloud_console_terms(page, 'nest@target.example', 60) == ''
+        assert waits.count(1000) == 5

@@ -14,7 +14,6 @@ process behind it.
 
 from __future__ import annotations
 
-import json
 
 import pytest
 
@@ -161,3 +160,42 @@ class TestHistoryOutlivesTheQueue:
 class TestAnEmptyQueueIsNotAnError:
     def test_dispatch_with_nothing_waiting(self, db):
         assert Q.dispatch_one(lambda a, n, p: (True, "")) is None
+
+
+def test_one_accounts_blocked_job_does_not_hold_the_next_accounts(tmp_path, monkeypatch):
+    """Lesson 156: with three slots free, account 1's Delta waiting for its own migration held account 2's job too."""
+    import os
+    import control_plane_db as cpdb
+    import job_admission as J
+    from db import MigrationDB
+    monkeypatch.setenv("MIGRATION_DB", str(tmp_path / "cp.db"))
+    MigrationDB(str(tmp_path / "cp.db"))
+    cpdb.apply_migrations()
+    monkeypatch.setattr(J, "MAX_CONCURRENT_TENANT_JOBS", 4)
+    assert J.try_admit(1, "migrate", os.getpid())[0]
+    Q.enqueue(1, "delta", {})
+    Q.enqueue(1, "dms", {})
+    Q.enqueue(2, "migrate", {})
+    started = Q.dispatch_one(lambda a, n, p: (True, ""))
+    assert (started["account_id"], started["job_name"]) == (2, "migrate")
+    assert Q.dispatch_one(lambda a, n, p: (True, "")) is None                # account 1's order stands
+    assert [w["job_name"] for w in Q.waiting(1)] == ["delta", "dms"]
+
+
+def test_a_terminal_delta_is_refused_beside_the_accounts_running_migration(tmp_path, monkeypatch):
+    """Lesson 157: the run started from a terminal wrote the same ledger and target beside the UI's."""
+    import pytest
+    import control_plane_db as cpdb
+    import job_admission as J
+    import main
+    from db import MigrationDB
+    monkeypatch.setenv("MIGRATION_DB", str(tmp_path / "cp.db"))
+    MigrationDB(str(tmp_path / "cp.db"))
+    cpdb.apply_migrations()
+    monkeypatch.setattr(J, "MAX_CONCURRENT_TENANT_JOBS", 1)
+    assert J.try_admit(1, "migrate", 1)[0]          # alive, and not what started this process
+    with pytest.raises(SystemExit, match="migrate is already running"):
+        with main._registered("delta", 1):
+            raise AssertionError("ran")
+    with main._registered("delta", 2):          # another account over the box's cap: still the operator's call
+        pass

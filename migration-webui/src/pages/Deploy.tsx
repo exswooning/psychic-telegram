@@ -219,7 +219,7 @@ const VpsConnectionCard: React.FC = () => {
         )}
 
         <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 2 }}>
-          Saved address is used by Mission Control's dashboard and every
+          Saved address is used by the dashboard and every
           write action (provisioning, benchmarks, emergency revert) on this
           browser only -- it does not change what the tunnel forwards.
         </Typography>

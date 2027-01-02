@@ -164,11 +164,19 @@ class TestFacts:
         failed a bar of 30. One user keeps one user worker busy."""
         _users(db)
         settings.user_workers = 48
-        _seed(db, [("u0@a.com", "file", "SUCCESS", None)] * 600)
+        _seed(db, [("u0@a.com", "file", "SUCCESS", None)] * 1200)
         run = {"returnCode": 0, "startedAt": "2026-09-25T00:00:00Z", "finishedAt": "2026-09-25T00:10:00Z"}
         perf = RR.collect_facts(db, settings, run=run)["perf"]
         assert perf["usersInRun"] == 1 and perf["busyWorkers"] == 1
-        assert perf["itemsPerMinPerWorker"] == pytest.approx(60.0)
+        assert perf["itemsPerMinPerWorker"] == pytest.approx(120.0)
+
+    def test_a_run_too_small_to_measure_has_no_speed_to_judge(self, settings, db):
+        """VM, 29 Nov 2026: one-twin scenario runs read 1-12 items/min -- their fixed costs, not their copying (#51)."""
+        _users(db)
+        _seed(db, [("u0@a.com", "file", "SUCCESS", None)] * 300)
+        run = {"returnCode": 0, "startedAt": "2026-09-25T00:00:00Z", "finishedAt": "2026-09-25T00:30:00Z"}
+        perf = RR.collect_facts(db, settings, run=run)["perf"]
+        assert perf["itemsPerMinPerWorker"] is None and "too few" in perf["notJudged"]
 
     def test_a_run_that_wrote_nothing_has_no_speed_to_judge(self, settings, db):
         _users(db)
@@ -177,6 +185,16 @@ class TestFacts:
         assert f["perf"]["itemsPerMinPerWorker"] is None
         r = B.evaluate(f)
         assert next(x for x in r["results"] if x["id"] == "items_per_min_per_worker")["status"] != "fail"
+
+    def test_a_deltas_speed_is_not_judged(self, settings, db):
+        """dharan's hourly Drive deltas wrote 2 items in 20 minutes and failed the speed bar every hour (#354)."""
+        _users(db)
+        _seed(db, [("u0@a.com", "file", "SUCCESS", None)] * 1200)
+        run = {"returnCode": 0, "startedAt": "2026-09-25T00:00:00Z", "finishedAt": "2026-09-25T00:20:00Z"}
+        assert RR.collect_facts(db, settings, run=run)["perf"]["itemsPerMinPerWorker"] is not None
+        f = RR.collect_facts(db, settings, run={**run, "job": "delta"})
+        assert f["perf"]["itemsPerMinPerWorker"] is None and f["perf"]["notJudged"]
+        assert next(x for x in B.evaluate(f)["results"] if x["id"] == "items_per_min_per_worker")["status"] == "unknown"
 
     def test_a_tally_taken_before_the_run_is_not_used_to_judge_it(self, settings, db):
         db.record_fidelity({"countParity": 1.0, "checksumFailures": 0, "aclFidelity": 1.0, "extraGrants": 0})
@@ -504,3 +522,44 @@ def test_an_account_lists_only_its_current_pairs_reports(monkeypatch):
     op = SimpleNamespace(account_id=3, is_superadmin=False, name="x", role="admin")
     out = asyncio.run(api_server.run_reports(account_id=3, op=op))
     assert [r["id"] for r in out["reports"]] == ["b"], out
+
+
+def test_the_report_names_the_runs_memory_peak(db):
+    """Plan item 6: four mail processes filled 19 GB on 9 Nov 2026 and no report said so."""
+    import json as _json
+    import run_report
+    for pid, rss, at in ((1, 900.0, "2026-11-09T14:00:00Z"), (1, 4462.0, "2026-11-09T14:10:00Z"),
+                         (2, 3000.0, "2026-11-09T14:10:00Z"), (3, 9999.0, "2026-11-08T00:00:00Z")):
+        with db.write() as c:
+            c.execute("INSERT INTO run_metrics (recorded_at, payload) VALUES (?, ?)", (at, _json.dumps({"pid": pid, "rss_mb": rss})))
+    m = run_report._memory_peak(db.conn, "2026-11-09T13:00:00Z", "2026-11-09T15:00:00Z")
+    assert m == {"processes": 2, "largestProcessMb": 4462.0, "largestAt": "2026-11-09T14:10:00Z", "sumOfPeaksMb": 7462.0}
+
+
+def test_a_report_built_over_a_read_only_ledger_has_its_one_to_one_section(tmp_path):
+    """The API builds reports over cpdb.ro; a stub with only .conn lost the one-to-one section."""
+    import sqlite3
+    import api_server
+    from db import MigrationDB
+    path = str(tmp_path / "m.db")
+    MigrationDB(path).conn.close()
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    assert isinstance(api_server._ro_ledger(conn).one_to_one_summary(), dict)
+
+
+def test_a_run_for_chosen_users_is_judged_on_those_users_only(tmp_path):
+    """VM, 29 Nov 2026: one-user scenario runs read users_failed 13% from earlier runs' failed users."""
+    import sqlite3
+    import run_report
+    import run_watch
+    from db import MigrationDB
+    db = MigrationDB(str(tmp_path / "m.db"))
+    for u, st in (("ok@a.test", "DONE"), ("old1@a.test", "FAILED"), ("old2@a.test", "FAILED")):
+        db.conn.execute("INSERT INTO identity_map(source_email, target_email, status) VALUES (?,?,?)",
+                        (u, u.replace("@a.", "@b."), st))
+    assert run_report._users(db.conn)["failed"] == 2
+    scoped = run_report._users(db.conn, ["OK@a.test"])
+    assert (scoped["total"], scoped["failed"], scoped["failedShare"]) == (1, 0, 0.0)
+    assert run_watch.chosen_users(["main.py", "migrate", "--user", "ok@a.test", "--user=x@a.test"]) == ["ok@a.test", "x@a.test"]
+    assert run_watch.chosen_users('["main.py", "delta"]') == []

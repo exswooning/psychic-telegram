@@ -47,6 +47,15 @@ def test_a_probe_that_fails_refuses_rather_than_overwriting(monkeypatch):
     assert rc == 1 and ran == []
 
 
+def test_a_scope_google_did_not_answer_for_refuses_the_overwrite(settings, monkeypatch):
+    """Lesson 220: with the Wi-Fi down the live set read as empty, so the line would have been the asked scopes alone."""
+    import verify_scopes
+    monkeypatch.setattr(verify_scopes, "verify", lambda st, tenant, scopes: [
+        {"scope": s, "ok": None if s.endswith("/drive") else False, "detail": "Google did not answer: down"} for s in scopes])
+    monkeypatch.setattr(dwd_helper, "run", lambda *a, **k: pytest.fail("wrote the list"))
+    assert dwd_helper.main(["--tenant", "target", "--client-id", "123", "--scopes", "x"]) == 1
+
+
 class TestTheSourceConsoleSignsInAsTheSourceAdmin:
     def test_its_own_admin_when_on_its_own_domain(self, settings, monkeypatch):
         settings.source_domain = "source.example"
@@ -212,3 +221,38 @@ class TestTheTargetLoginIsTheTargetsOwn:
         admin_secrets.save_teardown_login(5, "target", "admin@mdharan.example", "own-pw")
         assert scope_guard._console_login(settings, "target") == {
             "DWD_EMAIL": "admin@mdharan.example", "DWD_PASSWORD": "own-pw"}
+
+    def test_a_government_sources_console_is_never_signed_in_to(self, settings, monkeypatch, tmp_path):
+        """Operator, 16 Nov 2026: nothing on dharan.gov.np may change -- no unattended re-grant,
+        narrowing or seed key, even with its admin's login on file."""
+        import admin_secrets
+        import scope_guard
+        settings.source_domain, settings.account_id = "dharan.gov.np", 7
+        monkeypatch.setattr(admin_secrets, "LOGIN_DIR", str(tmp_path))
+        monkeypatch.setenv("DWD_EMAIL_SOURCE", "admin@dharan.gov.np")
+        monkeypatch.setenv("DWD_PASSWORD_SOURCE", "gov-pw")
+        admin_secrets.save_teardown_login(7, "source", "admin@dharan.gov.np", "gov-pw")
+        assert scope_guard._console_login(settings, "source") == {}
+        assert scope_guard.can_repair(settings, "source") is False
+        # Only a government source: a sandbox source still gets its own login.
+        settings.source_domain = "s.sandbox.example"
+        monkeypatch.setenv("DWD_EMAIL_SOURCE", "admin@s.sandbox.example")
+        assert scope_guard._console_login(settings, "source")["DWD_EMAIL_SOURCE"] == "admin@s.sandbox.example"
+
+
+class TestAuthorizeIsReadOnlyOnceItHasAnswered:
+    """Live, 17 Nov 2026: the dialog still read 'Progress indicator' 2.5 s after Authorize, the tool took it
+    for 'Client ID already exists' and refused, though the entry had been written."""
+
+    def test_a_dialog_still_saving_has_not_answered(self):
+        assert not dwd_helper._authorize_settled("Add a new client ID\nClient ID\nOverwrite existing client ID\n"
+                                                 "OAuth scopes\nCANCEL\nAUTHORIZE\nProgress indicator")
+
+    def test_a_duplicate_or_a_finished_dialog_has(self):
+        assert dwd_helper._authorize_settled("Client ID already exists. Check the 'Overwrite existing client ID' box")
+        assert dwd_helper._authorize_settled("Add a new client ID\nCANCEL\nAUTHORIZE")
+
+    def test_the_wait_comes_before_the_overwrite_branch(self):
+        import inspect
+        src = inspect.getsource(dwd_helper.run)
+        assert src.index("_settle_authorize(page, dialog)") < src.index("if _dialog_open(dialog):")

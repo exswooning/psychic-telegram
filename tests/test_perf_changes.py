@@ -144,9 +144,21 @@ class TestGmailDoesNotRoundTripBase64:
 
         sent = auth.target_gmail(TGT_USER).calls_to("messages.insert")
         assert sent, "nothing was inserted"
-        posted = sent[0]["body"]["raw"]
         original = next(iter(src.messages.values()))["raw"]
-        assert posted == original, "raw was re-encoded rather than passed through"
+        import base64
+        # P1.7: an ASCII message under 5 MB goes up as its own bytes, the exact bytes the source holds.
+        assert "raw" not in sent[0]["body"]
+        assert sent[0]["media_body"].read_all() == base64.urlsafe_b64decode(original + "=" * (-len(original) % 4))
+
+    def test_with_raw_upload_off_the_string_is_passed_through_untouched(self, auth, db, settings, identity, monkeypatch):
+        import gmail_engine
+        from tests.conftest import SRC_USER, TGT_USER
+        monkeypatch.setenv("GMAIL_RAW_UPLOAD", "0")
+        src = auth.source_gmail(SRC_USER)
+        src.add_message(b"hello there", labels=["INBOX"])
+        gmail_engine.GmailMigrator(auth, db, settings, SRC_USER, TGT_USER).run()
+        posted = auth.target_gmail(TGT_USER).calls_to("messages.insert")[0]["body"]["raw"]
+        assert posted == next(iter(src.messages.values()))["raw"], "raw was re-encoded rather than passed through"
 
     def test_byte_accounting_still_measures_the_decoded_size(self, auth, db,
                                                              settings, identity):
@@ -267,7 +279,9 @@ class TestGmailInsertIsSafeToRetry:
         import gmail_engine
         from tests.conftest import SRC_USER, TGT_USER
 
-        return gmail_engine.GmailMigrator(auth, db, settings, SRC_USER, TGT_USER)
+        m = gmail_engine.GmailMigrator(auth, db, settings, SRC_USER, TGT_USER)
+        m._unknown_target_mail = False      # Google answered: nothing unknown in this mailbox (else it always looks)
+        return m
 
     def test_the_message_id_is_read_out_of_the_raw_payload(self, auth, db,
                                                             settings, identity):
@@ -425,6 +439,73 @@ class TestGmailInsertIsSafeToRetry:
         assert looked["n"] == 0
 
 
+class TestNoMessageId:
+    """An email without a Message-ID goes the way of every other email (lesson 312). It had one try, and a fault at Google in
+    that moment was the end of it: "a second insert is blocked"."""
+
+    @pytest.mark.parametrize("fault", ["busy", "answer lost", "killed"])
+    def test_each_arrives_once_whatever_happens_to_the_first_tries(self, auth, db, settings, identity, monkeypatch, fault):
+        import base64
+
+        import gmail_engine
+        from tests import fakes
+        from tests.conftest import SRC_USER, TGT_USER
+
+        old, new = auth.source_gmail(SRC_USER), auth.target_gmail(TGT_USER)
+        for page in ("one", "one", "two"):      # the same scan sent twice is two emails
+            old.add_message(f"From: scan@x.example\r\nSubject: scan\r\nDate: Tue, 01 Dec 2026 10:00:00 +0000\r\n\r\n{page}".encode(), ["INBOX"])
+        put, faults = fakes._GmailMessages._insert, [1, 1, 1]
+
+        def insert(box, **kw):
+            if fault != "busy":
+                out = put(box, **kw)      # it is there, and nobody hears of it
+            if faults:
+                faults.pop()
+                raise {"busy": fakes.http_error(503, "backendError"), "answer lost": ConnectionResetError("lost"),
+                       "killed": fakes.FakeProcessKilled("power cut")}[fault]
+            return put(box, **kw) if fault == "busy" else out
+        monkeypatch.setattr(fakes._GmailMessages, "_insert", insert)
+        settings.max_retries = 0 if fault == "busy" else settings.max_retries
+        for _ in range(4):
+            try:
+                gmail_engine.GmailMigrator(auth, db, settings, SRC_USER, TGT_USER).run()
+            except fakes.FakeProcessKilled:
+                pass
+        pages = lambda box: sorted(base64.urlsafe_b64decode(m["raw"] + "===")[-3:] for m in box.messages.values())  # noqa: E731
+        assert not faults and pages(new) == pages(old) == [b"one", b"one", b"two"]
+        assert not db.conn.execute("SELECT item_id, error_message FROM audit_log WHERE status LIKE 'FAILED%'").fetchall()
+        assert len({r[0] for r in db.conn.execute("SELECT target_id FROM id_mapping WHERE type='message'")}) == 3
+
+    def test_two_that_are_the_same_keep_one_copy_each_also_side_by_side(self, auth, db, settings, identity, monkeypatch):
+        """Google says no to the first of them while the second one's copy has just arrived and is not on record yet: the
+        first took it for its own, and only one of the two was there in the end (lesson 324)."""
+        import time
+
+        import gmail_engine
+        from tests import fakes
+        from tests.conftest import SRC_USER, TGT_USER
+
+        old, new = auth.source_gmail(SRC_USER), auth.target_gmail(TGT_USER)
+        for _ in range(2):
+            old.add_message(b"From: scan@x.example\r\nSubject: scan\r\nDate: Tue, 01 Dec 2026 10:00:00 +0000\r\n\r\none", ["INBOX"])
+        put, asked, brought = fakes._GmailMessages._insert, [], threading.Event()
+
+        def insert(box, **kw):
+            asked.append(1)
+            if len(asked) == 1:
+                brought.wait(0.2)
+                raise fakes.http_error(503, "backendError")
+            out = put(box, **kw)
+            brought.set()
+            time.sleep(0.1)
+            return out
+        monkeypatch.setattr(fakes._GmailMessages, "_insert", insert)
+        settings.mail_workers = 2
+        gmail_engine.GmailMigrator(auth, db, settings, SRC_USER, TGT_USER).run()
+        assert len(asked) == 3 and len(new.messages) == 2
+        assert len({r[0] for r in db.conn.execute("SELECT target_id FROM id_mapping WHERE type='message'")}) == 2
+
+
 class TestTransportExhaustedIsDistinguishable:
     def test_it_is_still_a_runtime_error(self):
         """Every existing `except RuntimeError` must keep working."""
@@ -478,18 +559,25 @@ class TestUnsharedFilesSkipTheAclCall:
     which do match permissions.list exactly: it does not populate
     permissionDetails there even when asked. Verified on a folder-inherited
     share -- inline reported 0 inherited, permissions.list reported 2 -- and
-    _sync_acls reads that flag to honour recreate_inherited_acls, so the
-    inline list would silently ignore the setting rather than fail.
+    _translate_grants gives each item its own shares by that flag.
     """
 
-    def test_the_skip_does_not_apply_inside_a_shared_drive(self, migrator):
-        """Every measurement behind this was taken over 'me' in owners -- pure
-        My Drive. A shared drive grants access through membership, so whether
-        `shared` means the same thing there is unverified, and guessing would
-        drop real per-file grants silently."""
-        migrator.shared_drive = "drv-1"
-        migrator._sync_acls("src-1", "tgt-1", False)
-        assert migrator.src.call_count("permissions.list") == 1
+    def test_in_a_shared_drive_it_goes_by_whether_the_file_has_access_of_its_own(self, migrator, auth):
+        """Google leaves `shared` out there and says hasAugmentedPermissions instead (read on a client's drive, 31 Dec
+        2026). Until lesson 249 every file's sharing was read, and its members given to it again."""
+        src, tgt = auth.source_drive(migrator.source_user, writable=True), auth.target_drive(migrator.target_user)
+        for svc, drive in ((src, "drv-1"), (tgt, "drv-2")):
+            svc.shared_drives[drive] = {"id": drive, "name": "Finance"}
+        src.add_permission("drv-1", "user", "writer", email="member@partner.com")
+        src.add_permission("drv-1", "user", "organizer", email=migrator.source_user)
+        own = src.add_binary("own.pdf", parent="drv-1")
+        src.add_permission(own, "user", "reader", email="guest@partner.com")
+        src.add_binary("plain.pdf", parent="drv-1")
+        migrator.shared_drive, migrator.target_drive_id = "drv-1", "drv-2"
+        assert migrator.run()["files"] == 2
+        assert [c["fileId"] for c in src.calls_to("permissions.list")] == [own]
+        assert {f["name"]: [p["emailAddress"] for p in tgt.perms.get(f["id"], [])] for f in tgt.children_of("drv-2")} == {
+            "own.pdf": ["guest@partner.com"], "plain.pdf": []}
 
     def test_an_unshared_file_costs_no_permissions_list(self, migrator, auth, db):
         src = auth.source_drive(migrator.source_user)

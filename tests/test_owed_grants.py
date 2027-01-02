@@ -42,7 +42,7 @@ def _migrator(auth, db, settings, directory):
         def reserve(self, n): pass
         def refund(self, n): pass
     m = drive_engine.DriveMigrator(auth, db, settings, "u@tenanta.com", "u@tenantb.com", Q())
-    m.auth = type("A", (), {"directory": lambda self, tenant, **k: directory})()
+    m.auth = type("A", (), {"directory": lambda self, tenant, **k: directory, "target_drive": lambda self, who: None})()
     return m
 
 

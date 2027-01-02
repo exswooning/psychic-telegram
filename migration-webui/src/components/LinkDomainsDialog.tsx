@@ -103,12 +103,10 @@ export const LinkDomainsDialog: React.FC<{
       <DialogTitle>{title}</DialogTitle>
       <DialogContent>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          Pick any two domains you have already set up as this migration&apos;s
-          source and target — including one marked <em>(replaced)</em>, which
-          a later setup evicted from its slot but whose key is still on file.
-          It reuses their existing keys — no re-setup, and nothing is
-          re-granted, because delegation is tied to the key, not the account.
-          The domains you did not pick are left exactly as they are.
+          Pick the old and the new Workspace from the ones already set up in
+          Bitport. Nothing has to be set up again, and the ones you don&apos;t pick
+          stay as they are. One marked <em>(replaced)</em> was swapped out by a
+          later setup; it still works.
         </Typography>
         {err && <Alert severity="error" sx={{ mb: 2 }} data-testid="link-error">{err}</Alert>}
         {warning && (
@@ -121,7 +119,7 @@ export const LinkDomainsDialog: React.FC<{
                      onChange={(e) => { setSrc(e.target.value); setErr('') }}
                      SelectProps={{ native: true }} InputLabelProps={{ shrink: true }}
                      inputProps={{ 'data-testid': 'link-source' }}
-                     helperText="the tenant whose data is copied">
+                     helperText="the Workspace the data comes from">
             <option value="">select a source…</option>
             {domains.map((d) => (
               <option key={key(d)} value={key(d)}>{label(d)}</option>
@@ -133,7 +131,7 @@ export const LinkDomainsDialog: React.FC<{
                      error={!!tgt && tgt === src}
                      helperText={tgt && tgt === src
                        ? 'source and target must differ'
-                       : 'the tenant the data lands in'}
+                       : 'the Workspace the data goes to'}
                      inputProps={{ 'data-testid': 'link-target' }}>
             <option value="">select a target…</option>
             {domains.map((d) => (
@@ -146,13 +144,13 @@ export const LinkDomainsDialog: React.FC<{
                      inputProps={{ 'data-testid': 'link-reason' }} />
         </Stack>
         <Alert severity="info" sx={{ mt: 2 }}>
-          The pair lands on your account as the active source and target,
-          replacing its current pair. Any key already there is backed up first,
-          so this is reversible.
+          This sets the old and new Workspace of the migration you are on now. If
+          it already has a pair, that pair is replaced. Its access is backed up
+          first, so you can switch back.
         </Alert>
         <Divider sx={{ my: 2 }} />
         <Typography variant="body2" color="text.secondary">
-          Need to set up a brand-new domain instead?{' '}
+          One of them not set up yet?{' '}
           <Link component="button" type="button" onClick={() => navigate('/wizard')}
                 data-testid="link-to-wizard">Open the Setup Wizard</Link>.
         </Typography>
@@ -167,7 +165,7 @@ export const LinkDomainsDialog: React.FC<{
             <Button onClick={onClose} disabled={busy}>Cancel</Button>
             <Button variant="contained" onClick={connect} disabled={!ready || busy}
                     data-testid="link-connect">
-              {busy ? 'Saving…' : 'Set as active pair'}
+              {busy ? 'Saving…' : 'Pair them'}
             </Button>
           </>
         )}

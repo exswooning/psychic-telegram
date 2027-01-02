@@ -34,6 +34,7 @@ from auth import AuthManager
 from config import Settings
 from db import MigrationDB
 from resilience import PermanentAPIError, retry_on_google_error
+from verification_reads import status_of
 
 # Deleting a folder removes everything inside it, so files must go first or
 # the counts stop meaning anything.
@@ -111,7 +112,7 @@ def undo_user(auth: AuthManager, db: MigrationDB, settings: Settings,
                 stats["deleted"] += 1
             except (PermanentAPIError, RuntimeError) as exc:
                 # 404 means a parent folder already took it, which is fine.
-                if "404" in str(exc) or "notFound" in str(exc):
+                if status_of(exc) == 404 or "notFound" in str(exc):
                     stats["already_gone"] += 1
                 else:
                     stats["failed"] += 1
@@ -145,6 +146,8 @@ def reset_ledger_for_users(db: MigrationDB, users: list[tuple[str, str]]) -> Non
                      "SELECT source_user FROM id_mapping WHERE type='file' "
                      "AND source_id = target_id))", src)
         conn.execute(f"DELETE FROM label_map WHERE source_user IN ({ph_s})", src)
+        # What the copies looked like, and which settings were carried (db.setting_carried): both would hold the next run back.
+        conn.execute(f"DELETE FROM mirror_fingerprint WHERE source_user IN ({ph_s})", src)
         conn.execute(f"DELETE FROM upload_ledger WHERE target_user IN ({ph_t})", tgt)
         conn.execute(
             f"UPDATE identity_map SET status='PENDING', notes=NULL "
@@ -184,6 +187,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.user:
         want = {u.lower() for u in args.user}
         rows = [r for r in rows if r["source_email"] in want]
+    from db import split_refusal
+    why = split_refusal(db, [r["source_email"] for r in rows], "undo_migration")
+    if why:
+        print(why)
+        return 2
 
     total = db.conn.execute(
         "SELECT COUNT(*) c FROM id_mapping WHERE source_user IN (%s)"

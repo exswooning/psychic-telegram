@@ -7,7 +7,6 @@ google-auth-httplib2>=0.2.0
 httplib2>=0.22.0
 
 # CLI / UX
-tqdm>=4.66.0
 
 # NOTE: sqlite3 ships with CPython; no dependency required.
 
@@ -29,3 +28,5 @@ playwright
 reportlab
 # Stack dumps for a stuck job (System Health → "Where is it?"; host_ops.stack_dump).
 py-spy
+# Docs and Slides are judged by their rendered pages when their stored structure differs (native_fidelity).
+PyMuPDF==1.28.2

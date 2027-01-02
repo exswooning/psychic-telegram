@@ -10,23 +10,39 @@ vi.mock('@/api/controlPlane', () => ({
     { id: 1, email: 'admin@bitport.local', source_domain: null, target_domain: null },
     { id: 7, email: 'c@x.com', source_domain: 's.com', target_domain: 't.com' }]),
 }))
+const mig = vi.hoisted(() => ({ to: vi.fn(), chosen: '' }))
+vi.mock('@/api/migration', () => ({ CHANGED: 'bitport:migration-changed', chosenMigration: () => mig.chosen, switchMigration: mig.to }))
 
 const Where = () => <div data-testid="where">{useLocation().search}</div>
 const view = () => render(<MemoryRouter initialEntries={['/setup']}><ViewingAccountSelect /><Where /></MemoryRouter>)
 
 describe('Viewing account selector', () => {
-  beforeEach(() => sessionStorage.clear())
+  beforeEach(() => { me.superadmin = true; mig.chosen = ''; mig.to.mockClear() })
   it('is hidden for a non-superadmin', async () => {
     me.superadmin = false
     view()
     await new Promise((r) => setTimeout(r, 20))
     expect(screen.queryByTestId('viewing-account')).toBeNull()
   })
-  it('puts the chosen account in ?account=', async () => {
-    me.superadmin = true
+  it('asks for a client when none is chosen, not a blank box', async () => {
+    view()
+    expect((await screen.findByRole('combobox')).textContent).toBe('Choose a client')
+    expect(screen.getByTestId('where')).toBeEmptyDOMElement()
+  })
+  it('names the migration this tab is on, in the box and in the address', async () => {
+    mig.chosen = '7'
+    view()
+    await waitFor(() => expect(screen.getByRole('combobox').textContent).toBe('s.com → t.com'))
+    expect(screen.getByTestId('where')).toHaveTextContent('?account=7')
+  })
+  it('puts the tab on the account picked, and back on its own', async () => {
+    mig.chosen = '1'
     view()
     fireEvent.mouseDown(await screen.findByRole('combobox'))
     fireEvent.click(await screen.findByText('s.com → t.com'))
-    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('?account=7'))
+    expect(mig.to).toHaveBeenLastCalledWith(7)
+    fireEvent.mouseDown(screen.getByRole('combobox'))
+    fireEvent.click(await screen.findByText('Choose a client'))
+    expect(mig.to).toHaveBeenLastCalledWith(null)
   })
 })

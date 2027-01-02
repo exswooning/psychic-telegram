@@ -148,7 +148,13 @@ def _local_acquire(account_id: int | None, source_user: str, *, node: str | None
 
         if row is not None:
             owner, status, expires = row["node_id"], row["status"], row["lease_expires"]
-            if status == "DONE" and not force:
+            # Finished means finished for the services it was claimed for: an ordered run's mail pass found every user
+            # DONE by its own Drive pass and skipped them all (lesson 164). The same machine goes on, its ledger has it.
+            asked = {s.strip() for s in services.split(",") if s.strip()}
+            had = {s.strip() for s in (row["services"] or "").split(",") if s.strip()}
+            if status == "DONE" and owner == me and asked and had and "all" not in had and asked - had:
+                services = ",".join(sorted(asked | had))
+            elif status == "DONE" and not force:
                 conn.rollback()
                 return False, f"already migrated by {owner}"
             live = expires > now

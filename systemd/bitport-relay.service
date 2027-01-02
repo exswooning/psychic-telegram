@@ -1,0 +1,18 @@
+[Unit]
+Description=Bitport Drive relay (drive_relay.py): streams Drive files source -> target past Google's daily copy limit
+# Only on the transfer VM (docs/tasks/cloud-vm-plan.md); installed but never enabled on the migration box.
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/bitport
+# RELAY_HOST=<this VM's Tailscale address>; never 0.0.0.0. Keys and token are root-only (mode 600).
+EnvironmentFile=/etc/bitport/relay.env
+ExecStart=/opt/bitport/.venv/bin/python drive_relay.py serve --host ${RELAY_HOST} --port 8765 \
+    --source-key /etc/bitport/source-sa.json --target-key /etc/bitport/target-sa.json --token-file /etc/bitport/relay.token
+Restart=on-failure
+RestartSec=10
+MemoryMax=700M
+
+[Install]
+WantedBy=multi-user.target

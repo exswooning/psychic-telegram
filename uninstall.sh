@@ -42,7 +42,7 @@ while [ $# -gt 0 ]; do
 done
 
 UNITS="bitport-webui.service bitport-api.service bitport-backup.timer
-       bitport-backup.service xvfb.service x11vnc.service bitport-fleet.service"
+       bitport-backup.service xvfb.service x11vnc.service bitport-fleet.service bitport-sampler.service"
 
 # ---------------------------------------------------------------------------
 # Where is it?

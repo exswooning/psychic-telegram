@@ -15,6 +15,7 @@ import time
 import pytest
 
 import accounts_auth as aa
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 
 @pytest.fixture(autouse=True)
@@ -138,7 +139,7 @@ class TestTheEndpointDoesNotAnnounceTheLock:
     def _src(self):
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        return open(os.path.join(root, "api_server.py"), encoding="utf-8").read()
+        return server_source.source("api_server")
 
     def test_one_message_covers_every_failure(self):
         block = self._src().split("async def auth_login")[1][:1400]

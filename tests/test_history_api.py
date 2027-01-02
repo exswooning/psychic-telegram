@@ -50,7 +50,7 @@ class TestTheView:
     def test_an_account_with_nothing_recorded_gets_an_empty_list_not_an_error(self, cp):
         aid = _signup(cp)
         v = cp.get("/api/v2/history", params={"account_id": aid}).json()
-        assert v == {"accountId": aid, "runs": []}
+        assert v == {"accountId": aid, "runs": [], "more": False}
 
     def test_a_finished_migrate_shows_up(self, cp):
         aid = _signup(cp)
@@ -146,3 +146,55 @@ class TestTheView:
         monkeypatch.setattr(api_server, "_ledger_path", lambda a: str(tmp_path / "no-such-ledger.db"))
         v = cp.get("/api/v2/history", params={"account_id": aid}).json()
         assert v["runs"][0]["jobName"] == "migrate"
+
+
+class TestPastClients:
+    """The page showed the login's own runs when no client was picked, which are none: past migrations looked lost
+    (lesson 195)."""
+
+    def test_everyone_is_every_migration_this_login_may_open_and_no_other(self, cp):
+        import accounts_auth
+        other = _signup(cp, "b@example.com")
+        run_watch.record_started(other, "migrate", 9, "2026-09-28T01:00:00Z")
+        mine = _signup(cp, "a@example.com")
+        accounts_auth.set_pair_limit(mine, 3)
+        client = accounts_auth.create_migration(mine, "Everest Foods")
+        with cpdb.rw() as c:
+            c.execute("UPDATE tenant_configs SET domain='old.example' WHERE account_id=? AND side='source'", (client,))
+        run_watch.record_started(mine, "migrate", 1, "2026-09-26T01:00:00Z")
+        run_watch.record_started(client, "dms", 2, "2026-09-27T01:00:00Z")
+        v = cp.get("/api/v2/history", params={"everyone": True}).json()
+        assert [(r["accountId"], r["jobName"]) for r in v["runs"]] == [(client, "dms"), (mine, "migrate")]
+        assert v["clients"][str(client)] == {"name": "Everest Foods", "source": "old.example", "target": ""}
+        assert v["more"] is False and str(other) not in v["clients"]
+
+    def test_runs_that_only_look_are_left_out_before_the_limit_not_after(self, cp):
+        aid = _signup(cp)
+        run_watch.record_started(aid, "migrate", 1, "2026-09-26T01:00:00Z")
+        for n in range(3):
+            run_watch.record_started(aid, "verify", 10 + n, f"2026-09-27T0{n}:00:00Z")
+        cp.ledger.repair_started()
+
+        def ask(**kw):
+            v = cp.get("/api/v2/history", params={"account_id": aid, **kw}).json()
+            return [r["jobName"] for r in v["runs"]], v["more"]
+        assert ask(checks=False, limit=2) == (["migrate"], False)
+        assert ask(limit=2) == (["repair", "verify"], True)
+        assert ask(limit=0) == (["repair"], True)            # never an empty page for a client that has runs
+
+    def test_clean_catch_ups_in_a_row_are_one_row_before_the_limit(self, cp):
+        """A client with a catch-up every half hour would push every other run off the page (lesson 215)."""
+        aid = _signup(cp)
+        run_watch.record_started(aid, "migrate", 1, "2026-12-26T09:00:00Z")
+        run_watch.record_finished(aid, "migrate", 0, 1)
+        for n in range(8):
+            for i, name in enumerate(("delta", "dms")):
+                run_watch.record_started(aid, name, 10 + 2 * n + i, f"2026-12-30T0{n}:{i}0:00Z")
+                run_watch.record_finished(aid, name, 0, 10 + 2 * n + i)
+
+        def ask(**kw):
+            v = cp.get("/api/v2/history", params={"limit": 3, **kw}).json()
+            return [(r["jobName"], r.get("times"), r.get("since")) for r in v["runs"]], v["more"]
+        folded = ([("dms", 8, "2026-12-30T00:10:00Z"), ("delta", 8, "2026-12-30T00:00:00Z"), ("migrate", None, None)], False)
+        assert ask(account_id=aid, fold=True) == ask(everyone=True, fold=True) == folded
+        assert ask(account_id=aid) == ([("dms", None, None), ("delta", None, None), ("dms", None, None)], True)

@@ -4,6 +4,8 @@ import groups_engine
 import shared_drives
 import tenant_verify as T
 from db import bulk_seed_identities
+from types import SimpleNamespace
+import pytest
 
 
 def _check(settings, db, monkeypatch, src_users=None, tgt_users=None):
@@ -16,6 +18,22 @@ def _check(settings, db, monkeypatch, src_users=None, tgt_users=None):
 
 def _u(email, given="A", suspended=False):
     return {"primaryEmail": email, "name": {"givenName": given, "familyName": "B"}, "suspended": suspended}
+
+
+def test_tenant_inventory_stops_on_repeated_page_token():
+    class Pages:
+        calls = 0
+
+        def execute(self):
+            self.calls += 1
+            if self.calls > 3:
+                raise AssertionError("pagination did not stop")
+            return {"items": [{"id": str(self.calls)}], "nextPageToken": "same"}
+
+    pages = Pages()
+    with pytest.raises(RuntimeError, match="repeated.*page token"):
+        T._pages(lambda token: pages, "items")
+    assert pages.calls == 2
 
 
 def test_every_source_user_needs_a_migrated_account_on_the_target(settings, db, monkeypatch):
@@ -36,6 +54,22 @@ def test_every_source_user_needs_a_migrated_account_on_the_target(settings, db, 
     assert "admin@tenantb.com" in s["notes"][0]          # listed, not counted against the source
 
 
+def test_tenant_user_verification_builds_identity_translation_once(settings, db, monkeypatch):
+    import user_profiles
+
+    bulk_seed_identities(db, [("a@tenanta.com", "a@tenantb.com"),
+                              ("b@tenanta.com", "b@tenantb.com")])
+    c = _check(settings, db, monkeypatch,
+               {"a@tenanta.com": _u("a@tenanta.com"), "b@tenanta.com": _u("b@tenanta.com")},
+               {"a@tenantb.com": _u("a@tenantb.com"), "b@tenantb.com": _u("b@tenantb.com")})
+    mappings = []
+    monkeypatch.setattr(user_profiles, "profile_body",
+                        lambda source, target, mapping: mappings.append(mapping) or {})
+    monkeypatch.setattr(user_profiles, "differences", lambda wanted, actual: [])
+    c.users()
+    assert len(mappings) == 2 and mappings[0] is mappings[1]
+
+
 def test_a_group_compares_its_members_as_translated(settings, db, monkeypatch):
     bulk_seed_identities(db, [("a@tenanta.com", "a@tenantb.com"), ("b@tenanta.com", "b@tenantb.com")])
     c = _check(settings, db, monkeypatch)
@@ -51,10 +85,10 @@ def test_a_group_compares_its_members_as_translated(settings, db, monkeypatch):
                         lambda e: {"a@tenanta.com": "a@tenantb.com", "b@tenanta.com": "b@tenantb.com"}.get(e))
     s = c.groups()
     assert s["status"] == "DIFFERENCES"
-    assert s["differences"][0]["diffs"] == ["source group member has no target identity mapping: x@else.org",
-                                            "member missing: b@tenantb.com (MEMBER)",
-                                            "member a@tenantb.com: role OWNER -> MEMBER",
-                                            "member on the target only: z@tenantb.com"]
+    assert s["differences"][0]["diffs"] == ["missing in the new one: b@tenantb.com",
+                                            "not migrated, to add by hand: x@else.org",
+                                            "only in the new one: z@tenantb.com",
+                                            "another role in the new one: a@tenantb.com (owner, now member)"]
     assert any("1 member(s) with no target identity" in n for n in s["notes"])
     assert any("own@tenantb.com" in n for n in s["notes"])
 
@@ -67,7 +101,8 @@ def test_every_item_in_a_shared_drive_is_found_or_named(settings, db, monkeypatc
         db.record_mapping(adm, s_, t_, "file")
     db.log_audit(adm, "f5", "file", "SKIPPED_UNEXPORTABLE", "a Site")
     monkeypatch.setattr(shared_drives.SharedDriveMigrator, "list_source_drives",
-                        lambda self, all_drives: [{"id": "SD", "name": "Finance"}])
+                        lambda self, all_drives: [{"id": "SD", "name": "Finance", "restrictions": {
+                            "driveMembersOnly": True, "domainUsersOnly": False}}])
     monkeypatch.setattr(shared_drives.SharedDriveMigrator, "_members", lambda self, did, svc=None: (
         [{"type": "user", "emailAddress": "a@tenanta.com", "role": "organizer"}] if did == "SD"
         else [{"type": "user", "emailAddress": "a@tenantb.com", "role": "organizer"},
@@ -87,7 +122,7 @@ def test_every_item_in_a_shared_drive_is_found_or_named(settings, db, monkeypatc
     assert s["status"] == "DIFFERENCES"
     assert sorted(s["differences"][0]["diffs"]) == sorted([
         "b.pdf: content checksum differs or target checksum unavailable", "c.pdf: copied, now missing on the target",
-        "d.pdf: never copied", "stray: on the target only"])
+        "d.pdf: never copied", "stray: on the target only", "restriction missing: driveMembersOnly"])
 
 
 def test_a_room_compares_what_a_booking_needs(settings, db, monkeypatch):

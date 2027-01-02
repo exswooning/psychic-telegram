@@ -1,12 +1,15 @@
-import { describe, it, expect, vi } from 'vitest'
+import { beforeEach, describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import ApproveComplete from './ApproveComplete'
+import { setFullView } from './WorkspaceContext'
 
 const approve = vi.fn()
 const undo = vi.fn()
 const lifecycle = vi.fn()
 const restore = vi.fn()
+const status = vi.fn()
 vi.mock('@/api/controlPlane', () => ({
+  fetchStatus: (...a: unknown[]) => status(...a), fetchCutover: () => Promise.reject(new Error('none')),
   restoreProjectCreation: (...a: unknown[]) => restore(...a),
   fetchGcloudIdentities: () => Promise.resolve({ identities: [
     { config: '/tmp/cloudsdk-x', accounts: ['old-admin@t.example'] }] }),
@@ -23,6 +26,47 @@ const view = (state = {}) => ({
     { side: 'target', domain: 'tgt.example', project: 'p-shared', clientId: '222', keyFile: 'k2',
       loginKept: false, adminEmail: '', leftBecause: 'project p-shared holds the key of tgt.example (target, account 3)' },
   ] })
+
+beforeEach(() => { setFullView(true); status.mockReset().mockRejectedValue(new Error('none')) })
+
+/** A client's approval is pressed by someone who has never heard of gcloud: it opened on "delete project", "no key on file" and a red
+ *  "Destructive" (lesson 191). Approving before the domain switch ends the catch-ups, and nothing said so. */
+describe('approving in the simple view', () => {
+  beforeEach(() => setFullView(false))
+  it('says what approving does, in words, and shows none of the teardown', async () => {
+    lifecycle.mockResolvedValue(view())
+    approve.mockResolvedValue({ ok: true, actionId: 1, detail: 'approved' })
+    render(<ApproveComplete />)
+    expect(await screen.findByText(/changes nothing in either Workspace any more, and removes its own access to both 30 days later/)).toBeInTheDocument()
+    expect(screen.queryByTestId('teardown-plan')).toBeNull()
+    expect(screen.queryByText(/gcloud/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve as finished' }))
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('Destructive')
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'client is happy' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(approve).toHaveBeenCalledWith('client is happy'))
+  })
+  it('warns when the domain switch is still to come', async () => {
+    lifecycle.mockResolvedValue(view())
+    status.mockResolvedValue({ stages: [{ key: 'switch', state: 'next' }] })
+    render(<ApproveComplete />)
+    expect(await screen.findByText(/The domain switch is still to come/)).toBeInTheDocument()
+  })
+  it('says how long an approval can still be taken back', async () => {
+    lifecycle.mockResolvedValue(view({ approved_at: '2026-10-04T00:00:00Z', approved_by: 'boss@x.com', teardown_due_at: new Date(Date.now() + 3 * 86_400_000).toISOString() }))
+    render(<ApproveComplete />)
+    expect(await screen.findByTestId('teardown-due')).toHaveTextContent(/by boss@x.com.*in 3 days.*take the approval back until then/)
+    expect(screen.queryByTestId('approve-complete-go')).toBeNull()
+  })
+  // "check if there have been any modifications on the new side" took a person with scripts (dharan.gov.np, 31 Dec 2026).
+  it.each([false, true])('says that nothing changes there since, and when Bitport last changed something (full view: %s)', async (full) => {
+    setFullView(full)
+    const at = new Date(2026, 10, 30, 10, 50)
+    lifecycle.mockResolvedValue({ ...view({ approved_at: '2026-12-25T05:31:53Z', approved_by: 'boss@x.com', teardown_due_at: '2027-01-24T05:31:53Z' }), lastChangeAt: at.toISOString() })
+    render(<ApproveComplete />)
+    expect(await screen.findByTestId('teardown-due')).toHaveTextContent(/changes nothing in either Workspace\. The last change it made was: .*30.*10:50/)
+  })
+})
 
 describe('approving a migration as complete', () => {
   it('says what the teardown will delete and what it leaves, before it happens', async () => {
@@ -42,7 +86,7 @@ describe('approving a migration as complete', () => {
     render(<ApproveComplete />)
     expect(await screen.findByTestId('teardown-due')).toHaveTextContent(/by boss@x.com.*in 3 days/)
     fireEvent.click(screen.getByTestId('undo-approval'))
-    fireEvent.change(screen.getByLabelText('Reason Code'), { target: { value: 'rerun wanted' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'rerun wanted' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
     await waitFor(() => expect(undo).toHaveBeenCalledWith('rerun wanted'))
   })
@@ -53,7 +97,7 @@ describe('approving a migration as complete', () => {
     render(<ApproveComplete />)
     expect(await screen.findByText('old-admin@t.example')).toBeTruthy()
     fireEvent.click(screen.getByTestId('approve-complete-go'))
-    fireEvent.change(screen.getByLabelText('Reason Code'), { target: { value: 'client signed off' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'client signed off' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
     await waitFor(() => expect(approve).toHaveBeenCalledWith('client signed off'))
     expect(await screen.findByText(/signed out of: old-admin/)).toBeTruthy()

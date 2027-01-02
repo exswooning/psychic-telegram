@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import Migrations from './Migrations'
 
 const navigate = vi.hoisted(() => vi.fn())
@@ -60,6 +60,32 @@ describe('Migrations', () => {
     linkDomains.mockResolvedValue({ ok: true, detail: 'source.rohit.com -> target.rohit.com' })
   })
 
+  it('leaves out an account with no pair, puts the running one first, and says "1 person"', async () => {
+    show([row({ accountId: 1, sourceDomain: '', targetDomain: '', running: false, jobs: [] }),
+          row({ accountId: 2, running: false, jobs: [], progress: { users: 2, done: 1, running: 0, failed: 0, pending: 1, items: 9, itemsFailed: 0 } }),
+          row({ accountId: 3 })])
+    await screen.findByTestId('migration-3')
+    expect(screen.queryByTestId('migration-1')).toBeNull()
+    const ids = screen.getAllByTestId(/^migration-\d$/).map((e) => e.getAttribute('data-testid'))
+    expect(ids).toEqual(['migration-3', 'migration-2'])
+    expect(screen.getByText('1 migrated')).toBeInTheDocument()
+  })
+
+  it('keeps a migration that was opened but never set up findable, and opens the setup on it', async () => {
+    const assign = vi.fn()
+    vi.stubGlobal('location', { assign })
+    try {
+      show([row({ accountId: 1, accountName: 'Admin login', ownerId: null, sourceDomain: '', targetDomain: '' }),
+            row({ accountId: 20, accountName: 'Client B', ownerId: 1, sourceDomain: '', targetDomain: '' }),
+            row({ accountId: 3, ownerId: 1 })])
+      const list = await screen.findByTestId('not-set-up')
+      expect(within(list).getAllByRole('button').map((b) => b.textContent)).toEqual(['Client B'])
+      fireEvent.click(within(list).getByRole('button', { name: 'Client B' }))
+      expect(sessionStorage.getItem('bitport.migration')).toBe('20')
+      expect(assign).toHaveBeenCalledWith('/app/start?account=20')
+    } finally { vi.unstubAllGlobals(); sessionStorage.clear() }
+  })
+
   it('shows the tenant pair as source -> target', async () => {
     show([row()])
     await waitFor(() => expect(screen.getByTestId('migration-7')).toBeTruthy())
@@ -72,16 +98,16 @@ describe('Migrations', () => {
     show([row()])
     await waitFor(() => expect(screen.getByTestId('migration-7')).toBeTruthy())
     const card = screen.getByTestId('migration-7')
-    expect(card).toHaveTextContent('19 users done')
-    expect(card).toHaveTextContent('9 users running')
-    expect(card).toHaveTextContent('171 pending')
-    expect(card).toHaveTextContent('2 failed')
+    expect(card).toHaveTextContent('19 migrated')
+    expect(card).toHaveTextContent('9 being migrated')
+    expect(card).toHaveTextContent('171 waiting')
+    expect(card).toHaveTextContent('2 not finished')
   })
 
   it('counts users against the real total, not the finished ones', async () => {
     show([row()])
     await waitFor(() => expect(screen.getByTestId('users-7')).toBeTruthy())
-    expect(screen.getByTestId('users-7')).toHaveTextContent('19 of 201 users')
+    expect(screen.getByTestId('users-7')).toHaveTextContent('19 of 201 people')
   })
 
   it('surfaces failed items rather than only the successful count', async () => {
@@ -110,10 +136,42 @@ describe('Migrations', () => {
     expect(Number.parseInt(getComputedStyle(count).fontWeight, 10)).toBeGreaterThanOrEqual(600)
   })
 
-  it('marks a pair with no running job as idle', async () => {
-    show([row({ running: false, jobs: [] })])
-    await waitFor(() => expect(screen.getByTestId('migration-7')).toBeTruthy())
-    expect(screen.getByTestId('migration-7')).toHaveTextContent('idle')
+  // "idle" was the word for a finished migration and for one that stopped halfway, both with a "Migrate..." button.
+  it('says whether a migration that is not running stopped or finished', async () => {
+    show([row({ running: false, jobs: [], accountName: 'Everest Foods' }), row({ accountId: 8, running: false, jobs: [], approvedAt: '2026-12-25T00:00:00Z' })])
+    expect(await screen.findByTestId('state-7')).toHaveTextContent('Stopped, 182 people left')
+    expect(screen.getByTestId('migrate-7')).toHaveTextContent('Carry on…')
+    expect(screen.getByText('Everest Foods')).toBeInTheDocument()
+    expect(screen.getByTestId('state-8')).toHaveTextContent('Finished')
+    expect(screen.queryByTestId('migrate-8')).toBeNull()
+  })
+
+  // Finished clients stood among the running ones with "18 not finished" and no date, so past work could not be found (28 Dec 2026).
+  it('keeps past clients apart, with when they ran and until when Bitport can still get in', async () => {
+    const done = { running: false, jobs: [], approvedAt: '2026-12-24T10:00:00Z', firstRunAt: '2026-10-27T10:00:00Z', lastRunAt: '2026-12-20T10:00:00Z' }
+    show([row(), row({ accountId: 2, accountName: 'Gorkha', ...done, accessEndsAt: '2027-01-23T10:00:00Z' }),
+          row({ accountId: 3, ...done, approvedAt: '2026-12-25T10:00:00Z', accessRemovedAt: '2026-12-26T10:00:00Z' }),
+          row({ accountId: 4, ...done, running: true, jobs: ['migrate'] })])
+    const past = await screen.findByTestId('past-clients')
+    expect(within(past).getAllByTestId(/^migration-/).map((e) => e.getAttribute('data-testid'))).toEqual(['migration-3', 'migration-2'])
+    const gorkha = within(past).getByTestId('migration-2')
+    expect(gorkha).toHaveTextContent(/Ran .*2026 to .*2026 · 19 of 201 people · 149,965 items migrated/)
+    expect(gorkha).toHaveTextContent(/Approved on .*2026.*keeps its access until .*2027/)
+    expect(gorkha).not.toHaveTextContent('not finished')
+    expect(within(past).getByTestId('migration-3')).toHaveTextContent(/access was removed on .*2026/)
+    expect(screen.getByRole('heading', { name: 'Current clients' })).toBeInTheDocument()
+    expect(within(past).queryByTestId('migration-4')).toBeNull()            // something runs on it: current
+    fireEvent.click(within(gorkha).getByRole('button', { name: 'Report' }))
+    expect(navigate.mock.calls).toEqual([['/report?account=2']])            // the card under the button stays out of it
+    fireEvent.click(within(gorkha).getByRole('button', { name: 'History and access' }))
+    expect(navigate).toHaveBeenLastCalledWith('/migrations/2?tab=history')
+  })
+
+  it('opens the history of every client from the top', async () => {
+    show([row()])
+    fireEvent.click(await screen.findByRole('button', { name: 'History' }))
+    expect(navigate).toHaveBeenCalledWith('/history')
+    expect(screen.queryByTestId('past-clients')).toBeNull()
   })
 
   it('says when the concurrency cap is full, and why', async () => {
@@ -121,7 +179,7 @@ describe('Migrations', () => {
        worker costs real memory. */
     show([row()], { maxConcurrent: 2, activeTotal: 2 })
     await waitFor(() => expect(screen.getByTestId('at-capacity')).toBeTruthy())
-    expect(screen.getByTestId('at-capacity')).toHaveTextContent('2 of 2 slots in use')
+    expect(screen.getByTestId('at-capacity')).toHaveTextContent('2 of 2 are running')
   })
 
   it('does not claim capacity trouble when there is room', async () => {
@@ -133,12 +191,16 @@ describe('Migrations', () => {
   it('explains an empty list instead of showing a blank page', async () => {
     show([])
     await waitFor(() => expect(screen.getByTestId('no-migrations')).toBeTruthy())
-    expect(screen.getByTestId('no-migrations')).toHaveTextContent('Setup Wizard')
+    expect(screen.getByTestId('no-migrations')).toHaveTextContent('Press New migration')
   })
 
-  it('offers to start a new migration', async () => {
-    show([row()])
-    await waitFor(() => expect(screen.getByTestId('new-migration')).toBeTruthy())
+  it('starts a new migration in its own dialog, not by pairing over the one being viewed', async () => {
+    const Where = () => <div data-testid="where">{useLocation().search}</div>
+    fetchMigrations.mockResolvedValue({ migrations: [row()], maxConcurrent: 2, activeTotal: 1 })
+    render(<MemoryRouter><Migrations /><Where /></MemoryRouter>)
+    fireEvent.click(await screen.findByTestId('new-migration'))
+    expect(screen.getByTestId('where')).toHaveTextContent('?new=1')
+    expect(screen.queryByTestId('link-connect')).toBeNull()
   })
 
   it('handles a pair set up on only one side', async () => {
@@ -153,8 +215,7 @@ describe('Migrations', () => {
 describe('connecting two set-up domains', () => {
   const open = async () => {
     fetchMigrations.mockResolvedValue({ migrations: [], maxConcurrent: 2, activeTotal: 0 })
-    render(<MemoryRouter><Migrations /></MemoryRouter>)
-    fireEvent.click(await screen.findByTestId('new-migration'))
+    render(<MemoryRouter initialEntries={['/migrations?link=1']}><Migrations /></MemoryRouter>)
     await screen.findByTestId('link-connect')
   }
 
@@ -224,8 +285,7 @@ describe('the picker offers overwritten domains too', () => {
         replacedBy: 'now.saraf.com' },
     ] })
     fetchMigrations.mockResolvedValue({ migrations: [], maxConcurrent: 2, activeTotal: 0 })
-    render(<MemoryRouter><Migrations /></MemoryRouter>)
-    fireEvent.click(await screen.findByTestId('new-migration'))
+    render(<MemoryRouter initialEntries={['/migrations?link=1']}><Migrations /></MemoryRouter>)
     await screen.findByTestId('link-connect')
     await waitFor(() => expect(fetchAllDomains).toHaveBeenCalled())
     const src = screen.getByTestId('link-source') as HTMLSelectElement

@@ -1118,8 +1118,8 @@ class TestFailedSharedDrivesAreRetried:
         tried = []
 
         class Fake:
-            def __init__(self, auth, db, settings, admin, tgt_admin):
-                self.db = db
+            def __init__(self, auth, db, settings, admin, tgt_admin, delta):
+                self.db, self._key = db, lambda drive: admin
 
             def list_source_drives(self, all_drives):
                 return [{"id": "sd-missing", "name": "SD-10"}, {"id": "sd-done", "name": "SD-1"}]

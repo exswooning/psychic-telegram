@@ -37,7 +37,9 @@ import copy
 import hashlib
 import itertools
 import re
+import threading
 from collections import defaultdict, deque
+from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
 from googleapiclient.errors import HttpError
@@ -73,17 +75,72 @@ class FakeResp(dict):
         self.reason = "fake"
 
 
-def http_error(status: int, reason: str = "", message: str = "") -> HttpError:
+def http_error(status: int, reason: str = "", message: str = "", uri: str | None = None) -> HttpError:
     body = (
         '{"error":{"code":%d,"message":"%s","errors":[{"reason":"%s","message":"%s"}]}}'
         % (status, message or reason, reason, message or reason)
     ).encode()
-    return HttpError(FakeResp(status), body)
+    return HttpError(FakeResp(status), body, uri=uri)
+
+
+NO_SUCH = {      # Google's words for an account without a licence, or with the service switched off for it
+    "gmail": (400, "failedPrecondition", "Mail service not enabled"),
+    "drive": (401, "authError", "Active session is invalid. Error code: 4"),
+    "calendar": (403, "notACalendarUser", "The user must be signed up for Google Calendar."),
+    "tasks": (404, "notFound", "Not Found", "https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=100&alt=json")}
 
 
 # ======================================================================
 # Base service
 # ======================================================================
+def _asked_for(fields: str) -> dict:
+    """Google's partial-response syntax, "a,b(c,d/e)", as nested dicts; an empty one means all of it."""
+    out: dict = {}
+    stack, name = [out], ""
+
+    def close():
+        nonlocal name
+        node = stack[-1]
+        for part in (x for x in name.strip().split("/") if x):
+            node = node.setdefault(part, {})
+        name = ""
+        return node
+    for ch in fields:
+        if ch == "(":
+            stack.append(close())
+        elif ch in ",)":
+            if name.strip():
+                close()
+            if ch == ")":
+                stack.pop()
+        else:
+            name += ch
+    if name.strip():
+        close()
+    return out
+
+
+def _only_asked_for(value, kw: dict):
+    """Google answers with the fields a request names and no others. The stand-ins gave everything: code that read a
+    share's expirationTime without ever asking for it passed its tests, and lost the end date live (lesson 230)."""
+    def cut(v, want):
+        if not want or "*" in want:
+            return v
+        if isinstance(v, list):
+            return [cut(x, want) for x in v]
+        return {k: cut(v[k], sub) for k, sub in want.items() if k in v} if isinstance(v, dict) else v
+    if not isinstance(value, dict) or "error" in value:
+        return value
+    if isinstance(kw.get("fields"), str):
+        value = cut(value, _asked_for(kw["fields"]))
+    person = kw.get("personFields") or kw.get("readMask")
+    if isinstance(person, str):      # People: the fields of each person, not of the reply
+        keep = dict.fromkeys(["resourceName", "etag", *(x.strip() for x in person.split(","))], {})
+        value = cut(value, keep) if "resourceName" in value else {
+            k: cut(v, keep) if k in ("connections", "otherContacts") else v for k, v in value.items()}
+    return value
+
+
 class _Call:
     """A pending request. `.execute()` is where recording and faults happen."""
 
@@ -95,11 +152,17 @@ class _Call:
         rng = self.headers.get("Range")
         self.svc.calls.append((self.name, dict(self.kwargs, **({"Range": rng} if rng else {}))))
         self.svc._maybe_fail(self.name)
-        out = self.fn(**self.kwargs)
+        if getattr(self.svc, "viewer", None):
+            self.svc.turn_away(self.kwargs)
+        out = _only_asked_for(self.fn(**self.kwargs), self.kwargs)
         if rng and isinstance(out, (bytes, bytearray)):
             first, last = (int(x) for x in rng.split("=", 1)[1].split("-"))
             out = out[first:last + 1]
         return out
+
+
+class FakeProcessKilled(BaseException):
+    """A hard process stop that bypasses the seeders' per-item error handlers."""
 
 
 class FakeService:
@@ -108,6 +171,8 @@ class FakeService:
         self.tenant = tenant
         self.calls: list[tuple[str, dict]] = []
         self._faults: dict[str, deque] = defaultdict(deque)
+        self._delayed_faults: dict[str, deque] = defaultdict(deque)
+        self._fault_lock = threading.Lock()
         self._ids = itertools.count(1)
 
     # -- introspection helpers used by tests ----------------------------
@@ -123,13 +188,40 @@ class FakeService:
     # -- fault injection ------------------------------------------------
     def fail_next(self, method: str, status: int = 403,
                   reason: str = "rateLimitExceeded", times: int = 1) -> None:
-        for _ in range(times):
-            self._faults[method].append(http_error(status, reason))
+        with self._fault_lock:
+            for _ in range(times):
+                self._faults[method].append(http_error(status, reason))
+
+    def fail_after(self, method: str, successful_calls: int, status: int = 500,
+                   reason: str = "backendError", times: int = 1) -> None:
+        """Inject a fault after N successful calls to model a mid-pass kill point."""
+        if successful_calls < 0:
+            raise ValueError("successful_calls must be non-negative")
+        with self._fault_lock:
+            for _ in range(times):
+                self._delayed_faults[method].append([successful_calls, http_error(status, reason)])
+
+    def kill_after(self, method: str, successful_calls: int) -> None:
+        """Raise a BaseException after N successful calls to model a SIGKILL/restart boundary."""
+        if successful_calls < 0:
+            raise ValueError("successful_calls must be non-negative")
+        with self._fault_lock:
+            self._delayed_faults[method].append(
+                [successful_calls, FakeProcessKilled(f"fake process killed at {method}")])
 
     def _maybe_fail(self, name: str) -> None:
-        q = self._faults.get(name)
-        if q:
-            raise q.popleft()
+        with self._fault_lock:
+            q = self._faults.get(name)
+            if q:
+                error = q.popleft()
+                raise error
+            delayed = self._delayed_faults.get(name)
+            if delayed:
+                remaining, error = delayed[0]
+                if remaining == 0:
+                    delayed.popleft()
+                    raise error
+                delayed[0][0] -= 1
 
     def _new_id(self, prefix: str) -> str:
         return f"{prefix}-{self.tenant}-{next(self._ids)}"
@@ -139,6 +231,24 @@ class FakeService:
 # DRIVE
 # ======================================================================
 _Q_PARENT = re.compile(r"'([^']+)'\s+in\s+parents")
+_Q_APPPROP = re.compile(r"appProperties has \{ key='([^']+)' and value='([^']*)' \}")
+
+
+_ROLES = ("reader", "commenter", "writer", "fileOrganizer", "organizer", "owner")
+# Read live on infinex's shared drive (31 Dec 2026): a new one has them all, and all of them off.
+_RESTRICTIONS = {"copyRequiresWriterPermission": False, "domainUsersOnly": False, "driveMembersOnly": False,
+                 "adminManagedRestrictions": False, "sharingFoldersRequiresOrganizerPermission": False,
+                 "downloadRestriction": {"restrictedForReaders": False, "restrictedForWriters": False}}
+
+
+# {a former address: what that account is called now}. "If you kept the old email address as an email alias, previously shared
+# items list the users' old address" (Google's page on changing an address): one person, whichever of the two is shown.
+CALLED: dict = {}
+
+
+def _who(p: dict) -> tuple:
+    who = (p.get("emailAddress") or p.get("domain") or "").lower()
+    return p.get("type"), CALLED.get(who, who)
 
 
 class FakeDrive(FakeService):
@@ -146,6 +256,10 @@ class FakeDrive(FakeService):
     Minimal working Drive: files keyed by id, parent pointers, content blobs,
     per-file permission lists.
     """
+
+    inherits = True      # what a folder or a shared drive lets in, everything inside lets in too
+    viewer: Optional[str] = None      # who asks (FakeAuth): several people's requests can go to one stand-in
+
 
     def __init__(self, owner: str, tenant: str):
         super().__init__(owner, tenant)
@@ -155,14 +269,18 @@ class FakeDrive(FakeService):
         self.perms: dict[str, list[dict]] = defaultdict(list)
         self.comment_store: dict[str, list[dict]] = defaultdict(list)
         self.shared_drives: dict[str, dict] = {}
+        self.drive_updates_refused = 0      # a drive just made: drives.update says so many times it does not exist
+        self.marks: dict[tuple, dict] = defaultdict(dict)      # {(who, item in a shared drive): their star, their colour for it}
         # Server-side copy crosses tenants, so the fake needs a way to reach
         # the other side's store. FakeAuth wires this up.
         self.peer: Optional["FakeDrive"] = None
+        self.peers: list["FakeDrive"] = []      # everybody's over there: a shared drive is held by whoever made it
         # Settable per test (e.g. seed_sandbox's storage top-up), rather than
         # the previous hardcoded 0 -- a fixed answer could never exercise
         # "already at target" or "licence cap below the requested target".
         self.storage_usage = 0
         self.storage_limit = 1099511627776   # 1 TiB, the previous constant
+        self.display_name = ""      # the person's own name, as their account says it
         # The tenant admin's "Distributing content outside of <org>" set to No one:
         # a move into another tenant's shared drive is refused (_move_across).
         self.distribution_blocked = False
@@ -190,18 +308,22 @@ class FakeDrive(FakeService):
         if meta is not None:
             meta["version"] = str(int(meta.get("version") or 0) + 1)
 
-    def _new_revision(self, fid: str) -> None:
+    def _new_revision(self, fid: str, by: Optional[str] = None) -> None:
+        """`by`: somebody else than the account this service answers for."""
         meta = self.store.get(fid) or {}
-        self._revisions[fid].append({"id": f"rev{len(self._revisions[fid]) + 1}",
-                                     "modifiedTime": meta.get("modifiedTime")})
+        when = meta.get("modifiedTime")
+        if when == NATIVE_IMPORT_TIME:      # a version is dated at its write, whatever the file shows (read live, 31 Dec 2026)
+            when = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self._revisions[fid].append({"id": f"rev{len(self._revisions[fid]) + 1}", "modifiedTime": when,
+                                     "lastModifyingUser": {"me": by is None}})
         if fid in self.store and fid in self.content:
             meta["headRevisionId"] = self._revisions[fid][-1]["id"]
 
     # -- source-side edits, as a person would make them (mirror tests) ------
-    def edit_native(self, fid: str, export_bytes: bytes, mtime: str) -> None:
+    def edit_native(self, fid: str, export_bytes: bytes, mtime: str, by: Optional[str] = None) -> None:
         self.exports[fid] = export_bytes
         self.store[fid]["modifiedTime"] = mtime
-        self._new_revision(fid)
+        self._new_revision(fid, by)
         self._mark(fid)
 
     def rename(self, fid: str, name: str) -> None:
@@ -216,9 +338,9 @@ class FakeDrive(FakeService):
         self.store[fid]["trashed"] = True
         self._mark(fid)
 
-    def comment_on(self, fid: str, content: str, mtime: str) -> None:
+    def comment_on(self, fid: str, content: str, mtime: str, author: str = "Someone") -> None:
         """A comment moves modifiedTime and version, never the revision."""
-        self.add_comment(fid, content)
+        self.add_comment(fid, content, author)
         self.store[fid]["modifiedTime"] = mtime
         self._mark(fid)
 
@@ -238,7 +360,7 @@ class FakeDrive(FakeService):
         fid = self._new_id("fld")
         self.store[fid] = {
             "id": fid, "name": name, "mimeType": FOLDER_MIME,
-            "parents": [parent or self.root_id], "trashed": False,
+            "parents": [parent or self.root_id], "trashed": False, "createdTime": mtime,
             "modifiedTime": mtime, "owners": [{"emailAddress": self.owner}],
             "capabilities": {"canDownload": True},
         }
@@ -254,7 +376,7 @@ class FakeDrive(FakeService):
         self.content[fid] = data
         self.store[fid] = {
             "id": fid, "name": name, "mimeType": mime,
-            "parents": [parent or self.root_id], "trashed": False,
+            "parents": [parent or self.root_id], "trashed": False, "createdTime": mtime,
             "modifiedTime": mtime, "size": str(len(data)),
             "md5Checksum": hashlib.md5(data).hexdigest(),
             "owners": [{"emailAddress": self.owner}],
@@ -272,7 +394,7 @@ class FakeDrive(FakeService):
         self.store[fid] = {
             "id": fid, "name": name,
             "mimeType": f"application/vnd.google-apps.{kind}",
-            "parents": [parent or self.root_id], "trashed": False,
+            "parents": [parent or self.root_id], "trashed": False, "createdTime": mtime,
             "modifiedTime": mtime, "owners": [{"emailAddress": self.owner}],
             "capabilities": {"canDownload": True},
         }
@@ -315,26 +437,26 @@ class FakeDrive(FakeService):
         return p
 
     def touch(self, file_id: str, mtime: str,
-              data: Optional[bytes] = None) -> None:
+              data: Optional[bytes] = None, by: Optional[str] = None) -> None:
         """Simulate the user editing a file — drives the delta-pass tests."""
         self.store[file_id]["modifiedTime"] = mtime
         if data is not None:
             self.content[file_id] = data
             self.store[file_id]["size"] = str(len(data))
             self.store[file_id]["md5Checksum"] = hashlib.md5(data).hexdigest()
-            self._new_revision(file_id)
+            self._new_revision(file_id, by)
         self._mark(file_id)
 
     # -- state assertions for tests --------------------------------------
     def children_of(self, parent_id: str) -> list[dict]:
-        return [f for f in self.store.values()
+        return [f for f in list(self.store.values())
                 if parent_id in (f.get("parents") or [])]
 
     def by_name(self, name: str) -> list[dict]:
-        return [f for f in self.store.values() if f.get("name") == name]
+        return [f for f in list(self.store.values()) if f.get("name") == name]
 
     def count(self, mime: Optional[str] = None) -> int:
-        vals = [f for f in self.store.values() if f["id"] != self.root_id]
+        vals = [f for f in list(self.store.values()) if f["id"] != self.root_id]
         if mime:
             vals = [f for f in vals if f["mimeType"] == mime]
         return len(vals)
@@ -371,6 +493,100 @@ class FakeDrive(FakeService):
     def comments(self):
         return _DriveComments(self)
 
+    # -- who can open what -------------------------------------------------
+    def above(self, fid: str) -> list[str]:
+        """What an item lies in, its own folder first, up to My Drive or the shared drive."""
+        out: list[str] = []
+        while (up := ((self.store.get(fid) or {}).get("parents") or [None])[0]) and up not in out:
+            out.append(up)
+            fid = up
+        return out
+
+    def drive_of(self, fid: str) -> Optional[str]:
+        """The shared drive an item lies in; one this Drive does not hold, where a test stored it."""
+        return next((d for d in self.above(fid) if d in self.shared_drives), None) or (self.store.get(fid) or {}).get("driveId")
+
+    def access(self, fid: str) -> list[dict]:
+        """permissions.list as Google answers it: whom the item was shared with and whom its folders and its shared drive
+        let in, one entry a person, with the best role and where each comes from. `perms` holds what was given where."""
+        out: dict[tuple, dict] = {}
+        closed = False
+        for place in [fid, *(self.above(fid) if self.inherits else ())]:
+            for p in self._given(place):
+                p = copy.deepcopy(p)
+                if place != fid and p.get("role") == "owner":      # a folder's owner may edit what others put into it
+                    p["role"] = "writer"
+                p.setdefault("permissionDetails", [{
+                    "permissionType": "member" if place in self.shared_drives else "file", "role": p.get("role"),
+                    "inherited": place != fid, **({"inheritedFrom": place} if place != fid and self.drive_of(fid) else {})}])
+                if closed and p.get("role") != "organizer":      # sees that it is there and cannot open it; what is in it, not even that
+                    if not (self.store.get(fid) or {}).get(LIMITED) or _who(p) in out:
+                        continue
+                    p.update(role="reader", view="metadata")
+                first = out.setdefault(_who(p), p)
+                if first is not p:
+                    first["permissionDetails"] += p["permissionDetails"]
+                    better = lambda x: (_ROLES.index(x["role"]) if x.get("role") in _ROLES else -1, x.get("expirationTime") or "9")
+                    if better(p) > better(first):
+                        first["role"] = p.get("role")
+                        first.update({k: p.get(k) for k in ("expirationTime",) if k in first or k in p})
+            closed = closed or bool((self.store.get(place) or {}).get(LIMITED))
+        return list(out.values())
+
+    def _given(self, fid: str) -> list[dict]:
+        """What was given on the item itself, its owner first."""
+        got = self.perms.get(fid, [])
+        whose = ((self.store.get(fid) or {}).get("owners") or [{}])[0].get("emailAddress")
+        top = fid.startswith("root-")      # that an item lies at the top of somebody's Drive opens it to nobody
+        if not whose or top or self.drive_of(fid) or any(p.get("role") == "owner" for p in got):
+            return got
+        return [{"id": f"owner-{whose}", "type": "user", "role": "owner", "emailAddress": whose}, *got]
+
+    def hidden(self, fid: str) -> bool:
+        """To whoever is not in a shared drive, nothing in it exists: infinexcreation.com's administrator was told so of two
+        files that lie in "DM Plans" (1 Jan 2027, lesson 268). A drive whose members no test named is open."""
+        let_in = [_who(p) for p in self.access(fid)] if self.viewer and (fid in self.shared_drives or self.drive_of(fid)) else []
+        return bool(let_in) and ("user", (self.viewer or "").lower()) not in let_in and all(kind == "user" for kind, _ in let_in)
+
+    def turn_away(self, kw: dict) -> None:
+        if kw.get("driveId") in self.shared_drives and not kw.get("useDomainAdminAccess") and self.hidden(kw["driveId"]):
+            raise http_error(403, "teamDriveMembershipRequired", "The attempted action requires shared drive membership.")
+        fid = kw.get("fileId") or ""      # an administrator's own way in opens the drive, never what lies in it
+        if self.hidden(fid) and not (kw.get("useDomainAdminAccess") and fid in self.shared_drives):
+            raise http_error(404, "notFound", f"File not found: {fid}.")
+
+    def shown(self, meta: dict) -> dict:
+        """An item as files.list and files.get give it."""
+        f, drive = copy.deepcopy(meta), self.drive_of(meta["id"])
+        if self.binned(meta["id"]):
+            f["trashed"] = True
+        if f.get("mimeType") != FOLDER_MIME:      # a ban for editors is one for viewers too, and Google always says both
+            f["downloadRestrictions"] = {"itemDownloadRestriction": {
+                "restrictedForReaders": bool(f.get("copyRequiresWriterPermission") or f.get("editorsBanned")),
+                "restrictedForWriters": bool(f.pop("editorsBanned", False))}}
+            if f["downloadRestrictions"]["itemDownloadRestriction"]["restrictedForReaders"]:
+                f["copyRequiresWriterPermission"] = True
+        if not drive:
+            f["shared"] = self._shared_flag(f["id"])
+            if f.get("owners"):      # one a test stored itself stands
+                f.setdefault("ownedByMe", any(o.get("emailAddress") == self.owner for o in f["owners"]))
+            return f
+        for k in ("owners", "ownedByMe", "shared", "writersCanShare"):      # "Not populated for items in shared drives."
+            f.pop(k, None)
+        f.update({"starred": False, **dict.fromkeys(["folderColorRgb"] if f.get("mimeType") == FOLDER_MIME else []),
+                  **self.marks.get((self.viewer, f["id"]), {})})      # a My Drive is one person's view, and so are its marks
+        f.update(driveId=drive, hasAugmentedPermissions=any(
+            not d.get("inherited") for p in self.access(f["id"]) for d in p["permissionDetails"]))
+        rules = (self.shared_drives.get(drive) or {}).get("restrictions") or {}
+        if rules.get("copyRequiresWriterPermission"):      # the drive's own setting reads as each file's
+            f["copyRequiresWriterPermission"] = True
+        return f
+
+    def binned(self, fid: str) -> bool:
+        """Google marks what lies in a binned folder as it marks the folder: `trashed` is "either explicitly or from a trashed
+        parent folder" (Drive API, files)."""
+        return any((self.store.get(i) or {}).get("trashed") for i in [fid, *self.above(fid)])
+
     def _shared_flag(self, fid: str) -> bool:
         """
         Drive reports `shared` on every file, and the engine now skips the
@@ -381,7 +597,7 @@ class FakeDrive(FakeService):
         rather than stored so it cannot drift from the permission store the
         tests manipulate directly.
         """
-        return any(p.get("role") != "owner" for p in self.perms.get(fid, []))
+        return any(p.get("role") != "owner" for p in self.access(fid))
 
     def replies(self):
         return _DriveReplies(self)
@@ -397,6 +613,14 @@ class FakeDrive(FakeService):
             "replies": replies or [],
         })
         return cid
+
+
+_SETTINGS = ("folderColorRgb", "contentRestrictions", "copyRequiresWriterPermission", "writersCanShare")
+LIMITED = "inheritedPermissionsDisabled"      # only whom a folder was shared with itself may open it, and what is in it
+
+
+def _locked(meta: Optional[dict]) -> bool:
+    return any(r.get("readOnly") for r in (meta or {}).get("contentRestrictions") or [])
 
 
 class _DriveFiles:
@@ -428,8 +652,9 @@ class _DriveFiles:
 
     def _list(self, q: str = "", pageSize: int = 100,
               pageToken: Optional[str] = None, corpora: str = "",
-              driveId: str = "", **_):
-        rows = [f for f in self.s.store.values() if f["id"] != self.s.root_id]
+              driveId: str = "", includeItemsFromAllDrives: bool = False, **_):
+        rows = [f for f in list(self.s.store.values()) if f["id"] != self.s.root_id]
+        rows = [f for f in rows if not (self.s.hidden(f["id"]) if includeItemsFromAllDrives else self.s.drive_of(f["id"]))]
         # corpora="drive" SCOPES the search to one shared drive. It does not
         # replace `q`, and treating it as if it did is what this used to do:
         # it filtered to the drive's direct children and returned early,
@@ -461,15 +686,22 @@ class _DriveFiles:
             wanted = self.s.root_id if m.group(1) == "root" else m.group(1)
             rows = [f for f in rows if wanted in (f.get("parents") or [])]
         if "trashed = false" in (q or "") or "trashed=false" in (q or ""):
-            rows = [f for f in rows if not f.get("trashed")]
+            rows = [f for f in rows if not self.s.binned(f["id"])]
+        either = re.search(r"\(starred = true or mimeType = '([^']+)'\)", q or "")
+        if either:
+            rows = [f for f in rows if f.get("mimeType") == either[1] or self.s.shown(f).get("starred")]
+            q = q.replace(either[0], "")
+        kinds = re.findall(r"mimeType\s*=\s*'([^']+)'", q or "")
+        if kinds:
+            rows = [f for f in rows if f.get("mimeType") in kinds]
+        for k, v in _Q_APPPROP.findall(q or ""):
+            rows = [f for f in rows if (f.get("appProperties") or {}).get(k) == v]
+        mine = lambda f: not self.s.drive_of(f["id"]) and any(      # noqa: E731 - nobody owns what is in a shared drive
+            o.get("emailAddress") == self.s.owner for o in f.get("owners", []))
         if "not 'me' in owners" in (q or ""):
-            rows = [f for f in rows
-                    if not any(o.get("emailAddress") == self.s.owner
-                               for o in f.get("owners", []))]
+            rows = [f for f in rows if not mine(f)]
         elif "'me' in owners" in (q or ""):
-            rows = [f for f in rows
-                    if any(o.get("emailAddress") == self.s.owner
-                           for o in f.get("owners", []))]
+            rows = [f for f in rows if mine(f)]
         if "sharedWithMe" in (q or ""):
             # The engine's external-share walk asks for the user's "Shared
             # with me" space: files the requester can see but does not own.
@@ -481,22 +713,20 @@ class _DriveFiles:
 
         start = int(pageToken or 0)
         page = rows[start: start + pageSize]
-        out: dict[str, Any] = {"files": [copy.deepcopy(f) for f in page]}
-        # Drive returns `shared` on every file, and the engine skips the
-        # per-file permissions.list when it is False. Verified against a live
+        # Drive returns `shared` on every file of a My Drive, and the engine skips
+        # the per-file permissions.list when it is False. Verified against a live
         # tenant (504/504 populated) rather than assumed -- the whole reason
         # this fake can be trusted on the point.
+        out: dict[str, Any] = {"files": [self.s.shown(f) for f in page]}
         for f in out["files"]:
-            f["shared"] = self.s._shared_flag(f["id"])
-            if f.get("owners"):
-                f["ownedByMe"] = any(o.get("emailAddress") == self.s.owner for o in f["owners"])
             # Drive returns the grants inline on files.list too -- measured
             # live at 96/96 files, with counts matching permissions.list
             # exactly (contract_probe: "files.list returns permissions
             # inline"). The engine deliberately does not rely on it, because
             # permissionDetails is absent there, but acl_audit does: it needs
             # who-can-reach-this, not how the grant arrived.
-            f["permissions"] = copy.deepcopy(self.s.perms.get(f["id"], []))
+            if "shared" in f:
+                f["permissions"] = [{k: v for k, v in p.items() if k != "permissionDetails"} for p in self.s.access(f["id"])]
         if start + pageSize < len(rows):
             out["nextPageToken"] = str(start + pageSize)
         return out
@@ -507,9 +737,11 @@ class _DriveFiles:
     def _get(self, fileId: str, **_):
         if fileId == "root":
             return copy.deepcopy(self.s.store[self.s.root_id])
+        if fileId in self.s.shared_drives:      # a shared drive's id is its top folder's too
+            return {"id": fileId, "name": "Drive", "mimeType": FOLDER_MIME, "driveId": fileId, "trashed": False}
         if fileId not in self.s.store:
             raise http_error(404, "notFound", f"File not found: {fileId}")
-        return copy.deepcopy(self.s.store[fileId])
+        return self.s.shown(self.s.store[fileId])
 
     def get_media(self, **kw):
         return _Call(self.s, "files.get_media", self._get_media, kw)
@@ -532,6 +764,8 @@ class _DriveFiles:
 
     def _create(self, body: dict, media_body=None, fields: str = "",
                 **_):
+        assert LIMITED not in body, "Google documents limited access for files.update only"
+        assert "downloadRestrictions" not in body, "Google documents a ban for editors for files.update only"
         fid = self.s._new_id("new")
         # "root" is a real-API alias for the impersonated user's My Drive;
         # resolve it to the concrete id so parent-scoped queries still match.
@@ -542,15 +776,22 @@ class _DriveFiles:
             "name": body.get("name", "Untitled"),
             "mimeType": body.get("mimeType"),
             "parents": parents,
-            "modifiedTime": body.get("modifiedTime"),
+            "modifiedTime": body.get("modifiedTime") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "createdTime": body.get("createdTime") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),      # Drive keeps one it is given
             "description": body.get("description"),
             "starred": body.get("starred", False),
             "trashed": False,
             "owners": [{"emailAddress": self.s.owner}],
             "capabilities": {"canDownload": True},
         }
+        if parents and parents[0] in self.s.shared_drives:
+            meta["driveId"] = parents[0]          # in a shared drive: the drive owns it
+            meta["owners"] = []
+        meta.update({k: body[k] for k in _SETTINGS if k in body})
         if body.get("shortcutDetails"):
             meta["shortcutDetails"] = body["shortcutDetails"]
+        if body.get("appProperties"):
+            meta["appProperties"] = dict(body["appProperties"])
 
         result = {"id": fid}
         if media_body is not None:
@@ -596,17 +837,16 @@ class _DriveFiles:
         destination through `peer` when the parent isn't local.
         """
         body = body or {}
+        assert LIMITED not in body, "Google documents limited access for files.update only"
+        assert "downloadRestrictions" not in body, "Google documents a ban for editors for files.update only"
         src = self.s
         if fileId not in src.store:
             raise http_error(404, "notFound", fileId)
         meta = src.store[fileId]
 
         parents = list(body.get("parents") or [])
-        dest = src
-        if parents and src.peer is not None:
-            # A staging-drive parent lives on the peer (target) side.
-            if parents[0] in src.peer.shared_drives:
-                dest = src.peer
+        # A staging-drive parent lives on the peer (target) side.
+        dest = next((p for p in (src.peer, *src.peers) if parents and p is not None and parents[0] in p.shared_drives), src)
 
         new_id = dest._new_id("copy")
         new_meta = {
@@ -617,11 +857,15 @@ class _DriveFiles:
             "modifiedTime": body.get("modifiedTime") or meta.get("modifiedTime"),
             "description": body.get("description") or meta.get("description"),
             "trashed": False,
-            # Files inside a shared drive have no individual owner.
-            "owners": [],
+            # Files inside a shared drive have no individual owner; a copy into a My Drive is the copier's.
+            "owners": [] if parents and parents[0] in dest.shared_drives else [{"emailAddress": dest.owner}],
             "driveId": parents[0] if parents and parents[0] in dest.shared_drives else None,
             "capabilities": {"canDownload": True},
         }
+        new_meta.update({k: body[k] for k in _SETTINGS if k in body})
+        if body.get("appProperties"):
+            new_meta["appProperties"] = dict(body["appProperties"])
+        new_meta["createdTime"] = body.get("createdTime") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         result = {"id": new_id}
         if fileId in src.content:
             data = src.content[fileId]
@@ -637,7 +881,11 @@ class _DriveFiles:
             new_meta["modifiedTime"] = NATIVE_IMPORT_TIME
         dest.store[new_id] = new_meta
         if new_id in dest.content or new_id in dest.exports:
-            dest._new_revision(new_id)
+            dest._new_revision(new_id, None if dest is src else src.owner)
+        for form in [f for f in list(src.store.values()) if f.get("linkedSheetId") == fileId] if dest is src else []:
+            # The Form that writes into a Sheet is copied along with it (read live, 31 Dec 2026, lesson 232).
+            side = dest.add_native(f"Copy of {form['name']}", kind="form")
+            dest.store[side]["linkedSheetId"] = new_id
         dest._mark(new_id)
         return result
 
@@ -665,21 +913,77 @@ class _DriveFiles:
         dst._mark(fileId)
         return {"id": fileId}
 
+    def _move_out_of_peer_drive(self, fileId: str, to: str) -> dict:
+        """The OTHER tenant's shared drive holds the file and THIS tenant's user is a member of it:
+        they take it out into their own Drive. Refused when that tenant blocks distribution, and a
+        non-member does not even see the file."""
+        peer = self.s.peer
+        meta = peer.store[fileId]
+        did = meta.get("driveId")
+        if not did or not any(p.get("emailAddress") == self.s.owner for p in peer.perms.get(did, [])):
+            raise http_error(404, "notFound", fileId)
+        if peer.distribution_blocked:
+            raise http_error(403, "insufficientFilePermissions",
+                             "The user does not have sufficient permissions for this file.")
+        peer.store.pop(fileId)
+        meta.update(parents=[to], driveId=None, owners=[{"emailAddress": self.s.owner}])
+        self.s.store[fileId] = meta
+        for attr in ("content", "exports", "perms", "comment_store", "_revisions"):
+            here = getattr(peer, attr)
+            if fileId in here:
+                getattr(self.s, attr)[fileId] = here.pop(fileId)
+        peer._seq += 1
+        peer._changed[fileId] = peer._seq
+        self.s._mark(fileId)
+        return {"id": fileId}
+
     def _update(self, fileId: str, body: Optional[dict] = None,
                 media_body=None, addParents: str = "",
                 removeParents: str = "", **_):
+        if (addParents and fileId not in self.s.store and self.s.peer is not None
+                and (self.s.peer.store.get(fileId) or {}).get("driveId") == addParents):
+            # A resend of a move into the other tenant's drive that already landed (its reply was lost):
+            # the file is where the request puts it, so it is the same move again, not a move back.
+            return {"id": fileId}
+        if (addParents and fileId not in self.s.store and self.s.peer is not None
+                and fileId in self.s.peer.store):
+            return self._move_out_of_peer_drive(fileId, addParents)
         if (addParents and fileId in self.s.store and self.s.peer is not None
                 and addParents in self.s.peer.shared_drives):
             return self._move_across(fileId, addParents)
         if fileId not in self.s.store:
             raise http_error(404, "notFound", fileId)
         meta = self.s.store[fileId]
+        up, seen = list(addParents.split(",") if addParents else []), set()
+        while up:      # Google keeps folders a tree
+            p = up.pop()
+            if p == fileId and meta.get("mimeType") == FOLDER_MIME:
+                raise http_error(403, "cannotMoveIntoItself", "a folder cannot be moved into itself")
+            if p not in seen:
+                seen.add(p)
+                up += (self.s.store.get(p) or {}).get("parents") or []
+        if (ban := (body or {}).get("downloadRestrictions")) or "copyRequiresWriterPermission" in (body or {}):
+            assert not (ban and "copyRequiresWriterPermission" in body), "Google: the two forms of the ban might conflict"
+            ban = (ban or {"itemDownloadRestriction": {"restrictedForReaders": body.get("copyRequiresWriterPermission"),
+                                                       "restrictedForWriters": bool(meta.get("editorsBanned")) and body.get(
+                                                           "copyRequiresWriterPermission")}})["itemDownloadRestriction"]
+            if meta.get("mimeType") == FOLDER_MIME:
+                raise http_error(403, "insufficientFilePermissions", "a folder has no download ban of its own")
+            meta["editorsBanned"] = bool(ban["restrictedForWriters"])
+            meta["copyRequiresWriterPermission"] = bool(ban["restrictedForReaders"] or ban["restrictedForWriters"])
+            body = {k: v for k, v in body.items() if k not in ("downloadRestrictions", "copyRequiresWriterPermission")}
+        if (body or {}).get(LIMITED) and meta.get("mimeType") != FOLDER_MIME:
+            raise http_error(403, "cannotDisableInheritedPermissions", "limited access isn't available for files")
+        if _locked(meta) and (media_body is not None or "name" in (body or {})):
+            raise http_error(403, "fileLockedError", "a locked file takes no new content and no new title")
         # The move out of staging does not take a native file's modifiedTime
         # either (live); a plain update afterwards does.
         moving_native = bool(removeParents) and fileId in self.s.exports
-        for k in ("name", "modifiedTime", "description", "starred", "trashed"):
+        for k in ("name", "modifiedTime", "description", "starred", "trashed", LIMITED, *_SETTINGS):
             if body and k in body and not (k == "modifiedTime" and moving_native):
                 meta[k] = body[k]
+        if body and body.get("appProperties"):
+            meta.setdefault("appProperties", {}).update(body["appProperties"])
 
         # Re-parenting. Moving out of a shared drive is what confers real
         # ownership on the impersonated user, so mirror that here.
@@ -696,6 +1000,8 @@ class _DriveFiles:
                 meta["driveId"] = None
                 meta["owners"] = [{"emailAddress": self.s.owner}]
 
+        if body and self.s.drive_of(fileId):
+            self.s.marks[self.s.viewer, fileId].update({k: body[k] for k in ("starred", "folderColorRgb") if k in body})
         result = {"id": fileId, "modifiedTime": meta.get("modifiedTime")}
         if media_body is not None:
             data = media_body.read_all()
@@ -703,6 +1009,9 @@ class _DriveFiles:
                 "application/vnd.google-apps."
             ):
                 self.s.exports[fileId] = data
+                # Measured on dharan's delta (25 Nov 2026): a re-import into a native file ignores the
+                # modifiedTime asked for in the same call, as a native create does.
+                meta["modifiedTime"] = result["modifiedTime"] = NATIVE_IMPORT_TIME
             else:
                 self.s.content[fileId] = data
                 meta["size"] = str(len(data))
@@ -737,7 +1046,7 @@ class _DriveFiles:
         frontier = [fileId]
         while frontier:
             current = frontier.pop()
-            children = [f["id"] for f in self.s.store.values()
+            children = [f["id"] for f in list(self.s.store.values())
                        if current in (f.get("parents") or [])]
             to_remove.extend(children)
             frontier.extend(children)
@@ -772,7 +1081,7 @@ class _DriveChanges:
         if self.s.change_tokens_expired:
             raise http_error(400, "invalid", "Invalid Value: pageToken")
         start = int(pageToken)
-        rows = sorted((seq, fid) for fid, seq in self.s._changed.items() if seq > start)
+        rows = sorted((seq, fid) for fid, seq in list(self.s._changed.items()) if seq > start)
         if driveId:
             files = _DriveFiles(self.s)
             rows = [(q, f) for q, f in rows
@@ -808,13 +1117,32 @@ class _DrivePermissions:
     def list(self, **kw):
         return _Call(self.s, "permissions.list", self._list, kw)
 
-    def _list(self, fileId: str, **_):
-        return {"permissions": copy.deepcopy(self.s.perms.get(fileId, []))}
+    def _list(self, fileId: str, useDomainAdminAccess: bool = False, **_):
+        if not any(fileId in known for known in (self.s.store, self.s.shared_drives, self.s.perms)):
+            raise http_error(404, "notFound", f"File not found: {fileId}.")
+        people = self.s.access(fileId)
+        if self.s.viewer and not useDomainAdminAccess and (fileId in self.s.shared_drives or self.s.drive_of(fileId)) and any(
+                _who(p) == ("user", self.s.viewer.lower()) and p.get("role") in ("reader", "commenter") for p in people):
+            # "Can access detailed file permissions": not a commenter, not a reader (Google's table of roles).
+            raise http_error(403, "insufficientFilePermissions", "The user does not have sufficient permissions for this file.")
+        return {"permissions": people}
 
     def create(self, **kw):
         return _Call(self.s, "permissions.create", self._create, kw)
 
     def _create(self, fileId: str, body: dict, **_):
+        if any(_who(p) == _who(body) and not p.get("permissionDetails") for p in self.s.perms[fileId]):
+            # A person has one permission on a file. What Google does with a second create is not published and was not
+            # measured, so no code may count on it: a changed role is permissions.update.
+            raise http_error(400, "alreadyHasAccess", "a second permissions.create for somebody who has access")
+        there = next((p for p in self.s.access(fileId) if _who(p) == _who(body)), None)
+        lasts = lambda p: p.get("expirationTime") or "9"
+        if there and there.get("view") != "metadata" and not self.s.drive_of(fileId) and _ROLES.index(there["role"]) >= _ROLES.index(body["role"]) and lasts(there) >= lasts(body):
+            # What the folder gives already is folded into the folder's (60 of 60 files and 28 of 28 folders, infinex,
+            # 31 Dec 2026). In a shared drive "you can grant permissions on individual files or folders ... even if the
+            # user or group is already a member" (guides/manage-sharing).
+            self._moved(fileId)
+            return {"id": there["id"]}
         p = dict(body)
         p["id"] = self.s._new_id("perm")
         self.s.perms[fileId].append(p)
@@ -831,68 +1159,113 @@ class _DrivePermissions:
     def delete(self, **kw):
         return _Call(self.s, "permissions.delete", self._delete, kw)
 
+    def _own(self, fileId: str, permissionId: str) -> dict:
+        for p in self.s.perms[fileId]:
+            if p.get("id") == permissionId:
+                return p
+        if any(p.get("id") == permissionId for p in self.s.access(fileId)):
+            raise http_error(403, "cannotModifyInheritedPermission",
+                             "You cannot remove or reduce an inherited permission on a child item.")
+        raise http_error(404, "notFound", permissionId)
+
     def _delete(self, fileId: str, permissionId: str, **_):
-        self.s.perms[fileId] = [p for p in self.s.perms[fileId] if p.get("id") != permissionId]
-        if fileId in self.s.store:
-            self.s._mark(fileId)
+        self.s.perms[fileId].remove(self._own(fileId, permissionId))
+        self._moved(fileId)
         return {}
+
+    def _moved(self, fileId: str) -> None:
+        if fileId in self.s.store:
+            self.s.store[fileId]["modifiedTime"] = PERMISSION_BUMP_TIME
+            self.s._mark(fileId)
 
     def update(self, **kw):
         return _Call(self.s, "permissions.update", self._update, kw)
 
-    def _update(self, fileId: str, permissionId: str, body: dict, **_):
-        for p in self.s.perms[fileId]:
-            if p.get("id") == permissionId:
-                p.update(body)
-                if fileId in self.s.store:
-                    self.s._mark(fileId)
-                return dict(p)
-        raise http_error(404, "notFound", permissionId)
+    def _update(self, fileId: str, permissionId: str, body: dict, removeExpiration: bool = False, **_):
+        p = self._own(fileId, permissionId)
+        p.update(body)
+        if removeExpiration:
+            p.pop("expirationTime", None)
+        self._moved(fileId)
+        return dict(p)
 
 
 class _DriveComments:
+    """A file's comments are the file's, whoever writes one: a colleague's land where the file lies, if it is shared with them."""
+
     def __init__(self, svc: FakeDrive):
         self.s = svc
+
+    def _holder(self, fid: str) -> FakeDrive:
+        me = ("user", self.s.owner.lower())
+        for d in (self.s, *(self.s.peers[0].peers if self.s.peers else ())):
+            if fid in d.store and (d is self.s or me in [_who(p) for p in d.perms.get(fid, [])]):
+                return d
+        raise http_error(404, "notFound", f"File not found: {fid}")
 
     def list(self, **kw):
         return _Call(self.s, "comments.list", self._list, kw)
 
     def _list(self, fileId: str, **_):
-        return {"comments": copy.deepcopy(self.s.comment_store.get(fileId, []))}
+        return {"comments": copy.deepcopy(self._holder(fileId).comment_store.get(fileId, []))}
 
     def create(self, **kw):
         return _Call(self.s, "comments.create", self._create, kw)
 
     def _create(self, fileId: str, body: dict, **_):
+        d = self._holder(fileId)
+        if _locked(d.store.get(fileId)):
+            raise http_error(403, "fileLockedError", "a locked file takes no comments")
         cid = self.s._new_id("cmt")
         entry = {"id": cid, "content": body.get("content", ""),
                 "author": {"displayName": self.s.owner}, "replies": []}
-        self.s.comment_store[fileId].append(entry)
-        meta = self.s.store.get(fileId)
-        if meta is not None:
-            meta["modifiedTime"] = COMMENT_BUMP_TIME
-            self.s._mark(fileId)
+        d.comment_store[fileId].append(entry)
+        d.store[fileId]["modifiedTime"] = COMMENT_BUMP_TIME
+        d._mark(fileId)
         return {"id": cid}
 
 
-class _DriveReplies:
-    def __init__(self, svc: FakeDrive):
-        self.s = svc
+    def update(self, **kw):
+        return _Call(self.s, "comments.update", self._update, kw)
+
+    def _update(self, fileId: str, commentId: str, body: dict, **_):
+        return self._rewrite(next((c for c in self._holder(fileId).comment_store.get(fileId, []) if c["id"] == commentId), None), fileId, body)
+
+    def _rewrite(self, row: Optional[dict], fileId: str, body: dict) -> dict:
+        if row is None:
+            raise http_error(404, "notFound", "no such comment")
+        d = self._holder(fileId)
+        if _locked(d.store.get(fileId)) or row["author"]["displayName"] != self.s.owner:
+            raise http_error(403, "insufficientFilePermissions", "only the creator of a comment can edit it")
+        row["content"] = body["content"]
+        d.store[fileId]["modifiedTime"] = COMMENT_BUMP_TIME
+        d._mark(fileId)
+        return {"id": row["id"]}
+
+
+class _DriveReplies(_DriveComments):
+    def list(self, **kw):
+        raise NotImplementedError("replies.list")
+
+    def _update(self, fileId: str, commentId: str, replyId: str, body: dict, **_):
+        replies = next((c.get("replies") or [] for c in self._holder(fileId).comment_store.get(fileId, []) if c["id"] == commentId), [])
+        return self._rewrite(next((r for r in replies if r["id"] == replyId), None), fileId, body)
 
     def create(self, **kw):
         return _Call(self.s, "replies.create", self._create, kw)
 
     def _create(self, fileId: str, commentId: str, body: dict, **_):
-        rid = self.s._new_id("rply")
-        meta = self.s.store.get(fileId)
-        if meta is not None:
-            meta["modifiedTime"] = COMMENT_BUMP_TIME
-        for c in self.s.comment_store.get(fileId, []):
+        rid, d = self.s._new_id("rply"), self._holder(fileId)
+        d.store[fileId]["modifiedTime"] = COMMENT_BUMP_TIME
+        for c in d.comment_store.get(fileId, []):
             if c["id"] == commentId:
                 c.setdefault("replies", []).append(
-                    {"id": rid, "content": body.get("content", "")}
+                    {"id": rid, "content": body.get("content", ""), "author": {"displayName": self.s.owner},
+                     **({"action": body["action"]} if body.get("action") else {})}
                 )
-        return {"id": rid}
+                if body.get("action"):
+                    c["resolved"] = body["action"] == "resolve"
+        return {"id": rid, "content": body.get("content", ""), "action": body.get("action")}
 
 
 class _DriveDrives:
@@ -902,20 +1275,43 @@ class _DriveDrives:
     def list(self, **kw):
         return _Call(self.s, "drives.list", self._list, kw)
 
-    def _list(self, q: str = "", **_):
-        rows = list(self.s.shared_drives.values())
+    def _list(self, q: str = "", useDomainAdminAccess: bool = False, **_):
+        rows = [d for d in self.s.shared_drives.values() if useDomainAdminAccess or not self.s.hidden(d["id"])]
         m = re.search(r"name\s*=\s*'([^']+)'", q or "")
         if m:
             rows = [d for d in rows if d.get("name") == m.group(1)]
-        return {"drives": copy.deepcopy(rows)}
+        return {"drives": [self._shown(d) for d in rows]}
+
+    def _shown(self, d: dict) -> dict:
+        return {**copy.deepcopy(d), "restrictions": {**copy.deepcopy(_RESTRICTIONS), **copy.deepcopy(d.get("restrictions") or {})}}
 
     def create(self, **kw):
         return _Call(self.s, "drives.create", self._create, kw)
 
     def _create(self, body: dict, requestId: str = "", **_):
+        if "restrictions" in body:      # "Note that restrictions can't be set when creating a shared drive."
+            raise http_error(400, "invalid", "restrictions cannot be set when a shared drive is created")
         did = self.s._new_id("sdrive")
         self.s.shared_drives[did] = {"id": did, "name": body.get("name")}
+        self.s.perms[did].append({"id": self.s._new_id("perm"), "type": "user", "role": "organizer", "emailAddress": self.s.owner})
         return {"id": did, "name": body.get("name")}
+
+    def update(self, **kw):
+        return _Call(self.s, "drives.update", self._update, kw)
+
+    def _update(self, driveId: str, body: dict, **_):
+        if self.s.drive_updates_refused or driveId not in self.s.shared_drives:
+            self.s.drive_updates_refused = max(0, self.s.drive_updates_refused - 1)
+            raise http_error(404, "notFound", f"Shared drive not found: {driveId}")
+        d, new = self.s.shared_drives[driveId], copy.deepcopy(body.get("restrictions") or {})
+        if {"copyRequiresWriterPermission", "downloadRestriction"} <= set(new):
+            raise http_error(400, "invalid", "one download ban or the other, not both")      # they "might conflict" (Google)
+        if "downloadRestriction" in new:
+            new["copyRequiresWriterPermission"] = any(new["downloadRestriction"].values())
+        elif "copyRequiresWriterPermission" in new:
+            new["downloadRestriction"] = {"restrictedForReaders": new["copyRequiresWriterPermission"], "restrictedForWriters": False}
+        d.update({k: body[k] for k in ("name",) if k in body}, restrictions={**(d.get("restrictions") or {}), **new})
+        return self._shown(d)
 
     def get(self, **kw):
         return _Call(self.s, "drives.get", self._get_drive, kw)
@@ -923,7 +1319,7 @@ class _DriveDrives:
     def _get_drive(self, driveId: str, **_):
         if driveId not in self.s.shared_drives:
             raise http_error(404, "notFound", driveId)
-        return dict(self.s.shared_drives[driveId])
+        return self._shown(self.s.shared_drives[driveId])
 
     def delete(self, **kw):
         return _Call(self.s, "drives.delete", self._delete, kw)
@@ -932,7 +1328,7 @@ class _DriveDrives:
         # The real API refuses to delete a non-empty shared drive; mirroring
         # that keeps the engine's "never delete a drive with files in it"
         # guarantee honest under test.
-        contents = [f for f in self.s.store.values()
+        contents = [f for f in list(self.s.store.values())
                    if driveId in (f.get("parents") or [])]
         if contents:
             raise http_error(400, "cannotDeleteResource",
@@ -964,7 +1360,8 @@ class _DriveAbout:
         # absent key does.
         if self.s.storage_limit is not None:
             quota["limit"] = str(self.s.storage_limit)
-        return {"user": {"emailAddress": self.s.owner}, "storageQuota": quota}
+        return {"user": {"displayName": self.s.display_name or self.s.owner.split("@")[0], "emailAddress": self.s.owner},
+                "storageQuota": quota}
 
 
 # ======================================================================
@@ -974,11 +1371,26 @@ SYSTEM_LABELS = ["INBOX", "SENT", "DRAFT", "SPAM", "TRASH", "UNREAD",
                  "STARRED", "IMPORTANT", "CHAT", "CATEGORY_PERSONAL"]
 
 
+def _dated(m: dict) -> str:
+    """internalDate, which Google gives for every email: the Date header's, where a test set none."""
+    import email as _email
+    from email.utils import parsedate_to_datetime
+    if m.get("internalDate"):
+        return m["internalDate"]
+    raw = m.get("raw") or ""
+    said = _email.message_from_bytes(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))["Date"]
+    try:
+        return str(int(parsedate_to_datetime(said).timestamp() * 1000))
+    except (TypeError, ValueError):
+        return "0"
+
+
 class FakeGmail(FakeService):
     def __init__(self, owner: str, tenant: str):
         super().__init__(owner, tenant)
         self.messages: dict[str, dict] = {}
         self.drafts: dict[str, dict] = {}
+        self.chip_hits: dict[str, set] = {}
         self.filters: list[dict] = []
         # Every mailbox has a primary send-as entry for its own address.
         self.send_as: list[dict] = [
@@ -987,6 +1399,13 @@ class FakeGmail(FakeService):
         self.labels: list[dict] = [
             {"id": n, "name": n, "type": "system"} for n in SYSTEM_LABELS
         ]
+        self.vacation_settings: dict = {}
+        self.pop_settings: dict = {}
+        self.imap_settings: dict = {}
+        self.language_settings: dict = {}
+        self.auto_forwarding: dict = {}
+        self.forwarding_addresses: list[dict] = []
+        self.mailbox_delegates: list[dict] = []
         # history.list, for the mirror. A start id below `history_floor` is one
         # Gmail no longer keeps -- it answers 404 and the caller must re-scan.
         self.history: list[dict] = []
@@ -1001,6 +1420,7 @@ class FakeGmail(FakeService):
         if labels is not None:
             entry["labelIds"] = list(labels)
         self.history.append({"id": str(self._hist), kind: [entry]})
+        m["historyId"] = str(self._hist)      # "the last history record that modified this message"
 
     def relabel(self, mid: str, add: tuple = (), remove: tuple = ()) -> None:
         labels = self.messages[mid]["labelIds"]
@@ -1021,7 +1441,8 @@ class FakeGmail(FakeService):
 
     def edit_draft(self, did: str, raw: bytes) -> None:
         """Gmail gives an edited draft a new message id and keeps the draft id."""
-        self.drafts[did]["message"] = {"id": self._new_id("dmsg"), "labelIds": ["DRAFT"],
+        self._hist += 1
+        self.drafts[did]["message"] = {"id": self._new_id("dmsg"), "labelIds": ["DRAFT"], "historyId": str(self._hist),
                                        "raw": base64.urlsafe_b64encode(raw).decode("ascii")}
 
     # -- seeding ---------------------------------------------------------
@@ -1039,9 +1460,10 @@ class FakeGmail(FakeService):
 
     def add_draft(self, raw: bytes, draft_id: Optional[str] = None) -> str:
         did = draft_id or self._new_id("draft")
+        self._hist += 1
         self.drafts[did] = {
             "id": did,
-            "message": {"id": did,
+            "message": {"id": did, "historyId": str(self._hist),
                        "raw": base64.urlsafe_b64encode(raw).decode("ascii"),
                        "labelIds": ["DRAFT"]},
         }
@@ -1130,19 +1552,47 @@ class _GmailMessages:
     def _list(self, maxResults: int = 100, pageToken: Optional[str] = None,
               q: str = "", includeSpamTrash: bool = False, **_):
         # As Gmail does: the bin is left out unless asked for.
-        ids = sorted(i for i, m in self.s.messages.items()
+        ids = sorted(i for i, m in list(self.s.messages.items())
                      if includeSpamTrash or "TRASH" not in (m.get("labelIds") or []))
+        q = q or ""      # Google's client leaves a None out of the request
         if q.startswith("rfc822msgid:"):
             from email.parser import BytesHeaderParser
             wanted = q.split(":", 1)[1].strip().strip("<>")
             ids = [i for i in ids if str(BytesHeaderParser().parsebytes(
                 base64.urlsafe_b64decode(self.s.messages[i]["raw"])).get("Message-ID", "")).strip().strip("<>") == wanted]
+        elif q and not q.startswith("newer_than:"):
+            ids = [i for i in ids if self._search(q, i, self.s.messages[i])]
         start = int(pageToken or 0)
         page = ids[start: start + maxResults]
         out: dict[str, Any] = {"messages": [{"id": i} for i in page]}
-        if start + maxResults < len(ids):
+        # As Gmail does (18 Nov 2026): a FULL page carries a token even with nothing after it.
+        if page and start + maxResults <= len(ids):
             out["nextPageToken"] = str(start + maxResults)
         return out
+
+    def _search(self, q, mid, m):
+        """The few Gmail operators split mail's search uses. A chip (has:drive ...) has
+        no bytes to match, so a test lists its hits in `chip_hits`."""
+        import re as _re
+        term = _re.sub(r"\s*newer_than:\S+", "", q).strip()
+        raw = base64.urlsafe_b64decode((m.get("raw") or "") + "=" * (-len(m.get("raw") or "") % 4))
+        if term.startswith("has:"):
+            return mid in self.s.chip_hits.get(term, ())
+        if term == "in:drafts":
+            return "DRAFT" in (m.get("labelIds") or [])
+        if term == "in:chats":
+            return "CHAT" in (m.get("labelIds") or [])
+        if term.startswith("in:sent after:"):      # the API takes seconds; internalDate is in milliseconds
+            return "SENT" in (m.get("labelIds") or []) and int(_dated(m)) >= int(term.rsplit(":", 1)[1]) * 1000
+        if term.startswith("after:"):      # seconds too
+            first, last = (int(t.split(":")[1]) * 1000 for t in term.split())
+            return first <= int(_dated(m)) < last
+        if term.startswith("filename:"):
+            ext = term.split(":", 1)[1].encode()
+            return bool(_re.search(rb'filename="?[^"\r\n]*\.' + ext + rb'"?', raw, _re.I))
+        if term.startswith('"'):
+            return term.strip('"').encode().lower() in raw.lower()
+        return True
 
     def get(self, **kw):
         return _Call(self.s, "messages.get", self._get, kw)
@@ -1150,8 +1600,12 @@ class _GmailMessages:
     def _get(self, id: str, format: str = "", **_):
         if id not in self.s.messages:
             raise http_error(404, "notFound", id)
-        out = copy.deepcopy(self.s.messages[id])
+        out = {"historyId": "0", **copy.deepcopy(self.s.messages[id])}
+        if "sizeEstimate" not in out and out.get("raw"):      # the real API always reports it
+            r = out["raw"]
+            out["sizeEstimate"] = len(base64.urlsafe_b64decode(r + "=" * (-len(r) % 4)))
         if format in ("metadata", "minimal", "full"):
+            out["internalDate"] = _dated(out)
             # What the real API returns for these: the headers parsed out, not the
             # raw bytes. Enough for callers that ask only for a header.
             import email as _email
@@ -1182,7 +1636,7 @@ class _GmailMessages:
         # Threads as the real API has them: a message names an existing thread
         # of this mailbox or starts its own; naming one that is not there fails.
         thread = body.get("threadId")
-        if thread and not any(m.get("threadId") == thread for m in self.s.messages.values()):
+        if thread and not any(m.get("threadId") == thread for m in list(self.s.messages.values())):
             raise http_error(404, "notFound", f"thread {thread}")
         self.s.messages[mid] = {
             "id": mid, "raw": raw, "labelIds": list(body.get("labelIds") or []),
@@ -1213,6 +1667,13 @@ class _GmailMessages:
             if i in self.s.messages:
                 self._modify(i, body)
         return {}
+
+    def delete(self, **kw):
+        return _Call(self.s, "messages.delete", lambda id, **_: self.s.messages.pop(id, None) and {}, kw)
+
+    def batchDelete(self, **kw):
+        return _Call(self.s, "messages.batchDelete", lambda body, **_: [
+            self.s.messages.pop(i, None) for i in body.get("ids", [])] and {}, kw)
 
     def untrash(self, **kw):
         return _Call(self.s, "messages.untrash", lambda id, **_: self._modify(
@@ -1246,6 +1707,17 @@ class _GmailLabels:
     def create(self, **kw):
         return _Call(self.s, "labels.create", self._create, kw)
 
+    def get(self, **kw):
+        return _Call(self.s, "labels.get", self._get, kw)
+
+    def _get(self, id: str, **_):
+        """With messagesTotal, as Gmail answers: how many messages carry the label."""
+        found = next((copy.deepcopy(l) for l in self.s.labels if l["id"] == id), None)
+        if found is None:
+            raise http_error(404, "notFound", f"label {id}")
+        found["messagesTotal"] = sum(1 for m in list(self.s.messages.values()) if id in (m.get("labelIds") or []))
+        return found
+
     def delete(self, **kw):
         return _Call(self.s, "labels.delete", self._delete, kw)
 
@@ -1253,12 +1725,25 @@ class _GmailLabels:
         self.s.labels = [l for l in self.s.labels if l["id"] != id]
         return {}
 
+    def patch(self, **kw):
+        return _Call(self.s, "labels.patch", self._patch, kw)
+
+    def _patch(self, id: str, body: dict, **_):
+        found = next((l for l in self.s.labels if l["id"] == id), None)
+        if found is None:
+            raise http_error(404, "notFound", f"label {id}")
+        if any(l["name"] == body.get("name") for l in self.s.labels if l is not found):
+            raise http_error(409, "aborted", "Label name exists or conflicts")
+        found.update(copy.deepcopy(body))
+        return copy.deepcopy(found)
+
     def _create(self, body: dict, **_):
         name = body["name"]
         if name in self.s.label_names():
             raise http_error(409, "duplicate", f"Label exists: {name}")
-        lid = self.s.add_user_label(name, body.get("color"))
-        return {"id": lid, "name": name}
+        self.s.add_user_label(name, body.get("color"))
+        self.s.labels[-1].update(copy.deepcopy(body))
+        return copy.deepcopy(self.s.labels[-1])
 
 
 class _GmailDrafts:
@@ -1290,11 +1775,16 @@ class _GmailDrafts:
     def create(self, **kw):
         return _Call(self.s, "drafts.create", self._create, kw)
 
+    def _raw(self, body: dict, media_body) -> str:
+        """Gmail writes the mailbox's own address into a draft's From, whatever was sent (verify_sample.compare_draft)."""
+        raw = (body.get("message") or {}).get("raw")
+        raw = base64.urlsafe_b64decode(raw) if raw is not None else media_body.read_all()
+        raw = re.sub(rb"(?im)^From: [^\r\n]*", b"From: " + self.s.owner.encode(), raw, count=1)
+        return base64.urlsafe_b64encode(raw).decode("ascii")
+
     def _create(self, body: dict, media_body=None, **_):
         did = self.s._new_id("draft")
-        raw = (body.get("message") or {}).get("raw")
-        if raw is None and media_body is not None:
-            raw = base64.urlsafe_b64encode(media_body.read_all()).decode("ascii")
+        raw = self._raw(body, media_body)
         self.s.drafts[did] = {
             "id": did, "message": {"id": did, "raw": raw, "labelIds": ["DRAFT"]},
         }
@@ -1309,9 +1799,7 @@ class _GmailDrafts:
     def _update(self, id: str, body: dict, media_body=None, **_):
         if id not in self.s.drafts:
             raise http_error(404, "notFound", id)
-        raw = (body.get("message") or {}).get("raw")
-        if raw is None and media_body is not None:
-            raw = base64.urlsafe_b64encode(media_body.read_all()).decode("ascii")
+        raw = self._raw(body, media_body)
         mid = self.s._new_id("dmsg")
         self.s.drafts[id]["message"] = {"id": mid, "raw": raw, "labelIds": ["DRAFT"]}
         return {"id": id, "message": {"id": mid}}
@@ -1337,6 +1825,10 @@ class _GmailHistory:
         return out
 
 
+_MAILBOX_SETTINGS = {"Vacation": "vacation_settings", "Pop": "pop_settings", "Imap": "imap_settings",
+                     "Language": "language_settings", "AutoForwarding": "auto_forwarding"}
+
+
 class _GmailSettings:
     def __init__(self, svc: FakeGmail):
         self.s = svc
@@ -1346,6 +1838,76 @@ class _GmailSettings:
 
     def sendAs(self):
         return _GmailSendAs(self.s)
+
+    def __getattr__(self, name):
+        """getVacation, updateVacation and the like: each reads or replaces one stored dict."""
+        verb, what = name[:3], name[3:]
+        if name.startswith("update"):
+            verb, what = "update", name[6:]
+        if verb not in ("get", "update") or what not in _MAILBOX_SETTINGS:
+            raise AttributeError(name)
+
+        def do(body: Optional[dict] = None, **_):
+            if verb == "update":
+                setattr(self.s, _MAILBOX_SETTINGS[what], copy.deepcopy(body))
+            return copy.deepcopy(getattr(self.s, _MAILBOX_SETTINGS[what]))
+        return lambda **kw: _Call(self.s, f"settings.{name}", do, kw)
+
+    def forwardingAddresses(self):
+        return _GmailForwardingAddresses(self.s)
+
+    def delegates(self):
+        return _GmailDelegates(self.s)
+
+
+class _GmailForwardingAddresses:
+    def __init__(self, svc: FakeGmail):
+        self.s = svc
+
+    def list(self, **kw):
+        return _Call(self.s, "forwardingAddresses.list",
+                     lambda **_: {"forwardingAddresses": copy.deepcopy(self.s.forwarding_addresses)}, kw)
+
+    def create(self, **kw):
+        return _Call(self.s, "forwardingAddresses.create", self._create, kw)
+
+    def _create(self, body: dict, **_):
+        address = body["forwardingEmail"].lower()
+        if any(x.get("forwardingEmail", "").lower() == address for x in self.s.forwarding_addresses):
+            raise http_error(409, "alreadyExists", "Requested entity already exists")
+        item = {"forwardingEmail": body["forwardingEmail"], "verificationStatus": "accepted"}
+        self.s.forwarding_addresses.append(item)
+        return copy.deepcopy(item)
+
+
+class _GmailDelegates:
+    def __init__(self, svc: FakeGmail):
+        self.s = svc
+
+    def list(self, **kw):
+        return _Call(self.s, "delegates.list",
+                     lambda **_: {"delegates": copy.deepcopy(self.s.mailbox_delegates)}, kw)
+
+    def create(self, **kw):
+        return _Call(self.s, "delegates.create", self._create, kw)
+
+    def _create(self, body: dict, **_):
+        address = body["delegateEmail"].lower()
+        if any(x.get("delegateEmail", "").lower() == address for x in self.s.mailbox_delegates):
+            raise http_error(409, "alreadyExists", "Requested entity already exists")
+        item = {"delegateEmail": body["delegateEmail"]}
+        self.s.mailbox_delegates.append(item)
+        return copy.deepcopy(item)
+
+    def delete(self, **kw):
+        return _Call(self.s, "delegates.delete", self._delete, kw)
+
+    def _delete(self, delegateEmail: str, **_):
+        left = [x for x in self.s.mailbox_delegates if x["delegateEmail"].lower() != delegateEmail.lower()]
+        if len(left) == len(self.s.mailbox_delegates):
+            raise http_error(404, "notFound", "Requested entity was not found.")
+        self.s.mailbox_delegates = left
+        return {}
 
 
 class _GmailSendAs:
@@ -1389,10 +1951,24 @@ class _GmailFilters:
         self.s.filters.append(f)
         return f
 
+    def delete(self, **kw):
+        return _Call(self.s, "filters.delete", self._delete, kw)
+
+    def _delete(self, id: str, **_):
+        left = [f for f in self.s.filters if f["id"] != id]
+        if len(left) == len(self.s.filters):
+            raise http_error(404, "notFound", "Requested entity was not found.")
+        self.s.filters = left
+        return {}
+
 
 # ======================================================================
 # CALENDAR
 # ======================================================================
+# How Google shows a calendar nobody has touched.
+CALENDAR_LOOK = {"colorId": "14", "backgroundColor": "#9fe1e7", "foregroundColor": "#000000", "selected": True}
+
+
 class FakeCalendar(FakeService):
     def __init__(self, owner: str, tenant: str):
         super().__init__(owner, tenant)
@@ -1416,6 +1992,7 @@ class FakeCalendar(FakeService):
         self._eseq = 0
         self._event_seq: dict[tuple[str, str], int] = {}
         self.sync_expired = False
+        self.new_id_on_move = self.refuse_moves = False
 
     def _emark(self, cal: str, eid: str) -> None:
         self._eseq += 1
@@ -1430,8 +2007,8 @@ class FakeCalendar(FakeService):
         ev["updated"] = fields.get("updated") or "2030-01-01T00:00:00Z"
         self._emark(cal, eid)
 
-    def cancel_event(self, eid: str, cal: str = "primary") -> None:
-        self._events_of(cal)[eid]["status"] = "cancelled"
+    def cancel_event(self, eid: str, cal: str = "primary", updated: Optional[str] = None) -> None:
+        self._events_of(cal)[eid].update(status="cancelled", **({"updated": updated} if updated else {}))
         self._emark(cal, eid)
 
     def add_calendar(self, summary: str, cal_id: Optional[str] = None,
@@ -1539,7 +2116,7 @@ class _CalList:
 
     def _list(self, minAccessRole: str = "", **_):
         # Google lists the primary calendar too, as itself (primary: True).
-        rows = [self.s.primary_entry] + list(self.s.calendar_store.values())
+        rows = [self._entry(c) for c in (self.s.primary_entry, *self.s.calendar_store.values())]
         if minAccessRole == "owner":
             rows = [c for c in rows if c.get("accessRole") == "owner"]
         return {"items": copy.deepcopy(rows)}
@@ -1549,9 +2126,14 @@ class _CalList:
         return _Call(self.s, "calendarList.get", self._get, kw)
 
     def _get(self, calendarId: str, **_):
-        if calendarId == "primary":
-            return copy.deepcopy(self.s.primary_entry)
-        return copy.deepcopy(self.s.calendar_store.get(calendarId, {"id": calendarId}))
+        if calendarId in ("primary", self.s.owner):
+            return copy.deepcopy(self._entry(self.s.primary_entry))
+        return copy.deepcopy(self._entry(self.s.calendar_store.get(calendarId, {"id": calendarId})))
+
+    def _entry(self, c: dict) -> dict:
+        """As the person set its look; what is off is left out, as Google documents for `hidden`."""
+        row = {**CALENDAR_LOOK, **c, **self.s.list_settings.get(c["id"], {})}
+        return {k: v for k, v in row.items() if v or k not in ("summaryOverride", "hidden", "selected")}
 
     def patch(self, **kw):
         return _Call(self.s, "calendarList.patch", self._patch, kw)
@@ -1580,6 +2162,8 @@ class _Calendars:
         return _Call(self.s, "calendars.get", self._get, kw)
 
     def _get(self, calendarId: str, **_):
+        if calendarId != "primary" and "@" not in calendarId and calendarId not in self.s.calendar_store:
+            raise http_error(404, "notFound", calendarId)      # as Google answers for a deleted calendar
         return copy.deepcopy(self.s.calendar_store.get(calendarId, {"id": calendarId}))
 
     def insert(self, **kw):
@@ -1592,6 +2176,15 @@ class _Calendars:
         self.s.calendar_store.pop(calendarId, None)
         self.s.cal_events.pop(calendarId, None)
         return {}
+
+    def patch(self, **kw):
+        return _Call(self.s, "calendars.patch", self._patch, kw)
+
+    def _patch(self, calendarId: str, body: dict, **_):
+        if calendarId not in self.s.calendar_store:
+            raise http_error(404, "notFound", calendarId)
+        self.s.calendar_store[calendarId].update(body)
+        return copy.deepcopy(self.s.calendar_store[calendarId])
 
     def _insert(self, body: dict, **_):
         cid = self.s._new_id("cal")
@@ -1612,12 +2205,38 @@ class _CalAcl:
         return _Call(self.s, "acl.list", self._list, kw)
 
     def _list(self, calendarId: str, **_):
-        return {"items": copy.deepcopy(self.s.acls.get(calendarId, []))}
+        return {"items": [{"etag": f"{r.get('id')}-{r.get('role')}", **copy.deepcopy(r)} for r in self.s.acls.get(calendarId, [])]}
+
+    def _rule(self, calendarId: str, ruleId: str) -> dict:
+        for r in self.s.acls.get(calendarId, []):
+            if r.get("id") == ruleId:
+                return r
+        raise http_error(404, "notFound", ruleId)
+
+    def patch(self, **kw):
+        return _Call(self.s, "acl.patch", self._patch, kw)
+
+    def _patch(self, calendarId: str, ruleId: str, body: dict, sendNotifications=None, **_):
+        if sendNotifications is not False:      # Google emails whoever is given more, unless told not to
+            raise AssertionError("calendar acl.patch during migration must pass sendNotifications=False")
+        rule = self._rule(calendarId, ruleId)
+        rule.update(body)
+        return copy.deepcopy(rule)
+
+    def delete(self, **kw):
+        return _Call(self.s, "acl.delete", self._delete, kw)
+
+    def _delete(self, calendarId: str, ruleId: str, **_):
+        self.s.acls[calendarId].remove(self._rule(calendarId, ruleId))
+        return {}
 
     def insert(self, **kw):
         return _Call(self.s, "acl.insert", self._insert, kw)
 
     def _insert(self, calendarId: str, body: dict, sendNotifications=None, **_):
+        value = (body.get("scope") or {}).get("value") or ""
+        if value.endswith("@group.calendar.google.com"):
+            raise http_error(400, "invalid", "Invalid scope value.")
         # Mirrors the engine's own guarantee: never notify on a migration.
         if sendNotifications not in (False, None):
             raise AssertionError(
@@ -1638,27 +2257,35 @@ class _CalEvents:
     def list(self, **kw):
         return _Call(self.s, "events.list", self._list, kw)
 
+    @staticmethod
+    def _as_told(e: dict, details: bool = True) -> dict:
+        """Of a cancelled day Google promises its name, its series and its original start; of any other cancelled event
+        the name alone, unless `details` were asked for."""
+        if e.get("status") == "cancelled" and (e.get("recurringEventId") or not details):
+            e = {k: e[k] for k in ("id", "status", "recurringEventId", "originalStartTime") if k in e}
+        return copy.deepcopy(e)
+
     def _list(self, calendarId: str = "primary", maxResults: int = 250,
               pageToken: Optional[str] = None, showDeleted: bool = False,
-              updatedMin: Optional[str] = None, syncToken: Optional[str] = None, **_):
+              updatedMin: Optional[str] = None, syncToken: Optional[str] = None, iCalUID: Optional[str] = None, **_):
         # `store` is the primary calendar; secondary calendars keep their own
         # event dicts, so existing single-calendar tests are unaffected.
         source = (self.s.store if calendarId == "primary"
                  else self.s.cal_events[calendarId])
-        rows = list(source.values())
+        rows = [e for e in source.values() if not iCalUID or e.get("iCalUID") == iCalUID]
         if syncToken is not None:
             if self.s.sync_expired:
                 raise http_error(410, "fullSyncRequired", "Sync token is no longer valid")
             rows = [e for e in rows
                     if self.s._event_seq.get((calendarId, e["id"]), 0) > int(syncToken)]
-        elif not showDeleted:
-            rows = [e for e in rows if e.get("status") != "cancelled"]
-        if updatedMin:
+        elif not showDeleted and not updatedMin:      # as documented: a cancelled day of a series is listed all the same
+            rows = [e for e in rows if e.get("status") != "cancelled" or e.get("recurringEventId")]
+        if updatedMin:      # as documented: with the ones deleted since, whatever showDeleted says
             rows = [e for e in rows if (e.get("updated") or "") >= updatedMin]
-        rows.sort(key=lambda e: e["id"])
+        rows.sort(key=lambda e: e["id"], reverse=True)      # an order Google does not specify: a changed day before its series
         start = int(pageToken or 0)
         page = rows[start: start + maxResults]
-        out: dict[str, Any] = {"items": [copy.deepcopy(e) for e in page]}
+        out: dict[str, Any] = {"items": [self._as_told(e, showDeleted) for e in page]}
         if start + maxResults < len(rows):
             out["nextPageToken"] = str(start + maxResults)
         else:
@@ -1685,7 +2312,7 @@ class _CalEvents:
         source = (self.s.store if calendarId == "primary" else self.s.cal_events[calendarId])
         if eventId not in source:
             raise http_error(404, "notFound", eventId)
-        return copy.deepcopy(source[eventId])
+        return self._as_told(source[eventId])
 
     # The whole point of Module 4b. If anyone swaps this for insert, every
     # attendee of every historical meeting gets an invitation. The one allowed
@@ -1707,55 +2334,95 @@ class _CalEvents:
         self.s.store[eid] = {**copy.deepcopy(body), "id": eid}
         return {"id": eid}
 
+    def move(self, **kw):
+        return _Call(self.s, "events.move", self._move, kw)
+
+    def _move(self, calendarId: str, eventId: str, destination: str, sendUpdates: str = "", **_):
+        """As documented: the event goes to the other calendar, which organises it from then on. Google does not say
+        whether it keeps its id; `new_id_on_move` gives it another."""
+        if sendUpdates != "none":
+            raise AssertionError("events.move must pass sendUpdates='none': the guests are told otherwise")
+        if destination == "primary":
+            raise http_error(400, "invalid", "Invalid resource id value.")
+        to = "primary" if destination == self.s.owner else destination
+        event = self.s._events_of(calendarId).get(eventId)
+        if not event or event.get("status") == "cancelled":
+            raise http_error(404, "notFound", eventId)
+        if (event.get("eventType") or "default") != "default" or self.s.refuse_moves:
+            raise http_error(403, "forbidden", "Cannot change the organizer of this event.")
+        now = self.s._new_id("moved") if self.s.new_id_on_move else eventId
+        for i, e in list(self.s._events_of(calendarId).items()):
+            if i == eventId or e.get("recurringEventId") == eventId:
+                new = i.replace(eventId, now, 1)
+                self.s._events_of(to)[new] = {**copy.deepcopy(e), "id": new, "organizer": {"email": destination},
+                                              **({"recurringEventId": now} if e.get("recurringEventId") else {})}
+                e["status"] = "cancelled"
+                self.s._emark(calendarId, i)
+                self.s._emark(to, new)
+        return copy.deepcopy(self.s._events_of(to)[now])
+
     def import_(self, **kw):
         return _Call(self.s, "events.import", self._import, kw)
 
-    def _import(self, body: dict, calendarId: str = "primary", **_):
+    def _import(self, body: dict, calendarId: str = "primary", supportsAttachments: bool = False, **_):
+        if not supportsAttachments:      # Google ignores them without the flag
+            body = {k: v for k, v in body.items() if k != "attachments"}
         if "iCalUID" not in body:
             raise http_error(400, "required", "iCalUID is required for import")
         if "organizer" not in body:
             raise http_error(400, "required", "organizer is required for import")
         if "start" not in body or "end" not in body:
             raise http_error(400, "required", "start and end are required")
-        eid = self.s._new_id("imp")
-        if calendarId != "primary":
-            ev = copy.deepcopy(body)
-            ev["id"] = eid
-            self.s.cal_events[calendarId][eid] = ev
-            return {"id": eid, "iCalUID": body["iCalUID"]}
-        ev = copy.deepcopy(body)
-        ev["id"] = eid
-        self.s.store[eid] = ev
+        # As Google: an iCalUID the calendar already holds is that same event, written again -- which cancels a series'
+        # changed days (c06, a. -> b., 7 Dec 2026).
+        events = self.s._events_of(calendarId)
+        eid = next((i for i, e in events.items() if e.get("iCalUID") == body["iCalUID"]
+                    and not e.get("recurringEventId")), None) or self.s._new_id("imp")
+        for e in events.values():
+            if e.get("recurringEventId") == eid:
+                e["status"] = "cancelled"
+        events[eid] = {**copy.deepcopy(body), "id": eid}
+        for a in events[eid].get("attendees") or []:
+            if a.get("email") == calendarId:      # as Google marks the calendar itself among the guests
+                a["self"] = True
         return {"id": eid, "iCalUID": body["iCalUID"]}
 
     def instances(self, **kw):
         return _Call(self.s, "events.instances", self._instances, kw)
 
-    def _instances(self, eventId: str, originalStart: Optional[str] = None, **_):
-        master = self.s.store.get(eventId)
+    def _instances(self, calendarId: str, eventId: str, originalStart: Optional[str] = None,
+                   showDeleted: bool = False, **_):  # required, as in Google's client
+        events = self.s._events_of(calendarId)
+        master = events.get(eventId)
         if not master:
             raise http_error(404, "notFound", eventId)
-        inst_id = f"{eventId}_inst"
-        if inst_id not in self.s.store:
+        inst_id = f"{eventId}_" + re.sub(r"[-:]|\.\d+", "", originalStart or "inst")      # as Google: series_20261208T041500Z
+        if inst_id not in events:
             inst = copy.deepcopy(master)
+            inst.pop("recurrence", None)      # as documented: left out of a single day
             inst["id"] = inst_id
             inst["recurringEventId"] = eventId
             inst["originalStartTime"] = {"dateTime": originalStart}
-            self.s.store[inst_id] = inst
-        return {"items": [copy.deepcopy(self.s.store[inst_id])]}
+            events[inst_id] = inst
+        inst = events[inst_id]
+        if inst.get("status") == "cancelled" and not showDeleted:      # Google leaves cancelled instances out
+            return {"items": []}
+        return {"items": [copy.deepcopy(inst)]}
 
     def patch(self, **kw):
         return _Call(self.s, "events.patch", self._patch, kw)
 
-    def _patch(self, eventId: str, body: dict, sendUpdates: str = "", **_):
-        if eventId not in self.s.store:
+    def _patch(self, eventId: str, body: dict, calendarId: str = "primary", sendUpdates: str = "", **_):
+        events = self.s._events_of(calendarId)
+        if eventId not in events:
             raise http_error(404, "notFound", eventId)
         if sendUpdates != "none":
             raise AssertionError(
                 "events.patch during migration must pass sendUpdates='none'"
             )
-        self.s.store[eventId].update(body)
-        return copy.deepcopy(self.s.store[eventId])
+        # An imported event is a private copy: a patched guest list answers 200 and changes nothing (live, 2 Oct 2026).
+        events[eventId].update({k: v for k, v in body.items() if k != "attendees"})
+        return copy.deepcopy(events[eventId])
 
 
 # ======================================================================
@@ -1771,6 +2438,20 @@ class FakeMediaUpload:
         self.resumable = resumable
         with open(path, "rb") as fh:
             self._data = fh.read()
+
+    def read_all(self) -> bytes:
+        return self._data
+
+    def size(self) -> int:
+        return len(self._data)
+
+
+class FakeIoUpload:
+    """Stands in for MediaIoBaseUpload (bytes already in memory)."""
+
+    def __init__(self, fd, mimetype: Optional[str] = None, chunksize: int = -1, resumable: bool = False):
+        self.mimetype, self.resumable = mimetype, resumable
+        self._data = fd.read()
 
     def read_all(self) -> bytes:
         return self._data
@@ -1807,6 +2488,12 @@ class FakeAuth:
         self._svcs: dict[tuple, FakeService] = {}
         self.delegation_failures: set[tuple[str, str]] = set()
 
+    def _credentials(self, tenant: str, user: str):
+        """What the real AuthManager hands the Gmail verification quota (verify_gmail_quota.for_mailbox):
+        a delegated identity with a service-account email and the impersonated subject."""
+        from types import SimpleNamespace
+        return SimpleNamespace(service_account_email=f"fake-sa@{tenant}.test", _subject=user)
+
     def _get(self, tenant: str, api: str, user: str) -> FakeService:
         key = (tenant, api, user)
         if key not in self._svcs:
@@ -1816,22 +2503,36 @@ class FakeAuth:
             self._svcs[key] = cls(user, tenant)
             if api == "drive":
                 self._link_drive_peers()
-        return self._svcs[key]
+        svc = self._svcs[key]
+        if api == "drive" and svc.shared_drives and svc.viewer != user:      # the same Drive, seen by this person
+            seen = object.__new__(type("FakeDrive", (type(svc),), {"viewer": user}))
+            seen.__dict__ = svc.__dict__
+            return seen
+        return svc
 
     def _link_drive_peers(self) -> None:
         """
         Point every source Drive at a target Drive and vice versa, so the
         fake's server-side copy can cross the tenant boundary the way the
-        real API does. Tests only ever exercise one user pair at a time, so
-        a single peer link each way is enough.
+        real API does. Each source is paired with the target of the same
+        local part (u3@a <-> u3@b) when there is one: with many users at once
+        (smallbox_sim, 41 workers) a single shared link sent every copy into
+        the last target made, whose staging drive had the same fake id, and
+        read as thousands of duplicates (24 Dec 2026). One pair, or names that
+        do not match, still link to the last target, as before.
         """
-        drives = {k: v for k, v in self._svcs.items() if k[1] == "drive"}
+        drives = {k: v for k, v in list(self._svcs.items()) if k[1] == "drive"}
         sources = [v for k, v in drives.items() if k[0] == "source"]
         targets = [v for k, v in drives.items() if k[0] == "target"]
+        local = lambda d: (d.owner or "").split("@")[0].lower()
+        by_local = {local(t): t for t in targets}
         for s in sources:
-            for t in targets:
-                s.peer = t          # type: ignore[attr-defined]
-                t.peer = s          # type: ignore[attr-defined]
+            t = by_local.get(local(s)) or (targets[-1] if targets else None)
+            if t is None:
+                continue
+            s.peer = t              # type: ignore[attr-defined]
+            t.peer = s              # type: ignore[attr-defined]
+            s.peers, t.peers = targets, sources
 
     # Explicit accessors mirroring AuthManager's shorthands.
     def source_drive(self, user: str, writable: bool = False) -> FakeDrive:
@@ -1873,6 +2574,11 @@ class FakeAuth:
 
     def target_tasks(self, user: str) -> "FakeTasks":
         return self._get("target", "tasks", user)      # type: ignore[return-value]
+
+    @property
+    def gone_accounts(self) -> set:
+        """Accounts and groups deleted in the old Workspace; every other address is still somebody's there."""
+        return self.__dict__.setdefault("_gone_accounts", set())
 
     def source_directory(self):
         """Resolves the users/{id} -> email lookup chat_engine needs."""
@@ -1979,7 +2685,7 @@ class _ChatSpaces:
         return _Call(self.s, "spaces.list", self._list, kw)
 
     def _list(self, **_):
-        return {"spaces": [copy.deepcopy(v) for v in self.s.space_store.values()]}
+        return {"spaces": [copy.deepcopy(v) for v in list(self.s.space_store.values())]}
 
     def create(self, **kw):
         return _Call(self.s, "spaces.create", self._create, kw)
@@ -1996,6 +2702,14 @@ class _ChatSpaces:
             "importMode": bool(body.get("importMode")),
         }
         return {"name": sid, "importMode": bool(body.get("importMode"))}
+
+    def get(self, **kw):
+        return _Call(self.s, "spaces.get", self._get, kw)
+
+    def _get(self, name: str, **_):
+        if name not in self.s.space_store:
+            raise http_error(404, "notFound", name)
+        return copy.deepcopy(self.s.space_store[name])
 
     def completeImport(self, **kw):
         return _Call(self.s, "spaces.completeImport", self._complete, kw)
@@ -2121,7 +2835,7 @@ class _ChatReactions:
 
 
 class _FakeDirectory:
-    """Directory API double: only the users().get() chat_engine relies on."""
+    """Directory API double: the users().get() chat_engine relies on, and whether an account or a group is still there."""
 
     def __init__(self, auth: "FakeAuth"):
         self.auth = auth
@@ -2129,7 +2843,10 @@ class _FakeDirectory:
     def users(self):
         return self
 
-    def get(self, userKey: str = "", **kw):
+    groups = users
+
+    def get(self, userKey: str = "", groupKey: str = "", **kw):
+        userKey = userKey or groupKey
         directory: dict[str, str] = {}
         for (tenant, api, _user), svc in self.auth._svcs.items():
             if api == "chat" and tenant == "source":
@@ -2137,8 +2854,8 @@ class _FakeDirectory:
 
         class _Req:
             def execute(self_inner, num_retries: int = 0):
-                email = directory.get(f"users/{userKey}")
-                if not email:
+                email = directory.get(f"users/{userKey}") or ("@" in userKey and userKey)
+                if not email or userKey in self.auth.gone_accounts:
                     raise http_error(404, "notFound", userKey)
                 return {"primaryEmail": email}
 
@@ -2160,7 +2877,7 @@ class _FakeNativeReader:
 
     def get(self, documentId: str = "", presentationId: str = "", **_):
         fid = documentId or presentationId
-        if fid not in self.drive.exports:
+        if fid not in self.drive.exports or self.drive.hidden(fid):
             raise http_error(404, "notFound", fid)
         text = self.drive.exports[fid].decode("utf-8", "replace")
         return _Done(lambda: {"body": {"content": [{"paragraph": {"elements": [{"textRun": {"content": text}}]}}]}})
@@ -2212,6 +2929,8 @@ class FakePeople(FakeService):
         self.contacts: dict[str, dict] = {}
         self.groups: dict[str, dict] = {}
         self.group_members: dict[str, list[str]] = defaultdict(list)
+        self.others: list[dict] = []
+        self.directory: dict[str, str] = {}      # who works there, as this person sees it: {address: full name}
         # Sync tokens, for the mirror; an expired one answers 400 FAILED_PRECONDITION.
         self._pseq = 0
         self._contact_seq: dict[str, int] = {}
@@ -2232,7 +2951,7 @@ class FakePeople(FakeService):
         self._pmark(rid)
 
     def add_contact(self, given: str, email: Optional[str] = None,
-                    groups: Optional[list[str]] = None) -> str:
+                    groups: Optional[list[str]] = None, updated: str = "2024-01-01T00:00:00Z") -> str:
         rid = f"people/{self._new_id('c')}"
         self.contacts[rid] = {
             "resourceName": rid,
@@ -2241,6 +2960,7 @@ class FakePeople(FakeService):
             "memberships": [
                 {"contactGroupMembership": {"contactGroupResourceName": g}}
                 for g in (groups or [])],
+            "metadata": {"sources": [{"type": "CONTACT", "updateTime": updated}]},
         }
         self._pmark(rid)
         return rid
@@ -2256,6 +2976,22 @@ class FakePeople(FakeService):
 
     def contactGroups(self):
         return _PeopleGroups(self)
+
+    def add_other(self, name: str, email: Optional[str]) -> str:
+        """An "Other contacts" entry: someone Gmail collected from mail."""
+        rid = f"otherContacts/{self._new_id('o')}"
+        self.others.append({"resourceName": rid, "names": [{"displayName": name}],
+                            "emailAddresses": [{"value": email}] if email else []})
+        return rid
+
+    def otherContacts(self):
+        svc = self
+
+        class _Other:
+            def list(self, **kw):
+                return _Call(svc, "people.otherContacts.list",
+                             lambda **_: {"otherContacts": copy.deepcopy(svc.others)}, kw)
+        return _Other()
 
 
 class _PeoplePeople:
@@ -2273,13 +3009,13 @@ class _PeoplePeople:
         if syncToken is not None:
             if self.s.sync_expired:
                 raise http_error(400, "failedPrecondition", "Sync token is expired.")
-            changed = [r for r, q in self.s._contact_seq.items() if q > int(syncToken)]
+            changed = [r for r, q in list(self.s._contact_seq.items()) if q > int(syncToken)]
             out = {"connections": [
                 copy.deepcopy(self.s.contacts[r]) if r in self.s.contacts
                 else {"resourceName": r, "metadata": {"deleted": True}}
                 for r in changed]}
         else:
-            out = {"connections": [copy.deepcopy(v) for v in self.s.contacts.values()]}
+            out = {"connections": [copy.deepcopy(v) for v in list(self.s.contacts.values())]}
         if syncToken is not None or requestSyncToken:
             out["nextSyncToken"] = str(self.s._pseq)
         return out
@@ -2291,6 +3027,16 @@ class _PeoplePeople:
         if resourceName not in self.s.contacts:
             raise http_error(404, "notFound", resourceName)
         return copy.deepcopy(self.s.contacts[resourceName])
+
+    def listDirectoryPeople(self, **kw):
+        return _Call(self.s, "people.listDirectoryPeople", self._directory, kw)
+
+    def _directory(self, readMask: str, sources: list[str], pageSize: int = 100, pageToken: Optional[str] = None, **_):
+        """A Workspace that keeps its directory from apps gives an empty list, without an error (measured 1 Jan 2027)."""
+        rows, at = sorted(self.s.directory.items()), int(pageToken or 0)
+        out: dict[str, Any] = {"people": [{"names": [{"displayName": name}], "emailAddresses": [
+            {"value": f"alias-of-{who}"}, {"value": who, "metadata": {"primary": True}}]} for who, name in rows[at:at + pageSize]]}
+        return {**out, **({"nextPageToken": str(at + pageSize)} if at + pageSize < len(rows) else {})}
 
     def getBatchGet(self, **kw):
         return _Call(self.s, "people.getBatchGet", self._batch_get, kw)
@@ -2313,25 +3059,46 @@ class _PeoplePeople:
     def _create(self, body: dict, **_):
         if not body:
             raise http_error(400, "invalidArgument", "person has no fields")
+        self._one_of_each(body)
         rid = f"people/{self.s._new_id('c')}"
         rec = dict(body)
         rec["resourceName"] = rid
         self.s.contacts[rid] = rec
         return rec
 
+    def _one_of_each(self, body: dict) -> None:
+        for field in ("biographies", "birthdays", "genders", "names"):      # as Google documents it for createContact
+            if len(body.get(field) or []) > 1:
+                raise http_error(400, "invalidArgument", f"person.{field} is a singleton for contact sources")
+
     def updateContactPhoto(self, **kw):
         return _Call(self.s, "people.updateContactPhoto", self._photo, kw)
 
     def _photo(self, resourceName: str, body: dict, **_):
         self.s.contacts[resourceName]["_photoBytes"] = body["photoBytes"]
+        self.s.contacts[resourceName]["photos"] = [{"url": f"https://lh3.googleusercontent.com/{resourceName}",
+                                                    "metadata": {"source": {"type": "CONTACT"}}}]
+        return {"person": {"resourceName": resourceName}}
+
+    def deleteContactPhoto(self, **kw):
+        return _Call(self.s, "people.deleteContactPhoto", self._no_photo, kw)
+
+    def _no_photo(self, resourceName: str, **_):
+        if resourceName not in self.s.contacts:
+            raise http_error(404, "notFound", resourceName)
+        self.s.contacts[resourceName].pop("_photoBytes", None)
+        self.s.contacts[resourceName].pop("photos", None)
         return {"person": {"resourceName": resourceName}}
 
     def updateContact(self, **kw):
         return _Call(self.s, "people.updateContact", self._update, kw)
 
-    def _update(self, resourceName: str, body: dict, **_):
+    def _update(self, resourceName: str, body: dict, updatePersonFields: str = "", **_):
         if resourceName not in self.s.contacts:
             raise http_error(404, "notFound", resourceName)
+        self._one_of_each(body)
+        for field in updatePersonFields.split(","):      # every named field is replaced: one not in the body is emptied
+            self.s.contacts[resourceName].pop(field, None)
         self.s.contacts[resourceName].update({k: v for k, v in body.items() if k != "etag"})
         return copy.deepcopy(self.s.contacts[resourceName])
 
@@ -2344,6 +3111,9 @@ class _PeoplePeople:
 
     def _delete(self, resourceName: str, **_):
         self.s.contacts.pop(resourceName, None)
+        for members in self.s.group_members.values():
+            if resourceName in members:
+                members.remove(resourceName)
         return {}
 
 
@@ -2354,8 +3124,23 @@ class _PeopleGroups:
     def list(self, **kw):
         return _Call(self.s, "contactGroups.list", self._list, kw)
 
+    SYSTEM = ("contactGroups/myContacts", "contactGroups/starred")      # both accounts have them; members can be added
+
     def _list(self, **_):
-        return {"contactGroups": [copy.deepcopy(v) for v in self.s.groups.values()]}
+        return {"contactGroups": [{"resourceName": g, "name": g.split("/")[1], "groupType": "SYSTEM_CONTACT_GROUP"}
+                                  for g in self.SYSTEM] + [copy.deepcopy(v) for v in list(self.s.groups.values())]}
+
+    def update(self, **kw):
+        return _Call(self.s, "contactGroups.update", self._update, kw)
+
+    def _update(self, resourceName: str, body: dict, **_):
+        if resourceName not in self.s.groups:
+            raise http_error(404, "notFound", resourceName)
+        name = body["contactGroup"]["name"]
+        if any(g["name"] == name for rn, g in self.s.groups.items() if rn != resourceName):
+            raise http_error(409, reason="ALREADY_EXISTS", message="Contact group name already exists.")
+        self.s.groups[resourceName]["name"] = name
+        return copy.deepcopy(self.s.groups[resourceName])
 
     def create(self, **kw):
         return _Call(self.s, "contactGroups.create", self._create, kw)
@@ -2367,7 +3152,7 @@ class _PeopleGroups:
         # happily, which is why nothing caught contacts_engine failing every
         # re-run of a group that was already on the target -- and why it
         # surfaced as live failures instead of a red test.
-        for g in self.s.groups.values():
+        for g in list(self.s.groups.values()):
             if (g.get("name") or "") == name:
                 raise http_error(409, reason="ALREADY_EXISTS",
                                  message="Contact group name already exists.")
@@ -2383,11 +3168,24 @@ class _PeopleGroups:
         return _Call(self.s, "contactGroups.members.modify", self._modify, kw)
 
     def _modify(self, resourceName: str, body: dict, **_):
-        if resourceName not in self.s.groups:
+        if resourceName not in self.s.groups and resourceName not in self.SYSTEM:
             raise http_error(404, "notFound", resourceName)
-        for rn in body.get("resourceNamesToAdd", []):
-            self.s.group_members[resourceName].append(rn)
-        return {}
+        add, remove = body.get("resourceNamesToAdd", []), body.get("resourceNamesToRemove", [])
+        if len(add) + len(remove) > 1000:
+            raise http_error(400, "invalidArgument", "more than 1000 resource names")
+        members = self.s.group_members[resourceName]
+        for rn in add:
+            if rn in self.s.contacts and rn not in members:
+                members.append(rn)
+                self.s.contacts[rn].setdefault("memberships", []).append(
+                    {"contactGroupMembership": {"contactGroupResourceName": resourceName}})
+        for rn in remove:
+            if rn in members:
+                members.remove(rn)
+                self.s.contacts[rn]["memberships"] = [
+                    m for m in self.s.contacts[rn].get("memberships", [])
+                    if m["contactGroupMembership"]["contactGroupResourceName"] != resourceName]
+        return {"notFoundResourceNames": [rn for rn in add if rn not in self.s.contacts]}
 
     def delete(self, **kw):
         return _Call(self.s, "contactGroups.delete", self._delete, kw)
@@ -2404,6 +3202,8 @@ class FakeTasks(FakeService):
     def __init__(self, owner: str, tenant: str):
         super().__init__(owner, tenant)
         self.lists: dict[str, dict] = {}
+        self.main_list = False      # give_main_list(): as every real account has one
+        self.children_follow = True      # whether tasks.move to another list takes the tasks under it along
         # Not `self.tasks`: that name belongs to the resource accessor
         # `tasks()`, exactly as it does on the real client.
         self.task_store: dict[str, list[dict]] = defaultdict(list)
@@ -2413,16 +3213,39 @@ class FakeTasks(FakeService):
         self.lists[lid] = {"id": lid, "title": title}
         return lid
 
+    def give_main_list(self, title: str = "My Tasks") -> str:
+        """The list Google gives every account: always there, listed first, never deleted (read on six accounts of
+        infinexcreation.com, 31 Dec 2026)."""
+        assert not self.lists
+        self.main_list = True
+        return self.add_list(title)
+
     def add_task(self, list_id: str, title: str, parent: Optional[str] = None,
-                 status: str = "needsAction", due: Optional[str] = None) -> str:
+                 status: str = "needsAction", due: Optional[str] = None, updated: str = "2026-01-01T00:00:00.000Z") -> str:
         tid = self._new_id("tk")
-        rec = {"id": tid, "title": title, "status": status}
+        rec = {"id": tid, "title": title, "status": status, "updated": updated}      # Google says it of every task
         if parent:
             rec["parent"] = parent
         if due:
             rec["due"] = due
         self.task_store[list_id].append(rec)
+        self._put(list_id, rec, last=True)
         return tid
+
+    def _put(self, list_id: str, rec: dict, previous: Optional[str] = None, last: bool = False) -> None:
+        """Its place among its siblings: after `previous`, or first ("No parameter indicates an insertion or a move to the
+        first position in the sublist", Use Google Tasks Parameters). `position` says it, and only it does."""
+        row = [t for t in self.in_order(list_id, rec.get("parent")) if t is not rec]
+        ids = [t["id"] for t in row]
+        if previous and previous not in ids:
+            raise http_error(400, "invalidArgument", f"unknown previous {previous}")
+        row.insert(len(row) if last else ids.index(previous) + 1 if previous else 0, rec)
+        for i, t in enumerate(row):
+            t["position"] = f"{i:020d}"
+
+    def in_order(self, list_id: str, parent: Optional[str] = None) -> list[dict]:
+        """What the person sees in this list, or under this task, from the top."""
+        return sorted((t for t in self.task_store.get(list_id, []) if t.get("parent") == parent), key=lambda t: t.get("position") or "")
 
     def edit_task(self, list_id: str, task_id: str, updated: str = "2030-01-01T00:00:00Z",
                   **fields) -> None:
@@ -2450,8 +3273,26 @@ class _TaskLists:
     def list(self, **kw):
         return _Call(self.s, "tasklists.list", self._list, kw)
 
-    def _list(self, **_):
-        return {"items": [copy.deepcopy(v) for v in self.s.lists.values()]}
+    def _list(self, maxResults: int = 100, pageToken: Optional[str] = None, **_):
+        rows = list(self.s.lists.values())
+        start = int(pageToken or 0)
+        page = rows[start:start + maxResults]
+        out: dict[str, Any] = {"items": [copy.deepcopy(v) for v in page]}
+        if start + maxResults < len(rows):
+            out["nextPageToken"] = str(start + maxResults)
+        return out
+
+    def get(self, **kw):
+        return _Call(self.s, "tasklists.get", self._get, kw)
+
+    def _get(self, tasklist: str, **_):
+        if tasklist == "@default":
+            if self.s.lists:
+                return copy.deepcopy(next(iter(self.s.lists.values())))
+            raise http_error(404, "notFound", tasklist)
+        if tasklist not in self.s.lists:
+            raise http_error(404, "notFound", tasklist)
+        return copy.deepcopy(self.s.lists[tasklist])
 
     def insert(self, **kw):
         return _Call(self.s, "tasklists.insert", self._insert, kw)
@@ -2461,27 +3302,48 @@ class _TaskLists:
         self.s.lists[lid] = {"id": lid, "title": body.get("title", "")}
         return self.s.lists[lid]
 
+    def patch(self, **kw):
+        return _Call(self.s, "tasklists.patch", self._patch, kw)
+
+    def _patch(self, tasklist: str, body: dict, **_):
+        if tasklist not in self.s.lists:
+            raise http_error(404, "notFound", tasklist)
+        self.s.lists[tasklist].update(body)
+        return copy.deepcopy(self.s.lists[tasklist])
+
     def delete(self, **kw):
         return _Call(self.s, "tasklists.delete", self._delete, kw)
 
     def _delete(self, tasklist: str, **_):
+        if self.s.main_list and tasklist == next(iter(self.s.lists), None):
+            raise http_error(400, "invalid", "the default task list cannot be deleted")
         self.s.lists.pop(tasklist, None)
         self.s.task_store.pop(tasklist, None)
         return {}
 
 
 class _Tasks:
+    """Every write moves the task's own time, also a mere move to another place, and never back."""
+
     def __init__(self, svc):
         self.s = svc
+
+    @staticmethod
+    def _now(rec: dict) -> str:
+        return max(rec.get("updated") or "", datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"))
 
     def list(self, **kw):
         return _Call(self.s, "tasks.list", self._list, kw)
 
     def _list(self, tasklist: str, updatedMin: Optional[str] = None,
-              showDeleted: bool = False, **_):
+              showDeleted: bool = False, showAssigned: bool = False, **_):
+        if tasklist not in self.s.lists:
+            raise http_error(404, "notFound", tasklist)          # as the API does for a deleted list
         rows = self.s.task_store.get(tasklist, [])
         if not showDeleted:
             rows = [t for t in rows if not t.get("deleted")]
+        if not showAssigned:
+            rows = [t for t in rows if not t.get("assignmentInfo")]
         if updatedMin:
             rows = [t for t in rows if (t.get("updated") or "") >= updatedMin]
         return {"items": copy.deepcopy(rows)}
@@ -2493,20 +3355,51 @@ class _Tasks:
         self.s.task_store[tasklist] = [t for t in self.s.task_store.get(tasklist, []) if t["id"] != task]
         return {}
 
+    def get(self, **kw):
+        return _Call(self.s, "tasks.get", self._get, kw)
+
+    def _get(self, tasklist: str, task: str, **_):
+        found = self._patch(tasklist, task, {})
+        return {**found, "etag": hashlib.sha256(repr(sorted(found.items())).encode()).hexdigest()[:12]}
+
     def patch(self, **kw):
         return _Call(self.s, "tasks.patch", self._patch, kw)
 
     def _patch(self, tasklist: str, task: str, body: dict, **_):
         for t in self.s.task_store.get(tasklist, []):
             if t["id"] == task:
-                t.update(body)
+                t.update({k: v for k, v in body.items() if v is not None}, **({"updated": self._now(t)} if body else {}))
+                for k in [k for k, v in body.items() if v is None]:      # null clears a field
+                    t.pop(k, None)
                 return copy.deepcopy(t)
         raise http_error(404, "notFound", task)
+
+    def move(self, **kw):
+        return _Call(self.s, "tasks.move", self._move, kw)
+
+    def _move(self, tasklist: str, task: str, parent: Optional[str] = None, previous: Optional[str] = None,
+              destinationTasklist: Optional[str] = None, **_):
+        store, to = self.s.task_store, destinationTasklist or tasklist
+        rec = next((t for t in store.get(tasklist, []) if t["id"] == task), None)
+        if rec is None or to not in self.s.lists:
+            raise http_error(404, "notFound", task)
+        if parent and not any(t["id"] == parent for t in store.get(to, [])):
+            raise http_error(400, "invalidArgument", f"unknown parent {parent}")
+        if to != tasklist:      # the tasks under it come along, or stay on their own: Google does not say
+            for t in [rec, *([c for c in store[tasklist] if c.get("parent") == task] if self.s.children_follow else [])]:
+                store[tasklist].remove(t)
+                store[to].append(t)
+        rec.pop("parent", None)
+        rec["updated"] = self._now(rec)
+        if parent:
+            rec["parent"] = parent
+        self.s._put(to, rec, previous)
+        return copy.deepcopy(rec)
 
     def insert(self, **kw):
         return _Call(self.s, "tasks.insert", self._insert, kw)
 
-    def _insert(self, tasklist: str, body: dict, parent: Optional[str] = None, **_):
+    def _insert(self, tasklist: str, body: dict, parent: Optional[str] = None, previous: Optional[str] = None, **_):
         if tasklist not in self.s.lists:
             raise http_error(404, "notFound", tasklist)
         # Measured on the sandbox target (2026-10-23): Google accepts a task with an
@@ -2517,9 +3410,9 @@ class _Tasks:
             # what makes ordering load-bearing rather than cosmetic.
             raise http_error(400, "invalidArgument", f"unknown parent {parent}")
         tid = self.s._new_id("tk")
-        rec = dict(body)
-        rec["id"] = tid
+        rec = {**body, "id": tid, "updated": self._now({})}
         if parent:
             rec["parent"] = parent
+        self.s._put(tasklist, rec, previous)
         self.s.task_store[tasklist].append(rec)
         return rec

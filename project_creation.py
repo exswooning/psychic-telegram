@@ -130,6 +130,12 @@ def run(want: bool | None, timeout: int = 900, headful: bool = True,
         setting: str = "project_creation") -> bool:
     """Sign in with DWD_EMAIL/DWD_PASSWORD, then read (want=None) or set the setting.
     Returns its state before anything changed."""
+    if want:
+        import domain_guard
+        if domain_guard.is_government(os.getenv("DWD_EMAIL", "").rpartition("@")[2]):
+            # Operator, 16 Nov 2026: nothing on a government tenant changes unless a person does
+            # it. Setup reports this with the checkbox and its address instead.
+            raise RuntimeError("Bitport does not switch a government tenant's settings on by itself")
     from playwright.sync_api import sync_playwright
     cfg = SETTINGS[setting]
     with sync_playwright() as p:
@@ -141,6 +147,16 @@ def run(want: bool | None, timeout: int = 900, headful: bool = True,
         browser, page = opened
         try:
             return read(page, setting) if want is None else switch(page, want, setting)
+        except Exception:
+            # The page as Google showed it: a renamed checkbox or a save that did not land left no evidence
+            # (lesson 122). Then the error goes on, unchanged.
+            try:
+                shot = dwd_helper.dump_path(f"{cfg['file']}-failed.png")
+                page.screenshot(path=shot, full_page=True)
+                dwd_helper.log(f"  {cfg['name']}: the page is kept at {shot}")
+            except Exception:      # noqa: BLE001 - evidence only
+                pass
+            raise
         finally:
             browser.close()
 

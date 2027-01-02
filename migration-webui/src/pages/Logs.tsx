@@ -6,6 +6,7 @@ import { Refresh as RefreshIcon, Search as SearchIcon, Terminal as LogsIcon } fr
 import { fetchLogs } from '@/api/client'
 import type { LogsPayload } from '@/api/client'
 import AiDiagnostics from '@/components/AiDiagnostics'
+import { fetchMe } from '@/api/controlPlane'
 
 const ERROR_RE = /error/i
 const WARN_RE = /warn/i
@@ -21,6 +22,9 @@ const Logs: React.FC = () => {
   const [path, setPath] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [follow, setFollow] = useState(true)
+  // It reads the whole box's newest log, so only a superadmin gets it (the API refuses anyone else).
+  const [superadmin, setSuperadmin] = useState(false)
+  useEffect(() => { fetchMe().then((a) => setSuperadmin(!!a?.is_superadmin)).catch(() => {}) }, [])
   /* Which transcript to read. A launched run's own stdout and stderr go to
      logs/jobs/{account}/{job}.log, so a traceback that kills a migration is
      in one of those files and in no other -- until this picker existed the
@@ -52,8 +56,11 @@ const Logs: React.FC = () => {
 
   useEffect(() => {
     refresh()
-    const id = setInterval(refresh, 3000)
-    return () => clearInterval(id)
+    // Not redrawn while the tab is hidden; it catches up the moment it is shown again.
+    const id = setInterval(() => { if (!document.hidden) refresh() }, 3000)
+    const shown = () => { if (!document.hidden) refresh() }
+    document.addEventListener('visibilitychange', shown)
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', shown) }
   }, [refresh])
 
   useEffect(() => {
@@ -81,7 +88,7 @@ const Logs: React.FC = () => {
         <Typography variant="h4" sx={{ fontWeight: 700, flexGrow: 1 }}>Logs</Typography>
         <Tooltip title="Re-check">
           <span>
-            <IconButton size="small" onClick={refresh}>
+            <IconButton size="small" onClick={refresh} aria-label="Re-check">
               <RefreshIcon fontSize="small" />
             </IconButton>
           </span>
@@ -163,7 +170,7 @@ const Logs: React.FC = () => {
         </CardContent>
       </Card>
 
-      <AiDiagnostics />
+      {superadmin && <AiDiagnostics />}
     </Box>
   )
 }

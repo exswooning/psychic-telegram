@@ -45,6 +45,16 @@ def _run(auth, db, settings):
     return acl_audit.audit_user(auth, db, settings, SRC_USER, TGT_USER)
 
 
+@pytest.mark.parametrize("gone", [True, False])
+def test_access_whose_old_account_is_deleted_is_no_extra(wired, gone):
+    """Nothing in the old Workspace names them any more: that only the copy does says nothing (lesson 246)."""
+    auth, db, settings = wired
+    _pair(auth, db, [], [{"type": "user", "role": "writer", "emailAddress": "bob@tenantb.com"}])
+    if gone:
+        auth.gone_accounts.add("bob@tenanta.com")
+    assert _run(auth, db, settings)["extra_grants"] == (0 if gone else 1)
+
+
 class TestItComparesEffectiveAccess:
     def test_a_translated_grant_counts_as_preserved(self, wired):
         auth, db, settings = wired

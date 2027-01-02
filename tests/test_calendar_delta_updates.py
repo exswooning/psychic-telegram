@@ -17,8 +17,10 @@ import calendar_engine
 class _DB:
     def __init__(self, seen=None):
         self.seen, self.audits = seen, []
-    def last_synced_modified_time(self, u, i, t): return self.seen
+    def get_audit(self, u, i, t): return self.seen and {"modified_time": self.seen}
     def log_audit(self, *a, **k): self.audits.append((a, k))
+    def event_stamp(self, u, key): return None
+    def stamp_event(self, u, key, updated): pass
     def target_for_source_id(self, sid): return "TGTFILE"
     def resolve_identity(self, e): return e
 
@@ -57,6 +59,7 @@ class TestStaleness:
 class _Cal:
     def __init__(self): self.patched = []
     def events(self): return self
+    def get(self, **kw): return type("R", (), {"execute": lambda s=None: {"id": kw["eventId"]}})()
     def patch(self, **kw):
         self.patched.append(kw)
         return type("R", (), {"execute": lambda s=None: {}})()

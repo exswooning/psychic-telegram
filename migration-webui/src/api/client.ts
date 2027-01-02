@@ -22,17 +22,31 @@ import {
 } from '@/types'
 import { coalesce } from './inflight'
 
+/** A read gives up after this long. Without it a request a tunnel or a loaded host never answers
+ *  (Cloudflare holds one for ~100 s) leaves its page on a loading bar, and everything that awaits
+ *  it with it. Reads only: a write can legitimately take longer, and aborting one is not safe. */
+export const READ_TIMEOUT_MS = 20_000
+
 async function getJSON<T>(path: string): Promise<T> {
   return coalesce(path, async () => {
-    const res = await fetch(path)
+    let res: Response
+    try {
+      res = await fetch(path, { signal: AbortSignal.timeout(READ_TIMEOUT_MS) })
+    } catch (e) {
+      if (e instanceof Error && e.name === 'TimeoutError') throw new Error(`${path}: no answer after ${READ_TIMEOUT_MS / 1000}s`)
+      throw e
+    }
     if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`)
     return res.json() as Promise<T>
   })
 }
 
+/** "No database yet" is a client nothing has been migrated for: an empty page, not a server that can't be reached (lesson 191). */
+const refuse = (error: string) => { if (error && !error.startsWith('no database yet')) throw new Error(error) }
+
 export async function fetchUsers(): Promise<User[]> {
   const data = await getJSON<{ error: string; users: User[] }>('/api/spa/users')
-  if (data.error) throw new Error(data.error)
+  refuse(data.error)
   return data.users
 }
 
@@ -40,7 +54,7 @@ export async function fetchStages(): Promise<MigrationStage[]> {
   const data = await getJSON<{ error: string; stages: MigrationStage[] }>(
     '/api/spa/stages'
   )
-  if (data.error) throw new Error(data.error)
+  refuse(data.error)
   return data.stages
 }
 
@@ -48,7 +62,7 @@ export async function fetchActivity(): Promise<ActivityEvent[]> {
   const data = await getJSON<{ error: string; activity: ActivityEvent[] }>(
     '/api/spa/activity'
   )
-  if (data.error) throw new Error(data.error)
+  refuse(data.error)
   return data.activity
 }
 
@@ -62,7 +76,7 @@ export async function fetchVerification(): Promise<VerificationResult[]> {
   const data = await getJSON<{ error: string; verification: VerificationResult[] }>(
     '/api/spa/verification'
   )
-  if (data.error) throw new Error(data.error)
+  refuse(data.error)
   return data.verification
 }
 
@@ -70,7 +84,7 @@ export async function fetchReport(): Promise<FinalReport | null> {
   const data = await getJSON<{ error: string; report: FinalReport | null }>(
     '/api/spa/report'
   )
-  if (data.error) throw new Error(data.error)
+  refuse(data.error)
   return data.report
 }
 
@@ -193,24 +207,40 @@ export async function fetchJob(since = 0, accountId?: string,
 
 // The DMS mail import runs on its own Job, parallel to the migration, so it
 // has a separate status feed -- /api/job stays pointed at the migration.
-export async function fetchDmsStatus(since = 0): Promise<JobStatus> {
-  return getJSON<JobStatus>(`/api/dms_status?since=${since}`)
+export async function fetchDmsStatus(since = 0, accountId?: number | string): Promise<JobStatus> {
+  const account = accountId !== undefined && accountId !== null ? `&account=${encodeURIComponent(String(accountId))}` : ''
+  return getJSON<JobStatus>(`/api/dms_status?since=${since}${account}`)
 }
 
 export interface DmsMetrics {
   status: string
   metrics: Record<string, number>
   read_at: number
+  lastCounters?: { status: string; metrics: Record<string, number>; read_at: number }
 }
+export interface DmsEta {
+  done: boolean
+  /** The larger of the console's own count and the source scan's mail count. */
+  total?: number
+  remaining?: number
+  perHour?: number
+  etaSeconds?: number
+  basedOnMinutes?: number
+  asOf?: number
+}
+
 export interface DmsMetricsResponse {
   data: DmsMetrics | null
   ageSeconds: number | null
+  /** From the import's own pace across its console readings; null when there is too little to go on. */
+  eta?: DmsEta | null
 }
 
 // The DMS counters live only in Google's console; the server scrapes them
 // into a cache (dms_migrate --status) and serves the last read here.
-export async function fetchDmsMetrics(): Promise<DmsMetricsResponse> {
-  return getJSON<DmsMetricsResponse>('/api/dms_metrics')
+export async function fetchDmsMetrics(accountId?: number | string): Promise<DmsMetricsResponse> {
+  const account = accountId !== undefined && accountId !== null ? `?account=${encodeURIComponent(String(accountId))}` : ''
+  return getJSON<DmsMetricsResponse>(`/api/dms_metrics${account}`)
 }
 
 export interface JobResult {
@@ -511,6 +541,11 @@ export interface HostServices {
   units: HostUnit[]; oom: string[]; deployed_commit: string
   /** What a restart would kill right now; a restart is refused while non-empty. */
   busy: string[]
+  releaseCheck?: {
+    backend: { commit: string | null; checked: number; total: number; mismatches: string[]; error: string } | null
+    workspace: { commit: string | null; checked: number; total: number; mismatches: string[]; error: string } | null
+    originalUiSha256: string | null
+  }
 }
 export const fetchHostServices = () => hostJSON<HostServices>('/api/host/services')
 export const restartHostUnit = (unit: string) =>
@@ -745,8 +780,8 @@ export interface QueueSnapshot {
  *  freed by the OTHER server process (api_server.py's migrate) has no
  *  in-process hook to fire, so without a poll the queue would look stuck
  *  until somebody happened to run a webui job. */
-export function fetchQueue(): Promise<QueueSnapshot> {
-  return getJSON<QueueSnapshot>('/api/queue')
+export function fetchQueue(accountId?: number): Promise<QueueSnapshot> {
+  return getJSON<QueueSnapshot>(`/api/queue${accountId ? `?account=${accountId}` : ''}`)
 }
 
 export async function cancelQueued(id: number): Promise<SeedResult> {
@@ -805,7 +840,7 @@ export interface SeedOptions {
   /** Files owned OUTSIDE the source org (by the target admin), shared into each
    *  user -- runs seed_external_shares.py instead of the corpus. */
   externalOwnedPerUser?: string
-  /** Messages per user. Blank scales with the chosen size. */
+  /** Emails per user. Blank scales with the chosen size. */
   mail?: string
   /** Events per user. Blank scales with the chosen size. */
   events?: string
@@ -1104,6 +1139,40 @@ export interface SharedDriveStats {
   unreadable: number
   failed: number
 }
+
+export interface ConfigurationRead<T> {
+  status: 'read' | 'unreadable' | 'missing'
+  value?: T
+  error?: string
+  checkedAt?: string
+}
+export interface GroupConfiguration {
+  source: string; target: string; exists: boolean
+  status: 'matched' | 'different' | 'not_checked'
+  differences: { field: string; source: unknown; target: unknown }[]
+  blocked: string[]
+  operations: { kind: string; body?: Record<string, unknown>; email?: string; role?: string }[]
+  settings?: { source: ConfigurationRead<Record<string, unknown>>; target: ConfigurationRead<Record<string, unknown>> }
+  members?: { source: ConfigurationRead<{ email?: string; role?: string }[]>; target: ConfigurationRead<{ email?: string; role?: string }[]> }
+  metadata?: { source: Record<string, string>; target: Record<string, string> }
+  aliases?: { source: string[]; target: string[] }
+}
+export interface ConfigurationReport {
+  sourceDomain: string; targetDomain: string; checkedAt: string; planHash: string
+  groups: GroupConfiguration[]
+  targetOnlyGroups?: string[]
+  groupInventory: { source: ConfigurationRead<unknown[]>; target: ConfigurationRead<unknown[]> }
+  storage: { source: string; target: string
+    sourceQuota: ConfigurationRead<Record<string, string | null>>
+    targetQuota: ConfigurationRead<Record<string, string | null>>
+    targetMinusSourceBytes: Record<string, string | null>
+  }[]
+  storagePolicy: { status: string; items: string[]; reason: string }
+  limits: string[]
+  applyResults?: { target: string; kind: string; status: string; error?: string }[]
+}
+export const fetchConfigurationReport = (accountId: number) =>
+  getJSON<{ report: ConfigurationReport | null }>(`/api/configuration-report?account=${accountId}`)
 
 export async function fetchSharedDrives(): Promise<SharedDriveStats | null> {
   const data = await getJSON<{ error: string; sharedDrives: SharedDriveStats }>(

@@ -17,10 +17,8 @@ What it compares
 ----------------
 The *effective* grant set: who can reach this file, and in what role. Not the
 implementation. A grant that was inherited from a parent folder on the source
-and was recreated directly on the target counts as preserved, because the
-person's access is identical -- and `recreate_inherited_acls` exists precisely
-to make that choice, so an audit that treated the two shapes as different
-would fail a run that did exactly what it was told.
+and is the item's own on the target counts as preserved, because the person's
+access is identical: a copy that waits outside its colleague's folder has them so.
 
 Owner rows are excluded on both sides. The target file is owned by the target
 user by construction, and reporting that as a difference would bury the real
@@ -39,6 +37,7 @@ account.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import logging
 import os
@@ -50,11 +49,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from auth import AuthManager        # noqa: E402
 from config import FOLDER_MIME, Settings   # noqa: E402
 from db import MigrationDB          # noqa: E402
+from people_left import ended_there  # noqa: E402
 
 log = logging.getLogger("acl_audit")
 
 FIELDS = ("nextPageToken,files(id,name,mimeType,shared,"
-          "permissions(id,type,role,emailAddress,domain,deleted))")
+          "permissions(id,type,role,emailAddress,domain,deleted,expirationTime,view))")
 
 
 def _grant_key(perm: dict, translate, source_domain: str = "",
@@ -64,10 +64,12 @@ def _grant_key(perm: dict, translate, source_domain: str = "",
 
     `id` is tenant-local and meaningless across a migration; `permissionDetails`
     describes how the grant arrived, not what it confers. What remains is who
-    and what role -- which is the thing a user would notice changing.
+    and what role -- which is the thing a user would notice changing -- and
+    until when: access that ends is not access for good (lesson 230). Somebody
+    who only sees that a closed folder is there has no access to it (lesson 256).
     """
     role = perm.get("role")
-    if role == "owner":
+    if role == "owner" or perm.get("view") == "metadata":
         return None
     ptype = perm.get("type")
     email = (perm.get("emailAddress") or "").lower()
@@ -80,7 +82,8 @@ def _grant_key(perm: dict, translate, source_domain: str = "",
     if ptype == "user" or ptype == "group":
         if not email:
             return None
-        return (ptype, translate(email) or email, role)
+        end = (perm.get("expirationTime") or "")[:16]
+        return (ptype, translate(email) or email, f"{role} until {end}" if end else role)
     if ptype == "domain":
         domain = (perm.get("domain") or "").lower()
         # The engine rewrites a domain-wide grant to follow the tenant
@@ -125,6 +128,8 @@ def audit_user(auth: AuthManager, db: MigrationDB, settings: Settings,
         return db.resolve_identity(email)
 
     src_dom, tgt_dom = settings.source_domain, settings.target_domain
+    # Named on nothing in the old Workspace any more: that only the copy names them says nothing (lesson 246).
+    gone = functools.cache(lambda who: ended_there(auth, db, settings, who) is False)
 
     def key(perm: dict) -> tuple | None:
         return _grant_key(perm, translate, src_dom, tgt_dom)
@@ -194,7 +199,7 @@ def audit_user(auth: AuthManager, db: MigrationDB, settings: Settings,
         result["grants_matched"] += len(want & got)
         result["unmapped_grantees"] += len(unmapped)
 
-        missing, extra = want - got, got - want
+        missing, extra = want - got, {k for k in got - want if not gone(k[1])}
         result["missing_grants"] += len(missing)
         result["extra_grants"] += len(extra)
         if not missing and not extra:

@@ -35,7 +35,9 @@ other.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import os
 import stat
 from typing import Optional
@@ -145,3 +147,86 @@ def credentials_from_dict(data: dict):
         client_secret=data.get("client_secret"),
         scopes=data.get("scopes"),
     )
+
+
+# -- one token per user (SOURCE_AUTH=user: no source admin) ---------------------------------------------------
+# Each user's own grant, one file per address under the account's key directory, mode 0600 in a 0700 directory. One that
+# Google no longer accepts is set aside under another ending (user_signin.tried): whoever it belongs to cannot be read, as if
+# they had never signed in, and it is kept because an app blocked by mistake works again with the same one.
+REFUSED = ".refused"
+
+
+def _user_path(directory: str, email: str, ending: str = ".json") -> str:
+    email = email.strip().lower()
+    if not email or "/" in email or email.startswith("."):
+        raise ValueError(f"not an address: {email!r}")
+    return os.path.join(directory, email + ending)
+
+
+def save_user(directory: str, email: str, data: dict) -> None:
+    os.makedirs(directory, exist_ok=True)
+    os.chmod(directory, stat.S_IRWXU)
+    new = _user_path(directory, email, ".new")      # whole or not at all: a run can read it at this moment
+    fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+    os.replace(new, _user_path(directory, email))
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(_user_path(directory, email, REFUSED))
+
+
+def load_user(directory: str, email: str, ending: str = ".json") -> Optional[dict]:
+    path = _user_path(directory, email, ending)
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def rename_user(directory: str, was: str, now: str) -> None:
+    """The account behind a sign-in is called something else now: the sign-in goes by that name, working or set aside."""
+    for ending in (".json", REFUSED):
+        data = load_user(directory, was, ending)
+        if data:
+            save_user(directory, now, {**data, "account": now, "domain": now.rpartition("@")[2]})
+            if ending == REFUSED:
+                set_aside(directory, now, True)
+            os.remove(_user_path(directory, was, ending))
+
+
+def set_aside(directory: str, email: str, refused: bool) -> None:
+    """Google no longer accepts this sign-in, or does again."""
+    ends = (".json", REFUSED) if refused else (REFUSED, ".json")
+    with contextlib.suppress(FileNotFoundError):      # signed in again meanwhile
+        os.replace(*(_user_path(directory, email, end) for end in ends))
+
+
+def forget_users(directory: str, revoke=None) -> list[str]:
+    """Take back every person's sign-in: revoked at Google, then deleted here. A revoke that fails still deletes --
+    without the file this server cannot use the grant. Returns the addresses."""
+    if revoke is None:
+        import urllib.parse
+        import urllib.request
+
+        def revoke(token: str) -> None:
+            urllib.request.urlopen(urllib.request.Request(
+                "https://oauth2.googleapis.com/revoke", urllib.parse.urlencode({"token": token}).encode()), timeout=30).close()
+    gone = set()
+    for ending in (".json", REFUSED, ".new"):
+        for who in signed_in(directory, ending):
+            try:
+                token = (load_user(directory, who, ending) or {}).get("refresh_token")
+                if token:
+                    revoke(token)
+            except Exception:      # noqa: BLE001 - already withdrawn, or Google unreachable
+                logging.getLogger(__name__).info("could not revoke the sign-in of %s at Google", who, exc_info=True)
+            os.remove(_user_path(directory, who, ending))
+            gone.add(who)
+    return sorted(gone)
+
+
+def signed_in(directory: str, ending: str = ".json") -> list[str]:
+    """Every user who has signed in, by address; with REFUSED, those whose sign-in Google no longer accepts."""
+    if not os.path.isdir(directory):
+        return []
+    return sorted(n[:-len(ending)] for n in os.listdir(directory) if n.endswith(ending))

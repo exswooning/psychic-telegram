@@ -51,7 +51,10 @@ DRIVE_SCOPE = [
               "Mirrored depth-first; cycle- and depth-guarded"),
     ScopeItem("drive", "Binary files (PDF, video, Office, images, archives)", FULL,
               "Byte-for-byte; source md5Checksum verified against target"),
-    ScopeItem("drive", "File names, descriptions, starred flag", FULL, ""),
+    ScopeItem("drive", "File names, descriptions, starred flag", FULL,
+              "A star, and the colour somebody gave a folder, are their own: what they put on a colleague's "
+              "item or in a shared drive is set for them once that item is there and open to them. One on an "
+              "outsider's file that stays with its owner is not"),
     ScopeItem("drive", "modifiedTime on files and folders", FULL,
               "Set explicitly so 'sort by modified' stays meaningful"),
     ScopeItem("drive", "Google Docs / Sheets / Slides / Drawings", PARTIAL,
@@ -69,7 +72,10 @@ DRIVE_SCOPE = [
               "On by default (MIGRATE_COMMENTS=false turns it off). The API cannot author a "
               "comment as someone else, so every migrated comment is written "
               "by the target user with the original author and date prefixed "
-              "into the text. Suggestions (tracked changes) are not covered"),
+              "into the text. Suggestions (tracked changes) are not covered. "
+              "A catch-up brings new and edited comments too, except where "
+              "somebody outside can open the copy: Google decides whom it "
+              "emails about a comment, so those are named for a person"),
     ScopeItem("drive", "Shortcuts", FULL,
               "Two-pass: deferred until the shortcut's target has migrated"),
     ScopeItem("drive", "Direct ACLs (reader / commenter / writer / organizer)", FULL,
@@ -78,14 +84,17 @@ DRIVE_SCOPE = [
     ScopeItem("drive", "Timed shares (expirationTime)", FULL,
               "Carried onto the new grant. Drive only accepts an expiry on "
               "user/group grants between now and a year out; one outside that "
-              "window is dropped with a warning rather than failing the grant"),
+              "window is dropped with a warning rather than failing the grant. "
+              "Where Google takes no end date at all, the share goes without "
+              "one and the check names it"),
     ScopeItem("drive", "Drive links inside migrated mail", PARTIAL,
               "A Drive URL names a file by id, and files.copy mints a new one, "
               "so a copied link still points at the source file and dies with "
               "the source tenant. REWRITE_DRIVE_LINKS is ON by default and "
-              "repoints them as the mail passes through -- Drive must migrate "
-              "first, and the engine refuses to start otherwise rather than "
-              "quietly copying dead links. Mail migrated BEFORE rewriting was "
+              "repoints them as the mail passes through. An email that comes "
+              "before a file it names is replaced once that file has a copy; "
+              "beside Google's import it is held back until then. Mail "
+              "migrated BEFORE rewriting was "
               "switched on cannot be fixed in place (Gmail cannot edit a "
               "delivered message); REDO_UNREWRITTEN_LINKS replaces those "
               "copies instead, which is destructive and opt-in. Links held by "
@@ -114,7 +123,13 @@ DRIVE_SCOPE = [
               "Dropped and logged SKIPPED_UNMAPPED_IDENTITY. A high count "
               "usually means an incomplete identity_map, not a real change"),
     ScopeItem("drive", "Inherited (folder-derived) permissions", FULL,
-              "Not copied per-file; re-derived from the migrated parent folder"),
+              "Not given to each file again: the migrated folder lets the same people in. A copy that waits "
+              "outside its colleague's folder has them as its own shares meanwhile"),
+    ScopeItem("drive", "Folders only chosen people may open (limited access)", FULL,
+              "The copy is closed before anybody is let in and anything goes in, and follows when the old one is closed or "
+              "opened later. One Google would not close is not made, and nothing of it is left open. A single file that "
+              "Google itself closed (nobody else can close one) lies in a closed folder \"Limited access\" beside its "
+              "neighbours. A folder nobody Bitport works as may open is named (SKIPPED_LIMITED)"),
     ScopeItem("drive", "File ownership", PARTIAL,
               "The target user genuinely owns everything that lands, in both "
               "modes. What is NOT possible is transferring the *original* "
@@ -122,7 +137,10 @@ DRIVE_SCOPE = [
               "between organisations in either direction (verified directly: "
               "403 insufficientFilePermissions), so target files are new "
               "objects with new IDs. Any link to the old file ID stays "
-              "pointed at the source tenant"),
+              "pointed at the source tenant. What somebody hands to a colleague in the old Workspace after it was migrated is "
+              "followed: its one copy goes on and the new owner may edit it, or the new owner gets a copy of their own. Google "
+              "would write to the new owner if Bitport made them the copy's owner, so that is a person's step; the client's "
+              "report names each"),
     ScopeItem("drive", "Google Forms, Sites, Jamboard, Maps, Fusion Tables", PARTIAL,
               "No export representation, so download_upload logs "
               "SKIPPED_UNEXPORTABLE. TRANSFER_MODE=server_side copies them "
@@ -132,12 +150,13 @@ DRIVE_SCOPE = [
     ScopeItem("drive", "Apps Script projects", PARTIAL,
               "Exported as JSON only. Container-bound scripts lose their binding"),
     ScopeItem("drive", "Shared Drives (Team Drives)", PARTIAL,
-              "Migrated by shared_drives.py, which reuses the Drive engine "
-              "against a corpora='drive' traversal. Drive-level membership "
-              "(organizer/fileOrganizer/writer/commenter/reader) is restored "
-              "organizer-first. Group and domain grants on a drive are NOT "
-              "recreated — they need the group provisioned on the target "
-              "first, and are logged SKIPPED_NOT_A_USER"),
+              "Files, folders, the drive's name, its members with their "
+              "roles (people, groups, everyone in the domain) and who may "
+              "open, download and share what is in it. A catch-up brings "
+              "along what changed there since. NOT carried: the drive's "
+              "colour and picture, and who hid it from their own list. A "
+              "group with no group in the new Workspace is named "
+              "(SKIPPED_NOT_A_USER), and so is a drive nobody can be read as"),
     ScopeItem("drive", "Shared-with-me files owned by a COLLEAGUE", NONE,
               "Skipped when OWNED_ONLY=true (default), and correctly so: the "
               "owner's own migration carries the file, and the recipient's "
@@ -156,10 +175,13 @@ DRIVE_SCOPE = [
     ScopeItem("drive", "Trashed items", NONE,
               "Excluded by the trashed=false query filter"),
     ScopeItem("drive", "DLP / copy-protected files", NONE,
-              "capabilities.canDownload=false. Logged SKIPPED_NO_DOWNLOAD"),
+              "Google gives them to nobody (capabilities.canDownload=false). Named on the migration page and in the "
+              "client's report, and migrated by the next catch-up once their owner allows it (SKIPPED_NO_DOWNLOAD). "
+              "So is what no API copies, with how its owner brings it over: Sites, My Maps, Google Earth projects "
+              "(config.BY_HAND)"),
     ScopeItem("drive", "Drive labels", NONE,
               "Drive Labels API not implemented. Custom properties, the star, "
-              "folder colour, creation date, 'viewers cannot download', "
+              "folder colour, creation date, 'viewers (or editors too) cannot download', "
               "'writers can share' and a file's lock ARE carried"),
     ScopeItem("drive", "Activity log / audit trail", NONE,
               "Source-tenant history is not transferable"),
@@ -192,7 +214,9 @@ GMAIL_SCOPE = [
     ScopeItem("gmail", "Starred, Important, and Category assignments", FULL,
               "System labels share immutable IDs across all mailboxes"),
     ScopeItem("gmail", "User labels, nesting and colours", FULL,
-              "Created parent-first so 'Clients/Acme/2024' resolves correctly"),
+              "Created parent-first so 'Clients/Acme/2024' resolves correctly; one "
+              "the user hid stays hidden. A name, a colour or that choice changed "
+              "later in the old mailbox follows"),
     ScopeItem("gmail", "Conversation threading", FULL,
               "Each message after a conversation's first is inserted into the "
               "target thread that first copy started (threadId), one "
@@ -213,7 +237,8 @@ GMAIL_SCOPE = [
               "Criteria (from/to/subject/query) copied verbatim, not identity- "
               "mapped — a criteria string can combine conditions in ways that "
               "aren't safe to pattern-match and rewrite. Label add/remove "
-              "actions are remapped the same way message labels are"),
+              "actions are remapped the same way message labels are. One "
+              "deleted or edited later in the old mailbox ends in the new one"),
     ScopeItem("gmail", "Signatures", PARTIAL,
               "On by default (MIGRATE_GMAIL_SETTINGS=false turns it off). Addresses inside the "
               "signature that have an identity_map entry are rewritten to their "
@@ -230,11 +255,13 @@ GMAIL_SCOPE = [
     ScopeItem("gmail", "Vacation responder", FULL,
               "On by default (MIGRATE_GMAIL_SETTINGS=false turns it off), including its "
               "schedule. Off is the default on a new mailbox, so a "
-              "responder that was never enabled copies nothing"),
+              "responder that was never enabled copies nothing. One changed or "
+              "switched off later follows"),
     ScopeItem("gmail", "Delegates and forwarding addresses", PARTIAL,
               "On by default (MIGRATE_GMAIL_SETTINGS=false turns it off). Delegate addresses "
               "go through the same identity map as signatures; one with no "
-              "target mapping is dropped and counted rather than invented. "
+              "target mapping is dropped and counted rather than invented, and "
+              "one taken off the old mailbox later is taken off the new one. "
               "Forwarding addresses are recreated but arrive UNVERIFIED by "
               "Google's own design — auto-forwarding to one only turns on "
               "target-side once the target confirms it, which a migration "
@@ -260,42 +287,50 @@ CALENDAR_SCOPE = [
               "Listed with singleEvents=false so the rule survives intact "
               "instead of expanding into thousands of standalone events"),
     ScopeItem("calendar", "Modified instances of a series", PARTIAL,
-              "Reconciled by matching originalStartTime against the new target "
-              "series, then patched with sendUpdates='none'. Instances whose "
-              "master failed are logged SKIPPED_ORPHAN_EXCEPTION"),
+              "A day changed or cancelled on its own is found on the target "
+              "series by its original start and patched with "
+              "sendUpdates='none'. A day the user is invited to without the "
+              "series arrives as an event of its own; one whose series failed "
+              "is tried again with it. A changed day keeps the guests of its "
+              "series"),
     ScopeItem("calendar", "Attendees and their RSVP status", FULL,
               "responseStatus preserved — nobody is re-asked to accept a "
               "meeting they already accepted"),
     ScopeItem("calendar", "Start/end times, time zones, all-day events", FULL, ""),
-    ScopeItem("calendar", "Reminders, visibility, transparency, colour", FULL, ""),
+    ScopeItem("calendar", "Reminders, visibility, transparency, colour", FULL,
+              "And what guests may do with an event, also when it is changed later"),
     ScopeItem("calendar", "extendedProperties (third-party app metadata)", FULL, ""),
     ScopeItem("calendar", "Drive links in event descriptions", PARTIAL,
               "Same rot as mail: 'agenda is in <drive link>' names a file that "
               "dies with the source tenant. Rewritten on copy under "
               "REWRITE_DRIVE_LINKS. Unlike mail an event can be edited, so "
-              "repair_calendar_links.py fixes already-migrated events in "
-              "place -- no delete-and-recreate, and idempotent by "
-              "construction. Chat messages and links inside Drive documents "
-              "are still NOT rewritten"),
+              "the check names a link whose file came later and the repair "
+              "after it corrects that link in place; "
+              "repair_calendar_links.py does it for all of them at once. "
+              "Links in chat messages are still NOT rewritten"),
     ScopeItem("calendar", "Drive attachments on events", PARTIAL,
               "Remapped through id_mapping. Dropped if the underlying file has "
               "not migrated — a dead link is worse than none. Migrate Drive first"),
     ScopeItem("calendar", "Secondary calendars owned by the user", FULL,
-              "On by default (MIGRATE_SECONDARY_CALENDARS=false turns it off): each owned "
-              "calendar is recreated on the target and its events imported "
-              "into it. Only calendars the user OWNS -- a subscribed calendar "
-              "belongs to someone else and is left to be re-subscribed"),
+              "On by default (MIGRATE_SECONDARY_CALENDARS=false turns it off): each is "
+              "recreated once, with its owner, and its events imported into it, in "
+              "the colour, under the name and at the place in the list its owner gave it. "
+              "A new name or description follows, and an event put on another "
+              "calendar is moved there. Whoever else manages or follows a "
+              "calendar follows its copy (see the next row)"),
     ScopeItem("calendar", "Subscribed / shared calendars", PARTIAL,
               "Re-followed at the end of every run with the same colour and "
-              "name: a colleague's calendar through identity_map, a migrated "
+              "name, also one the user manages for somebody else: a "
+              "colleague's calendar through identity_map, a migrated "
               "secondary through its mapping, a public one as it is. Only "
               "where the owner's calendar is shared with the user on the "
               "target -- which MIGRATE_CALENDAR_ACLS carries"),
     ScopeItem("calendar", "Calendar sharing ACLs", PARTIAL,
               "On by default (MIGRATE_CALENDAR_ACLS=false turns it off), identity-mapped the "
               "same way Drive ACLs are and inserted with "
-              "sendNotifications=false; unmapped internal users are dropped "
-              "and logged rather than leaked. The source reads them under "
+              "sendNotifications=false; whoever manages a calendar manages its "
+              "copy, and a share changed or ended later follows. Unmapped "
+              "internal users are dropped and logged rather than leaked. The source reads them under "
               "calendar.acls.readonly, so the source grant stays read-only"),
     ScopeItem("calendar", "Room and equipment resources", PARTIAL,
               "With MIGRATE_RESOURCES, rooms are recreated on the target -- "
@@ -336,8 +371,13 @@ IDENTITY_SCOPE = [
               "SETTINGS -- who can post, who reads the archive, moderation -- "
               "are not copied: they need the Groups Settings API, so the "
               "target's defaults apply, which are more restrictive rather "
-              "than less. Needs admin.directory.group granted on the target"),
-    ScopeItem("identity", "Org units, aliases, admin roles, licences", NONE,
+              "than less. A catch-up brings a group or a member added since, "
+              "and takes nobody out: who left a group is named on the list "
+              "before a domain switch. Needs admin.directory.group granted on the target"),
+    ScopeItem("identity", "Extra addresses (email aliases)", PARTIAL,
+              "Only one Workspace can have a domain, so an address on it can only be given in the new one after the domain "
+              "switch: then one click gives each to whoever had it (switch_addresses.py). Those on another domain are named, not given"),
+    ScopeItem("identity", "Org units, admin roles, licences", NONE,
               "Directory provisioning concern, not a data-migration concern"),
 ]
 
@@ -347,21 +387,23 @@ IDENTITY_SCOPE = [
 OTHER_SCOPE = [
     ScopeItem("other", "Google Contacts (personal)", PARTIAL,
               "On by default (MIGRATE_CONTACTS=false turns it off): names, emails, phones, "
-              "organisations, addresses, birthdays, URLs and contact-group "
-              "membership, and each contact's own photo (not the drawn letter "
+              "organisations, addresses, birthdays and other dates, notes, URLs, chat "
+              "names, relations, custom fields, labels and the star (both follow later), and each contact's own photo (not the drawn letter "
               "avatar). The auto-collected 'Other contacts' list cannot be "
               "written to at all — it refills on its own as mail is sent"),
     ScopeItem("other", "Directory contacts", NONE,
               "Not personal data; they come from the target tenant's own "
               "directory once accounts exist"),
     ScopeItem("other", "Google Tasks", PARTIAL,
-              "On by default (MIGRATE_TASKS=false turns it off): lists, tasks, notes, due "
-              "dates, completion state and parent/child nesting. `updated` is "
+              "On by default (MIGRATE_TASKS=false turns it off): lists, tasks in their order "
+              "(a new order follows), notes, the Drive links in them, due dates, completion state and parent/child nesting. A task "
+              "assigned from a Doc or Chat arrives as the user's own. `updated` is "
               "server-assigned, so every task shows today as last-modified — "
               "cosmetic, since the dates people read (due, completed) survive"),
     ScopeItem("other", "Google Keep", NONE, "Keep API is admin-export only"),
     ScopeItem("other", "Google Chat spaces and messages", PARTIAL,
-              "On by default (MIGRATE_CHAT=false turns it off). Named spaces are recreated in "
+              "Off by default (MIGRATE_CHAT=true, or naming chat for one run, turns it on). "
+              "Named spaces are recreated in "
               "import mode and each message is replayed as its ORIGINAL "
               "sender, so a group conversation stays attributable rather than "
               "collapsing into one voice. In import mode each message keeps "

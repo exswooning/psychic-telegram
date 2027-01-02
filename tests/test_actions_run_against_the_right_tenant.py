@@ -19,6 +19,7 @@ The transcript landed in logs/jobs/_none/ rather than logs/jobs/66/,
 which is what made it visible: the run had no account at all.
 """
 import webui
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 
 def _cfg(monkeypatch):
@@ -77,7 +78,7 @@ class TestTheRouteUsesIt:
     def _src(self):
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        return open(os.path.join(root, "webui.py"), encoding="utf-8").read()
+        return server_source.source("webui")
 
     def _block(self):
         import inspect

@@ -8,12 +8,15 @@
 import React, { useEffect, useState } from 'react'
 import { MenuItem, TextField } from '@mui/material'
 import { fetchMe, fetchMigrations, MigrationRow } from '@/api/controlPlane'
-import { chooseMigration, CHANGED } from '@/api/migration'
+import { CHANGED, switchMigration } from '@/api/migration'
+import { ownName } from '@/utils/accountLabel'
 
-const label = (m: MigrationRow) =>
-  m.sourceDomain || m.targetDomain
-    ? `${m.sourceDomain || 'source not chosen'} → ${m.targetDomain || 'destination not chosen'}`
-    : m.accountName
+const label = (m: MigrationRow) => {
+  if (!m.sourceDomain && !m.targetDomain) return m.accountName
+  const pair = `${m.sourceDomain || 'old Workspace not chosen'} → ${m.targetDomain || 'new Workspace not chosen'}`
+  const own = ownName(m.accountName, m.sourceDomain, m.targetDomain)
+  return own ? `${own} (${pair})` : pair
+}
 
 export const MigrationSwitcher: React.FC = () => {
   const [rows, setRows] = useState<MigrationRow[]>([])
@@ -37,11 +40,10 @@ export const MigrationSwitcher: React.FC = () => {
   const known = rows.some((r) => r.accountId === current)
   return (
     <TextField select size="small" value={known ? current : ''} label="Migration"
-               data-testid="migration-switcher" sx={{ minWidth: 260, maxWidth: 420 }}
+               data-testid="migration-switcher" sx={{ flex: '1 1 200px', minWidth: 200, maxWidth: 420 }}
                onChange={(e) => {
                  const id = Number(e.target.value)
-                 chooseMigration(id === login ? null : id)
-                 window.location.reload()
+                 switchMigration(id === login ? null : id)
                }}>
       {rows.map((r) => (
         <MenuItem key={r.accountId} value={r.accountId}>{label(r)}</MenuItem>

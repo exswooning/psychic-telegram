@@ -11,5 +11,7 @@ WorkingDirectory=/root/migration
 Nice=10
 IOSchedulingClass=idle
 ExecStart=/root/migration/.venv/bin/python backup_db.py --keep 3
+# Then gzip logs untouched for 30 days: on a small disk, logs outgrow the ledgers (pack_logs.py).
+ExecStart=/root/migration/.venv/bin/python pack_logs.py
 StandardOutput=append:/root/migration/logs/backup.log
 StandardError=append:/root/migration/logs/backup.log

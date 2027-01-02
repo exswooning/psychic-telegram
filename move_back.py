@@ -32,6 +32,7 @@ from config import MOVED_BACK, Settings
 from db import MigrationDB
 from drive_engine import MOVE_OUT_NEEDS, _grant_key, move_preflight
 from resilience import PermanentAPIError, retry_on_google_error
+from verification_reads import status_of
 
 log = logging.getLogger("move_back")
 
@@ -66,7 +67,17 @@ class MoveBack:
 
     def refusal(self, users: set[str]) -> str | None:
         """A mirror following these users would copy each file straight back to the target."""
+        import domain_guard
         import mirror_scheduler
+
+        for d in (self.settings.source_domain, self.settings.target_domain):
+            if domain_guard.is_government(d or ""):
+                return f"{d} is a government domain: nothing is moved into or out of it"
+        for u in users:
+            why = domain_guard.protected_subject(u) or domain_guard.protected_subject(
+                self.db.resolve_identity(u) or "")
+            if why:
+                return why
 
         m = re.search(r"accounts/(\d+)/", self.settings.db_path or "")
         ms = mirror_scheduler.get_settings(int(m.group(1)) if m else None)
@@ -190,7 +201,7 @@ class MoveBack:
                 return self._done(key, fid, name, src, where)
             except (PermanentAPIError, RuntimeError) as exc:
                 last = exc
-                if "notFound" not in str(exc) and "404" not in str(exc):
+                if "notFound" not in str(exc) and status_of(exc) != 404:
                     break                   # waits in staging; the next run tries again
                 # Its folder is gone from the source: its owner's root, or its drive's.
         return self._fail(key, fid, name, f"out of the target, not yet in place (it waits in "

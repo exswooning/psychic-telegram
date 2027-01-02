@@ -12,6 +12,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import Jobs from './Jobs'
 import * as client from '@/api/client'
 
+vi.mock('@/components/RunTools', () => ({ default: () => null }))
 vi.mock('@/api/client', async () => {
   const actual = await vi.importActual<typeof client>('@/api/client')
   return {
@@ -77,6 +78,15 @@ describe('a protected domain can be declared a sandbox from this page', () => {
   })
 })
 
+describe('what a migration started here covers', () => {
+  it('starts with everything ticked but Chat, which is migrated only when asked for (lesson 218)', async () => {
+    view()
+    fireEvent.click(await screen.findByTestId('tenant-card-source'))
+    expect(await screen.findByRole('checkbox', { name: 'chat' })).not.toBeChecked()
+    for (const s of ['drive', 'gmail', 'calendar', 'contacts', 'tasks']) expect(screen.getByRole('checkbox', { name: s })).toBeChecked()
+  })
+})
+
 describe('the advanced seed options are all present', () => {
   it('exposes every ability the seeder has', async () => {
     await openAdvanced()
@@ -103,7 +113,7 @@ describe('the advanced seed options are all present', () => {
 describe('the advanced options reach runSeed', () => {
   const seed = async () => {
     fireEvent.click(screen.getByTestId('seed-now'))
-    fireEvent.change(await screen.findByLabelText('Reason Code'),
+    fireEvent.change(await screen.findByLabelText('Reason'),
                      { target: { value: 'rehearsal corpus' } })
     fireEvent.change(screen.getByLabelText('type SEED to confirm'),
                      { target: { value: 'SEED' } })

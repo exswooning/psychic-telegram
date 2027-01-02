@@ -56,6 +56,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from config import Settings  # noqa: E402
+from verification_reads import status_of  # noqa: E402
 
 # Everything any engine or the seeder can call. Deliberately the full set
 # rather than "what this run needs": a service toggled on later (contacts,
@@ -88,6 +89,10 @@ REQUIRED_APIS = {
     # A Form rebuilt on the target (native_api.copy_form), read on the source. Live, off on
     # every project: forms.get answered 403 SERVICE_DISABLED for each responses-Sheet note.
     "forms.googleapis.com": "Forms (rebuild a Form)",
+    # Keep notes (keep_engine) and the domain's shared contacts (shared_contacts, the m8 feed). Missing, a run with
+    # Keep on answered "Google Keep API has not been used in project ..." for every user (VM, 29 Nov 2026).
+    "keep.googleapis.com": "Keep (notes)",
+    "contacts.googleapis.com": "Domain shared contacts (m8 feed)",
 }
 
 CLOUD_PLATFORM = "https://www.googleapis.com/auth/cloud-platform"
@@ -249,7 +254,7 @@ def check(key_file: str, project: str) -> dict:
             out[api] = "ENABLED" if r.get("state") == "ENABLED" else "DISABLED"
         except Exception as exc:  # noqa: BLE001
             msg = str(exc)
-            if "PERMISSION_DENIED" in msg or "403" in msg:
+            if "PERMISSION_DENIED" in msg or status_of(exc) == 403:
                 out[api] = "UNKNOWN: no serviceusage permission"
             else:
                 out[api] = f"UNKNOWN: {msg[:70]}"

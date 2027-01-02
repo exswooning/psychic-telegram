@@ -26,6 +26,8 @@ export const workspaceTheme = (dark: boolean) => createTheme(dark ? darkTheme : 
     MuiOutlinedInput: { styleOverrides: { root: { borderRadius: 8 } } },
     MuiTabs: { styleOverrides: { root: { minHeight: 48 }, indicator: { height: 3, borderRadius: '3px 3px 0 0' } } },
     MuiTab: { styleOverrides: { root: { textTransform: 'none', fontWeight: 500, minHeight: 48 } } },
+    // The track is the selected-row tint: with it a bar at 0% reads as full. Grey says "nothing yet".
+    MuiLinearProgress: { styleOverrides: { root: { borderRadius: 5, backgroundColor: dark ? '#3d444f' : '#dde3ec' } } },
     MuiDrawer: { defaultProps: { transitionDuration: { enter: 280, exit: 200 } } },
     MuiDialog: { styleOverrides: { paper: { borderRadius: 24 } } },
     MuiAlert: { styleOverrides: { root: { borderRadius: 12 } } },
@@ -33,6 +35,8 @@ export const workspaceTheme = (dark: boolean) => createTheme(dark ? darkTheme : 
       '*:focus-visible': { outline: '2px solid #4285f4', outlineOffset: 3 },
       'html': { scrollPaddingTop: 150 },
       'body': { fontSynthesis: 'none' },
+      // A table wider than a phone scrolls by itself. It was cut off at the page's edge, with nothing to say there was more.
+      '@media (max-width: 899.95px)': { ':not(.MuiTableContainer-root) > .MuiTable-root': { display: 'block', overflowX: 'auto' } },
       'button, a, input': { WebkitTapHighlightColor: 'transparent' },
       ...workspaceMotion,
     } },

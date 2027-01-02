@@ -21,6 +21,7 @@ import pytest
 import control_plane_db as cpdb
 import job_admission
 from db import MigrationDB
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 
 @pytest.fixture
@@ -56,7 +57,7 @@ class TestNoCallSiteAsksForTheWrongKey:
     def test_the_source_has_no_name_lookups_on_job_rows(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         for fname in ("api_server.py", "webui.py"):
-            src = open(os.path.join(root, fname), encoding="utf-8").read()
+            src = server_source.source(fname[:-3])
             assert 'get("name") in _OWNED_JOB_NAMES' not in src, fname
             assert 'get("name") == "tests"' not in src, fname
 

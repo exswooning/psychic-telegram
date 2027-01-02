@@ -164,11 +164,3 @@ def status(code: str) -> dict:
             "redeemedAt": row["used_at"] or "",
             "redeemedFrom": row["used_from"] or ""}
 
-
-def purge_expired(older_than_s: int = 24 * 3600) -> int:
-    """Spent and expired codes are not secrets, but they are not evidence
-    either. Kept a day so "it said already used" can be checked."""
-    cutoff = _stamp(-older_than_s)
-    with cpdb.rw() as conn:
-        cur = conn.execute("DELETE FROM join_codes WHERE expires_at < ?", (cutoff,))
-        return cur.rowcount

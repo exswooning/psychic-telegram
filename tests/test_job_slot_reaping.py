@@ -16,6 +16,8 @@ import control_plane_db as cpdb
 import job_admission
 from db import MigrationDB
 
+NOBODYS = 2**22 + 1      # a process number no system gives: 4242 was a real program's one day (lesson 298)
+
 
 @pytest.fixture
 def table(monkeypatch):
@@ -106,29 +108,29 @@ class TestOneRunHoldsOneSlot:
 
     def test_the_child_adopts_the_launchers_reservation(self, table):
         job_admission.try_admit(7, "migrate")          # the API server
-        job_admission.record_pid(7, "migrate", 4242)   # after Popen
-        ok, _ = job_admission.adopt_or_admit(7, "migrate", 4242)  # the child
+        job_admission.record_pid(7, "migrate", NOBODYS)   # after Popen
+        ok, _ = job_admission.adopt_or_admit(7, "migrate", NOBODYS)  # the child
         assert ok
         assert len(job_admission.list_active()) == 1
 
     def test_it_adopts_a_reservation_with_no_pid_yet(self, table):
         # The child can win the race and arrive before record_pid.
         job_admission.try_admit(7, "migrate")
-        ok, _ = job_admission.adopt_or_admit(7, "migrate", 4242)
+        ok, _ = job_admission.adopt_or_admit(7, "migrate", NOBODYS)
         assert ok
         rows = job_admission.list_active()
-        assert len(rows) == 1 and rows[0]["pid"] == 4242
+        assert len(rows) == 1 and rows[0]["pid"] == NOBODYS
 
     def test_a_terminal_run_still_reserves_its_own(self, table):
         # No launcher, nothing to adopt.
-        ok, _ = job_admission.adopt_or_admit(7, "migrate", 4242)
+        ok, _ = job_admission.adopt_or_admit(7, "migrate", NOBODYS)
         assert ok
         assert len(job_admission.list_active()) == 1
 
     def test_a_genuinely_different_job_is_not_absorbed(self, table):
         job_admission.try_admit(7, "migrate")
-        job_admission.record_pid(7, "migrate", 4242)
-        ok, _ = job_admission.adopt_or_admit(7, "delta", 5150)
+        job_admission.record_pid(7, "migrate", NOBODYS)
+        ok, _ = job_admission.adopt_or_admit(7, "delta", NOBODYS + 1)
         assert ok
         assert len(job_admission.list_active()) == 2
 
@@ -139,7 +141,7 @@ class TestOneRunHoldsOneSlot:
         job_admission.try_admit(1, "migrate")
         job_admission.record_pid(1, "migrate", os.getpid())
         job_admission.try_admit(2, "migrate")
-        job_admission.record_pid(2, "migrate", os.getppid())
+        job_admission.record_pid(2, "migrate", 1)      # alive, and not what started this process
         ok, msg = job_admission.adopt_or_admit(3, "migrate", os.getpid())
         assert not ok and "capacity" in msg
 
@@ -148,8 +150,25 @@ class TestRecordPidStampsOneRow:
     def test_two_pending_reservations_do_not_share_a_pid(self, table):
         # An unbounded UPDATE stamped every pending row for that pair, which
         # made two different jobs look like one process.
-        job_admission.try_admit(7, "migrate")
-        job_admission.try_admit(7, "migrate")
-        job_admission.record_pid(7, "migrate", 4242)
+        # A second job of one name is refused now (TestOneJobOfANamePerAccount); two names of one account.
+        job_admission.try_admit(7, "discover")
+        job_admission.try_admit(7, "user-tally")
+        job_admission.record_pid(7, "discover", NOBODYS)
         pids = sorted((r["pid"] or 0) for r in job_admission.list_active())
-        assert pids == [0, 4242]
+        assert pids == [0, NOBODYS]
+
+
+class TestOneJobOfANamePerAccount:
+    def test_a_second_copy_is_refused(self, table):
+        assert job_admission.try_admit(5, "dms")[0]
+        ok, why = job_admission.try_admit(5, "dms")
+        assert not ok and why.startswith(job_admission.ALREADY_RUNNING)
+        assert job_admission.try_admit(6, "dms")[0]      # another account is not held back
+
+
+def test_nothing_to_reap_takes_no_write_lock(table, monkeypatch):
+    # It runs every second: an idle API must not lock the control plane to find nothing.
+    job_admission.try_admit(7, "delta")
+    job_admission.record_pid(7, "delta", os.getpid())
+    monkeypatch.setattr(job_admission.cpdb, "rw", lambda *a, **k: pytest.fail("write lock taken"))
+    assert job_admission.reap_dead() == 0

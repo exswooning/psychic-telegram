@@ -169,14 +169,14 @@ python main.py discover --include-mail
 python main.py scope --status NONE          # walk this with stakeholders
 python main.py migrate --dry-run
 python main.py migrate
-python tools/verify.py --samples 50
+python verify.py --samples 50
 ```
 
 Then do the thing that matters most: **run it twice.**
 
 ```bash
 python main.py migrate                      # must be a no-op
-python tools/verify.py
+python verify.py
 ```
 
 If the second run creates anything, idempotency is broken and you are not ready
@@ -213,16 +213,16 @@ before the wave, not after.
 
 ```bash
 python main.py migrate --user a@tenantA.com --user b@tenantA.com
-python tools/verify.py --user a@tenantA.com --user b@tenantA.com
+python verify.py --user a@tenantA.com --user b@tenantA.com
 python main.py report --max-failures 100
 ```
 
 Wave sizes that work: 5 users → 25 → 100 → the rest. Reconcile between each.
 
-`tools/verify.py` exits non-zero on any failed check, so it can gate a pipeline:
+`verify.py` exits non-zero on any failed check, so it can gate a pipeline:
 
 ```bash
-python tools/verify.py --user "$USER_EMAIL" || { echo "HOLD CUTOVER"; exit 1; }
+python verify.py --user "$USER_EMAIL" || { echo "HOLD CUTOVER"; exit 1; }
 ```
 
 ### Why verify.py doesn't trust the audit log
@@ -261,5 +261,5 @@ pytest                                   # full suite, offline, ~6s
 pytest -k idempot -v                     # the restart-safety cluster
 pytest tests/test_gmail_calendar.py -v   # the silent-ingestion guarantees
 python main.py migrate --dry-run         # log every intended write, perform none
-python tools/verify.py --seed 42         # reproducible reconciliation sample
+python verify.py --seed 42         # reproducible reconciliation sample
 ```

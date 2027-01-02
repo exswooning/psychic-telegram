@@ -14,6 +14,8 @@ vi.mock('@/api/controlPlane', () => ({
         open: 1, fixed: 0, lastFixed: null },
       { id: 'drive.mtime', service: 'drive', title: 'Modified time differs', cause: '', fix: '', auto: true,
         open: 0, fixed: 0, lastFixed: null },
+      { id: 'calendar.cancelled_on_source', service: 'calendar', title: 'An event cancelled on the source is still on the target',
+        cause: '', fix: '', auto: false, open: 100, fixed: 2, lastFixed: null, accepted: 'Deleted on the source after the migration' },
     ],
     recent: [],
   }),
@@ -27,6 +29,13 @@ describe('known issues', () => {
     expect(await screen.findByTestId('issue-gmail.labels_added')).toHaveTextContent('4329')
     expect(screen.getByTestId('issue-drive.group_grant')).toHaveTextContent('Needs a person')
     expect(screen.queryByTestId('issue-drive.mtime')).not.toBeInTheDocument()
+  })
+
+  it('shows a kind the operator accepted as accepted, never as needing a person', async () => {
+    render(<KnownIssuesPanel accountId={5} />)
+    const row = await screen.findByTestId('issue-calendar.cancelled_on_source')
+    expect(row).toHaveTextContent('Accepted by you')
+    expect(row).not.toHaveTextContent('Needs a person')
   })
 
   it('says why it happens and how it is fixed', async () => {

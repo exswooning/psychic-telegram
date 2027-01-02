@@ -131,7 +131,7 @@ def probe_drive_read(p: Probe, drive) -> None:
              f"{len(owner_only)}/{len(unshared)} unshared files were owner-only")
 
     # Inline permissions: present, but do they carry permissionDetails? The
-    # engine reads `inherited` from there to honour recreate_inherited_acls.
+    # engine reads `inherited` from there to give each item its own shares.
     inline_ok = sum(1 for f in files if f.get("permissions"))
     p.record("files.list returns permissions inline", "not relied upon",
              PASS if inline_ok == len(files) else FAIL,

@@ -22,6 +22,7 @@ require_admin and require_active_subscription for every write.
 """
 import ast
 import os
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 # Calling any of these means the handler actually refuses an anonymous
 # caller. _gated is included because it enforces on behalf of its callers.
@@ -44,6 +45,23 @@ PUBLIC = {
         "transaction that validates it), expires in 15 minutes, stored only "
         "as a SHA-256, 40 bits of entropy, and rate limited per source "
         "address. See join_codes.py and tests/test_join_codes.py"),
+    "/api/v2/whatsapp/webhook": (
+        "Meta's WhatsApp webhook has no Bitport session. GET is Meta's verify handshake (WHATSAPP_VERIFY_TOKEN, "
+        "compared in constant time); every POST must carry X-Hub-Signature-256, the HMAC of the raw body with the "
+        "app secret, checked before anything is read; only a STATUS from a number in an account's recipients file "
+        "is answered, with that account's update. See client_update.py and the test below"),
+    "/api/v2/signin": (
+        "the link an adminless source's person opens, with no Bitport account: it only redirects to Google's own "
+        "sign-in for that migration's app, and answers 'not active' for an account with a source admin"),
+    "/api/v2/signin/callback": (
+        "Google returns the person here: the state is random, single use and in-process; the token is kept only for "
+        "an address of the source domain that allowed every permission (user_signin.finish). "
+        "tests/test_adminless_api.py checks both"),
+    "/oauth/user-callback": "the same callback at the path the sign-in app's localhost redirect URI names",
+    "/api/v2/client-status/{token}": (
+        "the client's read-only status page, opened with no Bitport account: the token stands in for one -- 32 random "
+        "bytes, only its SHA-256 kept, turned off from the Migration page -- and the page shows progress only, no "
+        "address, domain, name or technical detail (client_link.py, tests/test_client_link.py)"),
 }
 
 
@@ -64,10 +82,42 @@ def test_the_join_code_route_actually_has_those_protections():
     assert "sha256" in inspect.getsource(join_codes._hash)
 
 
+def test_the_whatsapp_webhook_actually_checks_its_caller(monkeypatch, tmp_path):
+    """An unsigned or wrongly signed POST and a wrong verify token are refused before anything is read."""
+    import tempfile
+
+    from starlette.testclient import TestClient
+
+    import api_server
+    import client_update
+    import control_plane_db as cpdb
+    from db import MigrationDB
+    path = tempfile.mktemp(suffix=".db")
+    monkeypatch.setenv("MIGRATION_DB", path)
+    MigrationDB(path)
+    cpdb.apply_migrations()
+    env = tmp_path / "wa.env"
+    env.write_text("WHATSAPP_VERIFY_TOKEN=verify-me\nWHATSAPP_APP_SECRET=app-secret\n")
+    monkeypatch.setattr(client_update, "ENV_FILE", str(env))
+    asked = []
+    monkeypatch.setattr(client_update, "asked", lambda payload: asked.append(payload) or [])
+    with TestClient(api_server.app) as c:
+        url = "/api/v2/whatsapp/webhook"
+        assert c.get(url, params={"hub.mode": "subscribe", "hub.verify_token": "wrong", "hub.challenge": "x"}).status_code == 403
+        ok = c.get(url, params={"hub.mode": "subscribe", "hub.verify_token": "verify-me", "hub.challenge": "42"})
+        assert ok.status_code == 200 and ok.text == "42"
+        assert c.post(url, content=b"{}").status_code == 403
+        assert c.post(url, content=b"{}", headers={"X-Hub-Signature-256": "sha256=00"}).status_code == 403
+        assert not asked, "nothing is read before the signature holds"
+        import hashlib
+        import hmac
+        sig = "sha256=" + hmac.new(b"app-secret", b"{}", hashlib.sha256).hexdigest()
+        assert c.post(url, content=b"{}", headers={"X-Hub-Signature-256": sig}).status_code == 200 and asked == [{}]
+
+
 def _routes():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    tree = ast.parse(open(os.path.join(root, "api_server.py"),
-                          encoding="utf-8").read())
+    tree = ast.parse(server_source.source("api_server"))
     for node in ast.walk(tree):
         if not isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef)):
             continue
@@ -112,8 +162,7 @@ class TestEveryRouteEnforces:
         for r in _routes():
             if r["enforced"] and "Depends(node_auth)" not in r["args"]:
                 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-                src = open(os.path.join(root, "api_server.py"),
-                           encoding="utf-8").read()
+                src = server_source.source("api_server")
                 assert any(e in src for e in ENFORCERS)
                 break
 
@@ -124,7 +173,14 @@ class TestEveryRouteEnforces:
         # protections -- checked by
         # test_the_join_code_route_actually_has_those_protections rather
         # than taken on the reason string's word.
-        assert len(PUBLIC) <= 7
+        # Raised to 8 for /api/v2/whatsapp/webhook (11 Dec 2026), deliberately and once: Meta cannot hold a session,
+        # so the signature carries the protection -- checked by test_the_whatsapp_webhook_actually_checks_its_caller.
+        # Raised to 11 for the adminless sign-in (14 Dec 2026), deliberately and once: a person with no Bitport account
+        # signs in to Google; the state and the domain check carry the protection (tests/test_adminless_api.py).
+        # Raised to 12 for the client's status page (27 Dec 2026), deliberately and once: a client has no Bitport
+        # account; the random token, kept only as its hash and turned off on the Migration page, carries the
+        # protection, and the page shows progress only (tests/test_client_link.py checks both).
+        assert len(PUBLIC) <= 12
         for path, reason in PUBLIC.items():
             assert reason and len(reason) > 15, path
 
@@ -156,7 +212,7 @@ class TestTheRoutesThatActuallyLeaked:
         internet, because operator() turns an absent header into a viewer."""
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "api_server.py"), encoding="utf-8").read()
+        src = server_source.source("api_server")
         assert "def require_reader(" in src
         assert src.count("require_reader(op)") >= 12
 
@@ -275,6 +331,6 @@ class TestTheOperatorClaimCostsASecret:
         # its prefix through timing.
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "api_server.py"), encoding="utf-8").read()
+        src = server_source.source("api_server")
         body = src.split("def _operator_token_ok")[1].split("\ndef ")[0]
         assert "compare_digest" in body

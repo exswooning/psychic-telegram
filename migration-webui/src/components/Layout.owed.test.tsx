@@ -36,6 +36,6 @@ describe('the notification for shares waiting on a colleague', () => {
     expect(item).toHaveTextContent('seeduser141@t.example, seeduser214@t.example, seeduser231@t.example, …')
     expect(item).toHaveTextContent('granted automatically once those colleagues are migrated')
     fireEvent.click(item)
-    expect(navigate).toHaveBeenCalledWith('/migrations/3')
+    expect(navigate).toHaveBeenCalledWith('/migrations/3?tab=checks')
   })
 })

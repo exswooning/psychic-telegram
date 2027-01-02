@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import ast
 import os
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -126,10 +127,12 @@ def _bare_settings_calls(node: ast.AST) -> list[ast.Call]:
 
 
 def _offenders(path: str) -> list[str]:
-    src = open(path, encoding="utf-8").read()
+    return _offenders_src(open(path, encoding="utf-8").read(), os.path.basename(path))
+
+
+def _offenders_src(src: str, name: str) -> list[str]:
     tree = ast.parse(src)
     out: list[str] = []
-    name = os.path.basename(path)
     for fn in ast.walk(tree):
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -150,7 +153,10 @@ class TestNoBareSettingsInAccountAwareCode:
         """
         bad: list[str] = []
         for mod in ACCOUNT_AWARE_MODULES:
-            bad += _offenders(os.path.join(REPO, mod))
+            if mod == "api_server.py":
+                bad += _offenders_src(server_source.source("api_server"), "api_server(+routes)")
+            else:
+                bad += _offenders(os.path.join(REPO, mod))
         assert not bad, (
             "bare Settings() in account-aware function(s):\n  "
             + "\n  ".join(bad)

@@ -31,6 +31,9 @@ DEFAULTS = {"enabled": False, "interval_min": 15, "deletion_mode": "mirror",
             "cap_pct": 2.0, "deletions_paused": False, "enabled_at": None,
             "last_started_at": None, "last_tally_on": None, "updated_at": None,
             "updated_by": None}
+# Why a source without an administrator has none (api_server._adminless): said where it is switched on or started.
+NEEDS_ADMIN = ("The mirror needs an administrator of the old Workspace: without one nobody can say who is new there, or see every "
+               "shared drive. Use \"Keep the new Workspace up to date\" on the Migration page instead: it migrates whatever is new.")
 LAG_INTERVALS = 3
 # Consecutive cycles with errors before the mirror is called failing.
 FAILING_CYCLES = 3
@@ -177,7 +180,8 @@ def lag_since(s: dict, last: dict) -> Optional[float]:
 def enabled_pairs() -> list[dict]:
     try:
         with cpdb.ro() as c:
-            rows = c.execute("SELECT * FROM mirror_settings WHERE enabled=1").fetchall()
+            rows = c.execute("SELECT * FROM mirror_settings WHERE enabled=1 AND account_id NOT IN "      # approved: ended
+                             "(SELECT account_id FROM migration_lifecycle WHERE approved_at IS NOT NULL AND torn_down_at IS NULL)").fetchall()
     except Exception:      # noqa: BLE001
         return []
     return [{**_row(r), "account_id": r["account_id"]} for r in rows]

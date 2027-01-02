@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react'
+import { MailLinkScans } from '../components/MailLinkScans'
+import DeadLinksPanel from '../components/DeadLinksPanel'
 import { useParams } from 'react-router-dom'
 import {
   Alert, Box, Chip, CircularProgress, IconButton, Paper, Stack,
@@ -12,6 +14,7 @@ import {
   fetchMetrics, fetchMyMetrics, MetricsSnapshot, LimiterState,
 } from '@/api/controlPlane'
 import { bytes, latency } from '@/utils/metricsSeries'
+import { itemTypeLabel } from '@/utils/itemTypeLabel'
 
 /** Past this, the page says so rather than presenting an old run as current.
  *  A migration can legitimately be quiet for a while; three days cannot. */
@@ -154,7 +157,7 @@ export const Metrics: React.FC = () => {
   return (
     <Box sx={{ p: 3 }}>
       <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 2 }}>
-        <Typography variant="h5" sx={{ fontWeight: 700 }}>Performance</Typography>
+        <Typography variant="h5" sx={{ fontWeight: 700 }}>Metrics</Typography>
         {loading && <CircularProgress size={16} />}
         <Box sx={{ flex: 1 }} />
         <IconButton size="small" onClick={refresh} aria-label="refresh">
@@ -163,6 +166,18 @@ export const Metrics: React.FC = () => {
       </Stack>
 
       {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+      {m?.metricsScope && <Alert severity="info" sx={{ mb: 2 }}>
+        API metrics: {m.metricsScope}. Process latency is not a combined tenant benchmark.
+      </Alert>}
+      {m?.mailCountCheck && <Alert severity={m.mailCountCheck.blocked ? 'warning' : 'info'} sx={{ mb: 2 }}>
+        {m.mailCountCheck.scope}. Checked {m.mailCountCheck.checkedAt}.
+        {m.mailCountCheck.users.map((u) => <Typography variant="body2" key={u.source}>
+          {u.source}: source {u.sourceMessages?.toLocaleString() ?? 'unknown'};
+          target {u.targetMessages?.toLocaleString() ?? 'unknown'} — {u.verdict}
+        </Typography>)}
+      </Alert>}
+      <MailLinkScans scans={m?.mailLinkScans} />
+      {(scoped ? id : m?.accountId) ? <DeadLinksPanel accountId={scoped ? id : m!.accountId} /> : null}
       {m?.error && (
         <Alert severity="info" sx={{ mb: 2 }} data-testid="metrics-empty">
           {m.error}
@@ -212,30 +227,6 @@ export const Metrics: React.FC = () => {
               {' '}· run elapsed {Math.round(l.elapsedSec)}s
             </Typography>
           </Paper>
-
-          {m.inheritedAcls?.disabled && (
-            <Paper variant="outlined" sx={{ p: 2, mb: 3 }}
-                   data-testid="inherited-acls">
-              <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
-                Sharing is folder-derived on this tenant
-              </Typography>
-              {/* The engine measured the corpus and stopped recreating
-                  folder-inherited grants on every file. That is the right
-                  call here and about 50x less work -- but it changes what a
-                  migration preserves, so it says so rather than only logging
-                  it once at the moment it was decided. */}
-              <Typography variant="body2" color="text.secondary">
-                Files in a shared folder averaged{' '}
-                <strong>{Math.round(m.inheritedAcls.density ?? 0)} inherited
-                grants each</strong>, so those grants are preserved through the
-                copied folder tree instead of being recreated on every file.
-                Access is the same today. A file later moved out of the folder
-                it was shared through would not carry its own sharing with it.
-                Set <code>MIGRATE_INHERITED_ACLS=true</code> to force per-file
-                grants.
-              </Typography>
-            </Paper>
-          )}
 
           {Object.keys(m.limiters).length > 0 && (
             <Paper variant="outlined" sx={{ p: 2, mb: 3 }} data-testid="limiters">
@@ -338,7 +329,7 @@ export const Metrics: React.FC = () => {
                     {m.volume.map((v) => (
                       <TableRow key={`${v.itemType}-${v.status}`}
                                 data-testid={`vol-${v.itemType}-${v.status}`}>
-                        <TableCell sx={{ fontSize: 12 }}>{v.itemType}</TableCell>
+                        <TableCell sx={{ fontSize: 12 }}>{itemTypeLabel(v.itemType)}</TableCell>
                         <TableCell sx={{ fontSize: 12 }}>
                           <Chip size="small" variant="outlined"
                                 color={isFailure(v.status) ? 'error'

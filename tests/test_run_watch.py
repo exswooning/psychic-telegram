@@ -4,7 +4,10 @@ nobody observed is not zero, a clean exit with a failing report is still an
 incident, and one recurring problem is one incident, not a hundred."""
 from __future__ import annotations
 
+import json
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -106,6 +109,20 @@ class TestRunsAreObserved:
         with cpdb.ro() as c:
             rows = c.execute("SELECT rc FROM run_events WHERE event='finished'").fetchall()
         assert [r["rc"] for r in rows] == [-6]
+
+    def test_a_run_over_before_the_first_look_is_on_record_from_its_start(self, cp):
+        """Lesson 285: whoever goes by starts never saw it, and the last catch-up of a small Workspace "had not started"."""
+        argv = ["main.py", "delta", "--account-id", "2", "--services", "drive", "--user", "ann@x.example"]
+        W.record_finished(2, "delta", 0, 100, "2026-09-26T01:00:00.000Z", argv=argv)
+        with cpdb.ro() as c:
+            rows = [dict(r) for r in c.execute("SELECT event, pid, rc, started_at, detail FROM run_events ORDER BY id")]
+        assert [(r["event"], r["pid"], r["rc"]) for r in rows] == [("started", 100, None), ("finished", 100, 0)]
+        assert json.loads(rows[0]["detail"]) == {"users": ["ann@x.example"], "services": ["drive"]}      # as the observer notes it
+        b = Box(); w = b.watcher(); b.jobs = [job()]
+        w.tick()
+        W.record_finished(2, "migrate", 0, 100, argv=["main.py", "migrate"])
+        with cpdb.ro() as c:
+            assert c.execute("SELECT count(*) FROM run_events WHERE job_name='migrate' AND event='started'").fetchone()[0] == 1
 
     def test_a_slot_freed_before_the_exit_waits_for_the_launchers_code(self, cp):
         """Live: main.py releases its slot just before it exits; the observer's
@@ -214,6 +231,13 @@ class TestListRuns:
         W.record_finished(2, "seed", 0, 101)
         assert [r["jobName"] for r in W.list_runs(2)] == ["seed", "migrate"]
 
+    def test_newest_first_with_mixed_timestamp_precision(self, cp):
+        W.record_started(2, "migrate", 100, "2026-09-26T01:00:00Z")
+        W.record_finished(2, "migrate", 0, 100)
+        W.record_finished(2, "verify", 0, 101, started_at="2026-09-26T01:00:00.997Z")
+        run, = W.list_runs(2, limit=1)
+        assert run["pid"] == 101
+
     def test_a_recycled_pid_pairs_each_run_with_its_own_started_event(self, cp):
         """Two separate runs of the same job, same pid, one after another -- not one
         run matched to the wrong started event, and not the two collapsed into one."""
@@ -239,6 +263,30 @@ class TestListRuns:
 
     def test_no_runs_is_an_empty_list_not_an_error(self, cp):
         assert W.list_runs(2) == []
+
+    def test_clean_catch_ups_in_a_row_are_one_row_and_any_other_run_keeps_them_apart(self):
+        """One every half hour filled the History's latest 200 within two days (lesson 215)."""
+        run = lambda name, at, rc=0: {"jobName": name, "startedAt": at, "rc": rc}      # noqa: E731
+        runs = [run("dms", 11, None), run("delta", 10), run("dms", 9), run("delta", 8), run("dms", 7), run("delta", 6),
+                run("delta", 5, 1), run("delta", 4), run("migrate", 3), run("delta", 2)]
+        assert [(r["jobName"], r["startedAt"], r.get("times"), r.get("since")) for r in W.fold_repeats(runs)] == [
+            ("dms", 11, None, None), ("delta", 10, 3, 6), ("dms", 9, 2, 7), ("delta", 5, None, None),
+            ("delta", 4, None, None), ("migrate", 3, None, None), ("delta", 2, None, None)]
+
+
+def test_a_clean_catch_up_of_a_client_on_a_schedule_sends_no_note(cp):
+    """Every half hour is up to 48 a day; one that failed still opens its incident (lesson 215)."""
+    import catch_up
+    b = Box(); b.reports["delta"] = report("PASS"); w = b.watcher()
+
+    def notes(account, pid, rc=0):
+        cp.clear()
+        b.jobs = [job("delta", account, pid)]; w.tick(); b.jobs = []; b.rc = {"delta": rc}; w.tick()
+        return len(cp)
+    catch_up.set_every(2, 0.5, "boss")
+    assert notes(2, 100) == 0
+    assert notes(3, 101) == 1             # no schedule: somebody started it
+    assert notes(2, 102, rc=1) == 1
 
 
 class TestIncidents:
@@ -290,6 +338,39 @@ class TestIncidents:
         a, _ = self._open()
         with pytest.raises(ValueError):
             W.set_status(a, "fixed-ish")
+
+    def test_one_written_for_a_person_stays_the_same_one_until_it_is_closed(self, cp):
+        """A day later a second "Some people have no Drive ..." stood beside the first (lesson 316)."""
+        def say(title="Some people have no Drive", kind="domain_rename"):
+            return W.open_incident(kind=kind, title=title, summary="s", account_id=2, job_name="domain-rename", fingerprint=f"{kind}:2:services")
+        for kind, same in (("domain_rename", True), ("crashed", False)):
+            first, _ = say(kind=kind)
+            with cpdb.rw() as c:
+                c.execute("UPDATE incidents SET last_seen_at='2026-12-01T00:00:00.000Z' WHERE id=?", (first,))
+            again, new = say("Nobody has their Drive", kind)
+            assert (again == first) is same and new is not same
+            assert W.get_incident(again)["title"] == "Nobody has their Drive"      # it says what is true now
+
+    def test_said_by_many_in_the_same_instant_it_is_one(self, cp):
+        """Two people's passes found it at once; each saw that nobody had said it yet."""
+        ready = threading.Barrier(8)
+
+        def say(_):
+            ready.wait()
+            return self._open()[0]
+        with ThreadPoolExecutor(8) as pool:
+            assert len(set(pool.map(say, range(8)))) == 1
+        assert W.list_incidents("open", account_id=2)[0]["occurrences"] == 8
+
+    def test_only_a_refused_migration_or_catch_up_waits_for_a_person(self, cp):
+        def refused(name):
+            W.open_incident(kind="crashed", title=W.NO_START.get(name, f"{name} could not start"), summary="", account_id=2, job_name=name,
+                            fingerprint=f"crashed:2:{name}:2")
+        refused("delta"); refused("verify-tenant")
+        assert [i["title"] for i in W.waiting_for_a_person(2)] == ["A catch-up could not start"]
+        W.open_incident(kind="watch_signins", title="Nobody's sign-in works any more", summary="", account_id=2, job_name="oversight",
+                        fingerprint="oversight:watch_signins:2:nobody")
+        assert [i["title"] for i in W.waiting_for_a_person(2)] == ["Nobody's sign-in works any more"]      # which says why
 
     def test_fingerprints_ignore_the_parts_that_vary(self):
         a = W.normalise("HTTP 403 for tom@x.com file 1A2b3C4d5E6f7G8h9I0j quota 5")
@@ -458,6 +539,14 @@ class TestIncidentsCloseThemselves:
         assert inc["status"] == "resolved" and "exited 0" in inc["note"]
         assert f"RESOLVED #{i} automatically" in open(W.feed_path()).read()
 
+    def test_the_follow_ons_a_failed_run_left_out_close_with_its_next_clean_run(self, cp, tmp_path):
+        """Lesson 220: 15 catch-ups had started their import since, and "dms not started" was still open."""
+        i = self._open("follow_on_skipped", job="delta")
+        W.record_finished(2, "delta", 1, pid=5)
+        assert W.sweep_cleared(self._ledger(tmp_path)) == []
+        W.record_finished(2, "delta", 0, pid=6)
+        assert [x[0] for x in W.sweep_cleared(self._ledger(tmp_path))] == [i]
+
     def test_a_failed_benchmark_closes_when_a_later_report_passes_that_check(self, cp, tmp_path, monkeypatch):
         import run_report
         i = self._open("verdict_fail", fp="verdict:2:migrate:items_per_min_per_worker")
@@ -508,11 +597,34 @@ class TestIncidentsCloseThemselves:
         i = self._open("mirror_lag", job="mirror")
         assert W.sweep_cleared(self._ledger(tmp_path)) == [(i, "the mirror was switched off")]
 
-    def test_dms_not_started_closes_when_a_dms_run_starts(self, cp, tmp_path):
+    def test_dms_not_started_closes_only_once_the_dms_is_really_going(self, cp, tmp_path, monkeypatch):
+        """8 Nov 2026: a DMS stopped a minute after launch, still signing in, closed this as "started", and the
+        hourly retry never asked again. Launching is not evidence; running half an hour, finishing, or a person's
+        Stop is."""
         i = self._open("dms_not_started", job="dms")
         assert W.sweep_cleared(self._ledger(tmp_path)) == []
         W.record_started(2, "dms", 9)
-        assert W.sweep_cleared(self._ledger(tmp_path))[0][0] == i
+        assert W.sweep_cleared(self._ledger(tmp_path)) == []                 # just launched: not yet
+        monkeypatch.setattr(W, "DMS_SETTLE_SEC", 0)
+        assert W.sweep_cleared(self._ledger(tmp_path))[0][0] == i            # still running after the settle time
+
+    def test_a_dms_that_died_on_its_own_leaves_it_open_and_a_clean_finish_closes_it(self, cp, tmp_path):
+        self._open("dms_not_started", job="dms")
+        W.record_started(2, "dms", 9)
+        W.record_finished(2, "dms", -2, pid=9)
+        assert W.sweep_cleared(self._ledger(tmp_path)) == []                 # died: the retry should ask again
+        W.record_started(2, "dms", 10)
+        W.record_finished(2, "dms", 0, pid=10)
+        assert "finished" in W.sweep_cleared(self._ledger(tmp_path))[0][1]
+
+    def test_a_dms_a_person_stopped_closes_it(self, cp, tmp_path):
+        self._open("dms_not_started", job="dms")
+        W.record_started(2, "dms", 77)
+        a = cpdb.begin_action(actor="Ops <ops@x>", actor_role="operator", action="stop job", reason="deploy first",
+                              target="77", params={}, node_id=None, account_id=2)
+        cpdb.finish_action(a, "OK", "stopped pid 77")
+        W.record_finished(2, "dms", -2, pid=77)
+        assert "stopped by" in W.sweep_cleared(self._ledger(tmp_path))[0][1]
 
     def test_the_watcher_sweeps_on_its_own(self, cp, tmp_path):
         box = Box()

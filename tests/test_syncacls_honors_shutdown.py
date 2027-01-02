@@ -54,7 +54,6 @@ def args(**kw):
 
 class FakeSettings:
     dry_run = False
-    recreate_inherited_acls = False
 
     def effective_upload_cap(self):
         return 10**12

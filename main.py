@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures as futures
+import failpoints
 import json
 import logging
 import contextlib
@@ -58,16 +59,20 @@ from calendar_engine import CalendarMigrator
 from chat_engine import ChatMigrator
 from contacts_engine import ContactsMigrator
 import memtrace
+import progress
+import run_phases
 import user_claims
 import config
 from config import Settings
-from db import MigrationDB
+from db import MigrationDB, begun, let_go, mail_account, not_there
 from discovery import print_report, scan_user
 from drive_engine import DriveMigrator
 from gmail_engine import GmailMigrator
 from tasks_engine import TasksMigrator
+from keep_engine import KeepMigrator
 from resilience import DailyQuotaGuard, QuotaExhausted
 from resources import cached_probe, pressure_severe
+from verification_reads import NO_TASKS, no_service, off_there, status_of
 
 log = logging.getLogger("migrate")
 
@@ -103,6 +108,14 @@ class _VerifyQueue:
                 fn(*args)
             except Exception:      # noqa: BLE001 - verify_user already swallows; this is the last net
                 log.exception("verification worker")
+            except BaseException as exc:      # noqa: BLE001
+                # A cooperative Stop reaches a check as VerificationCancelled (a BaseException on
+                # purpose, so per-item collectors cannot swallow it). Left uncaught here it killed
+                # the worker and printed "Exception in thread verify-0" with a full traceback every
+                # time anyone pressed Stop (account 3, 2026-11-02): a normal stop reads as a crash.
+                if type(exc).__name__ != "VerificationCancelled":
+                    raise
+                log.info("verification stopped by operator")
             finally:
                 with self._lock:
                     self._pending -= 1
@@ -180,6 +193,8 @@ def _install_signal_handlers() -> None:
 # licences, one unlicensed account on each side. Two users failed with an
 # HTTP 400 that named no cause anyone could act on.
 _NO_MAILBOX = ("mail service not enabled", "failedprecondition")
+# Calendar's word for it, and for a Calendar switched off for that person: 403 notACalendarUser (lesson 313).
+_NO_CALENDAR = ("must be signed up for google calendar",)
 
 # The SAME root cause, seen from Drive instead of Gmail. An account with no
 # Workspace licence has no Drive either, and drive/v3/files/root answers 401
@@ -213,7 +228,6 @@ _MAYBE_UNLICENSED = ("exhausted", "retries", "active session is invalid")
 # with nothing connecting it back to the licence problem that caused it.
 _NO_TARGET_ACCOUNT = ("invalid_grant", "invalid email or user id")
 
-
 def _licence_of(settings, source_user: str) -> tuple[str | None, str]:
     """That user's licence SKU, or None if they have none. ("", reason) when
     the question could not be answered -- never guessed at."""
@@ -232,13 +246,14 @@ _SERVICE_ITEMS = {
     "gmail": ("message", "draft"),
     "drive": ("file", "folder"),
     "calendar": ("event", "calendar"),
-    "contacts": ("contact", "contact_group"),
+    "contacts": ("contact", "other_contact", "contact_group"),
     "tasks": ("task", "task_list"),
     "chat": ("space", "chat_message"),
+    "keep": ("keep_note",),
 }
 
 
-def reconcile_service_markers(db) -> list[tuple]:
+def reconcile_service_markers(db, only=None) -> list[tuple]:
     """Re-open services that are marked done but migrated nothing and failed.
 
     A service marked done is skipped forever, so a bug that failed one
@@ -248,22 +263,28 @@ def reconcile_service_markers(db) -> list[tuple]:
     carry the bad markers, and those users are stranded exactly as they were.
 
     This clears them: a service claiming completion with zero items of its
-    own types and at least one failure recorded did not complete. Both
+    own types and at least one failure of its own recorded did not complete. Both
     conditions together, deliberately -- zero items alone is the ordinary
     state of a user with no tasks, and clearing that would re-check every
-    empty mailbox on every run forever.
+    empty mailbox on every run forever. Another service's failure is no sign
+    either: one file that never came re-opened their empty to-do lists, with
+    a warning, in every catch-up (lesson 329).
 
     Returns what it re-opened, so a run says it rather than silently
     behaving differently from the last one.
     """
+    from parity_gate import SERVICE_OF
     reopened: list[tuple] = []
     try:
         rows = [r for r in db.all_identities() if r["entity_type"] == "user"]
     except Exception:      # noqa: BLE001 - never block a migration
         return reopened
 
+    selected = {user.lower() for user in only} if only else None
     for row in rows:
         user = row["source_email"]
+        if selected is not None and user.lower() not in selected:
+            continue
         try:
             done = db.services_done(user)
             if not done:
@@ -279,9 +300,11 @@ def reconcile_service_markers(db) -> list[tuple]:
                     (user, *types)).fetchone()["n"]
                 if marks:
                     continue
+                own = [svc, "user", *(t for t, s in SERVICE_OF.items() if s == svc)]
                 fails = db.conn.execute(
                     "SELECT COUNT(*) n FROM audit_log WHERE source_user=? "
-                    "AND status='FAILED'", (user,)).fetchone()["n"]
+                    f"AND status='FAILED' AND item_type IN ({','.join('?' * len(own))})",
+                    (user, *own)).fetchone()["n"]
                 if fails:
                     keep.discard(svc)
                     reopened.append((user, svc))
@@ -297,7 +320,7 @@ def reconcile_service_markers(db) -> list[tuple]:
     return reopened
 
 
-def _services_that_succeeded(services: dict) -> list[str]:
+def _services_that_succeeded(services: dict, there=lambda name: False) -> list[str]:
     """Which services may be recorded as done for this user.
 
     A service is skipped on the next run once it is marked done, so marking
@@ -313,6 +336,10 @@ def _services_that_succeeded(services: dict) -> list[str]:
     done -- the per-item ledger already skips what landed and retries what
     did not, so those users are not stranded. It is the all-or-nothing
     failure that has to stay un-marked.
+
+    `there(name)`: something of theirs is migrated. A run that finds it all there has finished the service too: whose first
+    run ended with another service's failure was never marked for their email, and read "not all of their email was migrated"
+    once their old account had lost it (lesson 316).
     """
     done = []
     for name, stats in (services or {}).items():
@@ -336,11 +363,28 @@ def _services_that_succeeded(services: dict) -> list[str]:
                     and "fail" not in k.lower() and "skip" not in k.lower())
         if moved > 0:
             done.append(name)                 # actually migrated something
-        elif failed == 0 and skipped == 0:
-            done.append(name)                 # nothing at all to process
+        elif failed == 0 and (skipped == 0 or there(name)):
+            done.append(name)                 # nothing at all to process, or nothing new
         # else: moved nothing while items were skipped/failed -> not "done",
         # because "done" in the report reads as "migrated", and it did not.
     return done
+
+
+def _through(engine, stats: dict) -> dict:
+    """What an engine did, unless the old account lost the service meanwhile: that is how it ended then (lesson 316)."""
+    if getattr(engine, "gone", ""):
+        raise RuntimeError(engine.gone)
+    return stats
+
+
+def _service_unreachable(message) -> bool:
+    """The source manifest could not READ one service because the account has no access to it -- a
+    refusal (HTTP 403 PERMISSION_DENIED, an API or scope not enabled), not a fault in the run.
+    Live (account 3, 7 Nov 2026): Chat answered 403 for six users and, read as fatal, took their
+    calendar, contacts and tasks down with it (incident #11)."""
+    low = str(message).lower()
+    return ("permission_denied" in low and status_of(message) == 403) or "has not been used in project" in low \
+        or "service_disabled" in low
 
 
 def is_blocked_externally(exc: Exception) -> bool:
@@ -354,8 +398,26 @@ def is_blocked_externally(exc: Exception) -> bool:
     """
     low = str(exc).lower()
     return (all(k in low for k in _NO_MAILBOX)
+            or all(k in low for k in _NO_CALENDAR)
+            or NO_TASKS in low
             or all(k in low for k in _MAYBE_UNLICENSED)
             or all(k in low for k in _NO_TARGET_ACCOUNT))
+
+
+def _seat_hint(settings) -> str:
+    """When seats are short: the target accounts that hold one without being part of this migration -- a seat to free."""
+    if settings is None:
+        return ""
+    try:
+        import tenant_capacity
+        held = tenant_capacity.seat_holders_outside_migration(settings)
+    except Exception:      # noqa: BLE001 - advice only
+        return ""
+    if not held:
+        return ""
+    return (f"\n\nAccounts on the target that hold a seat but are not part of this migration ({len(held)}): "
+            f"{', '.join(held[:8])}{'...' if len(held) > 8 else ''}. Renaming one for this user reuses its seat at once; "
+            f"deleting one holds the seat about 20 days.")
 
 
 def explain_user_failure(exc: Exception, source_user: str,
@@ -378,7 +440,7 @@ def explain_user_failure(exc: Exception, source_user: str,
                 f"more seats and re-run `provision-users` (or just this "
                 f"migration -- it auto-provisions), or accept that this "
                 f"user stays on the source until there is room. Nothing "
-                f"was migrated for them.")
+                f"was migrated for them." + _seat_hint(settings))
     if all(k in low for k in _NO_MAILBOX):
         return (f"{raw}\n\nThis almost always means the account has no "
                 f"Workspace licence, so Gmail does not exist for it -- the "
@@ -425,6 +487,7 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
     Run the requested services for one user pair. Executed inside a worker
     thread; must never raise.
     """
+    import people_left
     threading.current_thread().name = source_user.split("@")[0][:14]
     result: dict = {"source": source_user, "target": target_user, "services": {}}
     started = time.time()
@@ -453,6 +516,9 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
 
     acceptance = None
     acceptance_enabled = inline_acceptance_enabled(settings,delta=delta,track_status=track_status)
+    from mail_completion import full_mail_check
+    acceptance_services = services if full_mail_check(settings) else services - {"gmail"}
+    acceptance_enabled = acceptance_enabled and bool(acceptance_services)
     prior_status = ""
     if track_status:
         row = db.conn.execute(
@@ -460,6 +526,23 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
             (source_user,)).fetchone()
         prior_status = (row["status"] if row else "") or ""
         db.set_identity_status(source_user, "RUNNING")
+    # A Delta reads only the last days of mail and calendar. For a person whose full copy of one never finished it
+    # finishes nothing: marked done, the next full run skipped them and their older mail never came (lesson 161). Where
+    # Bitport migrates all the mail itself it reads that one whole instead: whoever signed in late, or again, would wait
+    # for a person to start a full run for them (lesson 274). Google's import has its own days, so elsewhere it is said.
+    unread = ({"gmail", "calendar"} & services) - db.services_done(source_user) if delta and \
+        prior_status not in ("DONE", "AWAITING_DMS", "") else set()
+    # What their account in the old Workspace did not have the last time takes one light question now, not a minute of tries.
+    # Once it is there it is read whole: a catch-up's days leave out what came before or meanwhile (lessons 315, 316).
+    off = {s for _, s in not_there(db.conn, source_user)} & services
+    still_off = {s for s in off if off_there(auth, source_user, s) is not False}
+    whole = (set() if getattr(settings, "mail_only_with_links", False) else unread) | (off - still_off)
+    acceptance_services = acceptance_services - still_off
+    acceptance_enabled = acceptance_enabled and bool(acceptance_services)
+    if delta:
+        import account_in_use
+        if account_in_use.in_use(auth, db, source_user, target_user):
+            settings = account_in_use.careful(settings)      # what they removed or edited there stays (lesson 210)
     quota = DailyQuotaGuard(db, target_user, settings.effective_upload_cap())
     checkpoints = track_status and getattr(settings, "migration_checks_enabled", False)
     if checkpoints:
@@ -474,10 +557,30 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
         # file came from whom.
         if db.sources_for_target(target_user) > 1:
             dm.consolidate_under = source_user
-        stats = dm.run(delta=delta)
+        stats = _through(dm, dm.run(delta=delta))
         if checkpoints and not SHUTDOWN.is_set() and not delta:
-            from migration_checks import drive_completion
+            from migration_checks import drive_completion, reopen_missing_mappings
             check = drive_completion(auth, db, settings, source_user, target_user)
+            # Mapped copies that are no longer on the target (an account emptied after the ledger
+            # was written): Bitport forgets the confirmed-gone mappings and walks the user's Drive
+            # once more, so they are copied again instead of being skipped as migrated.
+            if check.get("missingItems"):
+                reopened = reopen_missing_mappings(db, auth.target_drive(target_user), source_user,
+                                                   check["missingItems"])
+                if reopened:
+                    # A repair Bitport made, not a failure: WARNING, so the operator's stop-on-error
+                    # rule and the error watcher do not stop a run for Bitport doing its job.
+                    log.warning("[%s] %d mapped Drive item(s) were gone from the target; mappings "
+                              "forgotten, copying them again", source_user, reopened)
+                    again = DriveMigrator(auth, db, settings, source_user, target_user, quota)
+                    if dm.consolidate_under:
+                        again.consolidate_under = dm.consolidate_under
+                    redo = again.run(delta=delta)
+                    stats["recopied_missing"] = reopened
+                    stats["files"] = stats.get("files", 0) + redo.get("files", 0)
+                    stats["failed"] = stats.get("failed", 0) + redo.get("failed", 0)
+                    check = drive_completion(auth, db, settings, source_user, target_user)
+            check.pop("missingItems", None)      # ids are for the repair above, not the run log
             stats["coverage_check"] = check
             stats["completion_incomplete"] = not check["complete"]
         return stats
@@ -493,16 +596,36 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
                                f"{service} would keep links to the source tenant. It runs once "
                                f"Drive succeeds.")
 
+    # Mail can go to its own account (User map); everything else goes to target_user.
+    mail_user = mail_account(db, source_user, target_user)
+
     def _gmail():
         _held("mail")
-        stats = GmailMigrator(auth, db, settings, source_user, target_user).run(
-            delta=delta, since_epoch_days=delta_days,
-            drive_in_scope="drive" in services)
+        gm = GmailMigrator(auth, db, settings, source_user, mail_user)
+        stats = _through(gm, gm.run(delta=delta and "gmail" not in whole, since_epoch_days=delta_days,
+                                    drive_in_scope="drive" in services))
         # A narrow delta intentionally leaves older mail outside its scope;
         # a full migration must cover every live source ID before completion.
         if (checkpoints or settings.mail_only_with_links) and not SHUTDOWN.is_set() and not delta:
             from migration_checks import mailbox_completion
-            check = mailbox_completion(auth, db, settings, source_user, target_user)
+            check = mailbox_completion(auth, db, settings, source_user, mail_user)
+            # Mapped messages gone from the target (a mailbox emptied after the ledger was written):
+            # the confirmed-gone mappings are forgotten and the mailbox inserted once more, instead
+            # of the user failing the coverage check on every run. Same rule as Drive, above.
+            if check.get("missingItems"):
+                from migration_checks import reopen_missing_messages
+                reopened = reopen_missing_messages(db, auth.target_gmail(mail_user), source_user,
+                                                   check["missingItems"])
+                if reopened:
+                    log.warning("[%s] %d mapped message(s) were gone from the target; mappings "
+                                "forgotten, inserting them again", source_user, reopened)
+                    again = GmailMigrator(auth, db, settings, source_user, mail_user).run(
+                        delta=delta, since_epoch_days=delta_days, drive_in_scope="drive" in services)
+                    stats["recopied_missing"] = reopened
+                    for k in ("inserted", "failed"):      # a failure of the second pass was counted nowhere
+                        stats[k] = stats.get(k, 0) + again.get(k, 0)
+                    check = mailbox_completion(auth, db, settings, source_user, mail_user)
+            check.pop("missingItems", None)
             stats["coverage_check"] = check
             stats["awaiting_dms"] = check.get("awaitingDms", 0)
             stats["completion_incomplete"] = (not check["complete"] and not check.get("handoffReady")) or bool(stats.get("inline_verification_failed"))
@@ -511,13 +634,12 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
     def _calendar():
         _held("calendar")
         updated_min = None
-        if delta:
+        if delta and "calendar" not in whole:
             updated_min = (
                 datetime.now(timezone.utc) - timedelta(days=delta_days)
             ).strftime("%Y-%m-%dT%H:%M:%SZ")
-        return CalendarMigrator(auth, db, settings, source_user,
-                                target_user).run(delta=delta,
-                                                 updated_min=updated_min)
+        cal = CalendarMigrator(auth, db, settings, source_user, target_user)
+        return _through(cal, cal.run(delta=bool(updated_min), updated_min=updated_min))
 
     # Order matters twice over. Drive first, because Gmail rewrites Drive
     # links through the mappings Drive creates. Chat last, because it is the
@@ -526,6 +648,11 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
     plan = [
         ("drive", "drive" in services, _drive),
         ("gmail", "gmail" in services, _gmail),
+        # DMS moves the mail; the settings still need us. Not in a Drive-only pass: a signature's
+        # Drive logo is rewritten against other users' Drive, which an ordered run has by then.
+        ("gmail_settings", "gmail" not in services and bool(services - {"drive"})
+         and getattr(settings, "gmail_settings_without_mail", False) and settings.migrate_gmail_settings,
+         lambda: GmailMigrator(auth, db, settings, source_user, mail_user).run_settings()),
         ("calendar", "calendar" in services, _calendar),
         ("chat", "chat" in services and settings.migrate_chat,
          lambda: ChatMigrator(auth, db, settings, source_user, target_user).run()),
@@ -533,6 +660,8 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
          lambda: ContactsMigrator(auth, db, settings, source_user, target_user).run()),
         ("tasks", "tasks" in services and settings.migrate_tasks,
          lambda: TasksMigrator(auth, db, settings, source_user, target_user).run()),
+        ("keep", "keep" in services and settings.migrate_keep,
+         lambda: KeepMigrator(auth, db, settings, source_user, target_user).run()),
     ]
 
     # What the account does not have, and what is actually broken. Kept
@@ -540,8 +669,25 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
     # result["services"] because _services_that_succeeded reads that to
     # decide what may be marked done -- a dict with no counts in it looks
     # like a clean run to that function.
-    no_access: dict[str, str] = {}
+    no_access: dict[str, str] = {s: "not in the old Workspace" for s in still_off}
+    off_at_source: set[str] = set(still_off)     # off for this person in the old Workspace, not a licence missing in the new one
     failures: dict[str, str] = {}
+    unlicensed = ""      # why nothing more is tried for them: their new account has no licence
+
+    def lacks(name: str) -> bool:
+        """Google says that their old account does not have it: on the record from now on, and the rest goes on."""
+        if not off_there(auth, source_user, name):
+            return False
+        some = begun(db.conn, source_user, name)
+        no_access[name] = (f"{source_user} has no {people_left.CALLED[name]} in the old Workspace{' any more' if some else ''}: "
+                           "no licence there, or it is switched off for them"
+                           + ("" if not some else ". What was migrated before stays" if name in db.services_done(source_user)
+                              else ". Not all of it was migrated before"))
+        db.log_audit(source_user, source_user, name, config.NO_SERVICE, no_access[name])
+        let_go(db, source_user, name)
+        off_at_source.add(name)
+        log.info("[%s] %s; the rest goes on", source_user, no_access[name])
+        return True
 
     try:
         if acceptance_enabled:
@@ -549,10 +695,28 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
             dependencies = dependency_preflight(auth,db,settings,source_user,target_user)
             if dependencies:
                 result["dependencyFindings"] = dependencies
-            acceptance = Acceptance(auth,db,settings,source_user,target_user,services)
+            acceptance = Acceptance(auth,db,settings,source_user,target_user,acceptance_services)
             result["acceptanceRunId"] = acceptance.run_id
             if not acceptance.ready():
-                raise RuntimeError("Source manifest could not be completed: "+json.dumps(acceptance.errors))
+                unreachable = {s: e for s, e in acceptance.errors.items() if lacks(s) or _service_unreachable(e)}
+                if not unreachable or len(unreachable) != len(acceptance.errors):
+                    raise RuntimeError("Source manifest could not be completed: "+json.dumps(acceptance.errors))
+                # Only services the account cannot reach: skip and record them, migrate the rest.
+                for name, why in unreachable.items():
+                    if name in no_access:
+                        continue
+                    no_access[name] = str(why)
+                    off_at_source.add(name)
+                    log.warning("[%s] no access to %s (%s) — skipping it and continuing with the rest",
+                                source_user, name, str(why)[:120])
+                    db.log_audit(source_user, source_user, name, "SKIPPED_NO_ACCESS", str(why)[:300])
+                acceptance_services = acceptance_services - set(unreachable)
+                acceptance = (Acceptance(auth,db,settings,source_user,target_user,acceptance_services)
+                              if acceptance_services else None)
+                if acceptance is not None:
+                    result["acceptanceRunId"] = acceptance.run_id
+                    if not acceptance.ready():
+                        raise RuntimeError("Source manifest could not be completed: "+json.dumps(acceptance.errors))
         # One service failing must not take the others with it. A user whose
         # Drive is switched off used to lose their mail as well: Drive
         # raised, the single try block around every service caught it, and
@@ -560,12 +724,16 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
         # came back FAILED having migrated nothing, though five of the six
         # services were available to them. Migrate what the account has.
         for name, wanted, run_service in plan:
-            if not wanted or SHUTDOWN.is_set():
+            if not wanted or SHUTDOWN.is_set() or name.removesuffix("_settings") in no_access:
                 continue
             try:
-                result["services"][name] = run_service()
+                with progress.at_work(source_user):
+                    result["services"][name] = run_service()
                 if isinstance(result["services"][name], dict) and result["services"][name].get("completion_incomplete"):
                     failures[name] = "Full source/destination ID coverage is incomplete; findings scheduled for repair"
+                    # On the record per service, so a later pass cannot promote the user past it
+                    # (_standing_failures); a clean re-run of this service clears it below.
+                    db.log_audit(source_user, source_user, name, "FAILED", failures[name])
             except QuotaExhausted as exc:
                 # Still the whole user's problem, not this service's. The cap
                 # is a daily byte budget for the TARGET account, so it is
@@ -589,17 +757,30 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
                     # re-run fixes -- recorded, skipped, and deliberately
                     # never added to services_done, so the moment a licence
                     # is assigned the next run picks this service back up.
-                    no_access[name] = detail
-                    log.warning("[%s] no %s on this account — skipping it and "
-                                "continuing with the rest", source_user, name)
+                    if lacks(name.removesuffix("_settings")):
+                        continue
+                    unlicensed = people_left.no_licence(db, settings, source_user, target_user) if track_status else ""
+                    no_access[name] = detail = "\n".join(filter(None, (unlicensed, detail)))
                     db.log_audit(source_user, source_user, name,
                                  "SKIPPED_NO_ACCESS", detail)
+                    if unlicensed:      # nobody can use such an account: the rest comes with its licence (lesson 313)
+                        break
+                    log.warning("[%s] no %s on this account — skipping it and "
+                                "continuing with the rest", source_user, name)
+                elif SHUTDOWN.is_set():
+                    # Stopped by the operator mid-service: the user ends INTERRUPTED (below) and
+                    # the next run resumes it. Logged as a stop, not a failure with a traceback --
+                    # one Stop printed 20 "gmail failed" tracebacks (account 3, 2026-11-03).
+                    log.info("[%s] %s stopped by operator: %s", source_user, name, str(exc)[:160])
+                    db.log_audit(source_user, source_user, name, "INTERRUPTED", detail)
                 else:
                     failures[name] = detail
                     log.exception("[%s] %s failed", source_user, name)
                     db.log_audit(source_user, source_user, name, "FAILED", detail)
 
         if acceptance is not None:
+            acceptance = acceptance.without(no_access)
+        if acceptance is not None and not unlicensed:
             result["acceptance"] = acceptance.finish(repair=True,
                 progress=lambda message: log.info("[%s] acceptance: %s", source_user,message))
             if not result["acceptance"]["complete"]:
@@ -614,18 +795,48 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
                         failures.pop(service,None)
                         stats=result["services"].get(service)
                         if isinstance(stats,dict):stats["completion_incomplete"]=False
+        # A service that ran clean this time clears its own old FAILED row. Nothing did: a service
+        # that failed once stayed "failed" in the ledger for ever (account 3, 2026-11-03: six mail rows
+        # from a stopped run counted against the DMS hand-off after their mail had finished).
+        if not SHUTDOWN.is_set():
+            try:
+                for name, stats in result["services"].items():
+                    if name in failures or (isinstance(stats, dict) and stats.get("completion_incomplete")):
+                        continue
+                    prior = db.get_audit(source_user, source_user, name)
+                    if prior and str(prior["status"]).startswith(("FAILED", "SKIPPED_NO_ACCESS", config.NO_SERVICE)):
+                        db.log_audit(source_user, source_user, name, "SUCCESS", "cleared: a later run finished it")
+            except Exception as exc:      # noqa: BLE001 - bookkeeping never fails a finished user
+                log.debug("[%s] could not clear an old service failure: %s", source_user, exc)
         interrupted = SHUTDOWN.is_set() or (result.get("acceptance") or {}).get("state") == "INTERRUPTED"
         status = "INTERRUPTED" if interrupted else "DONE"
         if failures and not interrupted:
             status = "FAILED"
         elif any(isinstance(v, dict) and v.get("awaiting_dms") for v in result["services"].values()) and status == "DONE":
             status = "AWAITING_DMS"
-        elif no_access and not result["services"]:
+        elif unlicensed or no_access and not result["services"] and set(no_access) - off_at_source:
             # Nothing this account has was in scope. BLOCKED, not FAILED:
             # waiting on a licence, not on a fix here.
             status = "BLOCKED"
+        # A pass judges only the services it ran. Status is one value per user, so the last pass used to
+        # win: account 3, 13 Nov 2026 -- two users FAILED and 34 AWAITING_DMS after the mail pass all read
+        # DONE once calendar/contacts/tasks ran clean, with nothing fixed and the mail still owed.
+        # A service this run can never move (Keep without an admin) cannot hold the user at FAILED forever.
+        never = {"keep"} if getattr(settings, "source_auth", "admin") == "user" else set()
+        standing = _standing_failures(db, source_user, set(result["services"]) | never) if track_status else {}
+        unread = (unread - whole) & set(result["services"])
+        if status == "DONE" and standing:
+            status = "FAILED"
+        elif status in ("DONE", "AWAITING_DMS") and unread:
+            status = prior_status if prior_status != "RUNNING" else "INTERRUPTED"
+        elif status == "DONE" and prior_status == "AWAITING_DMS" and "gmail" not in result["services"]:
+            status = "AWAITING_DMS"
         note = "; ".join(
-            [f"{n}: no access" for n in sorted(no_access)]
+            [f"{n}: {'off for this person on the source' if n in off_at_source else 'no access'}"
+             for n in sorted(no_access)]
+            + ([f"{n}: only the last {delta_days} day(s) read -- a full run copies the rest" for n in sorted(unread)])
+            + ([f"{n}: failed in an earlier pass -- {why[:160]}" for n, why in sorted(standing.items())]
+               if status == "FAILED" and not failures else [])
             # the reason too: "drive: failed" alone sent people to logs that a repair
             # thread never wrote (live, ward1/12/15/16 on 2026-10-23)
             # A check cut short by a Stop or a memory pause did not FAIL: it did not
@@ -654,14 +865,28 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
         elif track_status:
             db.set_identity_status(source_user, status, note)
             if status in ("DONE", "AWAITING_DMS"):
+                # A `user` row is written only by a failure. One left FAILED/BLOCKED after the user later finished
+                # kept counting in every report and opened watch_unclassified (a. -> b., 6 Dec 2026: 193 rows from
+                # the 2 Dec network drop, and p071's one-off refused token) -- replace it; log_audit records the retry.
+                prev = db.get_audit(source_user, source_user, "user")
+                if prev and prev["status"] in ("FAILED", "BLOCKED"):
+                    db.log_audit(source_user, source_user, "user", "SUCCESS", "finished on a later pass")
                 # Only what actually ran. The skipped services stay absent,
                 # which is what makes _already_done return False and bring
                 # this user back once the licence is there.
-                db.mark_services_done(source_user,
-                                      _services_that_succeeded(result["services"]))
+                db.mark_services_done(source_user, _services_that_succeeded(
+                    result["services"], lambda name: db.conn.execute(
+                        f"SELECT 1 FROM id_mapping WHERE source_user=? AND type IN ({','.join('?' * len(_SERVICE_ITEMS.get(name, ())))}) LIMIT 1",
+                        (source_user, *_SERVICE_ITEMS.get(name, ()))).fetchone() is not None))
+            elif unread:
+                done = set(_services_that_succeeded(result["services"])) - unread
+                if done:
+                    db.mark_services_done(source_user, done)
             result["status"] = status
         else:
             result["status"] = status
+        if unlicensed:
+            people_left.leave_out(db, settings, source_user, unlicensed)
         if no_access:
             result["no_access"] = no_access
         if failures:
@@ -693,6 +918,15 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
         result["error"] = detail
 
     result["elapsed_sec"] = round(time.time() - started, 1)
+    if (track_status and "gmail" in services and result.get("status") == "DONE"
+            and not full_mail_check(settings) and not SHUTDOWN.is_set()):
+        from mail_completion import compare_mail_counts
+        # The final Delta after a domain switch (MAIL_GAP_FINAL): no import follows it, so whatever is missing is copied
+        # here whatever its size; every other run only names it (lesson 81).
+        final = os.getenv("MAIL_GAP_FINAL") == "1"
+        result["mailCountCheck"] = compare_mail_counts(auth, db, settings,
+            progress=lambda message: log.info("[%s] %s", source_user, message),
+            source_users=(source_user,), repair_max=10**9 if final else 0)
     if checkpoints:
         from migration_checks import capture_and_save
         result["storage_check"] = capture_and_save(auth, db, source_user, target_user, services, "after")
@@ -706,7 +940,9 @@ def migrate_user(auth: AuthManager, db: MigrationDB, settings: Settings,
         import verify_sample
         from resilience import retry_on_google_error
         done = [s for s in verify_sample.ALL_SERVICES
-                if s == "directory" or s in _services_that_succeeded(result["services"])]
+                if (s == "directory" and getattr(settings, "source_auth", "admin") != "user"
+                    or s in _services_that_succeeded(result["services"]))
+                and (s != "gmail" or full_mail_check(settings))]
         if done:
             VERIFY.submit(verify_sample.verify_user, auth, db, settings, source_user, tuple(done),
                           settings.verify_sample_per_service,
@@ -765,13 +1001,28 @@ def _renew_until(stop: threading.Event, account_id, source_user: str) -> None:
 
 # What proves a service ran for a user: SUCCESS rows of these item types.
 # One definition for the skip check and for `backfill-services`.
+def _standing_failures(db, source_user: str, ran: set) -> dict:
+    """{service: reason} for services NOT in this pass whose own last result is a failure. Each service
+    records its outcome under (user, user, service); a clean re-run of that service clears it."""
+    names = {s for p in ORDERED_PASSES for s in p} - set(ran)
+    if not names:
+        return {}
+    rows = db.conn.execute(
+        "SELECT item_type, error_message FROM audit_log WHERE source_user=? AND item_id=? "
+        "AND (status LIKE 'FAILED%' OR status=?)", (source_user, source_user, config.NO_SERVICE)).fetchall()
+    # What the old account stopped giving out half way is not migrated; what it never had, or all of which is there, is no failure.
+    fine = {s for (who, s), some in not_there(db.conn).items() if who == source_user and (not some or s in db.services_done(who))}
+    return {r["item_type"]: (r["error_message"] or "failed") for r in rows if r["item_type"] in names - fine}
+
+
 SERVICE_EVIDENCE = {
     "drive": ("file", "folder"),
     "gmail": ("message", "label", "draft"),
     "calendar": ("event", "calendar"),
     "chat": ("chat_space", "chat_message"),
-    "contacts": ("contact", "contact_group"),
+    "contacts": ("contact", "other_contact", "contact_group"),
     "tasks": ("task",),
+    "keep": ("keep_note",),
 }
 
 
@@ -811,10 +1062,8 @@ def _services_already_done(db, r, services) -> bool:
     return set(services) <= done
 
 
-def run_batch(auth: AuthManager, db: MigrationDB, settings: Settings,
-              services: set[str], delta: bool, delta_days: int,
-              only: list[str] | None = None) -> list[dict]:
-    """Fan out across users with a bounded thread pool."""
+def _pass_user_pairs(db, settings, services, delta, only):
+    """Eligible users for one pass, before process sharding or profile writes."""
     rows = [r for r in db.all_identities() if r["entity_type"] == "user"]
 
     def _already_done(r) -> bool:
@@ -846,12 +1095,34 @@ def run_batch(auth: AuthManager, db: MigrationDB, settings: Settings,
         wanted = {u.lower() for u in only}
         pairs = [p for p in pairs if p[0] in wanted]
 
+    return pairs
+
+
+def shard_of(user: str, n: int) -> int:
+    """Which of n processes holds this user: by a stable hash of the address, never by position. Each process builds
+    its own list and drops users the ledger shows done at its own moment, while the others write that ledger; a slice
+    by position (pairs[k::n]) then shifted, and one user ran in two processes at once -- t02's mail inserted twice,
+    18 duplicates (fp2-live F-kill, 24 Nov 2026)."""
+    import zlib
+    return zlib.crc32(user.strip().lower().encode()) % max(1, n)
+
+
+def run_batch(auth: AuthManager, db: MigrationDB, settings: Settings,
+              services: set[str], delta: bool, delta_days: int,
+              only: list[str] | None = None) -> list[dict]:
+    """Fan out across users with a bounded thread pool."""
+    import scope_filter      # a date window chosen for this account (MIGRATE_SINCE/UNTIL) is saved for every reader
+    conn = getattr(db, "conn", None)      # a stand-in ledger has none: no window
+    window = (scope_filter.save_from_env(conn) or scope_filter.load(conn)) if conn is not None else None
+    if window and scope_filter.describe(window):
+        log.info("scope: %s", scope_filter.describe(window))
+    pairs = _pass_user_pairs(db, settings, services, delta, only)
     # One process of a pass split across several (_run_pass_in_processes): a
     # disjoint, stable slice of the users, so no two processes ever hold one.
     shard = os.getenv("MIGRATE_SHARD")
     if shard:
         k, n = (int(x) for x in shard.split("/"))
-        pairs = pairs[k::n]
+        pairs = [p for p in pairs if shard_of(p[0], n) == k]
 
     if not pairs:
         log.warning("no users to process — check identity_map")
@@ -862,8 +1133,10 @@ def run_batch(auth: AuthManager, db: MigrationDB, settings: Settings,
     # Google would not take (admin@mdharan) would have blocked that user for good.
     # A failure is a profile finding (User profiles panel, the One-to-one directory
     # row); a user whose account could not be made fails when its data cannot land.
+    # Not in a catch-up: its one look, before the passes, is enough (_ensure_run_accounts). Every pass of every
+    # process read both Workspaces' whole directories again, for nothing: these accounts are long there.
     try:
-        profile_failed = _ensure_target_accounts(auth, settings, pairs, db=db) or set()
+        profile_failed = set() if delta else _ensure_target_accounts(auth, settings, pairs, db=db) or set()
     except Exception as exc:
         log.error("could not read/sync source-backed profiles (users still migrate): %s", exc)
         profile_failed = set()
@@ -871,7 +1144,14 @@ def run_batch(auth: AuthManager, db: MigrationDB, settings: Settings,
         log.warning("[%s] Directory profile not reconciled; migrating the data anyway -- "
                     "see User profiles", source)
 
-    _warn_if_ledger_is_stale(db, auth, pairs)
+    # Only in a pass that copies Drive: reopening forgets Drive mappings, and in a later pass of an
+    # ordered run (mail) nothing re-copies them -- live (account 3, 2026-11-03 03:28) a stale-ledger
+    # repair at the start of the mail pass forgot it.department@'s 2,053 mappings after Drive had run,
+    # and the mail scan then blocked on links to its own files. A mail-only pass leaves it to the
+    # next run's Drive pass (and its link scan blocks meanwhile, which is the safe side).
+    if "drive" in services:
+        _warn_if_ledger_is_stale(db, auth, pairs)
+        _reopen_lost_mappings(db, [p[0] for p in pairs])
 
     # Worker count used to be decided ONCE, when Settings() was built at
     # process startup, and frozen for the rest of the process -- including
@@ -905,6 +1185,15 @@ def run_batch(auth: AuthManager, db: MigrationDB, settings: Settings,
     if automatic_repairs:
         import verification_repairs
         verification_repairs.enable(db)
+    if not settings.dry_run and getattr(settings, "sample_limit", None) is None:
+        # What a real run migrated is a fact, whatever the repair policy: recorded only beside automatic repairs, a
+        # contacts run with inline acceptance never entered the scope, and its finding read OUT_OF_SCOPE
+        # (err:contacts.unmapped_source, VM, 28 Nov 2026).
+        import verification_repairs
+        try:
+            verification_repairs.allow_services(db, services)
+        except Exception as exc:      # noqa: BLE001 - the scope is advice for repairs; it never stops a run
+            log.warning("could not record this run's services in the repair scope: %s", exc)
 
     results: list[dict] = []
     coordinated = _coordination_enabled()
@@ -919,6 +1208,8 @@ def run_batch(auth: AuthManager, db: MigrationDB, settings: Settings,
         did not do that work and must not report on it.
         """
         if not coordinated:
+            import metrics
+            metrics.METRICS.worker_started(settings.user_workers)
             try:
                 return migrate_user(auth, db, settings, src, tgt,
                                     services, delta, delta_days)
@@ -927,12 +1218,15 @@ def run_batch(auth: AuthManager, db: MigrationDB, settings: Settings,
                 # leak from ordinary concurrency cost: per-user state should
                 # be gone by now, so anything still held is held wrongly.
                 memtrace.user_finished(src)
+                metrics.METRICS.worker_finished()
 
         claimed, why = user_claims.acquire(account_id, src, services=svc_label)
         if not claimed:
             log.info("skipping %s: %s", src, why)
             return None
 
+        import metrics
+        metrics.METRICS.worker_started(settings.user_workers)
         stop = threading.Event()
         renewer = threading.Thread(
             target=_renew_until, args=(stop, account_id, src),
@@ -941,7 +1235,11 @@ def run_batch(auth: AuthManager, db: MigrationDB, settings: Settings,
         try:
             out = migrate_user(auth, db, settings, src, tgt,
                                services, delta, delta_days)
-            user_claims.finish(account_id, src, status="DONE")
+            # migrate_user never raises: its status says whether the user is finished. Claimed DONE, a failed or
+            # stopped one was "already migrated" to every later run (lesson 164).
+            ended = str((out or {}).get("status") or "")
+            user_claims.finish(account_id, src, detail=ended,
+                               status="DONE" if ended in ("DONE", "AWAITING_DMS", "NOOP") else "FAILED")
             memtrace.user_finished(src)
             return out
         except BaseException as exc:
@@ -954,6 +1252,7 @@ def run_batch(auth: AuthManager, db: MigrationDB, settings: Settings,
         finally:
             stop.set()
             renewer.join(timeout=2)
+            metrics.METRICS.worker_finished()
 
     with futures.ThreadPoolExecutor(
         max_workers=settings.user_workers, thread_name_prefix="user"
@@ -1077,9 +1376,9 @@ def _gate_on_delegation(settings: Settings) -> None:
     except scope_guard.ScopeGapError as gap:
         # Deliberately not a traceback: this is an operator-facing
         # instruction, and the stack tells them nothing they can act on.
-        sys.exit("\nDelegation is incomplete — nothing has been migrated.\n"
+        sys.exit("\nNot started — nothing has been migrated.\n"
                  f"{scope_guard.describe(gap.gaps)}\n\n"
-                 "Re-run this command once the grant is in place. "
+                 "Run this again once that is put right. "
                  "Set MIGRATE_SKIP_SCOPE_CHECK=1 to bypass this check.")
     except Exception as exc:      # noqa: BLE001 - advisory, never blocking
         # A probe that itself fails (network, clock skew) must not stop a
@@ -1128,17 +1427,15 @@ def _gate_on_move(auth, settings) -> None:
     print("MOVE CHECK: the source lets files move to the target", flush=True)
 
 
-# A refusal for the whole tenant, not one user: Google answers a lapsed subscription or a
-# Drive switched off for the organisation this way, for every account and the admin alike.
-_SOURCE_DOWN = ("Active session is invalid", "HttpError 401", "returned 401")
+# A refusal for the whole tenant, not one user: the key's own access is refused.
+_SOURCE_DOWN = ("HttpError 401", "returned 401")
 
 
 def _gate_on_source(auth, settings) -> None:
-    """Before anything is written, one read of the source admin's Drive. Live: the source
-    tenant began answering every user, its admin included, with 401 "Active session is
-    invalid"; a full run then stamped 292 users BLOCKED and 238 FAILED in 37 minutes. A
-    refusal like that stops the run here; any other error is only logged -- a blip must
-    never cost a run its start."""
+    """Before anything is written, one read of the source admin's Drive. A refusal stops the run here; any other error is
+    only logged -- a blip must never cost a run its start. That this account has no Drive (any more) is neither: it is
+    recorded for each person whose it is, and the rest goes on (lesson 316). It refused every run until then, also while
+    Google still gave out everybody's email (lesson 325)."""
     admin = getattr(settings, "source_admin", "")
     if getattr(settings, "dry_run", False) or not admin:
         return
@@ -1146,6 +1443,9 @@ def _gate_on_source(auth, settings) -> None:
         auth.api("source", "drive", admin).about().get(fields="user(emailAddress)").execute()
     except Exception as exc:      # noqa: BLE001 - classified below
         text = f"{type(exc).__name__} {exc}"
+        if no_service(exc):
+            print(f"SOURCE CHECK: {admin} has no Drive in the old Workspace; each person is asked for their own", flush=True)
+            return
         if not any(s in text for s in _SOURCE_DOWN):
             log.warning("source check could not be made (%s); running anyway", text[:200])
             return
@@ -1174,7 +1474,7 @@ def _say_source_access(settings) -> None:
               flush=True)
 
 
-def demote_stale_running(db) -> int:
+def demote_stale_running(db, only=None) -> int:
     """Mark users left RUNNING by a run that is no longer alive.
 
     job_admission allows one job per tenant, so at the moment a run starts
@@ -1190,12 +1490,122 @@ def demote_stale_running(db) -> int:
     _already_done treats INTERRUPTED as unfinished, so the next run picks
     them up without discarding what they achieved.
     """
+    selected = tuple(user.lower() for user in only) if only else ()
+    where = "WHERE status='RUNNING'"
+    if selected:
+        where += f" AND lower(source_email) IN ({','.join('?' for _ in selected)})"
     cur = db.conn.execute(
         "UPDATE identity_map SET status='INTERRUPTED', "
         "notes='left RUNNING by a run that is no longer alive' "
-        "WHERE status='RUNNING'")
+        + where, selected)
     db.conn.commit()
     return cur.rowcount
+
+
+def _phase_name(one) -> str:
+    return "+".join(sorted(one))
+
+
+def _open_run_record(db, settings, plan, recordable: bool):
+    """The run's phase record (run_phases.py): its passes, 'after_drive' behind Drive, and the
+    follow-ons the API asked for in RUN_FOLLOW_ONS. A sample, a chosen few, a delta or a dry run
+    keeps none by default. The recovery campaign can explicitly record its selected twin so a
+    rebooted retry resumes from this run's saved phase; ordinary selected-user launches still
+    keep no account-wide record.
+    Returns the record's id, or None (a record is a report: it never stops a run)."""
+    if not recordable or getattr(settings, "dry_run", False):
+        return None
+    names = []
+    for one in plan:
+        names.append(_phase_name(one))
+        if "drive" in one:
+            names.append("after_drive")
+    try:
+        asked = os.getenv("RUN_FOLLOW_ONS")
+        follow = None if asked is None else [f for f in asked.split(",") if f]
+        return run_phases.begin(db, names, follow, os.getpid())
+    except Exception as exc:      # noqa: BLE001
+        log.warning("could not open the run's phase record: %s", exc)
+        return None
+
+
+def _phase_skippable(db, rec, name, settings, services, delta, only) -> bool:
+    """A pass the record calls DONE is skipped only if the ledger agrees: no user still needs
+    these services (one FAILED, interrupted or never-reached user brings the pass back)."""
+    if rec is None or not run_phases.is_done(db, rec, name):
+        return False
+    try:
+        return not _pass_user_pairs(db, settings, services, delta, only)
+    except Exception:      # noqa: BLE001 - cannot tell: run it
+        return False
+
+
+def _phase_run(db, rec, name, fn):
+    """fn() as one recorded phase: RUNNING, then DONE if it finished cleanly (not stopped or
+    paused, no FAILED user), else STOPPED or FAILED -- also when it raised."""
+    if rec is None:
+        return fn()
+    run_phases.set_state(db, rec, name, run_phases.RUNNING)
+    try:
+        out = fn()
+    except (SystemExit, KeyboardInterrupt):
+        run_phases.set_state(db, rec, name, run_phases.STOPPED)
+        raise
+    except BaseException as exc:
+        run_phases.set_state(db, rec, name, run_phases.FAILED, f"{type(exc).__name__}: {exc}"[:300])
+        raise
+    out = out if isinstance(out, list) else []
+    if SHUTDOWN.is_set() or MEMORY_PAUSE.is_set():
+        run_phases.set_state(db, rec, name, run_phases.STOPPED)
+    elif any(r.get("status") == "FAILED" for r in out):
+        run_phases.set_state(db, rec, name, run_phases.FAILED, "some users failed")
+    else:
+        run_phases.set_state(db, rec, name, run_phases.DONE)
+    return out
+
+
+def _after_drive(db, auth, settings, only, more_passes: bool, delta: bool = False) -> None:
+    """What follows a Drive pass, once its worker pool has drained."""
+    # Shared drives are tenant-level, so only a whole-tenant run owns them --
+    # and right after Drive, before mail, for the same reason the passes are
+    # ordered at all: a link in mail can name a shared-drive file too.
+    if not only and not getattr(settings, "sample_limit", None):
+        _migrate_shared_drives(db, auth, settings, delta)
+    # The next pass uses these Drive mappings to rewrite links. This repair
+    # scans the entire account, so only a whole-tenant run can request it.
+    if more_passes and not only:
+        _repair_between_passes(db, auth, settings)
+    # Every folder this pass brought is there now, so what people keep in each other's can go in: after every Drive pass,
+    # a catch-up's and one for named people too, and with repairs switched off -- it is part of the migration (lesson 254).
+    try:
+        import repair
+        if settings.dry_run:
+            return
+        pl = repair.place_unreached(auth, db, settings, apply=True)
+        if pl["moved"] or pl["shortcut"] or pl["errors"]:
+            log.info("placed %d item(s) in colleagues' folders, %d by shortcut, %d error(s): %s",
+                     pl["moved"], pl["shortcut"], len(pl["errors"]), "; ".join(pl["errors"][:3]))
+    except Exception as exc:      # noqa: BLE001 - what is migrated stays; the next pass tries again
+        log.warning("items not placed in colleagues' folders: %s", str(exc)[:200])
+    try:
+        import repair
+        mk = repair.carry_marks(auth, db, settings, only)
+        if mk["carried"] or mk["errors"]:
+            log.info("put %d star(s) and folder colour(s) on colleagues' items and in shared drives, %d error(s): %s",
+                     mk["carried"], len(mk["errors"]), "; ".join(mk["errors"][:3]))
+    except Exception as exc:      # noqa: BLE001
+        log.warning("stars and folder colours on colleagues' items not carried: %s", str(exc)[:200])
+    if not more_passes:      # files alone were asked for
+        return
+    # An email of before whose file came only now: its owner signed in later, or Google refused it until today (lesson 317).
+    try:
+        import repair
+        rl = repair.relink_pending_mail(auth, db, settings, apply=True)
+        if rl["relinked"] or rl["errors"]:
+            log.info("replaced %d email(s) with links to files that came since, %d error(s): %s",
+                     rl["relinked"], len(rl["errors"]), "; ".join(rl["errors"][:3]))
+    except Exception as exc:      # noqa: BLE001
+        log.warning("emails with links to files that came since not corrected: %s", str(exc)[:200])
 
 
 def _run_with_memory_pause(auth, db, settings, services, delta, delta_days,
@@ -1220,14 +1630,14 @@ def _run_with_memory_pause(auth, db, settings, services, delta, delta_days,
     readiness.gate(settings)
     _say_source_access(settings)
     try:
-        stale = demote_stale_running(db)
+        stale = demote_stale_running(db, only=only)
         if stale:
             log.warning("%d user(s) were still marked RUNNING by a previous "
                         "run that is no longer alive; re-opening them", stale)
     except Exception as exc:      # noqa: BLE001 - advisory, never blocking
         log.warning("could not demote stale RUNNING users: %s", exc)
     try:
-        reopened = reconcile_service_markers(db)
+        reopened = reconcile_service_markers(db, only=only)
         for user, svc in reopened[:20]:
             log.warning("re-opening %s for %s: marked done but migrated "
                         "nothing and recorded failures", svc, user)
@@ -1246,8 +1656,11 @@ def _run_with_memory_pause(auth, db, settings, services, delta, delta_days,
         kwargs={"run": _run_label(settings, "delta" if delta else "migrate")},
         name="metrics", daemon=True)
     flusher.start()
+    threading.Thread(target=_heartbeat, args=(stop,), name="heartbeat", daemon=True).start()
     try:
-        with _registered("delta" if delta else "migrate",
+        # BITPORT_JOB_NAME: a benchmark arm (ab_transfer) is not a migration of the account, and
+        # judged as one it opened "users_failed" incidents for its test users (#2, #6, #7).
+        with _registered(os.getenv("BITPORT_JOB_NAME") or ("delta" if delta else "migrate"),
                          getattr(settings, "account_id", None)):
             # `passes` is an --ordered run: the same services, as separate passes
             # across ALL users. They live inside this ONE registration, memory
@@ -1262,19 +1675,47 @@ def _run_with_memory_pause(auth, db, settings, services, delta, delta_days,
             # Before groups (their members) and before any pass: a share or a link
             # can only land on an account that exists, and a pass that created only
             # its own users left everyone after it for the next pass.
-            _ensure_run_accounts(auth, db, settings, only)
-            if whole_tenant and not delta:
+            # And before those: whose account is gone is left out, whose is back is gone on with (lesson 226).
+            import people_left
+            away, only = people_left.look(auth, db, settings, only, everything, delta)
+            delta_days = max(delta_days, away)
+            _ensure_run_accounts(auth, db, settings, only, everything, delta)
+            # Adminless: every run is "everyone who signed in", and Groups is its only pre-pass step (the rest are
+            # off without an admin), so a run naming its people still moves their groups.
+            if (whole_tenant or getattr(settings, "source_auth", "admin") == "user") and not delta:
                 _before_passes(db, auth, settings, everything)
+            elif whole_tenant and _groups_due(db):
+                _before_passes(db, auth, settings, everything, catch_up=True)
             os.environ["DRIVE_FAILED_USERS"] = ""
+            # Split mode: the link-email inventory runs BESIDE the Drive pass, not after it. Its reads
+            # are mail only, so they do not share the Drive pass's quota or the box's line; by the time
+            # mail is delivered, the link list is already in the ledger (11 Nov 2026: a scan after Drive
+            # added hours to the run).
+            if ("drive" in everything and "gmail" in everything and getattr(settings, "mail_only_with_links", False)
+                    and not settings.dry_run and not getattr(settings, "sample_limit", None)):
+                _start_link_inventory(auth, db, settings, only)
+            scoped_record = os.getenv("RUN_RECORD_SCOPED", "").strip().lower() in {"1", "true", "yes"}
+            rec = _open_run_record(db, settings, plan,
+                                   (whole_tenant or (scoped_record and not getattr(settings, "sample_limit", None)))
+                                   and not delta)
             for i, one in enumerate(plan, 1):
+                pn = _phase_name(one)
                 if len(plan) > 1:
                     # Read back by the API to say which pass a live run is on. Carries
                     # the pid because the log is appended across runs, and a marker
                     # from the PREVIOUS run would otherwise read as this one's.
                     print(f"PASS {i}/{len(plan)} pid={os.getpid()}: {','.join(sorted(one))}",
                           flush=True)
-                pass_results = _run_pass(auth, db, settings, one, delta, delta_days, only)
+                skipped = _phase_skippable(db, rec, pn, settings, one, delta, only)
+                if skipped:
+                    print(f"PASS {i}/{len(plan)} already done: {','.join(sorted(one))}", flush=True)
+                    pass_results = []
+                else:
+                    pass_results = _phase_run(
+                        db, rec, pn, lambda: _run_pass(auth, db, settings, one, delta, delta_days, only))
+                failpoints.hit("run.pass_done")
                 results += pass_results
+                people_left.say_what_is_not_there(db, settings)      # of everybody at once: one person alone is another story
                 if "drive" in one and i < len(plan):
                     # Read by migrate_user, in this process and in every shard of the
                     # next pass: a user whose Drive did not migrate keeps their mail
@@ -1289,18 +1730,17 @@ def _run_with_memory_pause(auth, db, settings, services, delta, delta_days,
                 # asked it to stop, is the opposite of what either means.
                 if MEMORY_PAUSE.is_set() or SHUTDOWN.is_set():
                     break
+                # The pass's failures by class (pass_retry.py): transient and quota ones retried here, the
+                # unexplained user held (and an incident), the run goes on. Never raises.
+                import pass_retry
+                pass_retry.end_of_pass(db, auth, settings, one, pass_results, migrate_user,
+                                       stop=lambda: SHUTDOWN.is_set() or MEMORY_PAUSE.is_set())
                 # Shared drives are tenant-level, so only a whole-tenant run owns them --
                 # and right after Drive, before mail, for the same reason the passes are
                 # ordered at all: a link in mail can name a shared-drive file too.
-                if "drive" in one and not only and not getattr(settings, "sample_limit", None):
-                    _migrate_shared_drives(db, auth, settings)
-                # This pass's own worker pool has now fully drained -- the one moment
-                # touching these users' state is provably safe, and the one moment
-                # that matters: the NEXT pass (mail/calendar) is about to read this
-                # pass's id_mapping to rewrite Drive links in it. See
-                # _repair_between_passes for why this is narrower than _auto_repair.
-                if "drive" in one and i < len(plan):
-                    _repair_between_passes(db, auth, settings)
+                if "drive" in one and not (skipped and run_phases.is_done(db, rec, "after_drive")):
+                    _phase_run(db, rec, "after_drive",
+                               lambda: _after_drive(db, auth, settings, only, i < len(plan), delta))
             if "calendar" in everything and not settings.dry_run and not getattr(
                     settings, "sample_limit", None) and not (
                     MEMORY_PAUSE.is_set() or SHUTDOWN.is_set()):
@@ -1381,8 +1821,17 @@ def cmd_init_db(args, settings: Settings, db: MigrationDB, auth: AuthManager):
         tgt_users = set(list_domain_users(auth, "target", settings.target_domain))
         pairs = []
         missing = []
+        kept = []
+        existing = ({r["source_email"].lower(): r["target_email"] for r in db.all_identities()
+                     if r["entity_type"] in ("user", "left")} if db is not None else {})
         for s in src_users:
-            candidate = s.split("@")[0] + "@" + settings.target_domain
+            candidate = (getattr(args, "target_prefix", None) or "") + s.split("@")[0] + "@" + settings.target_domain
+            # An operator's own mapping stays (info@s -> nest@t, 2026-11-02): auto-map only
+            # fills gaps and replaces a pointer at a benchmark's throwaway test account.
+            prior = existing.get(s.lower())
+            if prior and prior.lower() != candidate and not _is_test_target(prior):
+                kept.append((s, prior))
+                continue
             if candidate in tgt_users:
                 pairs.append((s, candidate))
             elif getattr(args, "include_missing", False):
@@ -1403,6 +1852,17 @@ def cmd_init_db(args, settings: Settings, db: MigrationDB, auth: AuthManager):
         from db import bulk_seed_identities
         bulk_seed_identities(db, pairs)
         print(f"Auto-mapped {len(pairs)} of {len(src_users)} source users.")
+        if getattr(settings, "source_auth", "admin") == "user":
+            # Adminless: no source directory, so a colleague who never signed in is unknown and every share with them
+            # was owed (t03-t05, 15 Dec 2026). The target's directory names them: same localpart, grants only.
+            mapped = {s.lower() for s, _ in pairs} | set(existing)
+            colleagues = [(t.split("@")[0] + "@" + settings.source_domain.lower(), t) for t in sorted(tgt_users)
+                          if t.split("@")[0] + "@" + settings.source_domain.lower() not in mapped]
+            with db.write() as c:
+                c.executemany("INSERT OR REPLACE INTO colleague_map(source_email, target_email) VALUES(?,?)", colleagues)
+            print(f"  {len(colleagues)} colleague(s) paired by the target's directory, for shares only.")
+        for src, tgt in kept:
+            print(f"  kept {src} -> {tgt} (an existing mapping, not a test account)")
         if missing:
             print(f"  {len(missing)} of them have no target account yet. "
                   f"They are mapped so `provision-users` can create them; "
@@ -1411,6 +1871,12 @@ def cmd_init_db(args, settings: Settings, db: MigrationDB, auth: AuthManager):
                   "`provision-users --tenant target --dry-run` first to see "
                   "the exact list.")
     print(f"Schema initialised at {settings.db_path}")
+
+
+def _is_test_target(email: str) -> bool:
+    """A benchmark arm's throwaway account (ab_transfer: <user>-ab<n>[t]-<MMDDHHMM>@<target>)."""
+    import re
+    return bool(re.search(r"-ab\d+t?-\d{8}@", email or ""))
 
 
 METRICS_FLUSH_SEC = 15.0
@@ -1428,6 +1894,29 @@ def _run_label(settings, kind: str) -> dict:
     return {"kind": kind, "pid": os.getpid(), "started_at": _RUN_STARTED,
             "source_domain": getattr(settings, "source_domain", None),
             "target_domain": getattr(settings, "target_domain", None)}
+
+
+HEARTBEAT_SEC = float(os.getenv("MIGRATE_HEARTBEAT_SEC", "60"))
+
+
+def _heartbeat(stop_event: threading.Event, interval: float = HEARTBEAT_SEC) -> None:
+    """One line per active user a minute, in the 1:1 check's heartbeat shape, with the Drive rate
+    limiters' current rates -- what oversight's stall check reads and the limiter sentinel judges.
+    Daemon; never raises."""
+    import progress
+    while not stop_event.wait(interval):
+        try:
+            rates = {}
+            try:
+                import drive_engine
+                for tenant, lim in list(drive_engine._PROJECT_LIMITERS.items()):
+                    rates[f"drive{tenant.capitalize()}Rate"] = float(lim.rate)
+            except Exception:      # noqa: BLE001
+                pass
+            for line in progress.heartbeat_lines(rates):
+                log.info(line)
+        except Exception:      # noqa: BLE001 - a missing heartbeat must never stop the work
+            logging.getLogger(__name__).debug("ignored an error", exc_info=True)
 
 
 def _metrics_flusher(stop_event: threading.Event, db,
@@ -1453,18 +1942,12 @@ def _metrics_flusher(stop_event: threading.Event, db,
                 import drive_engine
                 payload["limiters"] = drive_engine.limiter_stats()
                 payload["limiter_events"] = drive_engine.limiter_events()
-                # A run that quietly changed what it preserves has to be able
-                # to say so. When the corpus shares at folder level the engine
-                # stops recreating inherited grants per file -- correct, and
-                # about 50x less work, but it means a document no longer
-                # carries its own sharing if it is later moved out of the
-                # folder it was shared through. That belongs on a screen, not
-                # only in one log line at the moment it was decided.
-                payload["inheritedAcls"] = drive_engine.inherited_acl_stats()
             except Exception:      # noqa: BLE001
                 logging.getLogger(__name__).debug("ignored an error", exc_info=True)
-            payload["workers_configured"] = getattr(
-                db, "_workers_configured", None) or 0
+            # Thread count is not pool occupancy. The metrics object receives
+            # task entry/exit from run_batch and reports configured slots and
+            # their current busy share separately.
+            payload["workers_configured"] = payload.get("worker_slots_configured") or 0
             # What a perf test needs and nothing recorded: this process's resident
             # memory, which process it is (a pass split N ways has N writers), and
             # how often the mapping cache sent a lookup to SQL or evicted a user.
@@ -1517,6 +2000,11 @@ def _registered(job_name: str, account_id):
         # then held both rows of a two-job cap.
         admitted, detail = job_admission.adopt_or_admit(account_id, job_name,
                                                         os.getpid())
+        if not admitted and detail.startswith(job_admission.ALREADY_RUNNING):
+            # Not the box's cap: another run is writing this account's ledger and target now (lesson 157).
+            raise SystemExit(f"refused: {detail[len(job_admission.ALREADY_RUNNING):]}; stop it or wait for it")
+        if detail.startswith(job_admission.FINISHED):
+            raise SystemExit(f"refused: {detail}")
         if not admitted:
             log.warning("running anyway, but the machine is at its job "
                         "capacity (%s) -- worker pools are sized on the "
@@ -1528,51 +2016,72 @@ def _registered(job_name: str, account_id):
     finally:
         if admitted:
             try:
-                job_admission.release(account_id, job_name)
+                job_admission.release_own(account_id, job_name)
             except Exception as exc:      # noqa: BLE001
                 log.debug("could not release the job slot: %s", exc)
 
 
-def _ensure_run_accounts(auth, db, settings, only=None) -> None:
+def _ensure_run_accounts(auth, db, settings, only=None, services=frozenset(), delta=False) -> None:
     """Every target account this run will write into -- its chosen users, or all of
-    them -- created, and waited on until usable, before anything moves."""
+    them -- created, and waited on until usable, before anything moves. In a catch-up, and for who is
+    finished already in a full run, what was changed in the new Workspace since stays (lesson 225)."""
     wanted = {u.lower() for u in only} if only else None
+    import people_left
     try:
         pairs = [(r["source_email"], r["target_email"]) for r in db.all_identities()
-                 if r["entity_type"] == "user"
+                 if (r["entity_type"] == "user" or people_left.waits(r))      # there may be a free licence by now
                  and (wanted is None or r["source_email"].lower() in wanted)]
-        _ensure_target_accounts(auth, settings, pairs, db=db)
+        todo = set() if delta else {s for s, _ in _pass_user_pairs(db, settings, services, False, only)}
+        for catch_up in (False, True):
+            some = [p for p in pairs if (p[0] not in todo) == catch_up]
+            if some:
+                _ensure_target_accounts(auth, settings, some, db=db, catch_up=catch_up)
     except Exception as exc:      # noqa: BLE001 - each pass tries again for its own users
         log.warning("could not create the run's target accounts up front: %s", exc)
 
 
 def _ensure_target_accounts(auth: AuthManager, settings: Settings,
-                            pairs: list[tuple[str, str]], db=None) -> set[str]:
+                            pairs: list[tuple[str, str]], db=None, catch_up=False) -> set[str]:
     """Source-backed profile creation/sync before any per-user data pass.
 
     Existing mapped users are reconciled too. Returns the sources whose profile could
     not be reconciled; run_batch reports them and still migrates their data.
     External-IdP installations retain their AUTO_PROVISION_USERS opt-out.
+
+    A `catch_up` leaves what they changed in the new Workspace: a name, a title, a photo, a licence taken away
+    (lesson 225).
     """
     if not pairs or settings.dry_run or not settings.auto_provision_users:
         return set()
     import user_profiles
     db = db or MigrationDB(settings.db_path)
     result = user_profiles.sync_profiles(auth, db, settings, pairs, apply=True,
-                                        create_missing=True, progress=log.info)
+                                        create_missing=True, catch_up=catch_up, progress=log.info)
+    try:
+        # Advisory, like the profile itself: a photo is never worth holding a user's data.
+        user_profiles.sync_photos(auth, db, settings, pairs, apply=True, catch_up=catch_up, progress=log.info)
+    except Exception as exc:      # noqa: BLE001
+        log.warning("profile photos not copied: %s", exc)
     created = [e for e, _ in result["created"]]
+    # A minute first, in which Google's automatic licensing gets there before Bitport. Who is still refused then may be
+    # refused for want of a licence (provision.mailbox_is_provisioned), so the long wait comes after giving them one.
+    late = []
     if created:
-        log.info("auto-provisioned %d source-backed target profiles", len(created))
-        _wait_until_usable(auth, created)
+        log.info("made %d account(s) in the new Workspace", len(created))
+        late = _wait_until_usable(auth, created, timeout_s=60)
     failures = {email for email, _ in result["failed"]}
-    targets = [t for _, t in pairs if t.strip().lower() not in failures]
-    licensed = _license_run_accounts(settings, targets)
+    # Whose mail came over had a licence: if there is none now, somebody took it away.
+    targets = [t for s, t in pairs if t.strip().lower() not in failures
+               and not (catch_up and "gmail" in db.services_done(s))]
+    licensed = _license_run_accounts(settings, targets, db)
+    if late:
+        _wait_until_usable(auth, late)
     if licensed:
         _wait_until_mail(auth, licensed)
     return {source for source, target in pairs if target.strip().lower() in failures}
 
 
-def _license_run_accounts(settings: Settings, emails: list[str]) -> list[str]:
+def _license_run_accounts(settings: Settings, emails: list[str], db=None) -> list[str]:
     """Give every target account this run writes into a licence, if it has none, of the
     SKU the tenant already uses. Live, mdharan.com: three accounts created for a pilot had
     no licence -- "Mail service not enabled", "must be signed up for Google Calendar",
@@ -1580,6 +2089,8 @@ def _license_run_accounts(settings: Settings, emails: list[str]) -> list[str]:
     import collections
 
     import tenant_inventory
+    if not emails:
+        return []
     try:
         held, err = tenant_inventory.licenses(settings, "target")
     except Exception as exc:      # noqa: BLE001 - never block a run on this
@@ -1591,20 +2102,43 @@ def _license_run_accounts(settings: Settings, emails: list[str]) -> list[str]:
     held = {k.lower(): v for k, v in held.items()}
     skus = collections.Counter(v for v in held.values() if v)
     missing = [e for e in emails if not held.get(e.lower())]
-    if not missing:
-        return []
-    if not skus:
+    sku, done, why = skus.most_common(1)[0][0] if skus else None, [], "nobody there has one it could go by"
+    if missing and not sku:
         log.warning("%d target account(s) have no licence and none on the tenant to copy: %s",
                     len(missing), ", ".join(missing[:10]))
-        return []
-    sku = skus.most_common(1)[0][0]
-    done = []
-    for e in missing:
+    for e in missing if sku else ():
         ok, msg = tenant_inventory.assign_license(settings, "target", e, sku)
         (log.info if ok else log.warning)("licence for %s: %s", e, msg)
         if ok:
             done.append(e)
+        else:
+            why = "none is free" if "enough available licenses" in msg else f"Google's answer: {msg}"
+    have = {e for e, sku in held.items() if sku} | {e.lower() for e in done}
+    if db is not None:
+        import people_left
+        people_left.take_back(db, have)
+    _say_who_has_no_licence(settings, db, have, [e for e in missing if e not in done], why)
     return done
+
+
+def _say_who_has_no_licence(settings: Settings, db, held: set[str], without: list[str], why: str) -> None:
+    """Without one an account has no Drive, email or calendar, and only somebody of the client's can add one: that stood in
+    the log alone (lesson 277). Closed once nobody whose email is still to come lacks one."""
+    import domain_rename
+    import people_left
+    try:
+        if without:
+            n, more = len(without), f" and {len(without) - 10} more" if len(without) > 10 else ""
+            domain_rename._incident(settings.account_id, "licences", (
+                f"{n} {'person has' if n == 1 else 'people have'} no licence in the new Workspace"), (
+                f"{', '.join(without[:10])}{more}: Bitport could not give them one ({why}). Without a licence an account has no "
+                "Drive, email or calendar, so nothing can be migrated into it. Add one for each of them, where the new Workspace "
+                "was bought or under Billing on admin.google.com. The next catch-up then hands them out and goes on by itself."))
+        elif db is not None and all(r["target_email"].lower() in held or "gmail" in db.services_done(r["source_email"])
+                                    for r in db.all_identities() if (r["entity_type"] == "user" or people_left.waits(r)) and r["target_email"]):
+            domain_rename._close(settings.account_id, ("licences",), "everybody in this migration has a licence now")
+    except Exception as exc:      # noqa: BLE001 - a notice never stops a run
+        log.warning("could not say who has no licence: %s", str(exc)[:200])
 
 
 def _wait_until_mail(auth, emails: list[str], timeout_s: float = 900, every_s: float = 30,
@@ -1653,9 +2187,27 @@ def _wait_until_usable(auth, emails: list[str], timeout_s: float = 600, every_s:
                  len(waiting), ", ".join(waiting[:5]))
         sleep(every_s)
     if waiting:
-        log.warning("%d new target account(s) still refused after %ds; migrating them anyway: %s",
+        log.warning("%d new target account(s) still refused after %ds: %s",
                     len(waiting), int(timeout_s), ", ".join(waiting[:10]))
     return waiting
+
+
+def _reopen_lost_mappings(db, users) -> list:
+    """Reopen a DONE user whose ledger says Drive items were copied but whose mappings for them are
+    gone, so this run walks their Drive again. The walk adopts the copies already on the target
+    (drive_engine._take_placed, folders included) instead of copying them twice. Live (account 3,
+    2026-11-03): an A/B arm cleared it.department@'s mappings, the "copied" rows kept the user DONE,
+    Drive was skipped, and the mail link scan blocked on links to its own files."""
+    try:
+        lost = db.lost_drive_mappings(users)
+    except Exception as exc:      # noqa: BLE001 - a check, never a reason a run cannot start
+        log.warning("could not check for lost Drive mappings (%s); continuing", str(exc)[:160])
+        return []
+    for user, n in lost:
+        log.warning("[%s] %d copied Drive item(s) have lost their mapping; reopening the user so "
+                    "this run adopts the copies and the links to them resolve", user, n)
+        db.reopen_identity(user, services={"drive"})
+    return lost
 
 
 def _warn_if_ledger_is_stale(db, auth, pairs) -> None:
@@ -1682,18 +2234,22 @@ def _warn_if_ledger_is_stale(db, auth, pairs) -> None:
         return
     if not report.stale:
         return
-    log.error(
-        "%d of %d user(s) have %s mapping(s) that no longer exist on the "
-        "target -- their accounts were recreated after the ledger was "
-        "written. Those items will be SKIPPED as already-migrated and this "
-        "run will report success without copying them. Run "
-        "`main.py --account-id N verify-ledger --reopen` first.",
+    # Bitport handles this itself (operator, 2 Nov 2026): the mappings name items in accounts that
+    # were deleted and recreated, so they are forgotten and their users reopened, and the run
+    # copies them again into the new accounts. Before this, a warning was logged and the run went on
+    # to skip them as already migrated -- a refusal raised in a worker process stops nothing.
+    # The audit history is kept: it records that this was done and when.
+    log.warning(
+        "%d of %d user(s) have %s mapping(s) naming items in accounts that were recreated after "
+        "the ledger was written; reopening them so they are copied again into the new accounts.",
         len(report.stale), report.checked, f"{report.stale_mappings:,}")
-    for verdict in report.stale[:3]:
-        log.error("  %s: %s", verdict.source_user, verdict.reason)
-    raise SystemExit(
-        "refusing to start against a ledger that does not match the target; "
-        "see verify-ledger")
+    for verdict in report.stale:
+        log.warning("  reopened %s (%s mapping(s)): %s", verdict.source_user, verdict.mappings, verdict.reason)
+    try:
+        forgotten = ledger_verify.reopen(db, report, dry_run=False)
+    except Exception as exc:      # noqa: BLE001 - only a failure to repair stops the run
+        raise SystemExit(f"could not reopen the stale mappings ({exc}); nothing was copied") from exc
+    log.warning("forgot %s stale mapping(s); the run copies them again", f"{forgotten:,}")
 
 
 def _auto_repair(db, auth, settings) -> None:
@@ -1724,27 +2280,28 @@ def _auto_repair(db, auth, settings) -> None:
         log.warning("post-run repair skipped: %s", str(exc)[:200])
 
 
-def _migrate_shared_drives(db, auth, settings) -> None:
+def _migrate_shared_drives(db, auth, settings, delta: bool = False) -> None:
     """Every shared drive in the tenant, as part of the run that owns the tenant.
 
     This was a separate button (Other services -> Shared drives) that nothing
     pressed for you: a whole-tenant migration finished "clean" with every
     shared drive still on the source unless someone remembered. Idempotent --
-    SharedDriveMigrator skips drives it has already mapped -- so a resumed run
-    only creates what is still missing. Never fatal: what fails here is left
+    SharedDriveMigrator goes on with a drive it has already mapped -- so a resumed run
+    only creates what is still missing, and a catch-up (`delta`) follows what changed in it. Never fatal: what fails here is left
     FAILED for repair's `shared_drives` family to retry.
     """
-    if not (getattr(settings, "source_admin", "") and getattr(settings, "target_admin", "")):
+    import shared_drives
+    if not getattr(settings, "target_admin", "") or not (
+            getattr(settings, "source_admin", "") or getattr(settings, "source_auth", "admin") == "user"):
         log.warning("shared drives skipped: SOURCE_ADMIN/TARGET_ADMIN not set")
         return
-    try:
-        import shared_drives
-        stats = shared_drives.SharedDriveMigrator(
-            auth, db, settings, settings.source_admin, settings.target_admin,
-        ).migrate_all(all_drives=True)
-        log.info("shared drives: %s", stats)
-    except Exception as exc:      # noqa: BLE001 - the per-user work is done; keep it
-        log.warning("shared drives failed: %s -- repair retries them", exc)
+    for mig in shared_drives.migrators(auth, db, settings, delta):
+        try:
+            log.info("shared drives, as %s: %s", mig.admin_user, mig.migrate_all(all_drives=True))
+        except Exception as exc:      # noqa: BLE001 - the per-user work is done, and one sign-in that ended is not the others'
+            # An administrator without a Drive (any more) is on the record already: no warning in every catch-up.
+            (log.info if no_service(exc) else log.warning)("shared drives, as %s, failed: %s -- repair retries them",
+                                                           mig.admin_user, str(exc)[:200])
 
 
 def _auto_processes() -> int:
@@ -1768,6 +2325,12 @@ def _run_pass(auth, db, settings, services, delta, delta_days, only) -> list[dic
     n = int(getattr(settings, "migrate_processes", 0) or 0)
     if n <= 0 and settings is not None and not settings.dry_run and not os.getenv("MIGRATE_SHARD"):
         n = _auto_processes()
+        eligible = len(_pass_user_pairs(db, settings, services, delta, only))
+        bounded = min(n, max(eligible, 1))
+        if bounded != n:
+            log.info("processes for this pass capped from %d to %d: %d eligible user(s)",
+                     n, bounded, eligible)
+        n = bounded
     if n <= 1 or getattr(settings, "dry_run", False) or os.getenv("MIGRATE_SHARD"):
         return run_batch(auth, db, settings, services, delta=delta,
                          delta_days=delta_days, only=only)
@@ -1807,23 +2370,59 @@ def _run_pass_in_processes(settings, services, delta, delta_days, only, n: int) 
             argv += ["--user", u]
         env = {**os.environ, "MIGRATE_SHARD": f"{k}/{n}", "PROCESS_SHARE": str(n),
                "SHARD_PARENT": str(os.getpid())}
-        procs.append((subprocess.Popen(argv, env=env), out))
+        # glibc gives every thread its own 64 MB arena, and a mail pass allocates and frees ~2 MB
+        # message buffers on 8 threads: 45 arenas held 2.2 GB of one shard's 3.5 GB (account 3, 9 Nov
+        # 2026) and four shards filled 19 GB. Two arenas, and memory handed back when freed. It has
+        # to be in the child's environment: glibc reads it at process start.
+        env.setdefault("MALLOC_ARENA_MAX", "2")
+        env.setdefault("MALLOC_TRIM_THRESHOLD_", "262144")
+        procs.append((subprocess.Popen(argv, env=env), out, argv, env))
     log.info("pass %s split across %d processes", ",".join(sorted(services)), n)
     passed_on = False
-    while any(p.poll() is None for p, _ in procs):
-        if not passed_on and (SHUTDOWN.is_set() or MEMORY_PAUSE.is_set()):
-            for p, _ in procs:
-                if p.poll() is None:
-                    p.send_signal(signal.SIGINT)
-            passed_on = True
-        time.sleep(1)
-    results: list[dict] = []
-    for p, out in procs:
+    def wait_all(running):
+        nonlocal passed_on
+        while any(p.poll() is None for p, *_ in running):
+            if not passed_on and (SHUTDOWN.is_set() or MEMORY_PAUSE.is_set()):
+                for p, *_ in running:
+                    if p.poll() is None:
+                        p.send_signal(signal.SIGINT)
+                passed_on = True
+            time.sleep(1)
+
+    def read(out):
         try:
             with open(out, encoding="utf-8") as fh:
-                results += json.load(fh)
+                return json.load(fh)
         except (OSError, ValueError):
-            log.warning("a process of this pass left no results (rc=%s)", p.returncode)
+            return None
+
+    wait_all(procs)
+    results: list[dict] = []
+    dead = []
+    for p, out, argv, env in procs:
+        got = read(out)
+        if got is None:
+            log.warning("a process of this pass left no results (rc=%s); its users are run again", p.returncode)
+            dead.append((p.returncode, out, argv, env))
+        else:
+            results += got
+    # A process that died (rc=-6, a native abort: a. -> b. 9 Dec 2026) took its users with it, and nothing retried
+    # them: they stayed RUNNING and the run exited 0. Its slice is run once more (the ledger makes that a resume);
+    # dying twice stops the run, so it reads as the crash it is.
+    if dead and not (SHUTDOWN.is_set() or MEMORY_PAUSE.is_set()):
+        again = [(subprocess.Popen(argv, env=env), out, argv, env) for _, out, argv, env in dead]
+        wait_all(again)
+        still = []
+        for p, out, *_ in again:
+            got = read(out)
+            if got is None:
+                still.append(p.returncode)
+            else:
+                results += got
+        if still:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise RuntimeError(f"{len(still)} process(es) of the {','.join(sorted(services))} pass died twice "
+                               f"(rc={still}); their users were not finished")
     shutil.rmtree(tmp, ignore_errors=True)
     return results
 
@@ -1873,23 +2472,65 @@ def _tenant_step(name: str, fn) -> None:
         log.warning("%s failed: %s -- a re-run retries it", name, exc)
 
 
-def _before_passes(db, auth, settings, services: set) -> None:
+def _ensure_target_chat_app(settings) -> str:
+    """Chat lands on the target only through its project's Chat app, a console form with no API. Ask Chat first (one
+    probe); fill the form (gcloud_browser_auth, signed in as the target admin) only when Google says the app is missing."""
+    import admin_secrets
+    import ensure_apis
+    usable, why = ensure_apis.chat_app_configured(settings, "target")
+    if usable is not False:
+        return f"no change ({why})"
+    import json
+    project = json.load(open(settings.target_sa_key)).get("project_id", "")
+    ok, detail = __import__("gcloud_browser_auth").configure_chat_app(
+        admin_secrets.email_for("target", settings), admin_secrets.password_for("target"), project, timeout=180)
+    if not ok:
+        raise RuntimeError(f"the target's Chat app is not set up and could not be set up: {detail}")
+    return f"configured the Chat app in {project}"
+
+
+def _groups_due(db) -> bool:
+    """A catch-up looks for new groups and rooms once a day (every group's members are read), and always when it is the
+    last one after a domain switch, or when Google did not answer the last time. A Workspace without groups costs three
+    lists, so it is asked every time."""
+    try:
+        last, unanswered = db.conn.execute("SELECT MAX(timestamp), MAX(status='FAILED' AND error_message LIKE '%exhausted % retries on %') "
+                                           "FROM audit_log WHERE source_user='groups'").fetchone()      # resilience's words
+    except Exception as exc:      # noqa: BLE001 - never stops a catch-up: the next one asks again
+        log.warning("could not see when groups were last looked at: %s", exc)
+        return False
+    return not last or bool(unanswered) or os.getenv("MAIL_GAP_FINAL") == "1" or last < (
+        datetime.now(timezone.utc) - timedelta(hours=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _before_passes(db, auth, settings, services: set, catch_up: bool = False) -> None:
     """Groups before Drive, rooms before Calendar -- each is what the per-user
     work after it points at. MIGRATE_GROUPS used to do nothing in a run at all:
     groups only moved when someone pressed a separate button, so every grant
-    naming a group reached a target where the group did not exist."""
+    naming a group reached a target where the group did not exist. A catch-up
+    brings only the groups, members and rooms added since (lesson 224)."""
+    if "chat" in services and getattr(settings, "migrate_chat", False) and not catch_up:
+        _tenant_step("chat app", lambda: _ensure_target_chat_app(settings))
     if getattr(settings, "migrate_groups", False):
         import groups_engine
-        _tenant_step("groups", lambda: groups_engine.GroupMigrator(auth, db, settings).migrate())
+        _tenant_step("groups", lambda: groups_engine.GroupMigrator(auth, db, settings).migrate(catch_up=catch_up))
     if "calendar" in services and getattr(settings, "migrate_resources", False):
         import calendar_resources
         _tenant_step("rooms", lambda: calendar_resources.ResourceMigrator(
-            auth, db, settings).migrate())
+            auth, db, settings).migrate(catch_up=catch_up))
+    if catch_up:
+        return
     if getattr(settings, "migrate_sso", False):
         # Inbound SAML profiles, recreated UNASSIGNED: assigning one is left to a
         # person, because a wrong assignment locks users out (sso.py).
         import sso
         _tenant_step("sso profiles", lambda: sso.SSOMigrator(auth, db, settings).migrate_profiles())
+    if "contacts" in services and getattr(settings, "migrate_shared_contacts", False):
+        # The domain's shared (external) contacts: the directory autocomplete, which no user owns.
+        import shared_contacts as sc
+        _tenant_step("shared contacts", lambda: sc.migrate(
+            sc._http_for(settings, "source"), sc._http_for(settings, "target"), db,
+            settings.source_domain, settings.target_domain, dry_run=settings.dry_run))
 
 
 def _sync_calendar_subscriptions(db, auth, settings, only=None) -> None:
@@ -1898,9 +2539,11 @@ def _sync_calendar_subscriptions(db, auth, settings, only=None) -> None:
     import calendar_engine
 
     wanted = {u.lower() for u in only} if only else None
-    total = 0
-    for row in db.identity_pairs():
+    total, off = 0, not_there(db.conn)
+    for row in db.all_identities():
         src, tgt = row["source_email"], row["target_email"]
+        if row["entity_type"] == "left" or not tgt or (src, "calendar") in off:
+            continue
         if wanted is not None and src.lower() not in wanted:
             continue
         try:
@@ -1911,9 +2554,38 @@ def _sync_calendar_subscriptions(db, auth, settings, only=None) -> None:
 
 
 def _users_whose_drive_failed(results: list[dict]) -> list[str]:
-    """Users a Drive pass attempted and failed: FAILED, with no Drive result."""
-    return sorted({r["source"] for r in results
-                   if r.get("status") == "FAILED" and "drive" not in (r.get("services") or {})})
+    """Users a Drive pass attempted and failed: FAILED, with no Drive result. Not who has no Drive there: their email would
+    wait for good (lesson 316)."""
+    return sorted({r["source"] for r in results if r.get("status") == "FAILED"
+                   and "drive" not in {**(r.get("services") or {}), **(r.get("no_access") or {})}})
+
+
+def _start_link_inventory(auth, db, settings, only) -> threading.Thread:
+    """Read every mailbox's text beside the Drive pass: which emails carry a Drive link, which file
+    each names, and whether Gmail search would have found it (mail_dead_links.inventory_user). A
+    daemon thread: it never raises into the run, and it stops when the run is stopped."""
+    import mail_dead_links
+    from gmail_engine import GmailMigrator
+    users = [(r["source_email"], r["target_email"]) for r in db.all_identities()
+             if r["entity_type"] == "user" and (not only or r["source_email"].lower() in only)]
+
+    def go() -> None:
+        for source, target in users:
+            if SHUTDOWN.is_set():
+                return
+            try:
+                mail_dead_links.inventory_user(GmailMigrator(auth, db, settings, source, target),
+                                               workers=8, say=log.info)
+            except futures.CancelledError:
+                log.info("link inventory stopped; prior complete mailbox evidence retained")
+                return
+            except Exception as exc:      # noqa: BLE001 - the mail pass re-reads anything missing
+                # No email there any more is no trouble, and the mail pass says it in words (lesson 329).
+                (log.info if no_service(exc) else log.warning)("link inventory for %s did not finish: %s", source, exc)
+    t = threading.Thread(target=go, name="link-inventory", daemon=True)
+    t.start()
+    log.info("link-email inventory started beside the Drive pass (%d mailboxes)", len(users))
+    return t
 
 
 def _repair_between_passes(db, auth, settings) -> None:
@@ -2045,7 +2717,7 @@ def cmd_verify_ledger(args, settings: Settings, db: MigrationDB,
                     supportsAllDrives=True).execute()
                 return True
             except Exception as exc:      # noqa: BLE001
-                return "404" not in str(exc)
+                return status_of(exc) != 404
 
     report = ledger_verify.verify(db, directory, identities, spot_check=spot)
     print(report.as_text())
@@ -2271,6 +2943,15 @@ def cmd_discover(args, settings: Settings, db: MigrationDB, auth: AuthManager):
             except Exception as exc:  # noqa: BLE001
                 log.error("discovery failed for %s: %s", u, exc)
 
+    if not args.user:      # a whole-tenant scan also counts the shared drives (read-only, as the admin and members)
+        from discovery import scan_shared_drives
+        try:
+            drives = scan_shared_drives(auth, db, settings)
+            print(f"\n=== Shared drives: {len(drives)}, "
+                  f"{sum(d['file_count'] for d in drives):,} files, {sum(d['total_bytes'] for d in drives) / 1e9:.1f} GB ===")
+        except Exception as exc:      # noqa: BLE001
+            log.error("shared-drive discovery failed: %s", exc)
+
     print("\n=== Tenant totals ===")
     print(f"  Files   : {totals['files']:,}")
     print(f"  Folders : {totals['folders']:,}")
@@ -2283,7 +2964,7 @@ def cmd_discover(args, settings: Settings, db: MigrationDB, auth: AuthManager):
 # Everything `migrate` can run per user. Shared Drives are absent on purpose:
 # they belong to no user, are driven as an admin, and are run by
 # shared_drives.py -- putting them here would make them run 141 times.
-PER_USER_SERVICES = ("drive", "gmail", "calendar", "chat", "contacts", "tasks")
+PER_USER_SERVICES = ("drive", "gmail", "calendar", "chat", "contacts", "tasks", "keep")
 
 
 def resolve_services(raw: str) -> set[str]:
@@ -2299,7 +2980,7 @@ def resolve_services(raw: str) -> set[str]:
     services = {s.strip().lower() for s in raw.split(",") if s.strip()}
     if "all" in services:
         services.discard("all")
-        services |= set(PER_USER_SERVICES)
+        services |= {s for s in PER_USER_SERVICES if s != "chat" or config.chat_by_default()}
     unknown = services - set(PER_USER_SERVICES)
     if unknown:
         sys.exit(f"unknown service(s): {', '.join(sorted(unknown))}. "
@@ -2331,6 +3012,13 @@ def _enable_selected_services(settings: Settings, services: set[str]) -> None:
         settings.migrate_contacts = True
     if "tasks" in services and "MIGRATE_TASKS" not in off:
         settings.migrate_tasks = True
+    if "keep" in services and "MIGRATE_KEEP" not in off:
+        settings.migrate_keep = True
+    if getattr(settings, "source_auth", "admin") == "user":
+        # Adminless: Keep is read only as the source's admin (config.USER_AUTH_OFF); choosing it can't turn it on. Nor is
+        # it asked for: every run of everything ended with "keep: 0 items" among the services that moved nothing.
+        settings.migrate_keep = False
+        services.discard("keep")
 
 
 # The order an --ordered run takes its services in, and why.
@@ -2349,7 +3037,7 @@ def _enable_selected_services(settings: Settings, services: set[str]) -> None:
 # Drive first (every link names a Drive file), then mail, then everything else --
 # calendar's links resolve against the Drive pass the same way mail's do. Every
 # account the run needs is created before the first pass (_ensure_run_accounts).
-ORDERED_PASSES = (("drive",), ("gmail",), ("calendar", "contacts", "tasks", "chat"))
+ORDERED_PASSES = (("drive",), ("gmail",), ("calendar", "contacts", "tasks", "keep", "chat"))
 
 
 def ordered_passes(services: set[str]) -> list[set[str]]:
@@ -2387,9 +3075,9 @@ def cmd_migrate(args, settings: Settings, db: MigrationDB, auth: AuthManager):
             verify_sample.run_and_save(
                 auth, db, settings, users, tuple(sorted(services)),
                 retry=retry_on_google_error(max_retries=settings.max_retries), progress=lambda m: print(m, flush=True))
-        # Inside the registration too. Live, dharan.gov.np pilot: an 11-minute repair after
-        # the slot was freed made the watcher record the run's exit as never observed.
-        _auto_repair(db, auth, settings)
+        # Account-wide repair stays inside the admission slot on a whole-tenant run.
+        if not args.user:
+            _auto_repair(db, auth, settings)
     _source_guard_baseline(auth, db, settings)
     results = _run_with_memory_pause(
         auth, db, settings, services, delta=False, delta_days=0,
@@ -2418,7 +3106,8 @@ def cmd_delta(args, settings: Settings, db: MigrationDB, auth: AuthManager):
     _source_guard_baseline(auth, db, settings)
     results = _run_with_memory_pause(
         auth, db, settings, services, delta=True, delta_days=args.days,
-        only=args.user)
+        only=args.user,
+        passes=ordered_passes(services) if getattr(args, "ordered", False) else None)
     _print_batch_summary(results, services)
 
 
@@ -2449,6 +3138,7 @@ def cmd_mirror(args, settings: Settings, db: MigrationDB, auth: AuthManager) -> 
                            cap_pct=cfg["cap_pct"], deletions_paused=cfg["deletions_paused"],
                            on_hold=lambda n, cap: ms.hold_deletions(aid, n, cap),
                            only=cfg.get("users"),
+                           services=set(os.getenv("MIRROR_SERVICES", "").split(",")) - {""} or None,
                            workers=1 if background.get("background") else None,
                            check_users=not background.get("background")).run()
         if background.get("background"):
@@ -2480,13 +3170,8 @@ def cmd_restore_direct_grants(args, settings: Settings, db: MigrationDB,
 def cmd_syncacls(args, settings: Settings, db: MigrationDB,
                  auth: AuthManager) -> int:
     """
-    Recreate share access on every already-migrated file and folder.
-
-    The copy pass preserves a file's direct grants and, for inherited ones,
-    relies on the target tree recreating the parent folder's permission. This
-    pass makes the access explicit on the item itself (per-file model), so a
-    document keeps its collaborators even if it is later moved or the folder
-    unshared. Idempotent: creating a grant that already exists is a no-op.
+    Give every migrated file and folder its own shares again, as the copy
+    pass does. Idempotent: creating a grant that already exists is a no-op.
     """
     from drive_engine import DriveMigrator
     from resilience import DailyQuotaGuard
@@ -2496,8 +3181,7 @@ def cmd_syncacls(args, settings: Settings, db: MigrationDB,
         want = {u.lower() for u in args.user}
         rows = [r for r in rows if r["source_email"] in want]
 
-    print("Recreating per-file share access on the target "
-          f"(recreate_inherited_acls={settings.recreate_inherited_acls})")
+    print("Recreating share access on the target")
     applied = synced = users_done = 0
     for r in rows:
         # main.py installs the SIGINT/SIGTERM handler for every subcommand
@@ -2873,7 +3557,9 @@ def warn_services_that_moved_nothing(results: list[dict],
     if silent:
         print("\n=== Services that migrated NOTHING ===")
         for svc in silent:
-            print(f"  {svc}: 0 items across {len(results)} user(s)")
+            # One result per user per pass (an ordered run has three): count the people, not the rows (lesson 115).
+            people = len({(r.get("source") or id(r)) for r in results})
+            print(f"  {svc}: 0 items across {people} user(s)")
         print("  These were asked for and moved nothing. On a delta run the"
               "\n  usual cause is --days: it filters on the item's own date,"
               "\n  not on when it was last migrated.")
@@ -2938,6 +3624,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "exist, and provision-users only creates accounts "
                         "already mapped, so neither can start the other. "
                         "Every account created consumes a licence.")
+    s.add_argument("--target-prefix", default="",
+                   help="with --auto-map, map source X@src to <prefix>X@target "
+                        "(e.g. d-: ward2@dharan.gov.np -> d-ward2@a.sarafgloabalexim.com)")
     s.set_defaults(func=cmd_init_db)
 
     s = sub.add_parser("preflight", help="verify DWD for every mapped user")
@@ -2982,7 +3671,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("migrate", help="run the full bulk copy")
     s.add_argument("--services", default="all",
-                   help="drive,gmail,calendar,chat,contacts,tasks — or 'all' "
+                   help="drive,gmail,calendar,chat,contacts,tasks,keep — or 'all' "
                         "(the default: everything the tenant has). "
                         "for every per-user service. Shared Drives are not a "
                         "per-user service; run shared_drives.py, or use "
@@ -3005,6 +3694,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--days", type=int, default=2,
                    help="look-back window for Gmail/Calendar delta queries")
     s.add_argument("--user", action="append")
+    s.add_argument("--ordered", action="store_true",
+                   help="as migrate: Drive for every user first, then mail, so a new mail's link to another "
+                        "user's new file resolves in this same run")
     s.set_defaults(func=cmd_delta)
 
     s = sub.add_parser("run-shard", help=argparse.SUPPRESS)
@@ -3101,8 +3793,13 @@ def _claim_ledger(settings) -> None:
     """A ledger serves one source -> target pair. Built for another, it is archived and a
     fresh one started before anything reads it (db.claim_for_pair) -- and that account's
     mirror is switched off, since it follows the old pair's users."""
+    import re
     import db as ledger
     try:
+        # An account's ledger read without its account sees the default pair and was archived (account 11,
+        # 12 Dec 2026: MIGRATION_DB set, --account-id left out; put back by hand).
+        if getattr(settings, "account_id", None) is None and re.search(r"[/\\]accounts[/\\]\d+[/\\]", str(settings.db_path)):
+            raise ValueError(f"{settings.db_path} is an account's ledger: run with --account-id")
         if getattr(settings, "account_id", None) is not None and not hasattr(settings, "_follow_ledger_pair"):
             import control_plane_db as cpdb
             import sqlite3
@@ -3140,6 +3837,11 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
     settings = Settings(account_id=args.account_id)
+    # The run's own target, for code that reads it from the environment: failpoints.hit judges "is the target a
+    # declared sandbox" from TARGET_DOMAIN, which an API-launched run (domains from the account) never set -- every
+    # campaign failpoint was ignored as "target '' is not a declared sandbox" (fp2-live, 24 Nov 2026). Shards inherit it.
+    if settings.target_domain and not os.environ.get("TARGET_DOMAIN"):
+        os.environ["TARGET_DOMAIN"] = settings.target_domain
     if args.db:
         settings.db_path = args.db
     if args.dry_run:
@@ -3197,4 +3899,5 @@ STOPPED_RC = 130
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    import job_exit
+    job_exit.run(main)      # the exit is known even if the API that started this restarted

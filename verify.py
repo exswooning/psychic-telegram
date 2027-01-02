@@ -43,7 +43,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from auth import AuthManager  # noqa: E402
 from config import FOLDER_MIME, Settings  # noqa: E402
-from db import MigrationDB  # noqa: E402
+from db import MigrationDB, mail_account  # noqa: E402
 from discovery import iter_all_drive_items  # noqa: E402
 from resilience import retry_on_google_error  # noqa: E402
 
@@ -172,7 +172,7 @@ def verify_user(auth: AuthManager, db: MigrationDB, settings: Settings,
         @retry_on_google_error(max_retries=settings.max_retries)
         def _sp(fid=f["id"]):
             return src_drive.permissions().list(
-                fileId=fid, fields="permissions(type,role,emailAddress,domain)",
+                fileId=fid, fields="permissions(type,role,emailAddress,domain,view)",
                 supportsAllDrives=True,
             ).execute()
 
@@ -185,7 +185,7 @@ def verify_user(auth: AuthManager, db: MigrationDB, settings: Settings,
 
         want = set()
         for p in _sp().get("permissions", []):
-            if p.get("role") == "owner":
+            if p.get("role") == "owner" or p.get("view") == "metadata":
                 continue
             if p.get("type") in ("user", "group"):
                 mapped = db.resolve_identity(p.get("emailAddress"))
@@ -206,7 +206,7 @@ def verify_user(auth: AuthManager, db: MigrationDB, settings: Settings,
     # -- 5. Gmail ---------------------------------------------------------
     try:
         src_gmail = auth.source_gmail(source_user)
-        tgt_gmail = auth.target_gmail(target_user)
+        tgt_gmail = auth.target_gmail(mail_account(db, source_user, target_user))   # mail may have its own account
 
         def _count_messages(svc) -> int:
             """

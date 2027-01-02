@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import re
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DOCS = ("install_node.sh", "install_node.ps1", "node_setup.sh", "MULTINODE.md")
@@ -61,5 +62,5 @@ def test_api_server_still_defaults_to_loopback():
     """The whole reason for the above. If this ever defaults to 0.0.0.0 the
     guidance needs rewriting -- and so does the security review that made it
     loopback in the first place."""
-    src = _read("api_server.py")
+    src = server_source.source("api_server")
     assert 'ap.add_argument("--host", default="127.0.0.1")' in src

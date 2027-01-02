@@ -12,7 +12,7 @@ import tasks_engine
 class _DB:
     def __init__(self, seen=None):
         self.seen, self.audits = seen, []
-    def last_synced_modified_time(self, u, i, t): return self.seen
+    def get_audit(self, u, i, t): return {"modified_time": self.seen, "status": "SUCCESS"}
     def get_target_id(self, u, i, t): return "TGT1"
     def log_audit(self, *a, **k): self.audits.append((a, k))
     def record_mapping(self, *a): pass

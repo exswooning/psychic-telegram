@@ -11,6 +11,7 @@ import types
 import calendar_resources
 import main
 from tests.conftest import SRC_USER, TGT_USER
+from tests.test_migrate_ordered_passes import runner  # noqa: F401 - the fixture
 
 
 class _Coll:
@@ -102,9 +103,9 @@ def test_the_flags_ask_for_their_scopes(settings):
 def test_the_run_creates_groups_and_rooms_first(monkeypatch, db, settings):
     import groups_engine
     seen = []
-    monkeypatch.setattr(groups_engine.GroupMigrator, "migrate", lambda self: seen.append("groups"))
+    monkeypatch.setattr(groups_engine.GroupMigrator, "migrate", lambda self, **k: seen.append("groups"))
     monkeypatch.setattr(calendar_resources.ResourceMigrator, "migrate",
-                        lambda self: seen.append("rooms"))
+                        lambda self, **k: seen.append("rooms"))
     settings.migrate_groups = settings.migrate_resources = True
     main._before_passes(db, object(), settings, {"drive", "calendar"})
     assert seen == ["groups", "rooms"]
@@ -113,10 +114,47 @@ def test_the_run_creates_groups_and_rooms_first(monkeypatch, db, settings):
     assert seen == ["groups"]
 
 
+def test_a_catch_up_brings_a_new_room_and_never_one_removed_since(db, settings):
+    src, tgt = _Tenant(rooms=[ROOM]), _Tenant()
+    calendar_resources.ResourceMigrator(_Auth(src, tgt), db, settings).migrate()
+    tgt.r.rows.clear(), tgt.made.clear()                         # the new Workspace removed it
+    again = calendar_resources.ResourceMigrator(_Auth(src, tgt), db, settings)
+    assert again.migrate(catch_up=True)["rooms"] == 0 and tgt.made == []
+    src.r.rows.append({"resourceId": "r2", "resourceName": "Lab", "resourceEmail": "c_222@resource.calendar.google.com"})
+    again.migrate(catch_up=True)
+    assert [b["resourceId"] for k, b in tgt.made if k == "items"] == ["r2"]
+
+
+def test_a_catch_up_brings_groups_and_rooms_once_a_day_and_with_the_last_one(runner, monkeypatch, db, settings):  # noqa: F811
+    """Lesson 224: they came with the first run only, so a group or a member added since stayed in the old Workspace."""
+    import groups_engine
+    seen = []
+    monkeypatch.setattr(groups_engine.GroupMigrator, "migrate", lambda self, **k: seen.append(("groups", k)))
+    monkeypatch.setattr(calendar_resources.ResourceMigrator, "migrate", lambda self, **k: seen.append(("rooms", k)))
+    settings.migrate_groups = settings.migrate_resources = True
+    settings.migrate_sso = settings.migrate_shared_contacts = settings.migrate_chat = False
+    both = [("groups", {"catch_up": True}), ("rooms", {"catch_up": True})]
+
+    def catch_up(**k):
+        seen.clear()
+        runner({"drive", "calendar"}, delta=True, **k)
+        return seen
+    assert catch_up() == both
+    assert catch_up(only=["a@source.test"]) == []                # one person's catch-up is not the Workspace's
+    db.log_audit(groups_engine.LEDGER_USER, "eng@source.test", "group", "SUCCESS")
+    assert catch_up() == []                                      # looked at today
+    with db.write() as c:
+        c.execute("UPDATE audit_log SET timestamp='2026-12-30T01:00:00Z' WHERE source_user='groups'")
+    assert catch_up() == both
+    db.log_audit(groups_engine.LEDGER_USER, "eng@source.test", "group", "SUCCESS")
+    monkeypatch.setenv("MAIL_GAP_FINAL", "1")                    # after a domain switch: whatever came since
+    assert catch_up() == both
+
+
 def test_a_failed_tenant_step_never_stops_the_run(monkeypatch, db, settings):
     import groups_engine
 
-    def boom(self):
+    def boom(self, **k):
         raise RuntimeError("403")
     monkeypatch.setattr(groups_engine.GroupMigrator, "migrate", boom)
     settings.migrate_groups = True
@@ -135,3 +173,15 @@ def test_subscriptions_follow_only_the_users_of_the_run(monkeypatch, db, setting
                         lambda self: seen.append(self.s) or 1)
     main._sync_calendar_subscriptions(db, object(), settings, only=["B@s.com"])
     assert seen == ["b@s.com"]
+
+
+def test_the_one_to_one_check_maps_a_room_guest_the_way_the_engine_does(db):
+    """c06's Ward Hall: the target event names the target's room; the check read it as another guest."""
+    import verify_sample
+    db.record_mapping(calendar_resources.LEDGER_USER, "c_src@resource.calendar.google.com",
+                      "c_tgt@resource.calendar.google.com", "resource")
+    v = object.__new__(verify_sample.Verifier)
+    v.db = db
+    assert verify_sample.compare_event(
+        {"summary": "s", "attendees": [{"email": "c_src@resource.calendar.google.com"}]},
+        {"summary": "s", "attendees": [{"email": "c_tgt@resource.calendar.google.com"}]}, v._translate) == []

@@ -20,7 +20,7 @@ Phases
   7. idempotency    A second full run creates ZERO new items
   8. interrupt      SIGINT mid-run, then resume, converges
   9. delta          After editing 3 files per user, exactly those move
- 10. verify         tools/verify.py reconciles cleanly
+ 10. verify         verify.py reconciles cleanly
 
 Phases 6 and 7 are the ones that matter most, and both only become meaningful
 once files are shared between users:
@@ -433,7 +433,7 @@ class Rehearsal:
 
     def phase_verify(self) -> bool:
         t0 = time.time()
-        cmd = [sys.executable, "tools/verify.py", "--samples", "40", "--seed", "42"]
+        cmd = [sys.executable, "verify.py", "--samples", "40", "--seed", "42"]
         for src, _ in self.pairs:
             cmd += ["--user", src]
         proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)

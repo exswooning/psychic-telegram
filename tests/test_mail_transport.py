@@ -179,6 +179,14 @@ class TestTheChoiceSurvivesARestart:
         assert webui._RUN_STATE["mail_transport"] == "dms"
         assert webui._RUN_STATE["delta_days"] == 900
 
+    def test_a_chat_tick_is_not_restored(self, statefile):
+        """Chat is migrated only when a client asks for it, and this one file serves every client: a tick saved for
+        gorkhatweed in October was still on for whoever came next (lesson 218)."""
+        webui.set_toggles({"services": {"chat": True, "contacts": True}})
+        webui._RUN_STATE["services"] = dict(SERVICES)      # simulate a restart
+        webui._load_run_state()
+        assert webui._RUN_STATE["services"] == {**SERVICES, "contacts": True}
+
     def test_a_missing_file_is_not_an_error(self, tmp_path, monkeypatch):
         """First run on a fresh box has no file, and that is the normal case."""
         monkeypatch.setattr(webui, "_RUN_STATE_PATH", str(tmp_path / "nope.json"))

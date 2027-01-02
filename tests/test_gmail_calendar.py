@@ -16,6 +16,7 @@ import base64
 
 import pytest
 
+import verify_sample
 from tests.conftest import SRC_USER, TGT_USER
 
 RAW_1 = (b"Message-ID: <a@tenanta.com>\r\n"
@@ -89,6 +90,36 @@ def test_user_labels_are_created_and_remapped(gmail_migrator, auth):
     # The *source* label id must not leak through into the target mailbox.
     assert target_label_id in stored["labelIds"]
     assert lid not in stored["labelIds"]
+
+
+def test_a_delta_replays_label_changes_on_mail_already_migrated(gmail_migrator, auth):
+    """a. -> b. P5.7, 12 Dec 2026: a label added on the source to an old email never reached the target (27 of 30)."""
+    src, tgt = auth.source_gmail(SRC_USER), auth.target_gmail(TGT_USER)
+    mid = src.add_message(RAW_1, ["INBOX"])
+    gone = src.add_message(RAW_2, ["INBOX", "STARRED"])
+    gmail_migrator.run()                                  # the migration: records where the source mailbox stood
+    lid = src.add_user_label("Delta a3-0")
+    src.relabel(mid, add=("STARRED", lid))
+    src.relabel(gone, add=("TRASH",), remove=("STARRED",))
+    gmail_migrator.run(delta=True)
+    copy = tgt.messages[gmail_migrator.db.get_target_id(SRC_USER, mid, "message")]
+    tl = next(l["id"] for l in tgt.labels if l["name"] == "Delta a3-0")
+    assert "STARRED" in copy["labelIds"] and tl in copy["labelIds"]
+    other = tgt.messages[gmail_migrator.db.get_target_id(SRC_USER, gone, "message")]
+    assert "TRASH" not in other["labelIds"] and "STARRED" not in other["labelIds"]   # a Delta never deletes
+    assert gmail_migrator.stats["labels_replayed"] == 2     # star+label on one, unstar on the other; Trash skipped
+
+
+def test_an_email_taken_out_of_the_bin_comes_out_of_it_here_too(gmail_migrator, auth):
+    """Its copy stayed in the Trash, where Google deletes everything after 30 days (lesson 243)."""
+    src, tgt = auth.source_gmail(SRC_USER), auth.target_gmail(TGT_USER)
+    mid = src.add_message(RAW_1, ["TRASH"])
+    gmail_migrator.run()
+    [copy] = tgt.messages.values()
+    assert copy["labelIds"] == ["TRASH"]
+    src.relabel(mid, add=("INBOX",), remove=("TRASH",))
+    gmail_migrator.run(delta=True)
+    assert copy["labelIds"] == ["INBOX"]
 
 
 def test_nested_labels_created_parent_first(gmail_migrator, auth):
@@ -249,6 +280,17 @@ def test_filter_user_label_actions_are_remapped(gmail_migrator, auth, settings):
     assert lid not in stored_action["addLabelIds"]
 
 
+def test_a_filter_with_no_action_is_skipped_not_failed(gmail_migrator, auth, db, settings):
+    """Gmail strips a deleted label's action and keeps the filter; the API refuses to create it (incident 264)."""
+    settings.migrate_gmail_settings = True
+    auth.source_gmail(SRC_USER).add_filter(criteria={"from": "c01@example.com"}, action={})
+    gmail_migrator.run()
+    assert auth.target_gmail(TGT_USER).filters == []
+    assert gmail_migrator.stats.get("filters_failed", 0) == 0
+    rows = db.conn.execute("select status from audit_log where item_type='filter'").fetchall()
+    assert [r[0] for r in rows] == ["SKIPPED_FILTER_NO_ACTION"]
+
+
 def test_filters_are_never_duplicated_on_resume(gmail_migrator, auth, db, settings):
     import gmail_engine
 
@@ -279,6 +321,15 @@ def test_signature_is_migrated(gmail_migrator, auth, settings):
     tgt = auth.target_gmail(TGT_USER)
     assert "Head of Engineering" in tgt.signature_for()
     assert gmail_migrator.stats["signatures"] == 1
+
+
+def test_the_sender_name_is_carried_without_a_signature(gmail_migrator, auth, settings):
+    # designzgenius -> d. (12 Dec 2026): "Genius Designs" was set on the source, empty on the target.
+    settings.migrate_gmail_settings = True
+    auth.source_gmail(SRC_USER).send_as[0]["displayName"] = "Genius Designs"
+    gmail_migrator.run()
+    assert auth.target_gmail(TGT_USER).send_as[0]["displayName"] == "Genius Designs"
+    assert auth.target_gmail(TGT_USER).signature_for() == ""
 
 
 def test_signature_rewrites_mapped_addresses(gmail_migrator, auth, settings, db):
@@ -472,14 +523,97 @@ def test_recurring_exception_is_patched_silently(cal_migrator, auth):
     assert cal_migrator.stats["exceptions"] == 1
 
 
-def test_orphan_exception_is_logged_not_lost(cal_migrator, auth, db):
-    src = auth.source_calendar(SRC_USER)
-    eid = src.add_event("Orphan instance", ical="o@tenanta.com",
-                        recurring_event_id="never-migrated",
-                        original_start="2024-06-10T09:00:00Z")
+def test_days_somebody_was_invited_to_on_their_own_arrive(cal_migrator, auth, db):
+    """A guest of two days of a colleague's weekly meeting has those days and not the series (lesson 245)."""
+    src, tgt = auth.source_calendar(SRC_USER), auth.target_calendar(TGT_USER)
+    for day in ("10", "17"):
+        src.add_event(f"Review, {day} June", ical="o@tenanta.com", recurring_event_id="theirs", updated="2024-05-01T00:00:00Z",
+                      original_start=f"2024-06-{day}T09:00:00Z", event_id=f"theirs_202406{day}T090000Z")
     cal_migrator.run()
-    assert db.get_audit(SRC_USER, eid, "event")["status"] == \
-        "SKIPPED_ORPHAN_EXCEPTION"
+    seen = lambda: sorted(e["summary"] for e in tgt.store.values() if e["status"] != "cancelled")
+    assert seen() == ["Review, 10 June", "Review, 17 June"]
+    src.edit_event("theirs_20240617T090000Z", summary="Review, final")
+    cal_migrator.run()
+    assert seen() == ["Review, 10 June", "Review, final"] and tgt.call_count("events.import") == 2
+
+
+def test_a_series_that_failed_takes_its_changed_day_along_when_it_is_tried_again(cal_migrator, auth, db, settings):
+    import retry_failed
+    src, tgt = auth.source_calendar(SRC_USER), auth.target_calendar(TGT_USER)
+    master = src.add_event("Weekly", ical="w@tenanta.com", recurrence=["RRULE:FREQ=WEEKLY"])
+    day = src.add_event("Weekly, later", ical="w@tenanta.com", recurring_event_id=master, original_start="2024-06-10T09:00:00Z",
+                        event_id=f"{master}_20240610T090000Z")
+    tgt.fail_after("events.import", 0, status=400, reason="invalid", times=1)
+    cal_migrator.run()
+    assert [db.get_audit(SRC_USER, i, "event")["status"] for i in (master, day)] == ["FAILED", "SKIPPED_ORPHAN_EXCEPTION"]
+    retry_failed.retry(auth, db, settings, apply=True)
+    assert sorted(e["summary"] for e in tgt.store.values()) == ["Weekly", "Weekly, later"]
+    assert not retry_failed.failed_items(db)
+
+
+@pytest.mark.parametrize("delta", [False, True])
+def test_a_changed_day_cancelled_later_and_what_was_taken_off(cal_migrator, auth, db, settings, delta):
+    """Google names no time of change for a cancelled day, and leaves out what an event no longer has (lesson 244)."""
+    src, tgt = auth.source_calendar(SRC_USER), auth.target_calendar(TGT_USER)
+    master = src.add_event("Weekly", ical="w@tenanta.com", recurrence=["RRULE:FREQ=WEEKLY"])
+    src.store[master].update(description="Bring the numbers", colorId="5")
+    late, off = f"{master}_20240610T090000Z", f"{master}_20240617T090000Z"
+    src.add_event("Weekly, later", ical="w@tenanta.com", recurring_event_id=master, original_start="2024-06-10T09:00:00Z", event_id=late)
+    src.add_event("Weekly", ical="w@tenanta.com", recurring_event_id=master, original_start="2024-06-17T09:00:00Z", event_id=off,
+                  status="cancelled")
+    once = src.add_event("Standup", ical="s@tenanta.com", recurrence=["RRULE:FREQ=DAILY"])
+    src.store[once].update(transparency="transparent", visibility="private", colorId="3")
+    cal_migrator.run()
+    copy = lambda eid: tgt.store[db.get_target_id(SRC_USER, f"primary::{eid}", "event")]
+    assert (copy(late)["summary"], copy(late)["description"], copy(late)["colorId"]) == ("Weekly, later", "", None)
+    assert copy(off)["status"] == "cancelled" and copy(master)["description"] == "Bring the numbers"
+    src.cancel_event(late), src.edit_event(late, status="cancelled")
+    for k in ("recurrence", "transparency", "visibility", "colorId"):
+        src.store[once].pop(k)
+    src.edit_event(once)
+    cal_migrator.run(delta, "2025-01-01T00:00:00Z" if delta else None)
+    assert copy(late)["status"] == "cancelled"
+    assert [copy(once).get(k) for k in ("recurrence", "transparency", "visibility", "colorId")] == [None, "opaque", "default", None]
+    writes = tgt.call_count("events.patch")
+    cal_migrator.run()
+    assert tgt.call_count("events.patch") == writes
+    res = verify_sample.Verifier(auth, db, settings, SRC_USER, TGT_USER).calendar()
+    assert res["checked"] == res["identical"] == 4
+
+
+def test_a_deleted_event_leaves_its_copy_and_its_record(cal_migrator, auth, db):
+    """A catch-up is told of every event deleted since the last one, by its id alone."""
+    src, tgt = auth.source_calendar(SRC_USER), auth.target_calendar(TGT_USER)
+    series = src.add_event("Weekly", ical="w@tenanta.com", recurrence=["RRULE:FREQ=WEEKLY"])
+    day = f"{series}_20240610T090000Z"
+    src.add_event("Weekly, later", ical="w@tenanta.com", recurring_event_id=series, original_start="2024-06-10T09:00:00Z", event_id=day)
+    cal_migrator.run()
+    for eid in (series, day):
+        src.edit_event(eid, status="cancelled")
+    cal_migrator.run(True, "2025-01-01T00:00:00Z")
+    assert [e["status"] for e in tgt.store.values()] == ["confirmed", "confirmed"]
+    assert {db.get_audit(SRC_USER, eid, "event")["status"] for eid in (series, day)} == {"SUCCESS"}
+
+
+def test_an_exception_the_target_cancelled_on_reimport_is_brought_back(cal_migrator, auth, db, monkeypatch):
+    """Re-importing a series the target already held cancelled its moved instance (c06, a. -> b., 7 Dec 2026)."""
+    src = auth.source_calendar(SRC_USER)
+    master = src.add_event("Weekly", ical="w@tenanta.com", recurrence=["RRULE:FREQ=WEEKLY"])
+    eid = src.add_event("Weekly (moved)", ical="w@tenanta.com", recurring_event_id=master,
+                        original_start="2024-06-10T09:00:00Z")
+    tgt = auth.target_calendar(TGT_USER)
+    events_cls = type(tgt.events())
+    real_import = events_cls._import
+
+    def import_then_cancel(self, *a, **kw):   # the target's instance of that week reads cancelled after the import
+        out = real_import(self, *a, **kw)
+        self._instances(calendarId="primary", eventId=out["id"], originalStart="2024-06-10T09:00:00Z")
+        self.s.store[out["id"] + "_20240610T090000Z"]["status"] = "cancelled"
+        return out
+    monkeypatch.setattr(events_cls, "_import", import_then_cancel)
+    cal_migrator.run()
+    assert db.get_audit(SRC_USER, eid, "event")["status"] == "SUCCESS"
+    assert tgt.calls_to("events.patch")[0]["body"]["status"] == "confirmed"
 
 
 def test_events_are_not_reimported_on_resume(cal_migrator, auth, db, settings):
@@ -843,3 +977,87 @@ def test_a_draft_in_the_trash_is_copied_and_put_in_the_trash(gmail_migrator, aut
     assert any(name == "messages.trash" for name, _ in tgt.calls)
     lists = [kw for name, kw in src.calls if name == "drafts.list"]
     assert lists and all(kw.get("includeSpamTrash") for kw in lists)
+
+
+def test_a_signature_logo_hosted_on_drive_points_at_the_target_copy(gmail_migrator, auth, settings, db):
+    """9 Nov 2026: hundreds of account 3's emails carry a Drive-hosted signature image; a signature
+    copied verbatim would keep pointing at the source until teardown broke it."""
+    settings.migrate_gmail_settings = True
+    settings.rewrite_drive_links = True
+    src_logo, tgt_logo = "19Pg6l6DyHJaIIKO_VrlYpuAbCdEfGhIj", "1TgtLogoTgtLogoTgtLogoTgtLogo00"
+    db.record_mapping(SRC_USER, src_logo, tgt_logo, "file")
+    auth.source_gmail(SRC_USER).set_signature(
+        f'<img src="https://docs.google.com/uc?export=download&amp;id={src_logo}"> Ward 8')
+    gmail_migrator.run()
+    sig = auth.target_gmail(TGT_USER).signature_for()
+    assert tgt_logo in sig and src_logo not in sig and "Ward 8" in sig
+
+
+def test_the_gmail_display_language_is_carried(db):
+    """Not carried before 9 Nov 2026."""
+    import types
+    import gmail_engine
+
+    class Settings:
+        def __init__(self, lang): self.lang, self.updated = lang, None
+        def getLanguage(self, userId): return types.SimpleNamespace(execute=lambda: {"displayLanguage": self.lang})
+        def updateLanguage(self, userId, body):
+            self.updated = body["displayLanguage"]
+            return types.SimpleNamespace(execute=lambda: body)
+    src, tgt = Settings("ne"), Settings("en")
+    svc = lambda s: types.SimpleNamespace(users=lambda: types.SimpleNamespace(settings=lambda: s))  # noqa: E731
+    gm = gmail_engine.GmailMigrator.__new__(gmail_engine.GmailMigrator)
+    gm._src_override, gm._tgt_override = svc(src), svc(tgt)
+    gm.settings = types.SimpleNamespace(dry_run=False, max_retries=1, base_backoff=0, max_backoff=0)
+    gm.stats, gm.source_user, gm.db = {}, "u@s", db
+    gm._migrate_language()
+    assert tgt.updated == "ne" and gm.stats["language_migrated"] == 1
+
+
+def test_a_filter_already_on_the_target_is_adopted_not_failed(gmail_migrator, auth, settings, db):
+    """10 Nov 2026: a wipe leaves a mailbox's filters; the re-migration got 'Filter already exists' x17."""
+    import types
+    from resilience import PermanentAPIError
+    settings.migrate_gmail_settings = True
+    body = {"criteria": {"from": "boss@x.com"}, "action": {"addLabelIds": ["STARRED"]}}
+    src_f = {"id": "f1", **body}
+    tgt_f = {"id": "t9", **body}
+
+    class Filters:
+        def __init__(self, items, fail): self.items, self.fail = items, fail
+        def list(self, userId): return types.SimpleNamespace(execute=lambda: {"filter": self.items})
+        def create(self, userId, body):
+            def go():
+                if self.fail:
+                    raise PermanentAPIError("HTTP 400 (failedPrecondition): Filter already exists")
+                return {"id": "new"}
+            return types.SimpleNamespace(execute=go)
+    svc = lambda f: types.SimpleNamespace(users=lambda: types.SimpleNamespace(settings=lambda: types.SimpleNamespace(filters=lambda: f)))  # noqa: E731
+    gmail_migrator.src, gmail_migrator.tgt = svc(Filters([src_f], False)), svc(Filters([tgt_f], True))
+    gmail_migrator._migrate_filters()
+    assert db.get_target_id(gmail_migrator.source_user, "f1", "filter") == "t9"
+    assert gmail_migrator.stats.get("filters_failed", 0) == 0
+
+
+class TestSmallMailGoesUpAsItsOwnBytes:
+    """P1.7, engine half: under 5 MB an ASCII message is uploaded as message/rfc822 bytes, not base64 inside JSON."""
+
+    def test_an_ascii_message_carries_no_raw_in_its_json_body(self, auth, db, settings, identity, monkeypatch):
+        import gmail_engine
+        seen = []
+        real = gmail_engine.GmailMigrator._insert_once
+
+        def spy(self, body, media, raw, **kw):
+            seen.append(("raw" in body, media is not None))
+            return real(self, body, media, raw, **kw)
+        monkeypatch.setattr(gmail_engine.GmailMigrator, "_insert_once", spy)
+        auth.source_gmail(SRC_USER).add_message(b"Message-ID: <a@x>\\r\\nSubject: plain\\r\\n\\r\\nascii body\\r\\n", ["INBOX"])
+        gmail_engine.GmailMigrator(auth, db, settings, SRC_USER, TGT_USER).run()
+        assert seen == [(False, True)]
+        assert len(auth.target_gmail(TGT_USER).messages) == 1
+
+    def test_non_ascii_bytes_and_the_switch_off_still_go_in_the_body(self, auth, db, settings, identity, monkeypatch):
+        import gmail_engine
+        assert gmail_engine._small_upload(base64.urlsafe_b64encode("Subject: नमस्ते\\r\\n\\r\\nx".encode()).decode()) is None
+        monkeypatch.setenv("GMAIL_RAW_UPLOAD", "0")
+        assert gmail_engine._small_upload(base64.urlsafe_b64encode(b"Subject: a\\r\\n\\r\\nx").decode()) is None

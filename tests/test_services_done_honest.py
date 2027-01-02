@@ -28,3 +28,11 @@ def test_all_failed_stays_unmarked():
     got = main._services_that_succeeded(
         {"contacts": {"contacts": 0, "failed": 42}})
     assert "contacts" not in got
+
+
+def test_what_was_all_there_already_is_done_and_what_failed_is_not():
+    """Whose first run ended with another service's failure was never marked for their email: once their old account had lost
+    its mailbox they read "not all of their email was migrated" (lesson 316)."""
+    services = {"gmail": {"inserted": 0, "skipped": 12, "failed": 0}, "drive": {"files": 0, "skipped": 3, "failed": 1}}
+    assert main._services_that_succeeded(services) == []
+    assert main._services_that_succeeded(services, lambda name: True) == ["gmail"]

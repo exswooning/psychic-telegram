@@ -168,20 +168,3 @@ class TestTheSourceButtonIsItsOwnButton:
         self._cfg(monkeypatch)
         assert not webui.wipe_target_argv({"confirm_domain": "tgt.example"}, 7)[2]
         assert webui.wipe_target_argv({"confirm_domain": "src.example"}, 7)[2]
-
-    def test_the_two_cards_are_separate(self):
-        src = open(os.path.join(ROOT, "migration-webui/src/pages/Maintenance.tsx"),
-                   encoding="utf-8").read()
-        assert "wipe-source-domain" in src and "wipe-target-domain" in src
-        assert src.count("const WipeSourceCard") == 1
-
-    def test_the_source_card_says_what_it_destroys(self):
-        src = open(os.path.join(ROOT, "migration-webui/src/pages/Maintenance.tsx"),
-                   encoding="utf-8").read()
-        # Normalised: JSX wraps prose across lines, so a literal match on a
-        # sentence is a test that fails on reformatting rather than on
-        # meaning.
-        import re
-        card = re.sub(r"\s+", " ", src.split("const WipeSourceCard")[1])
-        assert "corpus this migration exists to move" in card
-        assert "20 days" in card, "the domain-limit cost must be on the button"

@@ -10,10 +10,11 @@
  * Now the tenant is the first question and the purpose is the second, and
  * a migration is told up front that it needs a second domain.
  */
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import Wizard from './Wizard'
+import ViewingAccountSelect from '@/components/ViewingAccountSelect'
 import { chosenMigration } from '@/api/migration'
 import { looksLikeDomain, domainOf, placeMigration } from './Wizard.utils'
 
@@ -29,6 +30,7 @@ const tenantConfig = vi.fn((side: string) => Promise.resolve(
 vi.mock('@/api/controlPlane', () => ({
   fetchMe: () => seedEnabled(),
   fetchMigrations: () => migrations(),
+  fetchAdminAccounts: () => Promise.resolve([3, 9].map((id) => ({ id, email: `m${id}@x`, source_domain: null, target_domain: null }))),
   openMigration: (...a: unknown[]) => openMig(...a),
   startFullSetup: (...a: unknown[]) => fullSetup(...a),
   fetchFullSetupStatus: (...a: unknown[]) => setupStatus(...a),
@@ -174,12 +176,13 @@ describe('the credential is the first question', () => {
     expect(screen.queryByText(/full admin address/i)).toBeNull()
   })
 
-  it('promises the password is not kept', async () => {
-    /* Said twice on purpose -- under the field, and in the panel. Handing a
-       super-admin password to a web form is the moment someone hesitates. */
+  it('says the password is kept, who can read it and until when', async () => {
+    /* It said "never stored" while setup kept the login for the teardown by default. Handing a super-admin password to a
+       web form is the moment someone hesitates: what it says there has to be true. */
     view()
     await screen.findByTestId('admin-email')
-    expect(screen.getAllByText(/never stored/i).length).toBeGreaterThan(0)
+    expect(screen.getByText(/keeps it on the server.*administrator can read it, and deletes it at the teardown/i)).toBeInTheDocument()
+    expect(screen.queryByText(/never stored/i)).toBeNull()
   })
 })
 
@@ -524,8 +527,7 @@ describe('the panel beside the form says something true', () => {
   it('explains what the password is for, where it is asked for', async () => {
     view()
     await screen.findByTestId('admin-email')
-    expect(screen.getAllByText(/used once to sign in/i).length)
-      .toBeGreaterThan(0)
+    expect(screen.getByText(/signs in to Google's consoles/i)).toBeInTheDocument()
   })
 
   it('changes when the purpose is picked', async () => {
@@ -903,6 +905,7 @@ describe('where a pair is set up', () => {
       removeItem: (k: string) => { store.delete(k) },
       clear: () => store.clear(),
     })
+    sessionStorage.clear()
     openMig.mockReset()
     seedEnabled.mockResolvedValue({ id: 3, seed_enabled: true, migration_id: 3 })
   })
@@ -913,6 +916,21 @@ describe('where a pair is set up', () => {
     await placeMigration('dharan.gov.np', 'mdharan.com')
     expect(openMig).toHaveBeenCalledWith('dharan.gov.np → mdharan.com')
     expect(chosenMigration()).toBe('9')
+  })
+
+  /* The address kept naming the client that had been on screen, and the address leads: a reload in the middle of the new
+     pair's setup put the browser, and so the rest of that setup, back on the old client. */
+  it('takes the address with it, so a reload stays on the new migration', async () => {
+    seedEnabled.mockResolvedValue({ id: 3, is_superadmin: true, migration_id: 3 })
+    migrations.mockResolvedValue({ migrations: [row(3, 'gorkhatweed.com', 's.sarafgloabalexim.com')] })
+    openMig.mockResolvedValue({ ok: true, accountId: 9, actionId: 1, detail: '' })
+    let at = ''
+    const Where = () => { const l = useLocation(); at = l.pathname + l.search; return null }
+    render(<MemoryRouter initialEntries={['/wizard?account=3']}><ViewingAccountSelect /><Where /></MemoryRouter>)
+    await screen.findByTestId('viewing-account')
+    await act(() => placeMigration('dharan.gov.np', 'mdharan.com'))
+    expect(chosenMigration()).toBe('9')
+    expect(at).toBe('/wizard?account=9')
   })
 
   it('trying again after a failed setup reuses the empty migration it left', async () => {

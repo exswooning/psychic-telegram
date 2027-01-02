@@ -23,6 +23,7 @@ everything.
 import os
 
 import webui
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -93,16 +94,17 @@ class TestTheServicesPageCarriesTheOrphans:
     def test_it_is_routed_and_in_the_nav(self):
         app = open(os.path.join(ROOT, "migration-webui/src/App.tsx"),
                    encoding="utf-8").read()
-        nav = open(os.path.join(ROOT, "migration-webui/src/components/Layout.tsx"),
+        # Since 17 Dec a button on the Migrations page, not a side-menu entry (operator).
+        nav = open(os.path.join(ROOT, "migration-webui/src/pages/Migrations.tsx"),
                    encoding="utf-8").read()
         assert 'path="/services"' in app
-        assert "'/services'" in nav
+        assert "navigate('/services')" in nav
 
     def test_a_missing_action_hides_its_card_rather_than_crashing(self):
         # actions[] is empty until the fetch lands, and an older server may
         # not offer all of them.
         src = self._page()
-        assert "const has = (k: string) => Boolean(actions[k])" in src
+        assert "const has = (k: string) => scopeAccount !== undefined && Boolean(actions[k])" in src
 
 
 class TestScopeGotItsOwnAction:
@@ -144,7 +146,7 @@ class TestThePhasedRunCanChooseItsServices:
         assert "setToggles(" in self._page()
 
     def test_the_state_is_readable_over_GET(self):
-        src = open(os.path.join(ROOT, "webui.py"), encoding="utf-8").read()
+        src = server_source.source("webui")
         block = src.split('elif path == "/api/toggles":')[1][:400]
         assert "_RUN_STATE" in block
 
@@ -153,12 +155,10 @@ class TestThePhasedRunCanChooseItsServices:
                    encoding="utf-8").read()
         assert "export async function fetchToggles" in src
 
-    def test_the_page_says_why_they_are_opt_in(self):
-        # A scope the console has not granted fails every call for that
-        # service -- that is why these are not simply on.
+    def test_the_page_says_which_one_starts_off(self):
+        # The switches themselves: test_webui_actions::TestServiceToggleDefaults.
         import re
-        src = re.sub(r"\s+", " ", self._page())
-        assert "widen the OAuth grant" in src
+        assert "All of them start ticked except Chat" in re.sub(r"\s+", " ", self._page())
 
     def test_a_failed_toggles_fetch_does_not_break_the_page(self):
         src = self._page()

@@ -24,6 +24,7 @@ import time
 import pytest
 
 import webui
+import server_source  # noqa: E402 -- the server and its split-out modules
 
 
 class _Proc:
@@ -98,7 +99,7 @@ class TestItDoesNotBlockThePage:
         holding the lock through the grace period would stall the page."""
         import os
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        src = open(os.path.join(root, "webui.py"), encoding="utf-8").read()
+        src = server_source.source("webui")
         body = src.split("    def stop(")[1].split("    def snapshot(")[0]
         before, _, after = body.partition("send_signal(2)")
         assert "with self.lock" in before

@@ -1,14 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { fetchMe } from '@/api/controlPlane'
+import { chosenMigration } from '@/api/migration'
 
-export const VIEWED_KEY = 'bitport.viewedAccount'
-
-export const storedViewedAccount = (): number | undefined => {
-  try { return Number(sessionStorage.getItem(VIEWED_KEY)) || undefined } catch { return undefined }
-}
-
-/** Which account a superadmin is looking at: ?account=<id>, else the tab's last choice.
+/** Which account a superadmin is looking at: ?account=<id>, else the migration this tab is on.
  *  undefined = their own. Anyone who is not a superadmin always gets undefined. */
 export function useViewedAccount(): number | undefined {
   const [params] = useSearchParams()
@@ -19,5 +14,5 @@ export function useViewedAccount(): number | undefined {
     return () => { live = false }
   }, [])
   if (!isSuper) return undefined
-  return Number(params.get('account')) || storedViewedAccount()
+  return Number(params.get('account')) || Number(chosenMigration()) || undefined
 }

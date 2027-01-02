@@ -28,6 +28,8 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
+from verification_reads import status_of
+
 log = logging.getLogger("ledger_verify")
 
 
@@ -95,7 +97,7 @@ def verify(db, directory, identities, spot_check=None) -> Report:
             # A missing account is itself the finding, not an error: every
             # mapping for it is unreachable by definition.
             text = str(exc)
-            if "404" in text or "notFound" in text or "Resource Not Found" in text:
+            if status_of(exc) == 404 or "notFound" in text or "Resource Not Found" in text:
                 verdict.ok = False
                 verdict.reason = ("the target account does not exist, so none "
                                   f"of its {row['n']:,} mapping(s) resolve")

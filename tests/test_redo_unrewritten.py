@@ -128,6 +128,8 @@ class _ListSvc:
     def list(self, userId=None, q=None, maxResults=None, includeSpamTrash=None):
         self.asked.append({"q": q, "maxResults": maxResults})
         return _Exec({"messages": [{"id": i} for i in self.ids[:maxResults or 1]]})
+    def get(self, userId=None, id=None, format=None):
+        return _Exec({"labelIds": ["TRASH" if "TRASHED" in id else "INBOX"]})
 
 
 def _finder(ids):
@@ -155,6 +157,11 @@ class TestTheRepairDoesNotResumeOntoTheCopyItReplaced:
         assert g._find_by_message_id("m@x", ignore="TRASHED") is None, (
             "adopting this points the ledger at the broken copy in Trash")
 
+    def test_it_ignores_what_an_earlier_repair_trashed(self):
+        """An email whose files come one by one is replaced once for each: its second repair took the copy the first had
+        put in the Trash for its own, and the email was gone from the inbox (lesson 317)."""
+        assert _finder(["TRASHED", "TRASHED-BEFORE"])._find_by_message_id("m@x", ignore="TRASHED") is None
+
     def test_it_still_finds_a_corrected_copy_alongside_the_trashed_one(self):
         """The duplicate case: attempt 1 landed, the response was lost. Both
         copies carry the Message-ID, and only one of them is the repair."""
@@ -172,6 +179,40 @@ class TestTheRepairDoesNotResumeOntoTheCopyItReplaced:
         g = _finder(["LIVE"])
         g._find_by_message_id("m@x")
         assert g.tgt.asked[0]["maxResults"] == 1
+
+
+@pytest.fixture
+def unmapped_finder(tmp_path):
+    from db import MigrationDB
+
+    db = MigrationDB(str(tmp_path / "mail.db"))
+    gm = _finder(["CLAIMED", "UNCLAIMED"])
+    gm.db = db
+    gm.source_user = "source@example.com"
+    gm.recover_unmapped = True
+    db.record_mapping(gm.source_user, "previous", "CLAIMED", "message")
+    db.record_mapping("someone-else@example.com", "other", "UNCLAIMED", "message")
+    db.record_mapping(gm.source_user, "other-kind", "UNCLAIMED", "draft")
+    try:
+        yield gm
+    finally:
+        db.close()
+
+
+def test_missing_mail_recovery_excludes_only_this_mailbox_message_claims(unmapped_finder):
+    assert unmapped_finder._find_by_message_id("m@x") == "UNCLAIMED"
+    unmapped_finder.db.record_mapping(unmapped_finder.source_user, "fresh", "UNCLAIMED", "message")
+    assert unmapped_finder._find_by_message_id("m@x") is None
+
+
+def test_missing_mail_recovery_holds_multiple_candidates_and_incomplete_search(unmapped_finder):
+    unmapped_finder.tgt.ids.append("ANOTHER")
+    with pytest.raises(RuntimeError, match="Ambiguous unclaimed"):
+        unmapped_finder._find_by_message_id("m@x")
+
+    unmapped_finder.tgt.list = lambda **kwargs: _Exec({"messages": [], "nextPageToken": "more"})
+    with pytest.raises(RuntimeError, match="Ambiguous unclaimed"):
+        unmapped_finder._find_by_message_id("m@x")
 
 
 class TestARepairIgnoresTheDeltaWindow:

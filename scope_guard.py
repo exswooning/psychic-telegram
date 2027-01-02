@@ -50,10 +50,12 @@ import logging
 import os
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 
 import verify_scopes
 from config import Settings
+from resilience import NETWORK_DOWN_BUDGET_SEC
 
 log = logging.getLogger("scope_guard")
 
@@ -88,6 +90,16 @@ def _client_id(key_path: str) -> str:
         return ""
 
 
+def _ask(tenant: str, key: str, subject: str, want: list[str], until: float) -> tuple[bool | None, str]:
+    """The combined token request, waiting out a lost connection as every other call of a run does."""
+    while True:
+        ok, detail = verify_scopes.probe_scope(key, subject, want)
+        if ok is not None or not detail.startswith(verify_scopes.NO_ANSWER) or time.monotonic() >= until:
+            return ok, detail
+        log.warning("scope_guard: %s: %s; asking again", tenant, detail)
+        time.sleep(10)
+
+
 def audit(settings: Settings, tenants: tuple[str, ...] = ("source", "target"),
           scopes: dict[str, list[str]] | None = None) -> list[ScopeGap]:
     """Which tenants cannot mint the token they are about to need.
@@ -96,10 +108,14 @@ def audit(settings: Settings, tenants: tuple[str, ...] = ("source", "target"),
     tenant asked about can mint its full scope set right now. Never raises
     for an ordinary misconfiguration -- an unreadable key or an unset admin
     comes back as a `blocked` gap, because those are as much a reason not to
-    start the batch as a missing scope is.
+    start the batch as a missing scope is. So does a Google that did not answer
+    (lesson 220): only its own refusal is a missing scope, which `repair` grants.
     """
     gaps: list[ScopeGap] = []
+    until = time.monotonic() + NETWORK_DOWN_BUDGET_SEC
     for tenant in tenants:
+        if tenant == "source" and getattr(settings, "source_auth", "admin") == "user":
+            continue      # no delegation to check: each user's own sign-in (auth._user_credentials) is checked when used
         want = (scopes or {}).get(tenant) or verify_scopes.required_scopes(
             settings, tenant)
         key, subject = verify_scopes._key_and_subject(settings, tenant)
@@ -115,18 +131,22 @@ def audit(settings: Settings, tenants: tuple[str, ...] = ("source", "target"),
             gaps.append(gap)
             continue
 
-        ok, detail = verify_scopes.probe_scope(key, subject, want)
+        ok, detail = _ask(tenant, key, subject, want, until)
         if ok:
             continue
 
         # Something is wrong. Now -- and only now -- pay for the per-scope
         # walk that turns "unauthorized_client" into a list of names.
-        for row in verify_scopes.verify(settings, tenant, want):
-            if not row["ok"]:
+        rows = [] if ok is None else verify_scopes.verify(settings, tenant, want)
+        unread = detail if ok is None else verify_scopes.unanswered(rows)
+        for row in rows:
+            if not (row["ok"] or unread):
                 gap.missing.append(row["scope"])
                 gap.detail[row["scope"]] = row["detail"]
 
-        if not gap.missing:
+        if unread:
+            gap.blocked = f"the permissions could not be checked: {unread}"
+        elif not gap.missing:
             # The combined mint failed but every scope passes individually.
             # Not a scope gap: a transient, a clock skew, a subject Google
             # rate-limited. Report it rather than swallowing it, but do not
@@ -214,6 +234,12 @@ def _console_login(settings: Settings | None, tenant: str | None) -> dict:
     pick = lambda k: (os.getenv(k) or filed.get(k) or "").strip()   # noqa: E731
     side = "source" if tenant == "source" else "target"
     domain = ((getattr(settings, f"{side}_domain", "") if settings else "") or "").lower()
+    import domain_guard
+    if side == "source" and domain_guard.is_government(domain):
+        # Nothing signs in to a government source's console on its own -- no re-grant, no
+        # narrowing, no seed key (operator, 16 Nov 2026: dharan.gov.np "should not be
+        # modified at all"). A change there is a person's, made by hand.
+        return {}
     keys = ("DWD_EMAIL_SOURCE", "DWD_PASSWORD_SOURCE") if side == "source" else ("DWD_EMAIL", "DWD_PASSWORD")
 
     def on_domain(email: str) -> bool:

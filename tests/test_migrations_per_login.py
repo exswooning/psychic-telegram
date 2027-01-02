@@ -22,6 +22,15 @@ from db import MigrationDB
 @pytest.fixture
 def cp(monkeypatch):
     path = tempfile.mktemp(suffix=".db")
+    # This fixture tests account selection and status scoping, never a live
+    # process. A deterministic empty process table avoids depending on `ps`
+    # being launchable in restricted macOS test environments.
+    ps_bin = tempfile.mkdtemp(prefix="migration-login-test-bin-")
+    ps = os.path.join(ps_bin, "ps")
+    with open(ps, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\nexit 0\n")
+    os.chmod(ps, 0o755)
+    monkeypatch.setenv("PATH", ps_bin + os.pathsep + os.environ.get("PATH", ""))
     monkeypatch.setenv("MIGRATION_DB", path)
     MigrationDB(path)
     cpdb.apply_migrations()
@@ -130,3 +139,59 @@ def test_webui_decides_as_the_login_behind_a_chosen_migration(cp):
     assert webui.resolve_target_account(mine1, a) == (a, "")
     assert webui.resolve_target_account(mine1, theirs)[0] is None
     assert webui.resolve_target_account(a, theirs)[0] is None
+
+
+def test_an_operators_own_login_never_names_the_client(cp):
+    """gorkhatweed's migration is on the operator's own login, so its pages were headed "Administrator" (lesson 195)."""
+    a, cookie = _login("op@bitport.example")
+    _set_up(a, "gorkha.example", "new.gorkha.example")
+    cp.cookies.update(cookie)
+
+    def name():
+        return next(r for r in cp.get("/api/v2/migrations").json()["migrations"] if r["accountId"] == a)["accountName"]
+    assert name() == "Someone"                      # a customer's own login is named after them
+    with cpdb.rw() as c:
+        c.execute("UPDATE accounts SET is_superadmin=1 WHERE id=?", (a,))
+    assert name() == ""
+
+
+def test_the_list_says_who_is_finished_and_counts_no_dead_run_as_running(cp, monkeypatch, tmp_path):
+    """The list read "1 user running" beside "idle", and a finished client looked like a stopped one (lesson 191)."""
+    import api_server
+    import lifecycle
+    from config import Settings
+    aid, cookie = _login("dead@run.example")
+    _set_up(aid, "x.example", "y.example")
+    path = Settings(account_id=aid).db_path
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    ledger = MigrationDB(path)
+    with ledger.write() as c:
+        c.executemany("INSERT INTO identity_map (source_email,target_email,entity_type,status) VALUES(?,?,'user',?)",
+                      [("a@x.example", "a@y.example", "DONE"), ("b@x.example", "b@y.example", "RUNNING")])
+
+    cp.cookies.update(cookie)
+
+    def row():
+        return next(r for r in cp.get("/api/v2/migrations").json()["migrations"] if r["accountId"] == aid)
+    try:
+        r = row()
+        assert (r["progress"]["done"], r["progress"]["running"], r["progress"]["pending"], r["approvedAt"]) == (1, 0, 1, None)
+        monkeypatch.setattr(api_server, "_account_jobs", lambda a: [{"account_id": a, "job_name": "migrate"}])
+        assert row()["progress"]["running"] == 1
+        assert row()["progress"]["wakeAt"] is None
+        import cap_schedule
+        cap_schedule.ensure_tables(ledger)
+        cap_schedule._put(ledger, "wake_at", "2026-12-28T10:00:00Z")
+        assert row()["progress"]["wakeAt"] == "2026-12-28T10:00:00Z"      # paused at Google's daily limit, not stopped
+        # When it ran, and until when Bitport can still get in: how a past client is told from a current one (lesson 195).
+        assert (row()["firstRunAt"], row()["lastRunAt"], row()["accessEndsAt"]) == (None, None, None)
+        with cpdb.rw() as c:
+            c.executemany("INSERT INTO run_events(at, account_id, job_name, event) VALUES (?, ?, ?, 'started')", [
+                ("2026-11-17T01:00:00Z", aid, "migrate"), ("2026-11-20T01:00:00Z", aid, "delta"), ("2026-12-01T01:00:00Z", aid, "verify")])
+        lifecycle.approve(aid, "boss")
+        r = row()
+        assert (r["firstRunAt"][:10], r["lastRunAt"][:10]) == ("2026-11-17", "2026-11-20")      # a comparison is no run
+        assert r["approvedAt"] and r["accessEndsAt"] > r["approvedAt"] and r["accessRemovedAt"] is None
+    finally:
+        lifecycle.undo(aid)
+        ledger.close()

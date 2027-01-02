@@ -39,10 +39,12 @@ log = logging.getLogger("audit_retention")
 def prunable(db) -> list:
     """Per-user, per-type SUCCESS counts that could be collapsed now.
 
-    Restricted to users whose identity_map status is DONE. modified_time is
-    the one column a SUCCESS row carries that id_mapping does not -- the
-    delta pass reads it to decide whether a source item changed since it was
-    copied -- so rows carrying one are excluded and stay queryable.
+    Restricted to users whose identity_map status is DONE. Two columns of a
+    SUCCESS row say something id_mapping does not, and a row carrying either
+    stays: modified_time, which the delta pass reads to decide whether a
+    source item changed since it was copied, and the message -- the access
+    Bitport gave ("role=reader") is only known from there, and without it a
+    share taken away in the old account is never taken away here.
     """
     return db.conn.execute(
         """SELECT a.source_user, a.item_type, COUNT(*) AS n,
@@ -52,6 +54,7 @@ def prunable(db) -> list:
             WHERE a.status = 'SUCCESS'
               AND i.status = 'DONE'
               AND a.modified_time IS NULL
+              AND COALESCE(a.error_message, '') = ''
             GROUP BY a.source_user, a.item_type
             ORDER BY n DESC""").fetchall()
 
@@ -83,6 +86,7 @@ def prune(db, rows, dry_run: bool = True) -> dict:
                 """DELETE FROM audit_log
                     WHERE source_user = ? AND item_type = ?
                       AND status = 'SUCCESS' AND modified_time IS NULL
+                      AND COALESCE(error_message, '') = ''
                       AND timestamp <= ?""",
                 (r["source_user"], r["item_type"], r["through"])).rowcount
             stats["pruned"] += deleted

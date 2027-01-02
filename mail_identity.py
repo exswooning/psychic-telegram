@@ -1,9 +1,4 @@
-"""Recover messages without Message-ID, without adding headers or retrying inserts.
-
-A complete inventory of *unclaimed* destination messages and a decoded MIME-tree
-hash preserve legitimate source multiplicity. Durable uncertain attempts block a
-second insert after a lost response until an exact copy can be adopted.
-"""
+"""An email without a Message-ID: whether its copy is in the new mailbox already, told by everything that is in it."""
 
 from __future__ import annotations
 
@@ -12,9 +7,10 @@ import email
 import hashlib
 import json
 import threading
+from email.parser import BytesHeaderParser
+from email.utils import parsedate_to_datetime
 
-_LOCKS = {}
-_GUARD = threading.Lock()
+_ALIKE = tuple(threading.Lock() for _ in range(64))
 
 
 def fingerprint(raw, missing_id=True):
@@ -51,152 +47,53 @@ def fingerprint(raw, missing_id=True):
     ).hexdigest()
 
 
-def _schema(db):
-    with db.write() as c:
-        c.execute("""CREATE TABLE IF NOT EXISTS mail_recovery_attempts (
-            source_user TEXT NOT NULL, source_id TEXT NOT NULL, target_user TEXT NOT NULL,
-            digest TEXT NOT NULL, state TEXT NOT NULL, target_id TEXT, updated_at TEXT NOT NULL,
-            PRIMARY KEY(source_user,source_id))""")
+def _decoded(raw: str) -> bytes:
+    return base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
 
 
-def _put(db, user, sid, target, digest, state, tid=None):
-    from db import utc_now
-
-    with db.write() as c:
-        c.execute(
-            """INSERT INTO mail_recovery_attempts VALUES(?,?,?,?,?,?,?)
-            ON CONFLICT(source_user,source_id) DO UPDATE SET state=excluded.state,
-            target_id=excluded.target_id,updated_at=excluded.updated_at""",
-            (user, sid, target, digest, state, tid, utc_now()),
-        )
+def alike(gm, raw: str):
+    """Held while such an email is looked for, put in and recorded: two that are the same to the letter (told by their date)
+    go one after the other. Side by side, one took the copy the other had brought a moment before, and only one of the two
+    arrived (lesson 324)."""
+    return _ALIKE[hash((gm.target_user, str(BytesHeaderParser().parsebytes(_decoded(raw))["Date"]))) % len(_ALIKE)]
 
 
-def _unclaimed_matches(gm, digest):
+def landed(gm, sid, raw: str) -> str | None:
+    """The copy an earlier try brought without its answer arriving; None where there is none. It is this email's from then on,
+    so of two emails that are the same to the letter each keeps one (`alike`). Until lesson 312 such an email was put in once
+    and, after any fault at Google, never again."""
+    found = _unclaimed(gm, _decoded(raw))
+    if found:
+        gm.db.record_mapping(gm.source_user, sid, found, "message")
+    return found
+
+
+def _unclaimed(gm, data: bytes) -> str | None:
+    """A message of the new mailbox that is this one and that no email has as its copy."""
     from verification_reads import gmail_raw
     from verify_sample import _stop_check
 
-    used = {
-        r[0]
-        for r in gm.db.conn.execute(
-            "SELECT target_id FROM id_mapping WHERE source_user=? AND type='message'",
-            (gm.source_user,),
-        )
-    }
-    token, seen, matches = None, set(), []
+    digest = fingerprint(data)
+    try:      # a copy bears the day of its own date; without a date, the day it was brought
+        day = int(parsedate_to_datetime(email.message_from_bytes(data)["Date"]).timestamp())
+        q = f"after:{day - 86400} before:{day + 86400}"
+    except (TypeError, ValueError):
+        q = None
+    token, seen = None, set()
     while True:
         _stop_check()
         gm.limiter.acquire()
-        page = gm._retry(
-            lambda: (
-                gm.tgt.users()
-                .messages()
-                .list(
-                    userId="me", maxResults=500, includeSpamTrash=True, pageToken=token
-                )
-                .execute()
-            )
-        )
+        page = gm._retry(lambda: gm.tgt.users().messages().list(
+            userId="me", q=q, maxResults=500, includeSpamTrash=True, pageToken=token).execute())
         for ref in page.get("messages", []):
-            if ref["id"] in used:
+            if gm.db.conn.execute("SELECT 1 FROM id_mapping WHERE target_id=? AND type='message'", (ref["id"],)).fetchone():
                 continue
-            raw, metadata = gmail_raw(gm.tgt, ref["id"], lambda fn: gm._retry(fn))
-            if "DRAFT" in metadata.get("labelIds", []) or "CHAT" in metadata.get(
-                "labelIds", []
-            ):
-                continue
-            if fingerprint(raw) == digest:
-                matches.append(metadata)
+            there, meta = gmail_raw(gm.tgt, ref["id"], lambda fn: gm._retry(fn))
+            if not {"DRAFT", "CHAT"} & set(meta.get("labelIds") or []) and fingerprint(there) == digest:
+                return ref["id"]
         token = page.get("nextPageToken")
         if not token:
-            return matches
+            return None
         if token in seen:
             raise RuntimeError("Incomplete destination inventory: repeated page token")
         seen.add(token)
-
-
-def insert_without_message_id(gm, sid, raw, insert):
-    """One durable attempt, with fresh content readback before it can be mapped."""
-    from domain_guard import require_not_source
-    from verification_reads import gmail_raw, status_of
-
-    require_not_source(gm.target_user.rsplit("@", 1)[-1], gm.settings.source_domain)
-    # Writes only to the target; the source is read through the migration's own Gmail
-    # grant, which is read-only by scope on every source. Requiring a PROTECTED source
-    # here failed every message without a Message-ID on any sandbox source.
-    if gm.settings.dry_run:
-        raise RuntimeError("Missing-ID recovery requires an apply run")
-    if gm.target_user != gm.db.resolve_identity(gm.source_user) or (
-        gm.target_user.rsplit("@", 1)[-1].lower() != gm.settings.target_domain.lower()
-    ):
-        raise RuntimeError(
-            "Recovery target does not match the configured identity and tenant"
-        )
-    data = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
-    if email.message_from_bytes(data).get("Message-ID"):
-        raise ValueError("Missing-ID recovery called for a message that has Message-ID")
-    digest = fingerprint(data)
-    with _GUARD:
-        lock = _LOCKS.setdefault(
-            (gm.settings.db_path, gm.target_user), threading.Lock()
-        )
-    with lock:
-        _schema(gm.db)
-        prior = gm.db.conn.execute(
-            "SELECT * FROM mail_recovery_attempts WHERE source_user=? AND source_id=?",
-            (gm.source_user, sid),
-        ).fetchone()
-        if prior and (
-            prior["digest"] != digest or prior["target_user"] != gm.target_user
-        ):
-            raise RuntimeError(
-                "Recovery source content or target changed; previous attempt needs reconciliation"
-            )
-        matches = _unclaimed_matches(gm, digest)
-        if len(matches) > 1:
-            raise RuntimeError(
-                "Multiple unclaimed MIME-identical copies; source multiplicity needs reconciliation"
-            )
-        if matches:
-            found = matches[0]
-            _put(
-                gm.db,
-                gm.source_user,
-                sid,
-                gm.target_user,
-                digest,
-                "CONFIRMED",
-                found["id"],
-            )
-            gm.db.record_mapping(gm.source_user, sid, found["id"], "message")
-            return {**found, "adopted": True}
-        if prior and prior["state"] in ("UNCERTAIN", "CONFIRMED"):
-            raise RuntimeError(
-                "Prior insert may have landed; no exact copy is currently visible. A second insert is blocked"
-            )
-        _put(gm.db, gm.source_user, sid, gm.target_user, digest, "UNCERTAIN")
-        try:
-            # Deliberately bypass the transport retry decorator. An insert is
-            # not idempotent; the next invocation must reconcile its outcome.
-            result = insert()
-        except Exception as exc:
-            if status_of(exc) in (400, 401, 403, 404, 413):
-                _put(gm.db, gm.source_user, sid, gm.target_user, digest, "REJECTED")
-            raise RuntimeError(
-                f"Missing-ID insert needs reconciliation: {exc}"
-            ) from exc
-        target_raw, metadata = gmail_raw(gm.tgt, result["id"], lambda fn: gm._retry(fn))
-        if fingerprint(target_raw) != digest:
-            raise RuntimeError(
-                "Inserted message failed MIME/header/attachment readback; repair remains unresolved"
-            )
-        _put(
-            gm.db,
-            gm.source_user,
-            sid,
-            gm.target_user,
-            digest,
-            "CONFIRMED",
-            result["id"],
-        )
-        gm.db.record_mapping(gm.source_user, sid, result["id"], "message")
-        return {**result, "threadId": metadata.get("threadId")}

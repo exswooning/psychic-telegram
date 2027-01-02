@@ -74,6 +74,30 @@ class TestMembership:
         assert "organizer" in row["error_message"]
         assert sd.stats["unmapped_members"] == 1
 
+    def test_a_member_granted_once_their_account_exists_no_longer_reads_skipped(self, sd, db, auth):
+        """infinexcreation.com, 26 Dec 2026: rohanbhandari@ was skipped as DM Plans' organizer before the user map
+        existed; the rerun granted him, and the skip stayed as "a sharing grant to a deleted account" (lesson 117)."""
+        from db import bulk_seed_identities
+        sd._members = lambda drive_id, *a: [{"type": "user", "role": "organizer", "emailAddress": "late@tenanta.com"}]
+        sd._sync_members("drv-1", "drv-2", "DM Plans")                   # no target account yet
+        assert db.get_audit(SRC_USER, "drv-1:late@tenanta.com", "shared_drive_member")["status"] == "SKIPPED_UNMAPPED_IDENTITY"
+        bulk_seed_identities(db, [("late@tenanta.com", "late@tenantb.com")])
+        sd._sync_members("drv-1", "drv-2", "DM Plans")                   # the rerun, once mapped
+        assert db.get_audit(SRC_USER, "drv-1:late@tenantb.com", "shared_drive_member")["status"] == "SUCCESS"
+        assert not db.conn.execute("SELECT 1 FROM audit_log WHERE status='SKIPPED_UNMAPPED_IDENTITY'").fetchone()
+
+    def test_a_member_list_that_reads_fine_later_replaces_its_failure(self, sd, db, auth):
+        """Lesson 121: "could not list members" is keyed by the drive, which no member row writes, so a later run
+        that listed them fine left it FAILED for good."""
+        def broken(drive_id, *a):
+            raise RuntimeError("HTTP 503 backendError")
+        sd._members = broken
+        sd._sync_members("drv-1", "drv-2", "Finance")
+        assert db.get_audit(SRC_USER, "drv-1", "shared_drive_member")["status"] == "FAILED"
+        sd._members = lambda drive_id, *a: []
+        sd._sync_members("drv-1", "drv-2", "Finance")
+        assert db.get_audit(SRC_USER, "drv-1", "shared_drive_member")["status"] == "SUCCESS"
+
     def test_a_group_grant_is_recorded_not_guessed_at(self, sd, db):
         """It needs the group to exist on the target first, which is a
         separate provisioning job."""
@@ -216,6 +240,51 @@ class TestReadingADriveTheAdminIsNotIn:
         row = db.conn.execute(
             "SELECT status FROM audit_log WHERE item_type='shared_drive'").fetchone()
         assert row["status"] == "SKIPPED_NO_READABLE_MEMBER"
+
+        # Somebody can read it on a later pass: the parity gate must not keep the old skip (lesson 167).
+        sd._members = lambda drive_id: [{"type": "user", "role": "organizer", "emailAddress": "o@tenanta.com"}]
+        sd._can_act = lambda e: True
+        sd._sync_members = sd._copy_contents = lambda *a, **k: None
+        sd.tgt.shared_drives["t-1"] = {"id": "t-1", "name": "Finance"}
+        db.record_mapping(SRC_USER, "drv-1", "t-1", "shared_drive")
+        sd._migrate_one({"id": "drv-1", "name": "Finance"})
+        assert db.get_audit(SRC_USER, "drv-1", "shared_drive")["status"] == "SUCCESS"
+
+    def test_a_drive_whose_only_members_are_groups_is_read_and_copied_as_one_of_their_people(self, sd, db):
+        """Its members are people all the same: it was skipped whole, named but not migrated (lesson 212)."""
+        from types import SimpleNamespace as NS
+        from db import bulk_seed_identities
+
+        asked = []
+        people = {"eng@tenanta.com": [
+            {"email": "nested@tenanta.com", "type": "GROUP"},
+            {"email": "left@tenanta.com", "type": "USER", "status": "SUSPENDED"},
+            {"email": "guest@other.com", "type": "USER", "status": "ACTIVE"},
+            {"email": "dev@tenanta.com", "type": "USER", "status": "ACTIVE"}]}
+
+        def lst(groupKey, **kw):
+            asked.append((groupKey, kw["includeDerivedMembership"]))
+            if groupKey not in people:
+                raise RuntimeError("notFound: groupKey")
+            return NS(execute=lambda: {"members": people[groupKey]})
+        sd.auth.source_directory = lambda: NS(members=lambda: NS(list=lst))
+        bulk_seed_identities(db, [("dev@tenanta.com", "dev@tenantb.com")])
+        sd._members = lambda drive_id: [
+            {"type": "group", "role": "organizer", "emailAddress": "partners@other.com"},
+            {"type": "group", "role": "writer", "emailAddress": "eng@tenanta.com"}]
+
+        assert sd.reader_for("drv-1", "Finance") == "dev@tenanta.com"
+        assert asked == [("partners@other.com", True), ("eng@tenanta.com", True)]
+        assert sd.copiers_for("drv-1") == ["dev@tenanta.com"]
+        assert sd.copiers_for("drv-1", managers_only=True) == []       # its group is not a manager
+        assert db.get_audit(SRC_USER, "drv-1", "shared_drive") is None
+
+    def test_an_outside_partner_is_never_picked_before_this_tenants_own_people(self, sd):
+        """An outsider's organizer role sorted first, and nobody can act as them: the whole drive failed."""
+        sd._members = lambda drive_id: [
+            {"type": "user", "role": "organizer", "emailAddress": "partner@other.com"},
+            {"type": "user", "role": "reader", "emailAddress": "r@tenanta.com"}]
+        assert sd.reader_for("drv-1", "Finance") == "r@tenanta.com"
 
     def test_nothing_is_written_to_the_source_tenant(self, sd):
         """The whole point of the redesign: the source credential is
@@ -795,13 +864,16 @@ class TestAMappedDriveIsNotReGrantedMemberByMember:
         src = [{"type": "user", "role": "writer", "emailAddress": "partner@othercorp.com"},
                {"type": "user", "role": "reader", "emailAddress": "new@othercorp.com"},
                {"type": "user", "role": "writer", "emailAddress": "promoted@othercorp.com"}]
-        tgt = [{"type": "user", "role": "writer", "emailAddress": "partner@othercorp.com"},
-               {"type": "user", "role": "reader", "emailAddress": "promoted@othercorp.com"}]
+        tgt = [{"id": "p1", "type": "user", "role": "writer", "emailAddress": "partner@othercorp.com"},
+               {"id": "p2", "type": "user", "role": "reader", "emailAddress": "promoted@othercorp.com"}]
         sd._members = lambda drive_id, svc=None: tgt if svc is not None else src
+        sd.tgt.perms["drv-2"] = [dict(p) for p in tgt]
         sd._sync_members("drv-1", "drv-2", "Finance")
-        granted = {c["body"]["emailAddress"] for c in sd.tgt.calls_to("permissions.create")}
-        assert granted == {"new@othercorp.com", "promoted@othercorp.com"}
-        assert sd.stats["members_present"] == 1
+        assert {(p["emailAddress"], p["role"]) for p in sd.tgt.perms["drv-2"]} == {
+            ("partner@othercorp.com", "writer"), ("new@othercorp.com", "reader"), ("promoted@othercorp.com", "writer")}
+        # Google does not say what a second permissions.create for the same person does: a changed role is an update.
+        assert [c["body"]["emailAddress"] for c in sd.tgt.calls_to("permissions.create")] == ["new@othercorp.com"]
+        assert (sd.stats["members_present"], sd.stats["members"], sd.stats["members_changed"]) == (1, 1, 1)
 
 
 def _managed_drive(auth, db, settings, quota, managers):
@@ -1008,3 +1080,85 @@ class TestAFileBiggerThanADay:
         assert all(kw.get("Range") for kw in src.calls_to("files.get_media"))
         # Google lets the target upload nothing more today; in this mode its guard says so.
         assert DailyQuotaGuard(db, TGT_USER, 200).remaining() == 0
+
+
+class TestTheCopyingAdminAtApproval:
+    """Google makes a shared drive's creator its organizer, so DM Plans arrived with the target admin as an organizer
+    its source account never was (infinexcreation.com, 26 Dec 2026). The operator: remove it once the migration is
+    done (lesson 116). Approval takes it off; taking the approval back puts it back."""
+
+    @pytest.fixture
+    def world(self, auth, db, settings, identity):
+        settings.source_admin, settings.target_admin = SRC_USER, TGT_USER
+        db.record_mapping(SRC_USER, "src-drv", "tgt-drv", "shared_drive", source_name="DM Plans")
+        src, tgt = auth.source_drive(SRC_USER, writable=True), auth.target_drive(TGT_USER)
+        src.perms["src-drv"] = [{"id": "s1", "type": "user", "role": "organizer", "emailAddress": "rohan@tenanta.com"}]
+        tgt.perms["tgt-drv"] = [{"id": "t1", "type": "user", "role": "organizer", "emailAddress": TGT_USER},
+                                {"id": "t2", "type": "user", "role": "organizer", "emailAddress": "rohan@tenantb.com"}]
+        return src, tgt
+
+    def _release(self, auth, db, settings):
+        import shared_drives
+        return shared_drives.release_copying_admin(auth, db, settings)
+
+    def test_it_leaves_a_drive_its_source_account_was_never_in(self, world, auth, db, settings):
+        out = self._release(auth, db, settings)
+        assert [p["id"] for p in world[1].perms["tgt-drv"]] == ["t2"]
+        assert out == [f"DM Plans: {TGT_USER} removed, not a member on the source"]
+        assert world[1].calls_to("permissions.delete")[0]["useDomainAdminAccess"] is True
+
+    def test_where_its_source_account_was_a_member_that_role_is_put_back(self, world, auth, db, settings):
+        world[0].perms["src-drv"].append({"id": "s2", "type": "user", "role": "reader", "emailAddress": SRC_USER})
+        self._release(auth, db, settings)
+        assert {p["id"]: p["role"] for p in world[1].perms["tgt-drv"]} == {"t1": "reader", "t2": "organizer"}
+
+    def test_an_organizer_on_the_source_stays_one(self, world, auth, db, settings):
+        world[0].perms["src-drv"].append({"id": "s2", "type": "user", "role": "organizer", "emailAddress": SRC_USER})
+        assert self._release(auth, db, settings) == []
+        assert len(world[1].perms["tgt-drv"]) == 2 and not world[1].calls_to("permissions.delete")
+
+    def test_it_stays_where_no_other_organizer_would_be_left(self, world, auth, db, settings):
+        world[1].perms["tgt-drv"][1]["role"] = "writer"
+        assert self._release(auth, db, settings) == [f"DM Plans: kept {TGT_USER}, its only organizer"]
+        assert world[1].perms["tgt-drv"][0]["role"] == "organizer"
+
+    def test_taking_the_approval_back_makes_it_organizer_again(self, world, auth, db, settings):
+        import shared_drives
+        self._release(auth, db, settings)
+        assert shared_drives.rejoin_copying_admin(auth, db, settings) == [f"DM Plans: {TGT_USER} is its organizer again"]
+        assert {(p["emailAddress"], p["role"]) for p in world[1].perms["tgt-drv"]} == {
+            (TGT_USER, "organizer"), ("rohan@tenantb.com", "organizer")}
+        assert shared_drives.rejoin_copying_admin(auth, db, settings) == []      # already back: nothing to do
+
+
+class TestGroupAndDomainMembers:
+    """A shared drive's group and domain members were always SKIPPED_NOT_A_USER. Now a domain member of the source's
+    domain becomes the target's domain, a group of the source's domain becomes the group migrated for it, and an
+    outside group or domain stays as it is."""
+
+    def _sync(self, sd, auth, members):
+        sd._members = lambda drive_id, svc=None: [] if svc is not None else members
+        sd._sync_members("src-drv", "tgt-drv", "Finance")
+        return [c["body"] for c in auth.target_drive(TGT_USER).calls_to("permissions.create")]
+
+    def test_the_whole_domain_becomes_the_targets_domain(self, sd, auth, db):
+        got = self._sync(sd, auth, [{"type": "domain", "role": "reader", "domain": "tenanta.com"},
+                                    {"type": "domain", "role": "commenter", "domain": "partner.example"}])
+        assert sorted(got, key=lambda g: g["domain"]) == [
+            {"type": "domain", "role": "commenter", "domain": "partner.example"},
+            {"type": "domain", "role": "reader", "domain": "tenantb.com"}]
+        assert db.conn.execute("SELECT COUNT(*) FROM audit_log WHERE item_type='shared_drive_member' "
+                               "AND status='SUCCESS'").fetchone()[0] == 2
+
+    def test_a_migrated_group_is_granted_and_one_not_there_yet_is_named(self, sd, auth, db):
+        import groups_engine
+        db.record_mapping(groups_engine.LEDGER_USER, "finance@tenanta.com", "finance@tenantb.com", "group")
+        got = self._sync(sd, auth, [
+            {"type": "group", "role": "writer", "emailAddress": "Finance@tenanta.com"},
+            {"type": "group", "role": "reader", "emailAddress": "board@tenanta.com"},
+            {"type": "group", "role": "reader", "emailAddress": "auditors@partner.example"}])
+        assert sorted(got, key=lambda g: g["emailAddress"]) == [
+            {"type": "group", "role": "reader", "emailAddress": "auditors@partner.example"},
+            {"type": "group", "role": "writer", "emailAddress": "finance@tenantb.com"}]
+        skip = db.conn.execute("SELECT error_message FROM audit_log WHERE status='SKIPPED_NOT_A_USER'").fetchone()[0]
+        assert "board@tenanta.com is not on the target yet" in skip

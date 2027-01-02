@@ -10,6 +10,7 @@ import Jobs from './Jobs'
 import * as client from '@/api/client'
 
 const h = vi.hoisted(() => ({ stop: vi.fn(), jobs: [] as unknown[] }))
+vi.mock('@/components/RunTools', () => ({ default: () => null }))
 vi.mock('@/api/client', async () => {
   const actual = await vi.importActual<typeof client>('@/api/client')
   return {
@@ -47,7 +48,7 @@ const view = () => render(<MemoryRouter><Jobs /></MemoryRouter>)
 
 const press = async () => {
   fireEvent.click(await screen.findByTestId('stop-fleet-1'))
-  fireEvent.change(await screen.findByLabelText('Reason Code'), { target: { value: 'still running' } })
+  fireEvent.change(await screen.findByLabelText('Reason'), { target: { value: 'still running' } })
   fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
 }
@@ -72,7 +73,7 @@ describe('stopping a run that took the stop and kept going', () => {
     await press()
     fireEvent.click(await screen.findByTestId('stop-fleet-1'))
     expect(await screen.findByText(/Force stop migrate/)).toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText('Reason Code'), { target: { value: 'still running' } })
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'still running' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
     await waitFor(() => expect(h.stop).toHaveBeenCalledTimes(2))
     expect(h.stop.mock.calls[1][1]).toBe(true)

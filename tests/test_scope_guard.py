@@ -386,6 +386,48 @@ class TestEnsure:
         assert called["n"] == 0
 
 
+class TestALostConnection:
+    """infinexcreation.com, 31 Dec 2026, 3:52 am: the server's Wi-Fi had dropped, 28 permissions read as missing on both
+    sides, and the run opened the old Workspace's Admin console to grant them again (lesson 220)."""
+
+    @pytest.fixture
+    def clock(self, monkeypatch):
+        import types
+        now = [0.0]
+        monkeypatch.setattr(scope_guard, "time", types.SimpleNamespace(
+            monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)), raising=False)
+        monkeypatch.setattr(scope_guard, "repair", lambda *a, **k: pytest.fail("signed in to an Admin console"))
+        return now
+
+    def test_it_is_waited_out(self, wired, clock):
+        settings, install = wired
+        install(lambda key, who, scope, timeout=30: (
+            (None, "Google did not answer: x") if clock[0] < 120 else (True, "")))
+        assert scope_guard.ensure(settings) == [] and clock[0] == 120
+
+    def test_one_that_stays_down_stops_the_run_and_nobody_signs_in(self, wired, clock):
+        settings, install = wired
+        install(lambda key, who, scope, timeout=30: (None, "Google did not answer: x"))
+        with pytest.raises(scope_guard.ScopeGapError) as err:
+            scope_guard.ensure(settings)
+        assert str(err.value).count("could not be checked: Google did not answer: x") == 2
+        assert clock[0] == scope_guard.NETWORK_DOWN_BUDGET_SEC      # one wait, not one for each side
+
+    def test_one_lost_while_naming_the_gap_names_none(self, wired, clock):
+        settings, install = wired
+        install(lambda key, who, scope, timeout=30: (
+            (False, "not delegated") if isinstance(scope, list) or scope == "scope/a" else (None, "Google did not answer: x")))
+        gap = scope_guard.audit(settings, ("source",))[0]
+        assert gap.missing == [] and not gap.fixable_by_grant and "could not be checked" in gap.blocked
+
+    def test_a_rejected_admin_is_not_waited_for_and_not_a_missing_scope(self, wired, clock):
+        settings, install = wired
+        install(lambda key, who, scope, timeout=30: (None, f"subject rejected ({who})"))
+        with pytest.raises(scope_guard.ScopeGapError, match="subject rejected"):
+            scope_guard.ensure(settings, ("source",))
+        assert clock[0] == 0
+
+
 class TestGrantLinesCannotDrift:
     """The prevention half.
 
@@ -1384,6 +1426,18 @@ class TestStaleServiceMarkersAreReopened:
         assert reopened == [("a@x.com", "contacts")]
         assert db.updates and db.updates[0][0] == "gmail"
 
+    def test_scoped_start_preserves_unselected_service_markers(self):
+        import main
+
+        users = ["a@x.com", "b@x.com"]
+        db = self.FakeDB(
+            rows=[{"entity_type": "user", "source_email": user} for user in users],
+            mappings=[], failures={user: 1 for user in users},
+            done={user: {"contacts"} for user in users})
+
+        assert main.reconcile_service_markers(db, only=["A@X.COM"]) == [("a@x.com", "contacts")]
+        assert db.updates == [("", "a@x.com")]
+
     def test_a_service_that_migrated_something_is_left_alone(self):
         import main
 
@@ -1403,6 +1457,22 @@ class TestStaleServiceMarkersAreReopened:
             rows=[{"entity_type": "user", "source_email": "a@x.com"}],
             mappings=[], failures={}, done={"a@x.com": {"tasks"}})
         assert main.reconcile_service_markers(db) == []
+
+    @pytest.mark.parametrize("failed, reopened", [("file", []), ("acl", []), ("task", ["tasks"]), ("tasks", ["tasks"]), ("user", ["tasks"])])
+    def test_only_a_failure_of_its_own_reopens_it(self, db, failed, reopened):
+        """One file that never comes re-opened their empty to-do lists, with a warning, in every catch-up; and who has nothing but
+        "other contacts" has contacts (lesson 329)."""
+        import main
+        from contacts_engine import KINDS
+        from db import bulk_seed_identities
+        from parity_gate import SERVICE_OF
+
+        bulk_seed_identities(db, [("a@x.com", "a@y.com")])
+        db.mark_services_done("a@x.com", ["contacts", "tasks"])
+        db.record_mapping("a@x.com", "otherContacts/c1", "people/c1", "other_contact")
+        db.log_audit("a@x.com", "a@x.com" if failed in ("tasks", "user") else "x1", failed, "FAILED", "HTTP 500 (backendError)")
+        assert main.reconcile_service_markers(db) == [("a@x.com", s) for s in reopened]
+        assert {SERVICE_OF.get(k) for k in KINDS} == {"contacts"}
 
     def test_a_broken_ledger_row_does_not_stop_the_run(self):
         import main
@@ -1675,7 +1745,8 @@ class TestBlockedIsNotFailed:
 
         src = inspect.getsource(main._services_already_done)
         assert 'r["status"] != "DONE"' in src
-        assert "_services_already_done" in inspect.getsource(main.run_batch)
+        assert "_pass_user_pairs" in inspect.getsource(main.run_batch)
+        assert "_services_already_done" in inspect.getsource(main._pass_user_pairs)
 
 
 class TestDriveFallsBackBetweenCopyStrategies:

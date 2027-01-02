@@ -98,7 +98,9 @@ class TestTheTargetIsNotNarrowed:
         would break the thing the narrowing exists to protect."""
         tgt = v.scopes_for_purpose(st, "target", "migrate")
         assert "https://www.googleapis.com/auth/drive" in tgt
-        assert "https://www.googleapis.com/auth/gmail.insert" in tgt
+        # gmail.modify writes the mail and its labels; gmail.insert beside it added nothing (lesson 148).
+        assert "https://www.googleapis.com/auth/gmail.modify" in tgt
+        assert "https://www.googleapis.com/auth/gmail.insert" not in tgt
 
     def test_target_seed_and_migrate_agree(self, st):
         assert v.scopes_for_purpose(st, "target", "seed") \

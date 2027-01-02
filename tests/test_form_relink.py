@@ -58,6 +58,8 @@ def test_a_link_leaves_no_access_and_no_moved_time_behind(monkeypatch, auth, db,
     out = form_relink.relink(auth, db, settings, apply=True, run_script=run_script)
 
     assert out["linked"] == [form] and not out["errors"], out["errors"]
+    assert form_relink.linked_forms(auth, db, "srcSheet", sheet) == 1
+    assert db.event_stamp(SRC_USER, "drive-write:srcSheet")      # a late move of its time is ours, not a person's edit
     assert [(p["targetForm"], p["targetSheet"]) for p in seen["todo"]] == [(form, sheet)]
     assert all("admin@tenantb.com" in seen["perms"][f] for f in (form, sheet))       # editor while it ran
     assert all("admin@tenantb.com" not in [p.get("emailAddress") for p in tgt.perms.get(f, [])] for f in (form, sheet))
@@ -70,6 +72,20 @@ def test_a_dry_run_changes_nothing(auth, db, settings):
     out = form_relink.relink(auth, db, settings, apply=False,
                              run_script=lambda *a: (_ for _ in ()).throw(AssertionError("ran")))
     assert out["linked"] == [] and len(out["pairs"]) == 3
+
+
+
+def test_a_form_linked_by_hand_is_noticed_and_never_opened_again(monkeypatch, auth, db, settings):
+    """Migration detail asks a person to link it when no admin sign-in is kept, and nothing saw that they had: it stayed
+    listed, and the browser step waited for a "Link to Sheets" that is no longer there (lesson 219)."""
+    import api_server
+    _, form, sheet = _ledger(db, auth)
+    monkeypatch.setattr(auth, "api", lambda tenant, name, user: _Forms({form: sheet}))
+    assert form in {r["formTargetId"] for r in api_server._relinks(db.conn)}
+    out = form_relink.relink(auth, db, settings, apply=True,
+                             run_script=lambda *a: (_ for _ in ()).throw(AssertionError("opened")))
+    assert out["linked"] == [form] and not out["errors"]
+    assert form not in {r["formTargetId"] for r in api_server._relinks(db.conn)}
 
 
 def test_repair_relinks_only_with_a_kept_admin_login(monkeypatch, auth, db, settings):
@@ -98,3 +114,28 @@ def test_the_by_hand_list_drops_linked_pairs_and_artefacts(auth, db):
     assert listed() == ["", form]                    # the lonely one and the real one; never the artefact
     db.log_audit(SRC_USER, "srcForm", "form_link", "RELINKED", f"RELINKED: target form {form} -> sheet {sheet}")
     assert listed() == [""]
+
+
+def test_the_responses_tab_is_clicked_not_left_to_the_address():
+    """infinexcreation.com, 26 Dec 2026: the Form opened on Questions and "Link to Sheets" was never shown (lesson 115)."""
+    import form_relink
+
+    class Tab:
+        def __init__(self, n): self.n, self.clicks = n, 0
+        def count(self): return self.n
+        @property
+        def first(self): return self
+        def click(self, timeout=None): self.clicks += 1
+
+    class Page:
+        def __init__(self, role_tabs):
+            self.tab, self.text = Tab(role_tabs), Tab(1)
+        def get_by_role(self, role, name=None): return self.tab
+        def get_by_text(self, text): return self.text
+
+    page = Page(role_tabs=1)
+    form_relink._open_responses(page)
+    assert page.tab.clicks == 1 and page.text.clicks == 0
+    page = Page(role_tabs=0)                    # no tab role: its label is clicked instead
+    form_relink._open_responses(page)
+    assert page.text.clicks == 1

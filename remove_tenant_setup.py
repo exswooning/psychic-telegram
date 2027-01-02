@@ -39,6 +39,7 @@ import subprocess
 import sys
 
 import accounts_auth
+import oauth_store
 import teardown_tenant
 from config import Settings
 
@@ -112,7 +113,12 @@ def remove(side: str, domain: str, admin_email: str, admin_password: str,
 
     if wipe_data:
         import domain_guard
+        if domain_guard.is_government(domain):      # a renamed target may be written by its migration, never wiped
+            raise ValueError(f"{domain} is a government domain; its data can never be wiped.")
         domain_guard.require_not_source(domain, st.source_domain)
+        why = domain_guard.subjects_on(domain)      # another account's protected users live there
+        if why:
+            raise ValueError(why)
         if side == "source":
             raise ValueError("Source domains can never be wiped.")
         # Everything, on either side (wipe_tenant.py). The seeder's own reset, which this
@@ -129,28 +135,58 @@ def remove(side: str, domain: str, admin_email: str, admin_password: str,
                 "credential now would strand whatever is left")
             return {"ok": False, "phases": phases}
 
+    torn_down, shared_key, left = True, False, ""
+    if delete_setup and account_id:
+        # What to remove is named by the key on file; the dashboard's call passed neither, so nothing was removed.
+        import lifecycle
+        path = (accounts_auth.get_tenant_config(account_id, side) or {}).get("sa_key_path") or ""
+        k = lifecycle._key(path)
+        project, client_id = project or k.get("project_id", ""), client_id or k.get("client_id", "")
+        admin_email = admin_email or (st.source_admin if side == "source" else st.target_admin) or ""
+        others = [c for c in lifecycle._configs() if (c["account_id"], c["side"]) != (account_id, side)]
+        shared_key = bool(path) and any(c["sa_key_path"] == path for c in others)
+        if project or client_id:
+            left = lifecycle.key_in_use(project, client_id, exclude_account=account_id)
+        if left:
+            project = client_id = ""
+        elif project and any(c["account_id"] == account_id and lifecycle._key(c["sa_key_path"]).get("project_id") == project
+                             for c in others):
+            # Both sides on one project (designz): deleting it would cut the other side off too.
+            left, project = f"project {project} is also this migration's other side's", ""
+        if left:
+            add("Cloud project", True, f"left in place: {left}")
     if delete_setup and (project or client_id):
         res = teardown_tenant.run_teardown(project, client_id, admin_email,
                                            admin_password)
         for ph in res.get("phases", []):
             phases.append(ph)
-    elif delete_setup:
+        torn_down = bool(res.get("ok"))
+    elif delete_setup and not left:
         add("remove Cloud setup", True,
             "nothing recorded to remove -- no project or client id on file")
 
-    if delete_setup and account_id:
+    if delete_setup and account_id and not torn_down:
+        # The key file and row are all that name the project and grant still there (lesson 154's class); running
+        # this again finishes it, since what is already gone reads as done.
+        add(f"forget {side} configuration", False, "kept -- the Cloud setup is not fully removed; run this again")
+    elif delete_setup and account_id:
         try:
             cfg = accounts_auth.get_tenant_config(account_id, side) or {}
             key = cfg.get("sa_key_path") or ""
             accounts_auth.forget_tenant_config(account_id, side)
             removed = ""
-            if key:
+            if side == "source":
+                n = len(oauth_store.forget_users(os.path.join(HERE, "keys", str(account_id), "user-tokens")))
+                removed = f", {n} personal sign-in(s) taken back" if n else ""
+            if key and shared_key:
+                removed += ", key file kept (in use elsewhere)"
+            elif key:
                 path = key if os.path.isabs(key) else os.path.join(HERE, key)
                 try:
                     os.remove(path)
-                    removed = ", key file deleted"
+                    removed += ", key file deleted"
                 except OSError:
-                    removed = f", key file left at {key}"
+                    removed += f", key file left at {key}"
             add(f"forget {side} configuration", True,
                 f"tenant_configs blanked{removed}")
         except Exception as exc:                # noqa: BLE001

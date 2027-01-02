@@ -39,6 +39,7 @@ from concurrent import futures
 
 from auth import AuthManager
 from config import Settings
+from verification_reads import status_of
 
 log = logging.getLogger("tenant_inventory")
 
@@ -162,7 +163,7 @@ def assign_license(settings: Settings, side: str, email: str,
         return True, f"assigned {want}"
     except Exception as exc:      # noqa: BLE001
         msg = str(exc)
-        if "already" not in msg.lower() and "409" not in msg:
+        if "already" not in msg.lower() and status_of(exc) != 409:
             return False, msg[:200]
 
     held = current_sku(svc, email)

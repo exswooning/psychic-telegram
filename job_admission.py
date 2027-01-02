@@ -31,6 +31,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 import control_plane_db as cpdb
+from domain_guard import FINISHED  # noqa: F401 - how a refusal by finished() starts
 
 log = logging.getLogger("job_admission")
 
@@ -59,6 +60,49 @@ def _job_cap() -> int:
 MAX_CONCURRENT_TENANT_JOBS = _job_cap()
 
 
+# A second migration of the same account is refused, not queued: it is a duplicate click, not
+# work waiting for a slot (api_server._run_admitted tells the two apart by this prefix).
+ALREADY_RUNNING = "already running: "
+LEDGER_WRITERS = frozenset({"migrate", "delta"})
+
+
+# On a migration approved as finished: what only reads its Workspaces, or takes Bitport's own access away.
+AFTER_APPROVAL = frozenset({"verify", "verify-tenant", "tally", "user-tally", "discover", "domain-rename", "teardown"})
+
+
+def finished(account_id: int | None, job_name: str = "") -> str:
+    """Why this job may not start on a migration approved as finished (starts with FINISHED), or "". Refused for good,
+    so no caller queues it. Read afresh: the job may be the first after an approval was given or taken back."""
+    if account_id is None or job_name in AFTER_APPROVAL:
+        return ""
+    import domain_guard
+    domain_guard.forget_finished()
+    return domain_guard.finished(account_id=account_id)
+
+
+CAPACITY_FULL = "capacity is full"
+EXCLUSIVE = frozenset({"verify", "user-profiles", "provision-users", "mirror"})
+
+
+def _account_refusal(running: list[str], job_name: str, exclusive=EXCLUSIVE) -> str:
+    """Why this account's running jobs keep `job_name` out, or "". One rule for a job the UI starts and one started
+    from a terminal: a terminal Delta was admitted beside the same account's migration (lesson 157)."""
+    # One job of a name per account: release() frees by (name, account), so a second copy's exit freed
+    # the first's slot. The hourly DMS retry started a pipeline every hour for 30 h (a. -> b., 11 Dec 2026),
+    # each waiting on the console lock the first held.
+    if job_name in running:
+        return f"{ALREADY_RUNNING}a {job_name} is already running for this account"
+    # Two runs that write this account's ledger and target never overlap: a double click on
+    # Run full migration started two full runs of account 3 72 s apart (2026-11-02), both
+    # creating the same 42 target accounts (23 x 409) and both walking the same Drive.
+    writer = next((r for r in running if r in LEDGER_WRITERS), None)
+    if writer and job_name in LEDGER_WRITERS:
+        return f"{ALREADY_RUNNING}a {writer} is already running for this account"
+    if running and (job_name in exclusive or any(r in exclusive for r in running)):
+        return "this account has a job running; verification and repairs wait for it"
+    return ""
+
+
 def try_admit(account_id: int | None, job_name: str, pid: int | None = None) -> tuple[bool, str]:
     """Reserve one of the MAX_CONCURRENT_TENANT_JOBS slots, or refuse.
 
@@ -69,16 +113,19 @@ def try_admit(account_id: int | None, job_name: str, pid: int | None = None) -> 
     close.
     """
     reap_dead()
+    why = finished(account_id, job_name)
+    if why:
+        return False, why
     with cpdb.rw() as conn:
         conn.execute("BEGIN IMMEDIATE")
         # A verifier may now repair a finished user. Serialize it against
         # every other job for this account, atomically with admission.
         same_account = conn.execute(
             "SELECT job_name FROM active_jobs WHERE account_id IS ?", (account_id,)).fetchall()
-        exclusive = {"verify", "user-profiles", "provision-users", "mirror"}
-        if same_account and (job_name in exclusive or any(r[0] in exclusive for r in same_account)):
+        why = _account_refusal([r[0] for r in same_account], job_name)
+        if why:
             conn.rollback()
-            return False, "this account has a job running; verification and repairs wait for it"
+            return False, why
         count = conn.execute("SELECT COUNT(*) FROM active_jobs").fetchone()[0]
         if job_name == "mirror":
             import background_delta
@@ -88,7 +135,7 @@ def try_admit(account_id: int | None, job_name: str, pid: int | None = None) -> 
                 return False, "background delta waits for foreground migrations, verification and queued work"
         if count >= MAX_CONCURRENT_TENANT_JOBS:
             conn.rollback()
-            return False, ("capacity is full -- another job is already "
+            return False, (f"{CAPACITY_FULL} -- another job is already "
                            "running; try again shortly")
         conn.execute(
             "INSERT INTO active_jobs (account_id, job_name, pid) VALUES (?,?,?)",
@@ -129,18 +176,26 @@ def reap_dead(grace_seconds: int = 120) -> int:
     cutoff = (datetime.now(timezone.utc)
               - timedelta(seconds=grace_seconds)).strftime(
                   "%Y-%m-%dT%H:%M:%S.000Z")
-    removed = 0
-    with cpdb.rw() as conn:
-        for r in conn.execute(
-                "SELECT id, pid, started_at FROM active_jobs").fetchall():
-            if r["pid"] is None:
-                # Still inside the launch window: leave it alone.
-                if (r["started_at"] or "") >= cutoff:
-                    continue
-            elif _alive(r["pid"]):
+    # Read first: this runs every second, and a write lock taken to find nothing
+    # to reap is most of an idle API's database work. A row is deleted only if
+    # its pid is still the one judged dead, so one that just recorded its pid stays.
+    with cpdb.ro() as conn:
+        rows = conn.execute("SELECT id, pid, started_at FROM active_jobs").fetchall()
+    dead = []
+    for r in rows:
+        if r["pid"] is None:
+            # Still inside the launch window: leave it alone.
+            if (r["started_at"] or "") >= cutoff:
                 continue
-            conn.execute("DELETE FROM active_jobs WHERE id=?", (r["id"],))
-            removed += 1
+        elif _alive(r["pid"]):
+            continue
+        dead.append((r["id"], r["pid"]))
+    removed = 0
+    if dead:
+        with cpdb.rw() as conn:
+            for rid, pid in dead:
+                removed += conn.execute(
+                    "DELETE FROM active_jobs WHERE id=? AND pid IS ?", (rid, pid)).rowcount
     if removed:
         log.warning("reaped %d stale job slot(s) whose process was gone",
                     removed)
@@ -171,9 +226,14 @@ def record_pid(account_id: int | None, job_name: str, pid: int) -> None:
 MAX_RESUMES = int(os.getenv("JOB_MAX_RESUMES", "3"))
 
 
+def _ensure_then_column(conn) -> None:
+    if "then_json" not in {r[1] for r in conn.execute("PRAGMA table_info(active_jobs)")}:
+        conn.execute("ALTER TABLE active_jobs ADD COLUMN then_json TEXT")
+
+
 def record_launch(account_id: int | None, job_name: str, pid: int,
-                  argv: list[str], cwd: str) -> None:
-    """Store what it would take to start this job again.
+                  argv: list[str], cwd: str, then: list[str] | None = None) -> str | None:
+    """Store what it would take to start this job again and return its admission time.
 
     The supervisor can kill a wedged run and free its slot, but until this
     existed nothing could resume it: the argv lived only in the API process
@@ -190,6 +250,27 @@ def record_launch(account_id: int | None, job_name: str, pid: int,
             "  SELECT id FROM active_jobs WHERE account_id IS ? "
             "   AND job_name=? AND (pid IS NULL OR pid=?) ORDER BY id LIMIT 1)",
             (pid, json.dumps(list(argv)), cwd, account_id, job_name, pid))
+        if then:
+            # What runs after it, kept with the job: the API's waiter thread dies with the API, and a job
+            # still running after a restart is reattached from this (api_server._reattach_follow_ons).
+            _ensure_then_column(conn)
+            conn.execute("UPDATE active_jobs SET then_json=? WHERE pid=? AND job_name=?",
+                         (json.dumps(list(then)), pid, job_name))
+        row = conn.execute(
+            "SELECT started_at FROM active_jobs WHERE account_id IS ? AND job_name=? "
+            "AND pid=? ORDER BY id LIMIT 1", (account_id, job_name, pid)).fetchone()
+        return row["started_at"] if row else None
+
+
+def with_follow_ons() -> list[dict]:
+    """Every admitted job that has follow-ons waiting on it: account, name, pid, argv, start, follow-ons."""
+    with cpdb.rw() as conn:
+        _ensure_then_column(conn)
+        rows = conn.execute("SELECT account_id, job_name, pid, argv, started_at, then_json FROM active_jobs "
+                            "WHERE then_json IS NOT NULL AND pid IS NOT NULL").fetchall()
+    return [{"account_id": r["account_id"], "job_name": r["job_name"], "pid": r["pid"],
+             "argv": json.loads(r["argv"] or "[]"), "started_at": r["started_at"],
+             "then": json.loads(r["then_json"])} for r in rows]
 
 
 def resumable(job: dict) -> tuple[list[str] | None, str | None]:
@@ -236,6 +317,9 @@ def adopt_or_admit(account_id: int | None, job_name: str,
     A run started from a terminal has no launcher, finds nothing to adopt,
     and reserves a slot exactly as before.
     """
+    why = finished(account_id, job_name)
+    if why:
+        return False, why
     with cpdb.rw() as conn:
         conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute(
@@ -247,15 +331,19 @@ def adopt_or_admit(account_id: int | None, job_name: str,
                          (pid, existing["id"]))
             return True, ""
         # A terminal-launched profile sync must obey the same account lock.
-        other = conn.execute("SELECT job_name FROM active_jobs WHERE account_id IS ?", (account_id,)).fetchall()
-        if other and (job_name in {"verify", "user-profiles", "provision-users"}
-                      or any(r[0] in {"verify", "user-profiles", "provision-users"} for r in other)):
+        other = conn.execute("SELECT job_name, pid FROM active_jobs WHERE account_id IS ?", (account_id,)).fetchall()
+        # The job that started this one is not in its way: full setup creates the accounts itself (lesson 172).
+        parent = os.getppid()
+        why = _account_refusal([r[0] for r in other if r["pid"] != parent
+                                and (r["pid"] is None or _alive(r["pid"]))], job_name,
+                               EXCLUSIVE - {"mirror"})      # a terminal run beside a mirror stays the operator's call
+        if why:
             conn.rollback()
-            return False, "this account has a job running; profile sync and verification wait for it"
-        count = conn.execute("SELECT COUNT(*) FROM active_jobs").fetchone()[0]
+            return False, why
+        count = conn.execute("SELECT COUNT(*) FROM active_jobs WHERE pid IS NOT ?", (parent,)).fetchone()[0]
         if count >= MAX_CONCURRENT_TENANT_JOBS:
             conn.rollback()
-            return False, ("capacity is full -- another job is already "
+            return False, (f"{CAPACITY_FULL} -- another job is already "
                            "running; try again shortly")
         conn.execute(
             "INSERT INTO active_jobs (account_id, job_name, pid) VALUES (?,?,?)",
@@ -275,7 +363,7 @@ def list_active() -> list[dict]:
     with cpdb.ro() as conn:
         rows = conn.execute(
             "SELECT * FROM active_jobs ORDER BY started_at").fetchall()
-    keep = ("account_id", "job_name", "pid", "started_at", "stop_asked_at")
+    keep = ("account_id", "job_name", "pid", "started_at", "stop_asked_at", "argv")
     return [{k: r[k] for k in keep if k in r.keys()} for r in rows]
 
 
@@ -320,6 +408,17 @@ def is_live(job: dict, grace_seconds: int = 120) -> bool:
         return (job.get("started_at") or "") >= cutoff
     return _alive(pid)
 
+def release_own(account_id: int | None, job_name: str) -> None:
+    """A job's own release at its exit: leaves a row whose follow-ons a launcher still has to run. That
+    launcher's waiter -- or, after an API restart, the next start's reattach -- records the exit, frees the
+    slot and runs the follow-ons or resumes a memory pause. Deleted here, an API restart inside the reattach
+    poll lost the exit entirely: no record, no resume (fableplan2 VM, 29 Nov 2026, F-api)."""
+    with cpdb.rw() as conn:
+        _ensure_then_column(conn)
+        conn.execute("DELETE FROM active_jobs WHERE job_name=? AND account_id IS ? AND then_json IS NULL",
+                     (job_name, account_id))
+
+
 def release(account_id: int | None, job_name: str) -> None:
     """Free the slot try_admit reserved. Safe to call even if admission was
     never actually granted (e.g. a caller that admits then fails before
@@ -335,3 +434,20 @@ def release(account_id: int | None, job_name: str) -> None:
             "DELETE FROM active_jobs WHERE job_name=? AND account_id IS ?",
             (job_name, account_id),
         )
+
+
+TUNING_FILE = os.getenv("BITPORT_TUNING_FILE", "/etc/bitport/tuning.env")
+
+
+def with_tuning(env: dict[str, str] | None) -> dict[str, str] | None:
+    """The tuning file, read at EVERY launch and laid over the job's environment (lesson 4: a worker count set in
+    the unit's env took effect only after an API restart, which never happens during a run). KEY=value lines,
+    root-only; its values win, being the operator's latest word. No file: the environment exactly as before."""
+    try:
+        with open(TUNING_FILE, encoding="utf-8") as fh:
+            tuning = dict(line.strip().split("=", 1) for line in fh
+                          if "=" in line and not line.lstrip().startswith("#"))
+    except OSError:
+        return env
+    tuning = {k.strip(): v.strip() for k, v in tuning.items() if k.strip()}
+    return {**(env if env is not None else os.environ), **tuning} if tuning else env

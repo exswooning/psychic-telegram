@@ -136,6 +136,20 @@ class TestVerifyNow:
         cp.post("/api/v2/one-to-one/run", json={"reason": "all of it", "account_id": aid, "limit": 0})
         assert "--limit" not in seen["argv"]
 
+    def test_a_full_check_is_refused_while_the_dms_imports(self, cp, monkeypatch):
+        aid = _signup(cp)
+        seen = self._capture(monkeypatch)
+        monkeypatch.setattr(api_server.job_admission, "list_active",
+                            lambda: [{"account_id": aid, "job_name": "dms", "pid": 1}])
+        monkeypatch.setattr(api_server.job_admission, "is_live", lambda j: True)
+        r = cp.post("/api/v2/one-to-one/run", json={"reason": "all of it", "account_id": aid, "limit": 0}).json()
+        assert r["ok"] is False and "DMS is importing" in r["detail"]
+        assert "argv" not in seen
+        # a sample is not refused, nor is a full check once the DMS is gone
+        assert cp.post("/api/v2/one-to-one/run", json={"reason": "sample", "account_id": aid, "limit": 5}).json()["ok"]
+        monkeypatch.setattr(api_server.job_admission, "list_active", lambda: [])
+        assert cp.post("/api/v2/one-to-one/run", json={"reason": "all", "account_id": aid, "limit": 0}).json()["ok"]
+
     def test_it_needs_a_reason(self, cp, monkeypatch):
         aid = _signup(cp)
         self._capture(monkeypatch)
@@ -168,7 +182,10 @@ class TestCheckOnlyAndThePolicy:
         cp.post("/api/v2/one-to-one/run", json={"reason": "first pass", "account_id": aid, "repair": False})
         assert "--repair-after-user" not in seen["argv"]
         cp.post("/api/v2/one-to-one/run", json={"reason": "fix it", "account_id": aid})
-        assert "--repair-after-user" in seen["argv"]
+        assert "--repair-after-user" in seen["argv"] and "--repair-requested" not in seen["argv"]
+        # Asked for by name: repairs even while automatic repair is paused (VM campaign, 28 Nov 2026).
+        cp.post("/api/v2/one-to-one/run", json={"reason": "fix these", "account_id": aid, "repair": True})
+        assert "--repair-requested" in seen["argv"]
 
     def test_repairs_can_be_paused_and_resumed(self, cp, monkeypatch):
         aid = _signup(cp)
@@ -180,6 +197,32 @@ class TestCheckOnlyAndThePolicy:
         cp.post("/api/v2/repair-policy", json={"reason": "benchmark", "account_id": aid, "enabled": False})
         assert cp.get("/api/v2/repair-policy", params={"account_id": aid}).json()["enabled"] is False
         assert cp.get("/api/v2/repair-policy", params={"account_id": aid + 5}).status_code == 403
+
+    def test_a_persons_pause_outlives_the_next_catch_up(self, cp, monkeypatch):
+        """Lesson 288: the check after each catch-up switched repairs on again, whoever had paused them, and the run's own
+        repair never asked."""
+        import verification_repairs
+        aid, repaired = _signup(cp), []
+        monkeypatch.setattr(api_server, "_account_db_path", lambda a: cp.ledger.path)
+        monkeypatch.setattr(api_server, "_run_admitted", lambda *a, **k: (True, "started"))
+        monkeypatch.setattr(api_server, "_start_repair", lambda a, **k: repaired.append(a) or (True, "started"))
+
+        def says(enabled):
+            assert cp.post("/api/v2/repair-policy", json={"reason": "my word", "account_id": aid, "enabled": enabled}).json()["ok"]
+
+        def catch_up():
+            """(Did the run repair by itself, are repairs on after it?)"""
+            before = len(repaired)
+            for kind in ("repair", "verify-after-dms"):
+                api_server._follow_on(kind, aid)
+            return len(repaired) > before, cp.get("/api/v2/repair-policy", params={"account_id": aid}).json()["enabled"]
+
+        verification_repairs.pause(cp.ledger)      # Bitport's own pause: a check was stopped
+        assert catch_up() == (True, True)
+        says(False)
+        assert catch_up() == (False, False)
+        says(True)
+        assert catch_up() == (True, True)
 
 
 class TestKnownIssueUsers:

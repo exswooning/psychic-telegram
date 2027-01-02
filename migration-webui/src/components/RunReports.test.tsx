@@ -126,6 +126,16 @@ describe('RunReports', () => {
     expect(localStorage.getItem('runReports.open')).toBe('1')
   })
 
+  it('shows the newest twenty and the rest on request', async () => {
+    const many = Array.from({ length: 23 }, (_, i) => rep({ id: `migration-${i}` }))
+    api.fetchReports.mockResolvedValue({ accountId: 1, reports: many, error: '' })
+    render(<RunReports />)
+    expect(await screen.findAllByTestId(/^report-migration-/)).toHaveLength(20)
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 23 reports' }))
+    expect(screen.getAllByTestId(/^report-migration-/)).toHaveLength(23)
+    expect(screen.queryByRole('button', { name: /Show all/ })).toBeNull()
+  })
+
   it('generates a report and shows it', async () => {
     api.generateReport.mockResolvedValue(rep())
     render(<RunReports />)

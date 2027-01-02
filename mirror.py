@@ -53,6 +53,8 @@ from typing import Callable, Optional
 
 from googleapiclient.errors import HttpError
 
+from pagination import every_permission
+from people_left import ended_there
 from resilience import shutdown_requested
 
 log = logging.getLogger(__name__)
@@ -60,9 +62,9 @@ log = logging.getLogger(__name__)
 FOLDER_MIME = "application/vnd.google-apps.folder"
 SHORTCUT_MIME = "application/vnd.google-apps.shortcut"
 NATIVE_PREFIX = "application/vnd.google-apps."
-PERM_FIELDS = ("permissions(id,type,role,emailAddress,domain,allowFileDiscovery,"
-               "permissionDetails,expirationTime)")
-TARGET_FIELDS = "id,name,parents,mimeType,md5Checksum,trashed,version,modifiedTime"
+PERM_FIELDS = ("nextPageToken,permissions(id,type,role,emailAddress,domain,allowFileDiscovery,"
+               "permissionDetails,expirationTime,view)")
+TARGET_FIELDS = "id,name,parents,mimeType,md5Checksum,trashed,version,modifiedTime,inheritedPermissionsDisabled"
 
 # Told plainly on the Mirror page, and in every cycle's record.
 CANNOT_MIRROR = [
@@ -78,6 +80,8 @@ CANNOT_MIRROR = [
     "Conflicts (an edit made on the mirror) are detected and recorded for Drive files. For "
     "calendar events and contacts the source simply wins, without a conflict record.",
     "Shared drive membership changes after the first migration are not mirrored.",
+    "Changes to calendar names and shares, mail filters and settings, and the labels of a "
+    "contact that is already there are not mirrored: a catch-up brings them.",
     "Suspended or deleted source users are reported; their target accounts are never "
     "deleted or suspended automatically.",
 ]
@@ -171,7 +175,7 @@ def direct_grants(perms: list[dict]) -> list[tuple]:
             role = max((d.get("role") or role for d in direct), key=_role_rank)
         out.append((p.get("type"), role,
                     (p.get("emailAddress") or p.get("domain") or "").lower(),
-                    bool(p.get("allowFileDiscovery"))))
+                    bool(p.get("allowFileDiscovery")), *([p["expirationTime"][:16]] if p.get("expirationTime") else [])))
     return sorted(out)
 
 
@@ -183,11 +187,12 @@ def share_hash(perms: Optional[list[dict]]) -> Optional[str]:
 
 def fingerprint_of(file: dict, *, revision: Optional[str] = None,
                    share: Optional[str] = None) -> dict:
+    from drive_engine import closed_file      # one with limited access lies elsewhere than its folder says (_target_parents)
     mime = file.get("mimeType")
     return {
         "mime": mime,
         "name": file.get("name"),
-        "parents": json.dumps(sorted(file.get("parents") or [])),
+        "parents": json.dumps(sorted(file.get("parents") or []) + ["limited"] * closed_file(file)),
         "checksum": file.get("md5Checksum"),
         "revision": revision if is_native(mime) else (
             file.get("headRevisionId") or file.get("md5Checksum")),
@@ -250,6 +255,27 @@ def apply_deletion(auth, db, d: dict) -> tuple[bool, str]:
     if _moved(d):
         return False, "moved, not copied: the target holds the only copy"
     svc, tid, tu = d["service"], d["target_id"], d["target_user"]
+    import domain_guard
+    import shared_drives
+    why = domain_guard.protected_subject(tu)
+    if why:
+        return False, why
+    if svc == "drive":
+        # The source asked again, right before the bin: a proposal is only a reading, and a 404 can be a passing one.
+        # dharan, 29 Nov 2026: a first cycle proposed 60 of it.department's files that were live on the source;
+        # approving everything held would have binned them.
+        # Asked as somebody who is in the shared drive it lies in: to whoever is not, everything in it is a 404 (lesson 268).
+        try:
+            at = shared_drives.Inside(auth, db, auth.settings, d["source_user"])(d["item_id"])
+            f = _call(lambda: at.source_drive(d["source_user"]).files().get(
+                fileId=d["item_id"], fields="id,trashed", supportsAllDrives=True).execute())
+            if not f.get("trashed"):
+                return False, "live on the source: not deleted"
+        except HttpError as exc:
+            if _status(exc) != 404:
+                return False, f"could not confirm it is gone from the source: {str(exc)[:200]}"
+        except Exception as exc:      # noqa: BLE001 - unknown is never gone
+            return False, f"could not confirm it is gone from the source: {type(exc).__name__}"
     try:
         if svc == "drive":
             _call(lambda: auth.target_drive(tu).files().update(
@@ -259,6 +285,8 @@ def apply_deletion(auth, db, d: dict) -> tuple[bool, str]:
             _call(lambda: auth.target_gmail(tu).users().messages().trash(
                 userId="me", id=tid).execute())
         elif svc == "calendar":
+            if db.get_target_id(d["source_user"], d["item_id"], "event") != tid:
+                return False, "its copy is on another calendar now: not deleted"
             _call(lambda: auth.target_calendar(tu).events().delete(
                 calendarId=d.get("container") or "primary", eventId=tid,
                 sendUpdates="none").execute())
@@ -298,7 +326,7 @@ class Cycle:
                  cap_pct: float = 2.0, deletions_paused: bool = False,
                  on_hold: Optional[Callable[[int, int], None]] = None,
                  workers: Optional[int] = None, check_users: bool = True,
-                 only: Optional[list] = None):
+                 only: Optional[list] = None, services: Optional[set] = None):
         if getattr(settings, "transfer_mode", "") == "move":
             # A mirror follows a source still in use: it copies, never moves -- a
             # move would take each new file away from the person who just made it.
@@ -307,6 +335,9 @@ class Cycle:
         self.auth, self.db, self.settings = auth, db, settings
         # One migration's users (the Mirror page's choice), or None for every user.
         self.only = {u.lower() for u in only} if only else None
+        # The services this mirror follows, or None for all. dharan follows Drive only: its mail goes by the DMS,
+        # and a mirror's mail goes through the engine (MIRROR_SERVICES=drive, 29 Nov 2026).
+        self.services = {x.strip().lower() for x in services if x.strip()} if services else None
         self.deletion_mode = deletion_mode
         self.cap_pct = cap_pct
         self.deletions_paused = deletions_paused
@@ -404,6 +435,8 @@ class Cycle:
             # copy all of it again as "new".
             self.done = {r["source_email"]: set(filter(None, (r["services_done"] or "").split(",")))
                          for r in rows}
+            if self.services is not None:
+                self.done = {u: d & self.services for u, d in self.done.items()}
             if getattr(self.settings, "_background_delta", False):
                 for d in self.db.mirror_deletions("proposed"):
                     if d["source_user"] in self.done:
@@ -411,7 +444,7 @@ class Cycle:
             if self.check_users:
                 self._check_users(pairs)
             self._each(pairs, self._drive_user, "Drive")
-            if not shutdown_requested():
+            if not shutdown_requested() and (self.services is None or "drive" in self.services):
                 self._shared_drives()
             self._each(pairs, self._mail_and_calendar, "mail and calendar")
             self._each(pairs, self._the_rest, "contacts, tasks and chat")
@@ -647,8 +680,11 @@ class Cycle:
                 if self.db.get_target_id(src, m["id"], "message"):
                     continue
                 gm._migrate_one_message({"id": m["id"]})
+                row = self.db.get_audit(src, m["id"], "message")
                 if self.db.get_target_id(src, m["id"], "message"):
                     self.count("gmail", "new")
+                elif row and str(row["status"]).startswith(("SKIPPED", "SOURCE_GONE")):
+                    continue        # a Chat line in the mailbox: decided, not owed; it held the cursor for good (166)
                 else:
                     raise RuntimeError("Changed message has no confirmed target mapping; history cursor retained")
             for kind, add in (("labelsAdded", True), ("labelsRemoved", False)):
@@ -688,34 +724,10 @@ class Cycle:
         self.count("gmail", "labels")
 
     def _gmail_drafts(self, gm, src: str) -> None:
-        """Drafts are edited in place: Gmail gives an edited draft a new message id and
-        keeps the draft id, so a changed message id is an edit."""
-        seen, unmapped = set(), False
-        for ref in gm._iter_drafts():
-            did, msg_id = ref["id"], (ref.get("message") or {}).get("id")
-            seen.add(did)
-            tid = self.db.get_target_id(src, did, "draft")
-            if not tid:
-                unmapped = True
-                continue
-            fp = self.db.mirror_fingerprint(src, f"draft:{did}") or {}
-            if fp.get("revision") and fp["revision"] != msg_id:
-                full = _call(lambda: gm.src.users().drafts().get(
-                    userId="me", id=did, format="raw").execute())
-                raw = (full.get("message") or {}).get("raw", "")
-                if not isinstance(raw, str):
-                    raw = raw.decode()
-                _call(lambda: gm.tgt.users().drafts().update(
-                    userId="me", id=tid, body={"message": {"raw": raw}}).execute())
-                self.count("gmail", "edited")
-            self.db.put_mirror_fingerprint(src, f"draft:{did}", revision=msg_id)
-        if unmapped:
-            before = len(self.db.mapped_ids(src, ("draft",)))
-            gm._migrate_drafts()
-            self.count("gmail", "new", len(self.db.mapped_ids(src, ("draft",))) - before)
-            for ref in gm._iter_drafts():
-                self.db.put_mirror_fingerprint(src, f"draft:{ref['id']}",
-                                               revision=(ref.get("message") or {}).get("id"))
+        """The engine's own pass: a new draft is created, an edited one written into the same copy."""
+        seen = gm._migrate_drafts()
+        self.count("gmail", "new", gm.stats["drafts_inserted"])
+        self.count("gmail", "edited", gm.stats["drafts_updated"])
         gone = [d for d in self.db.mapped_ids(src, ("draft",)) if d not in seen]
         fresh = [d for d in gone if not (self.db.mirror_fingerprint(src, f"draft:{d}") or {}).get("deleted")]
         for d in fresh:
@@ -726,14 +738,14 @@ class Cycle:
     def _calendar_user(self, src: str, tgt: str) -> None:
         if "calendar" not in self.done.get(src, set()):
             return
-        from calendar_engine import CalendarMigrator
+        from calendar_engine import CalendarMigrator, own_calendar
         cm = CalendarMigrator(self.auth, self.db, self.settings, src, tgt)
         calendars = [("primary", "primary")]
         if self.settings.migrate_secondary_calendars:
             owned = _call(lambda: cm.src.calendarList().list(
                 minAccessRole="owner", showHidden=True).execute()).get("items", [])
             known = self.db.mapped_ids(src, ("calendar",))
-            if any(not e.get("primary") and e.get("id") not in known for e in owned):
+            if any(not e.get("primary") and e.get("id") not in known and own_calendar(self.db, src, e) for e in owned):
                 # A calendar created on the source: the migrator makes it and fills it.
                 cm._migrate_secondary_calendars(None)
                 self.count("calendar", "new_calendar")
@@ -778,7 +790,7 @@ class Cycle:
     def _calendar_event(self, cm, src, tgt, src_cal, tgt_cal, item: dict, fresh: bool) -> None:
         key = cm._event_key(src_cal, item["id"])
         tid = self.db.get_target_id(src, key, "event")
-        if item.get("status") == "cancelled":
+        if item.get("status") == "cancelled" and not item.get("recurringEventId"):      # one day of a series is an edit of it
             if tid:
                 self.propose(service="calendar", source_user=src, target_user=tgt,
                              item_type="event", item_id=key, target_id=tid,
@@ -788,7 +800,7 @@ class Cycle:
         if tid and fresh and not item.get("recurringEventId"):
             # The feed says it changed: update in place, whatever the ledger's own
             # staleness stamp says (events copied before it existed have none).
-            cm._patch_existing(item["id"], tid, item, tgt_cal)
+            cm._patch_existing(item["id"], tid, item, tgt_cal, src_cal)
             self.count("calendar", "edited")
         else:
             # New, a recurring exception, or a full pass -- where the migrator's own
@@ -890,12 +902,14 @@ class Cycle:
                     return
                 resp = _call(lambda l=tl["id"], p=page: tm.src.tasks().list(
                     tasklist=l, updatedMin=marker, showDeleted=True, showHidden=True,
-                    showCompleted=True, maxResults=100, pageToken=p).execute())
+                    showCompleted=True, showAssigned=True, maxResults=100, pageToken=p).execute())
                 changed += resp.get("items", [])
                 page = resp.get("nextPageToken")
                 if not page:
                     break
             create = False
+            if changed and tm._where is None:
+                tm._read_target()      # which list each copy is in
             for t in changed:
                 if shutdown_requested():
                     return
@@ -905,6 +919,7 @@ class Cycle:
                         self.count("tasks", "deletion_unsupported")
                 elif tid:
                     tm._patch_existing(t["id"], tid, t, tgt_list)
+                    tm._follow_place(t["id"], tid, tgt_list, self.db.get_target_id(src, t.get("parent") or "", "task"))
                     self.count("tasks", "edited")
                 else:
                     create = True
@@ -912,6 +927,8 @@ class Cycle:
                 before = len(self.db.mapped_ids(src, ("task",)))
                 tm._migrate_tasks(tl["id"], tgt_list)
                 self.count("tasks", "new", len(self.db.mapped_ids(src, ("task",))) - before)
+            elif changed:
+                tm._follow_order(tl["id"], list(tm._iter_tasks(tl["id"])), tgt_list)
         if not shutdown_requested():
             self.db.set_mirror_marker(src, "tasks", started)
 
@@ -1199,7 +1216,7 @@ class DriveSync:
             kinds = (kinds - {"comment"}) | {"edited"}
         if fp.get("share_hash") is None and share is not None and "sharing" not in kinds:
             kinds.add("sharing?")       # never compared yet: check, and write only a difference
-        return kinds
+        return kinds | self._limit_due(f, tid)
 
     def _recheck(self, f: dict, tid: str, latest: Optional[dict], share: Optional[str]) -> set[str]:
         """Compare against the target copy itself -- for a mapped item with no
@@ -1223,7 +1240,13 @@ class DriveSync:
                 kinds.add("edited")
         if share is not None:
             kinds.add("sharing?")
-        return kinds
+        return kinds | self._limit_due(f, tid)
+
+    def _limit_due(self, f: dict, tid: str) -> set[str]:
+        """{"limited"} for a folder closed on the source whose copy Bitport has not closed yet, or opened again whose copy
+        it did close (drive_engine._limit, lesson 256)."""
+        due = self.db.setting_due(self.dm.source_user, f"limited:{tid}", True)
+        return {"limited"} if f.get("mimeType") == FOLDER_MIME and bool(f.get("inheritedPermissionsDisabled")) == due else set()
 
     def _write(self, f: dict, fp: Optional[dict], tid: str, kinds: set[str],
                force_record: bool = False) -> None:
@@ -1251,6 +1274,8 @@ class DriveSync:
             self._recreate(f, tid, "the source item changed type")
             return
         wrote = 0
+        if "limited" in kinds and not dm._limit(f, tid, bool(tv.get("inheritedPermissionsDisabled"))):
+            raise RuntimeError("limited access could not be set on the target's folder")      # tried again next cycle
         body: dict = {}
         if "renamed" in kinds:
             body["name"] = f.get("name")
@@ -1278,7 +1303,7 @@ class DriveSync:
             # Only the new comments go, never the content. An edit is asked too: a
             # comment made beside an edit reads as the edit alone, and a re-import
             # carries no comments -- live, both test Docs lost their new comment.
-            commented = dm._sync_comments(item_id, tid)
+            commented = dm._sync_comments(item_id, tid, standing=True)
             wrote += commented
         if wrote or "comment" in kinds or "edited" in kinds:
             # Every write moves the target's modifiedTime; put the source's back.
@@ -1334,6 +1359,7 @@ class DriveSync:
                 s = _call(lambda: self.dm.src.files().get(fileId="root", fields="id").execute())["id"]
                 t = _call(lambda: self.dm.tgt.files().get(fileId="root", fields="id").execute())["id"]
                 self._roots = (s, t)
+                self.dm._tgt_root = t
         return self._roots
 
     def _target_parent_of(self, src_parent: str) -> Optional[str]:
@@ -1368,11 +1394,12 @@ class DriveSync:
             if t is None:
                 return None
             out.append(t)
-        return out
+        from drive_engine import closed_file
+        return [self.dm._closed_folder(t) for t in out] if closed_file(f) else out
 
     def _create(self, f: dict) -> bool:
         dm = self.dm
-        parents = self._target_parents(f)
+        parents = self._target_parents({"parents": f.get("parents")})      # the engine itself looks for a closed folder
         if not parents:
             # Its folder is not one this user's tree reaches (someone else's).
             self.c.count("drive", "outside_tree")
@@ -1450,9 +1477,8 @@ class DriveSync:
             f["_perms"], f["_share"] = [], share_hash([])
             return f["_share"]
         try:
-            perms = _call(lambda: self.dm.src.permissions().list(
-                fileId=f["id"], supportsAllDrives=True, fields=PERM_FIELDS).execute()
-            ).get("permissions", [])
+            perms = every_permission(lambda t: _call(lambda: self.dm.src.permissions().list(
+                fileId=f["id"], supportsAllDrives=True, pageToken=t, fields=PERM_FIELDS).execute()))
         except HttpError:
             f["_share"] = None
             return None
@@ -1468,34 +1494,22 @@ class DriveSync:
         if perms is None:
             self.c.cannot_check(f"{self.key}: the sharing of {f.get('name')!r} could not be read")
             return 0
-        key = lambda p: (p.get("type"), (p.get("emailAddress") or p.get("domain") or "").lower())
+        from drive_engine import _grantee as key, _own_role, _until, put_share
         want = {key(b): b for b, _k in self.dm._translate_grants(f["id"], perms)}
         have = {}
         tgt = self.dm.tgt
-        for p in _call(lambda: tgt.permissions().list(
-                fileId=tid, supportsAllDrives=True, fields=PERM_FIELDS).execute()
-                ).get("permissions", []):
-            if p.get("role") in ("owner", "organizer", "fileOrganizer"):
-                continue
-            details = p.get("permissionDetails") or []
-            if details and all(d.get("inherited") for d in details):
-                continue
-            have[key(p)] = p
+        for p in every_permission(lambda t: _call(lambda: tgt.permissions().list(
+                fileId=tid, supportsAllDrives=True, pageToken=t, fields=PERM_FIELDS).execute())):
+            role = _own_role(p)      # its own share: whom the folder or the drive lets in is theirs
+            if role and role != "owner":
+                have[key(p)] = {**p, "role": role}
         writes = 0
         for k, body in want.items():
             cur = have.get(k)
-            if cur is None:
-                _call(lambda b=body: tgt.permissions().create(
-                    fileId=tid, body=b, sendNotificationEmail=False, supportsAllDrives=True,
-                    fields="id").execute())
-                writes += 1
-            elif cur.get("role") != body.get("role"):
-                _call(lambda c=cur, b=body: tgt.permissions().update(
-                    fileId=tid, permissionId=c["id"], body={"role": b["role"]},
-                    supportsAllDrives=True).execute())
-                writes += 1
+            if cur is None or (cur.get("role"), _until(cur)) != (body.get("role"), _until(body)):
+                writes += bool(put_share(tgt, _call, tid, body, cur))
         for k, cur in have.items():
-            if k not in want:
+            if k not in want and ended_there(self.dm.auth, self.dm.db, self.dm.settings, k[1]):
                 _call(lambda c=cur: tgt.permissions().delete(
                     fileId=tid, permissionId=c["id"], supportsAllDrives=True).execute())
                 writes += 1

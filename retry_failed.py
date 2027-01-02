@@ -26,14 +26,20 @@ RETRYABLE_TYPES = ("message", "event", "draft")
 
 
 def failed_items(db, item_types=RETRYABLE_TYPES) -> dict:
-    """{source_user: {item_type: [item_id, ...]}} for retryable failures."""
+    """{source_user: {item_type: [item_id, ...]}} for retryable failures: with the changed days of a series that failed,
+    after it (lesson 245)."""
     marks = ",".join("?" for _ in item_types)
     rows = db.conn.execute(
-        f"""SELECT source_user, item_type, item_id FROM audit_log
-             WHERE status = 'FAILED' AND item_type IN ({marks})""",
+        f"""SELECT source_user, item_type, item_id, error_message FROM audit_log
+             WHERE status IN ('FAILED', 'SKIPPED_ORPHAN_EXCEPTION') AND item_type IN ({marks}) ORDER BY status, id""",
         tuple(item_types)).fetchall()
     out: dict = {}
+    import known_issues
     for r in rows:
+        if r["item_type"] in ("message", "draft"):
+            kind = known_issues.classify_failure(r["item_type"], r["error_message"] or "")
+            if kind in ("gmail.destination_ambiguous", "gmail.reset_leftover"):
+                continue
         out.setdefault(r["source_user"], {}).setdefault(
             r["item_type"], []).append(r["item_id"])
     return out
@@ -108,12 +114,15 @@ def retry(auth, db, settings, apply: bool = False, limit: int | None = None,
             if apply:
                 try:
                     cm = calendar_cls(auth, db, settings, src_user, tgt_user)
+                    # One event has one id on every calendar it is on, and its record does not say which: each of the
+                    # person's own calendars is asked (only the main one was, so the others' failures stayed).
+                    calendars = [("primary", "primary"), *db.mapped_ids(src_user, ("calendar",)).items()]
                     for eid in events:
-                        item = cm.fetch_event(eid)
-                        if item is None:
-                            continue
-                        cm.migrate_event(item)
-                        stats["retried"] += 1
+                        found = [(item, tgt_cal, src_cal) for src_cal, tgt_cal in calendars
+                                 if (item := cm.fetch_event(eid, src_cal))]
+                        for args in found:
+                            cm.migrate_event(*args)
+                        stats["retried"] += bool(found)
                 except Exception as exc:      # noqa: BLE001
                     stats["errors"].append(f"{src_user} calendar: "
                                            f"{str(exc)[:120]}")

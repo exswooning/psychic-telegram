@@ -1,5 +1,8 @@
 # Tenant-to-Tenant Migration Engine
 
+> **Installing Bitport on a server? Start with [INSTALL.md](INSTALL.md).** It is written for someone
+> who has never done this before. The rest of this file is for developers.
+
 A modular Google Workspace migration engine (tenantA.com → tenantB.com) covering
 Drive with ACL translation, Gmail, and Calendar.
 
@@ -200,16 +203,16 @@ https://www.googleapis.com/auth/admin.directory.group.readonly
 
 ```
 https://www.googleapis.com/auth/drive,
-https://www.googleapis.com/auth/gmail.insert,
-https://www.googleapis.com/auth/gmail.labels,
 https://www.googleapis.com/auth/gmail.modify,
 https://www.googleapis.com/auth/calendar,
 https://www.googleapis.com/auth/admin.directory.user.readonly
 ```
 
-The scope strings must match `config.py` **exactly**. A single missing or extra
-scope produces `unauthorized_client` at token-mint time, and DWD grants can take
-up to ~30 minutes to propagate.
+Every scope `config.py` requests must be on the line, as the exact string: one
+that is missing fails the whole token with `unauthorized_client`, and DWD grants
+can take up to ~30 minutes to propagate. A scope on the line that nothing asks
+for does no harm. `gmail.modify` covers inserting mail and creating labels, so
+`gmail.insert` and `gmail.labels` are not needed (docs/tasks/minimum-requirements.md).
 
 ### 1.3 Target-tenant settings to check first
 
@@ -242,6 +245,9 @@ way to migrate a whole tenant, and the setup burden it carries is the price.
 ---
 
 ## 2. Installation
+
+*This section is for developers who run the engine by hand. To install Bitport on a server, use
+[INSTALL.md](INSTALL.md) instead.*
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
@@ -372,6 +378,10 @@ that happens to contain the domain — are left exactly as written rather than
 guessed at. Send-as aliases themselves cannot be migrated at all: Google makes
 the owner confirm an alias by email first. Recreate those by hand, then re-run
 to attach their signatures.
+
+A setting is carried once. A later run writes it again only when it has changed
+on the source since, so what a person sets in the new account stays theirs; a
+signature is also put back when the new account has none (`db.setting_carried`).
 
 If one of these flags is on but the matching scope was never authorised, the
 pass logs a warning naming the exact missing scope and the migration carries
@@ -674,7 +684,7 @@ separates a good migration from a bad one is that the list was agreed **before**
 cutover. Run `scope --status NONE` and walk the output with your stakeholders.
 
 The items people are most often surprised by: Drive revision history and
-comments, native Docs over 10 MB, Shared Drives, Gmail drafts and filters,
+comments, native Docs over 10 MB, Gmail drafts and filters,
 secondary calendars, room-resource bookings, and Contacts/Tasks/Keep/Chat
 entirely. User accounts are **mapped, not provisioned** — every target address
 must exist and be unsuspended before you start.
@@ -737,7 +747,7 @@ category too. Set expectations with stakeholders before cutover.
 | Doc comments & suggestions | Lost in the export/import round trip. The Drive Comments API can migrate them as a separate pass if required. |
 | Forms, Sites, Jamboards | No export representation. Logged `SKIPPED_UNEXPORTABLE`. |
 | File ownership | Everything is owned by the impersonated target user. Cross-domain ownership transfer is blocked by policy in most tenants. |
-| Shared Drives | Out of scope here — different traversal (`corpora='drive'`, `driveId`) and a membership model rather than per-file ACLs. |
+| Shared Drives | Migrated by `shared_drives.py` in every whole-tenant run: files, members, name and restrictions. The drive's colour and picture are not. |
 | Meet links | Source-tenant conference data does not resolve for target users; stripped deliberately (`conferenceDataVersion=0`). |
 | Room resources | Dropped from attendee lists; migrate calendar resources separately and re-book. |
 | Vault / retention | Not covered. Legal hold obligations need a separate export path. |

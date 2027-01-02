@@ -67,14 +67,17 @@ def failed_acl_files(db) -> dict:
     return out
 
 
-def _grantees(perms: list) -> set:
-    out = set()
+def _grantees(perms: list) -> dict:
+    """Who has access, and with which role."""
+    out = {}
     for p in perms or []:
+        if p.get("view") == "metadata":      # sees that a closed folder is there, no more (lesson 256)
+            continue
         addr = (p.get("emailAddress") or "").lower()
         if addr:
-            out.add(addr)
+            out[addr] = p.get("role")
         elif p.get("type") in ("anyone", "domain"):
-            out.add(p.get("type"))
+            out[p.get("type")] = p.get("role")
     return out
 
 
@@ -109,7 +112,7 @@ def reconcile(auth, db, settings, dry_run: bool = False,
         try:
             perms = auth.target_drive(tgt_user).files().get(
                 fileId=row["target_id"],
-                fields="permissions(emailAddress,type)",
+                fields="permissions(emailAddress,type,role,view)",
                 supportsAllDrives=True).execute().get("permissions") or []
         except Exception as exc:      # noqa: BLE001 - report, never abort
             log.debug("could not read target permissions for %s: %s",
@@ -123,9 +126,8 @@ def reconcile(auth, db, settings, dry_run: bool = False,
             grantee = key.split(":", 1)[1].lower()
             if grantee in present:
                 stats["resolved"] += 1
-                if not dry_run:
-                    db.log_audit(src_user, key, "acl", "SUCCESS",
-                                 "verified present on the target")
+                if not dry_run:      # as the engine records what it gave: a share that ends in the old account ends here
+                    db.log_audit(src_user, key, "acl", "SUCCESS", f"role={present[grantee]}")
             else:
                 stats["still_failed"] += 1
     return stats

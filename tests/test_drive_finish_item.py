@@ -78,8 +78,8 @@ class TestALateTimestampWriteIsPutBack:
     def _late_stamp(self, auth, monkeypatch, when):
         real = drive_engine.DriveMigrator._restore_modified_time
 
-        def restore_then_drive_stamps_it_later(self, target_id, item, writes, late_bump=False):
-            real(self, target_id, item, writes, late_bump)
+        def restore_then_drive_stamps_it_later(self, target_id, item, writes, late_bump=False, also=None):
+            real(self, target_id, item, writes, late_bump, also)
             if late_bump:
                 when.append(target_id)          # the stamp lands "later": see the clock below
         monkeypatch.setattr(drive_engine.DriveMigrator, "_restore_modified_time", restore_then_drive_stamps_it_later)
@@ -95,8 +95,9 @@ class TestALateTimestampWriteIsPutBack:
 
         def sleep_and_let_drive_apply_it(sec):
             real_sleep(sec)
-            for tid in landed:                  # three minutes on, Drive applies the comment's stamp
+            for tid in landed:                  # three minutes on, Drive applies the comment's stamp -- once
                 auth.target_drive(TGT_USER).store[tid]["modifiedTime"] = LATE
+            landed.clear()
         clock.sleep = sleep_and_let_drive_apply_it
         stats = migrator.run()
         _, f = _target(auth)

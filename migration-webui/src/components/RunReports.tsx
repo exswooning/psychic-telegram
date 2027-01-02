@@ -20,6 +20,8 @@ import {
 import { fetchReports, generateReport, reportUrl, startTally } from '@/api/controlPlane'
 import type { ReportSummary, Verdict } from '@/api/controlPlane'
 
+const SHOWN = 20          // the newest; the rest on request
+
 const VERDICT: Record<Verdict, { color: 'success' | 'error' | 'warning'; hint: string }> = {
   PASS: { color: 'success', hint: 'Every required check was made and none failed.' },
   FAIL: { color: 'error', hint: 'At least one benchmark failed.' },
@@ -41,6 +43,7 @@ export const RunReports: React.FC<{
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [tally, setTally] = useState('')
+  const [all, setAll] = useState(false)          // a client with a catch-up every half hour has 48 a day
   // Collapsed unless this viewer left it open: every report ever made sat above the
   // rest of the migration page. Remembered per browser only -- a convenience.
   const [open, setOpen] = useState<boolean>(() => {
@@ -136,7 +139,7 @@ export const RunReports: React.FC<{
       )}
 
       <Stack spacing={1}>
-        {(reports ?? []).map((r) => (
+        {(reports ?? []).slice(0, all ? undefined : SHOWN).map((r) => (
           <Stack key={r.id} direction={{ xs: 'column', md: 'row' }} spacing={1.5} alignItems={{ md: 'center' }}
                  data-testid={`report-${r.id}`}
                  sx={{ p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
@@ -186,6 +189,9 @@ export const RunReports: React.FC<{
             })()}
           </Stack>
         ))}
+        {!all && (reports ?? []).length > SHOWN && (
+          <Button size="small" sx={{ alignSelf: 'flex-start' }} onClick={() => setAll(true)}>Show all {reports?.length} reports</Button>
+        )}
       </Stack>
       </Collapse>
     </Paper>
