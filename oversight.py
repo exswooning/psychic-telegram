@@ -409,9 +409,11 @@ def watch_tenant_ready(ctx: Context) -> list[dict]:
                 res = cached
             else:
                 r = ctx.readiness(aid, side) or {}
-                failed = [f"{c.get('name')}: {c.get('detail', '')}"[:200] for c in r.get("checks", [])
+                checks = r.get("checks", [])
+                failed = [f"{c.get('name')}: {c.get('detail', '')}"[:200] for c in checks
                           if c.get("ok") is False and c.get("name") != "sign-ins"]      # watch_signins says those, by name
-                undecided = not r.get("ready") and not failed
+                # `none`: nobody there has the service any more. That is an answer, and the run itself says it (lesson 325).
+                undecided = not r.get("ready") and not failed and not (checks and all(c.get("ok") is not None or c.get("none") for c in checks))
                 if undecided and cached:
                     # Nothing definite came back (Google unreachable, a check that could not be made): keep the
                     # last definite answer. Read as "ready", it closed account 2's incidents at 08:49 during an

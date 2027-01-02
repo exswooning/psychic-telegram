@@ -23,17 +23,24 @@ def status_of(exc):
     return 429 if int(status) == 403 and any(r in str(exc) for r in TRANSIENT_403_REASONS) else int(status)
 
 
+# Google Tasks has no words for it: what "does not exist" is the list of somebody's lists. One list, or a task in it, is asked
+# for by another address, and is a deleted one (measured on a new account, and on an old Workspace that ended, 2 Jan 2027).
+NO_TASKS = "404 when requesting https://tasks.googleapis.com/tasks/v1/users/@me/lists?"
+
+
 def no_service(exc) -> bool:
-    """Google's three ways to say that an account has no Drive, no mailbox or no calendar: it has no licence, or the service
-    is switched off for it. An account made a minute ago says the first one too: on the old side nobody is that new."""
+    """Google's ways to say that an account has no Drive, no mailbox, no calendar or no to-do lists: it has no licence, or the
+    service is switched off for it. An account made a minute ago says the first one too: on the old side nobody is that new."""
     said = str(exc).lower()
-    return any(w in said for w in ("active session is invalid", "mail service not enabled", "must be signed up for google calendar"))
+    return any(w in said for w in ("active session is invalid", "mail service not enabled", "must be signed up for google calendar",
+                                   NO_TASKS))
 
 
 _ONE_READ = {      # one light question about each service whose "no" has words that are known
     "drive": lambda auth, who: auth.source_drive(who).about().get(fields="user"),
     "gmail": lambda auth, who: auth.source_gmail(who).users().getProfile(userId="me"),
     "calendar": lambda auth, who: auth.source_calendar(who).calendarList().list(maxResults=1),
+    "tasks": lambda auth, who: auth.source_tasks(who).tasklists().list(maxResults=1),
 }
 
 

@@ -669,7 +669,8 @@ def _pid_alive(pid: int) -> bool:
 # unresolved (c01, control run a. -> b., 18 Nov 2026).
 DRIVE_ITEM_TYPES = ("file", "folder", "shortcut")
 
-_ITEMS_OF = {"drive": DRIVE_ITEM_TYPES, "gmail": ("message", "draft", "label"), "calendar": ("event", "calendar")}
+_ITEMS_OF = {"drive": DRIVE_ITEM_TYPES, "gmail": ("message", "draft", "label"), "calendar": ("event", "calendar"),
+             "tasks": ("task", "task_list")}
 
 
 def begun(conn, who: str, service: str) -> bool:

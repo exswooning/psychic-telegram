@@ -91,11 +91,12 @@ a. -> b. with p137@a (not an admin). Not deployed. Operator: work it only where 
   email, a to-do note, a meeting, a comment or a Doc that names one opens its new copy from then on (lessons 317 to 320).
 - **A licence for everybody**: whose new account has none is named under "Needs you" and waits; the next catch-up gives them a
   free one by itself and goes on with them (lesson 313).
-- **What an old account does not have** (no licence there, or Drive, email or the calendar is switched off) is said once, and the
-  rest of theirs is migrated. The same when nobody has it any more, which is how a subscription ends that nobody pays:
+- **What an old account does not have** (no licence there, or Drive, email, the calendar or the to-dos are switched off) is said once,
+  and the rest of theirs is migrated. The same when nobody has it any more, which is how a subscription ends that nobody pays, one
+  service after the other within hours (calendar and to-dos first, then email, on 2 Jan 2027):
   Google may cancel one that was suspended for more than 60 days, and its data can then be lost
   (https://knowledge.workspace.google.com/admin/billing/restore-a-suspended-subscription, read 2 Jan 2027). What was migrated
-  stays, and once it is paid again the next catch-up reads what came in between (lessons 315 and 316).
+  stays, and once it is paid again the next catch-up reads what came in between (lessons 315, 316 and 325).
 - **The mirror** reads what changed as the old Workspace's administrator, so it is refused here; "Keep the new Workspace up to
   date" is what there is.
 - **The verdict** covers everything but the directory entry, which nobody can read there (`parity_gate.judged`, 273).

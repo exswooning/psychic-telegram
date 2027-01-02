@@ -18,6 +18,7 @@ import tenant_verify
 import verify_sample
 from db import bulk_seed_identities
 from known_issues import classify, classify_failure
+from tests.test_old_account_without_it import Without
 
 OLD, NEW = "{}@tenanta.com", "{}@tenantb.com"
 BOSS, BOSS_NEW, GUEST = OLD.format("boss"), NEW.format("boss"), "guest@partner.com"
@@ -273,6 +274,22 @@ def test_where_bitports_own_account_was_taken_out_it_says_so(d):
     d.tgt.add_permission(d.new(), "user", "organizer", email=BOSS_NEW)
     d.go()
     assert not d.failed()
+
+
+@pytest.mark.parametrize("somebody", [True, False])
+def test_an_administrator_without_a_drive_is_named_only_where_somebody_is_in_a_drive(d, somebody):
+    """Who is told of every shared drive of the old Workspace has no licence there, or nobody has any more: a failure that is
+    nobody's, in a migration without shared drives, kept it from ever being confirmed (lesson 325)."""
+    if not somebody:
+        d.src.shared_drives.clear()
+    d.auth._svcs[("source", "drive", BOSS)] = Without("drive")
+    shared_drives.ours(d.auth, d.db, d.settings)
+    assert ["could not be listed: boss@tenanta.com, its administrator, has no Drive there. Give them a licence" in f
+            for f in d.failed()] == [True] * somebody
+    d.auth._svcs[("source", "drive", BOSS)] = d.src      # given one
+    d.go(False)
+    shared_drives.ours(d.auth, d.db, d.settings)
+    assert not d.failed() and len(d.tgt.shared_drives) == somebody
 
 
 # --------------------------------------------------------------------------------------- its name and restrictions (lesson 251)

@@ -75,6 +75,30 @@ def _switched_off(said: str) -> str:
     return page.group() if page else "https://console.cloud.google.com/apis/library"
 
 
+def _anybody(name: str, people: list[str], ask) -> dict:
+    """Does somebody of the old Workspace still have this service? `ask(who)` raises what Google says. None of five having it is
+    no reason to refuse a run (`none`): what Google still gives out goes on being migrated, each person's own account is asked
+    again, and what is gone is said once (lessons 315, 316, 325)."""
+    said, none, unsure = "", 0, False
+    for who in people[:5]:
+        try:
+            ask(who)
+            return _row(f"service: {name}", True, "answers")
+        except Exception as exc:      # noqa: BLE001 - Google's answer IS the result
+            said, lacks = str(exc), no_service(exc)
+        none, unsure = none + lacks, unsure or not (lacks or "invalid_grant" in said)      # an account nobody can use says nothing
+        if page := _switched_off(said):
+            return _row(f"service: {name}", False, f"Google {name} is switched off in the Google Cloud project the sign-in "
+                                                   f"file comes from. Open {page} and press Enable, then try again in a few minutes")
+        if name in _DOCUMENT_CALLS and re.search(r"HttpError 40[04]", said):
+            return _row(f"service: {name}", True, "answers")
+    if none and not unsure:
+        whom = f"any of the {none} people who were asked" if none > 1 else "the one person who was asked"
+        return {**_row(f"service: {name}", None, f"Google gives out no {name} for {whom}: no licence in the old Workspace, it is "
+                       "switched off for them, or the subscription there has ended or was suspended"), "none": True}
+    return _row(f"service: {name}", None, "could not check: " + said[:160])
+
+
 def app_services(settings, people: list[str], auth=None) -> list[dict]:
     """Adminless: is each Google service switched on in the sign-in app's own Cloud project? Setup sees to that in the
     projects it makes; this one somebody at the client made by hand, and a forgotten service fails for everybody, hours into
@@ -92,27 +116,8 @@ def app_services(settings, people: list[str], auth=None) -> list[dict]:
     asks.append(("Groups", "cloudidentity", lambda s, who: s.groups().memberships().searchDirectGroups(      # as groups_engine
         parent="groups/-", query=f"member_key_id == '{who}'").execute()))
 
-    def one(ask) -> dict:
-        name, api, call = ask
-        said, none = "", 0
-        for who in people[:5]:
-            try:
-                call(auth.api("source", api, who), who)
-                return _row(f"service: {name}", True, "answers")
-            except Exception as exc:      # noqa: BLE001 - Google's answer IS the result
-                said, none = str(exc), none + no_service(exc)
-            if page := _switched_off(said):
-                return _row(f"service: {name}", False, f"Google {name} is switched off in the Google Cloud project the sign-in "
-                                                       f"file comes from. Open {page} and press Enable, then try again in a few minutes")
-            if name in _DOCUMENT_CALLS and re.search(r"HttpError 40[04]", said):
-                return _row(f"service: {name}", True, "answers")
-        if none == len(people[:5]):
-            whom = f"any of the {none} people who were asked" if none > 1 else "the one person who was asked"
-            return {**_row(f"service: {name}", None, f"Google gives out no {name} for {whom}: no licence in the old Workspace, it is "
-                           "switched off for them, or the subscription there has ended or was suspended"), "none": True}
-        return _row(f"service: {name}", None, "could not check: " + said[:160])
     with ThreadPoolExecutor(max_workers=len(asks)) as pool:
-        return list(pool.map(one, asks))
+        return list(pool.map(lambda ask: _anybody(ask[0], people, lambda who: ask[2](auth.api("source", ask[1], who), who)), asks))
 
 
 def _plain(exc: Exception) -> tuple[bool | None, str]:
@@ -270,17 +275,18 @@ def check(settings, side: str, purpose: str, *, gate: bool = False) -> dict:
         rows.append(_row("services", None, f"could not load the Google client: {exc}"))
         build = None
     if build is not None:
-        wanted = {s.rsplit("/", 1)[-1] for s in want}
+        wanted, emails = {s.rsplit("/", 1)[-1] for s in want}, []
         for name, scopes, api, version, call in _SERVICE_CALLS:
             scope = next((s for s in scopes if s in wanted), None)
             if scope is None:
                 continue                      # the run does not use this service
             if seed and name not in ("Directory", "Drive"):
                 continue
+
+            def ask(who, scope=scope, api=api, version=version, call=call):
+                return call(build(api, version, credentials=_creds(key, [G + scope], who), cache_discovery=False), domain, who)
             try:
-                svc = build(api, version, credentials=_creds(key, [G + scope], admin),
-                            cache_discovery=False)
-                out = call(svc, domain, admin)
+                out = ask(admin)
                 detail = ""
                 if name == "Directory":
                     emails = [u["primaryEmail"] for u in out.get("users", [])]
@@ -291,7 +297,9 @@ def check(settings, side: str, purpose: str, *, gate: bool = False) -> dict:
                     detail = f"lists users of {domain}"
                 rows.append(_row(f"service: {name}", True, detail or "answers"))
             except Exception as exc:      # noqa: BLE001 - the failure IS the result
-                rows.append(_row(f"service: {name}", *_plain(exc)))
+                # Gone from the old Workspace for its administrator, or for everybody: others there are asked (lesson 325).
+                rows.append(_anybody(name, [admin, *(e for e in emails if e.lower() != admin.lower())], ask)
+                            if side == "source" and not seed and no_service(exc) else _row(f"service: {name}", *_plain(exc)))
 
     # sandbox (seed)
     if seed:
@@ -322,8 +330,8 @@ def gate(settings) -> None:
                 where = f"the {'old' if side == 'source' else 'new'} Workspace, {out['domain'] or 'not set up'}"
                 fails.setdefault((where, r["detail"]), []).append(r["name"].removeprefix("service: "))
             elif r["ok"] is None:
-                print(f"READINESS: {side} {r['name']} could not be checked ({r['detail']}); running anyway",
-                      flush=True)
+                print(f"READINESS: {side} {r['name']} " + (f"is not there. {r['detail']}" if r.get("none") else
+                                                           f"could not be checked ({r['detail']})") + "; running anyway", flush=True)
     if fails:
         print("NOT READY: " + "; ".join(f"{where}: {', '.join(names)}: {why}" for (where, why), names in fails.items()), flush=True)
         raise SystemExit(2)

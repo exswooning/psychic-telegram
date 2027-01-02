@@ -75,12 +75,19 @@ class FakeResp(dict):
         self.reason = "fake"
 
 
-def http_error(status: int, reason: str = "", message: str = "") -> HttpError:
+def http_error(status: int, reason: str = "", message: str = "", uri: str | None = None) -> HttpError:
     body = (
         '{"error":{"code":%d,"message":"%s","errors":[{"reason":"%s","message":"%s"}]}}'
         % (status, message or reason, reason, message or reason)
     ).encode()
-    return HttpError(FakeResp(status), body)
+    return HttpError(FakeResp(status), body, uri=uri)
+
+
+NO_SUCH = {      # Google's words for an account without a licence, or with the service switched off for it
+    "gmail": (400, "failedPrecondition", "Mail service not enabled"),
+    "drive": (401, "authError", "Active session is invalid. Error code: 4"),
+    "calendar": (403, "notACalendarUser", "The user must be signed up for Google Calendar."),
+    "tasks": (404, "notFound", "Not Found", "https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=100&alt=json")}
 
 
 # ======================================================================

@@ -828,14 +828,16 @@ def _whose(auth: AuthManager, db: MigrationDB, settings: Settings) -> dict[str, 
                 names[d["id"]] = d.get("name") or d["id"]
             answered.append((mig.admin_user,))
         except Exception as exc:      # noqa: BLE001 - a sign-in that ended, an administrator without a Drive of their own
-            if mig._adminless() and no_service(exc):      # no Drive in the old Workspace: in none that they could open (lesson 316)
-                answered.append((mig.admin_user,))
+            if no_service(exc) and (mig._adminless() or not _somebody_in_one(auth, db, settings, off)):
+                answered.append((mig.admin_user,))      # no Drive in the old Workspace: in none that they could open (lesson 316)
                 continue
             log.warning("the shared drives %s is told of could not be listed: %s", mig.admin_user, str(exc)[:200])
             if isinstance(exc, RuntimeError):      # resilience's word for "no answer"
                 unread = True
                 db.log_audit(mig.admin_user, "drives", "shared_drive", "FAILED",
-                             f"which shared drives {mig.admin_user} is in could not be read: {str(exc)[:200]}")
+                             (f"which shared drives {mig.admin_user} is in could not be read" if mig._adminless() or not no_service(exc) else
+                              f"the old Workspace's shared drives could not be listed: {mig.admin_user}, its administrator, has no Drive "
+                              "there. Give them a licence") + f": {str(exc)[:200]}")
             if not mig._adminless():
                 seen = {d: [mig] for d in _scanned(db)}
     # Bitport's own drives in the new Workspace, which copies pass through, have the old accounts as managers too.
@@ -865,6 +867,23 @@ def _whose(auth: AuthManager, db: MigrationDB, settings: Settings) -> dict[str, 
                              [(d,) for d, who in whose.items() if who is None])
     db.__dict__["_drives_unread"] = unread
     return {d: who for d, who in whose.items() if who is not None}
+
+
+def _somebody_in_one(auth: AuthManager, db: MigrationDB, settings: Settings, off: dict) -> bool:
+    """Is anybody of this migration in a shared drive? Asked once of each while the old administrator, who is told of every one,
+    has no Drive (no licence, or its subscription has ended): where nobody is, there is none to miss (lesson 325)."""
+    for r in db.all_identities():
+        if r["entity_type"] != "user" or (r["source_email"], "drive") in off:
+            continue
+        try:
+            there = auth.source_drive(r["source_email"]).drives().list(pageSize=100, fields="drives(name)").execute()
+        except Exception as exc:      # noqa: BLE001 - whoever has no Drive is in none; who did not answer may be
+            if no_service(exc):
+                continue
+            return True
+        if any(not (d.get("name") or "").startswith(settings.staging_drive_prefix) for d in there.get("drives", [])):
+            return True
+    return False
 
 
 def _scanned(db: MigrationDB) -> list[str]:

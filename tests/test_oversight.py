@@ -257,6 +257,16 @@ def test_a_readiness_check_that_could_not_decide_keeps_the_last_definite_answer(
     assert O.watch_tenant_ready(ctx(db, tmp_path, accounts=accounts, now=later(122), **kw)) == []    # definite: ready
 
 
+def test_a_service_that_nobody_there_has_any_more_is_an_answer(db, tmp_path):
+    """infinexcreation.com, 2 Jan 2027: "is not ready any more" would have stayed open for good. The runs go on with the rest and say
+    themselves what is gone (people_left.say_what_is_not_there)."""
+    gone, unread = {"name": "service: Calendar", "ok": None, "none": True}, {"name": "service: Gmail", "ok": None, "detail": "503"}
+    answers = iter([[{"name": "service: Calendar", "ok": False, "detail": "no licence there"}], [gone, unread], [gone, {"name": "key", "ok": True}]])
+    kw = dict(readiness=lambda aid, side: {"ready": False, "checks": next(answers)}, state={}, active_jobs=lambda: [{"account_id": 3}],
+              accounts=[{"id": 3, "source_domain": "s.example"}])
+    assert [len(O.watch_tenant_ready(ctx(db, tmp_path, now=NOW + timedelta(minutes=m), **kw))) for m in (0, 61, 122)] == [1, 1, 0]
+
+
 # -- the migration's own heartbeat (progress.py) -------------------------------------------------------
 def _migrate_log(tmp_path, lines):
     d = tmp_path / "jobs" / "3"

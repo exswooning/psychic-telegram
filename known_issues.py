@@ -728,8 +728,9 @@ RUN_KINDS = [
      "owner to share it with the new address. Listed in the client report. Not automatic: only the owner can "
      "allow a copy.", False),
     ("run.service_off", None,
-     lambda t: "Active session is invalid" in t or "Mail service not enabled" in t,
-     "An account had no Drive or no mailbox while this was read",
+     lambda t: "Active session is invalid" in t or "Mail service not enabled" in t
+     or "404 when requesting https://tasks.googleapis.com/tasks/v1/users/@me/lists?" in t,      # verification_reads.NO_TASKS
+     "An account had no Drive, no mailbox or no to-do lists while this was read",
      "Google's words for an account without a licence, or with the service switched off for it. It happens in the middle of a "
      "run when a subscription ends or somebody takes the licence away.",
      "Bitport leaves the service out and says so (people_left); once the account has it again the next run reads it whole, and "

@@ -180,7 +180,7 @@ def assess(conn, accepted: list[dict] | None = None, dms_failed: int | None = No
             row = checks.get((user, svc))
             verdict = row["verdict"] if row else "NOT_VERIFIED"
             changed = max(last_write.get((user, svc), ""), last_write.get((user, None), ""))
-            if row and (row["verified_at"] or "") < changed:
+            if row and (row["verified_at"] or "") < changed and (user, svc) not in off:      # gone: it was compared for the last time
                 verdict = f"STALE (checked {row['verified_at']}, changed {changed})"
             if verdict == "IDENTICAL":
                 continue

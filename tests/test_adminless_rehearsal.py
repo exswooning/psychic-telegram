@@ -29,7 +29,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from google.auth.exceptions import RefreshError  # noqa: E402
 
 from db import MigrationDB  # noqa: E402
-from tests.fakes import CALLED, FakeAuth, FakeService, _FakeNativeReader, http_error  # noqa: E402
+from tests.fakes import CALLED, NO_SUCH, FakeAuth, FakeService, _FakeNativeReader, http_error  # noqa: E402
 
 OLD, NEW = "old.example", "i.old.example"      # the new Workspace has a name under the domain it will take over
 ADMIN, CALLBACK = f"admin@{NEW}", "https://bitport.example/api/v2/signin/callback"
@@ -252,12 +252,6 @@ class Nobody:
             raise http_error(404, "notFound", "Requested entity was not found.")
         self.w.odd.append(self.what)
         raise http_error(403, "forbidden", f"{self.what}: Not Authorized to access this resource/api")
-
-
-NO_SUCH = {      # Google's words for an account without a licence, or with the service switched off for it
-    "gmail": (400, "failedPrecondition", "Mail service not enabled"),
-    "drive": (401, "authError", "Active session is invalid. Error code: 4"),
-    "calendar": (403, "notACalendarUser", "The user must be signed up for Google Calendar.")}
 
 
 class World:
@@ -1124,24 +1118,24 @@ def test_who_has_no_licence_waits_for_one_and_everybody_else_goes_on(company):
     assert not b.ledger("SELECT * FROM audit_log WHERE status='SKIPPED_NO_ACCESS'")      # the client's report would name it
 
 
-SOME = "Some people have no Drive, email or calendar in the old Workspace"
+SOME = "Some people have no Drive, email, calendar or tasks in the old Workspace"
 
 
 @pytest.mark.parametrize("people, what, since, said, ben_is, page", [
-    ("ben", "drive gmail calendar", "the start", SOME, "Migrated: Their old account has no Drive, email or calendar",
+    ("ben", "drive gmail calendar tasks", "the start", SOME, "Migrated: Their old account has no Drive, email, calendar or tasks",
      "Everything is migrated and matches on both sides. Next: the domain switch, then your approval."),
     ("ann ben", "drive", "the start", "Nobody has their Drive in the old Workspace", "Migrated: Their old account has no Drive",
      "Nobody has their Drive in the old Workspace, so none of it was migrated. Everything else is migrated and matches on both "
      "sides. Next: the domain switch, then your approval."),
     ("ben", "drive", "the middle", SOME, "Not finished: Their old account has no Drive any more, and not all of their Drive was migrated",
      "Nothing is running now. 1 of 2 people are migrated; 1 could not be finished."),
-    ("ann ben", "drive gmail calendar", "the end", "Nobody has their Drive, email and calendar in the old Workspace any more",
-     "Migrated: Their old account has no Drive, email or calendar any more", f"{LEFT} Nobody has their Drive, email and calendar "
-     "in the old Workspace any more: what is new there is no longer migrated.")])
+    ("ann ben", "drive gmail calendar tasks", "the end", "Nobody has their Drive, email, calendar and tasks in the old Workspace "
+     "any more", "Migrated: Their old account has no Drive, email, calendar or tasks any more", f"{LEFT} Nobody has their Drive, "
+     "email, calendar and tasks in the old Workspace any more: what is new there is no longer migrated.")])
 def test_what_an_old_account_does_not_have_is_said_once_and_comes_once_it_has_it(
         company, monkeypatch, people, what, since, said, ben_is, page):
     """No licence in the old Workspace, a service switched off there, or its subscription has ended: before the first run, in
-    the middle of it, or after it. It read "Everything is migrated", or nobody else came to an end either (lessons 315, 316)."""
+    the middle of it, or after it. It read "Everything is migrated", or nobody else came to an end either (lessons 315, 316, 325)."""
     b, w, ben = company.b, company.w, at("ben", OLD)
     off = {(at(who, OLD), api) for who in people.split() for api in what.split()}
     for n in range(6):

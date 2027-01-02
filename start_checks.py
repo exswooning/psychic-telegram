@@ -258,6 +258,9 @@ def check_ready(settings) -> list[dict]:
             rows.append(_row(f"{side} ready", None, f"could not ask Google: {exc}"))
             continue
         bad = [f"{c['name']}: {c['detail']}" for c in out["checks"] if c["ok"] is False]
+        gone = {c["name"]: f"{c['name']}: {c['detail']}" for c in out["checks"] if c.get("none")}
+        if {"service: Drive", "service: Gmail", "service: Calendar"} <= set(gone):      # before accounts and licences are spent
+            bad += gone.values()
         unknown = [c["name"] for c in out["checks"] if c["ok"] is None]
         rows.append(_row(f"{side} ready", False if bad else (None if unknown else True),
                          "; ".join(bad[:4]) if bad else

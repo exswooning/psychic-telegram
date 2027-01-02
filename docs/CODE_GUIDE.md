@@ -819,8 +819,8 @@ with a handler if one can be automatic. What the live kinds taught:
   (`main._license_run_accounts`), and the run that succeeds goes on with them at once. The page counts them as still to be
   migrated. A licence that is taken away after their email came is never given back by Bitport. A list that names nobody means
   not known: some editions are sold another way.
-- **What an account of the OLD Workspace does not have is neither a failure nor a licence missing in the new one** (lessons 315 and
-  316). Who is refused a service is asked on the old side first, with one light question (`verification_reads.off_there`);
+- **What an account of the OLD Workspace does not have is neither a failure nor a licence missing in the new one** (lessons 315, 316
+  and 325). Who is refused a service is asked on the old side first, with one light question (`verification_reads.off_there`);
   `config.NO_SERVICE` then stands under (person, person, service), and `db.not_there(conn)` tells every other part who lacks
   what, and whether any of it was migrated before. Never had: nothing to migrate or compare, and it counts as done. Lost
   after it was migrated: the last check stands. Lost half way: "Not finished", without holding back their email. Whatever
@@ -830,6 +830,11 @@ with a handler if one can be automatic. What the live kinds taught:
   Google's import, the email counts or the list before the switch. It is said once after each pass
   (`people_left.say_what_is_not_there`), and when nobody has it any more the notice and the headline name what it mostly
   is: a subscription that has ended. The new side is another matter: a new account may need minutes, so it keeps every try.
+  What Google still gives out goes on being migrated, on both routes: a subscription ends one service after the other, and email can
+  go on for hours after the calendar (infinexcreation.com, 2 Jan 2027). So an old administrator who lacks a service is no reason to
+  refuse a run: others of the old Workspace are asked (`readiness._anybody`), and nobody having it is a row with `none`, said and gone
+  past. Only a Start is refused, and only where Drive, email and calendar are all gone (`start_checks.check_ready`). What ends between a
+  run and its check keeps its last verdict (`verify_sample.run`). The new Workspace, and a seed, need every service as before.
 - **Every link opens the copy, also when its file comes later** (lessons 317 to 320): somebody signs in after the start, or Google
   refused the file that day. An email notes the files it names that have no copy yet (`link_pending`), also while nobody has
   any, and is replaced after the files of whichever later run brings them (`repair.relink_pending_mail`, called by
@@ -953,7 +958,7 @@ one real read per service the run uses; for seed, the sandbox flag; for migrate,
 ledger it is. `None` = could not check = not ready. Shown on each setup card (Ready / Not
 ready, the "is set up" banner only when Ready), `GET /api/v2/setup/readiness`, the CLI,
 and `readiness.gate` before every migration (a definite failure exits 2 "NOT READY"; an
-unknown is logged and the run goes on). Tests set `BITPORT_READINESS_GATE=0`.
+unknown, or a service nobody in the old Workspace has any more, is logged and the run goes on). Tests set `BITPORT_READINESS_GATE=0`.
 
 **A ledger serves one pair** (`db.claim_for_pair`, called by every `main.py` command):
 stamped with its pair (`ledger_pair`); a run for another pair archives it beside itself

@@ -1,33 +1,35 @@
-"""An account of the OLD Workspace that has no Drive, no mailbox or no calendar: no licence there, switched off for that person, or
-the Workspace is no longer paid for; from the start, or from the middle of a run (lessons 315, 316). It is neither a failure nor
-a licence missing in the new Workspace, and holds nobody up. The whole route without an administrator is played in
-tests/test_adminless_rehearsal.py; here are the single rules, and one person on the route with an administrator."""
+"""An account of the OLD Workspace that has no Drive, no mailbox, no calendar or no to-do lists: no licence there, switched off for
+that person, or the Workspace is no longer paid for; from the start, or from the middle of a run (lessons 315, 316, 325). It is
+neither a failure nor a licence missing in the new Workspace, and holds nobody up. The whole route without an administrator is
+played in tests/test_adminless_rehearsal.py; here are the single rules, and the route with an administrator."""
+import contextlib
 import sqlite3
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
+import control_plane_db as cpdb
 import cutover
 import dms_handoff
 import main
 import migration_acceptance
 import parity_gate
 import pass_retry
+import people_left
 import readiness
 import repair
 import user_profiles
 import user_signin
+import verify_sample
+import verify_scopes
 from config import NO_SERVICE
 from db import bulk_seed_identities, let_go, not_there
 from mail_completion import compare_mail_counts
 from tests.conftest import SRC_USER, TGT_USER
-from tests.fakes import http_error
+from tests.fakes import NO_SUCH, http_error
 from verification_reads import until_gone
 
-GOOGLE_SAYS = {"drive": (401, "authError", "Active session is invalid. Error code: 4"),
-               "gmail": (400, "failedPrecondition", "Mail service not enabled"),
-               "calendar": (403, "notACalendarUser", "The user must be signed up for Google Calendar.")}
 NO_DRIVE = 'exhausted 6 retries on HTTP 401 (authError): "Active session is invalid. Error code: 4"'
 ANN, BEN = "ann@tenanta.com", "ben@tenanta.com"
 
@@ -42,7 +44,7 @@ class Without:
         return lambda *a, **k: self
 
     def execute(self, *a, **k):
-        raise http_error(*GOOGLE_SAYS[self.service])
+        raise http_error(*NO_SUCH[self.service])
 
 
 def _lacks(db, who, *services):
@@ -55,7 +57,7 @@ def _run(auth, db, settings, delta=False):
 
 
 @pytest.mark.parametrize("split", [True, False])
-@pytest.mark.parametrize("service", ["drive", "gmail", "calendar"])
+@pytest.mark.parametrize("service", ["drive", "gmail", "calendar", "tasks"])
 def test_everything_else_is_migrated_and_it_comes_once_the_account_has_it(auth, db, settings, identity, service, split):
     settings.mail_only_with_links, settings.max_retries = split, 0
     settings.migrate_contacts = settings.migrate_tasks = True
@@ -65,7 +67,7 @@ def test_everything_else_is_migrated_and_it_comes_once_the_account_has_it(auth, 
     auth.source_people(SRC_USER).add_contact("Cara")
     todo = auth.source_tasks(SRC_USER)
     todo.add_task(todo.add_list("Work"), "Call the bank")
-    key, there = ("source", service, SRC_USER), {"drive": "file", "gmail": "message", "calendar": "event"}
+    key, there = ("source", service, SRC_USER), {"drive": "file", "gmail": "message", "calendar": "event", "tasks": "task"}
     has, auth._svcs[key] = auth._svcs[key], Without(service)
     through = ("DONE", "AWAITING_DMS") if split else ("DONE",)
 
@@ -75,7 +77,7 @@ def test_everything_else_is_migrated_and_it_comes_once_the_account_has_it(auth, 
         assert not_there(db.conn) == {(SRC_USER, service): False}
         assert not db.conn.execute("SELECT item_type, error_message FROM audit_log WHERE status LIKE 'FAILED%'").fetchall()
     came = {k for (k,) in db.conn.execute("SELECT DISTINCT type FROM id_mapping")}
-    assert {"contact", "task"} <= came and there[service] not in came
+    assert {"contact", *(there.values() if not split else ())} - {there[service]} <= came and there[service] not in came
 
     auth._svcs[key] = has
     out = _run(auth, db, settings, True)
@@ -219,4 +221,116 @@ def test_the_verdict_waits_for_no_check_of_what_was_never_there(db):
     _lacks(db, ANN, "drive")
     assert checked(*rest)["verdict"] == "PARITY"
     db.conn.execute("INSERT INTO id_mapping(source_user,source_id,target_id,type) VALUES(?,'f1','t1','file')", (ANN,))
+    db.log_audit(ANN, "f1", "file", "SUCCESS", "")      # brought by the last run before it went, after the last check
     assert checked(*rest)["verdict"] == "UNVERIFIED" and checked("drive", *rest)["verdict"] == "PARITY"
+
+
+# -- a company with an administrator whose old Workspace ends bit by bit (lesson 325) --------------------------------------
+ALL = ("drive", "gmail", "calendar", "contacts", "tasks")
+PEOPLE = {SRC_USER: TGT_USER, BEN: "ben@tenantb.com"}      # alice@ is the administrator
+
+
+@pytest.fixture
+def ending(auth, db, settings, tmp_path, monkeypatch, caplog):
+    """Catch-ups as main runs them, with everything it asks Google before it starts, and the check after each."""
+    import googleapiclient.discovery as disc
+    cp = str(tmp_path / "cp.db")
+    monkeypatch.setattr(cpdb, "_db_path", lambda: cp)
+    cpdb.apply_migrations(cp)
+    with cpdb.rw() as c:
+        c.execute("INSERT INTO accounts (id, email, password_hash, name) VALUES (13, 'a@x', 'h', 'A')")
+    (tmp_path / "k.json").write_text('{"project_id": "p", "client_id": "c"}')
+    settings.source_sa_key = settings.target_sa_key = str(tmp_path / "k.json")
+    settings.account_id, settings.source_admin, settings.target_admin, settings.max_retries = 13, SRC_USER, TGT_USER, 0
+    settings.migrate_contacts = settings.migrate_tasks = settings.source_read_only = True
+    bulk_seed_identities(db, list(PEOPLE.items()))
+    auth.source_drive(BEN, writable=True)._ids = auth.source_drive(SRC_USER, writable=True)._ids      # no two files with one id
+
+    def service(name, who):
+        side = "source" if who.endswith("@tenanta.com") else "target"
+        if name == "admin":
+            return Mock(**{"users.return_value.list.return_value.execute.return_value": {
+                "users": [{"primaryEmail": w} for w in (PEOPLE if side == "source" else PEOPLE.values())]}})
+        return getattr(auth, f"{side}_{name}")(who)
+    auth.api = lambda side, name, who: service(name, who)
+    scopes = [readiness.G + f"{x}.readonly" for x in ("admin.directory.user", "drive", "gmail", "calendar", "contacts", "tasks")]
+    for where, name, stand_in in (
+            (disc, "build", lambda api, version, credentials, cache_discovery: service(api, credentials)),
+            (readiness, "_creds", lambda key, scopes, who: who), (readiness, "_own_project", lambda *a: readiness._row("own project", True)),
+            (verify_scopes, "probe_scope", lambda key, who, scope: (scope in scopes, "not delegated")),
+            (verify_scopes, "migrate_source_scopes", lambda s: scopes), (verify_scopes, "required_scopes", lambda s, side: scopes),
+            (people_left, "look", lambda auth, db, settings, only, *a: (0, only)), (main.memtrace, "start", lambda: None),
+            (main, "_registered", lambda *a: contextlib.nullcontext()), (main, "_gate_on_delegation", lambda s: None),
+            (main, "_memory_watchdog", lambda *a, **k: None), (main, "_metrics_flusher", lambda *a, **k: None),
+            (main, "_heartbeat", lambda *a: None), (main, "_groups_due", lambda db: False)):
+        monkeypatch.setattr(where, name, stand_in)
+    monkeypatch.setenv("BITPORT_READINESS_GATE", "1")
+    held = {}
+
+    def gone(*services):
+        for s in services:
+            for who in PEOPLE:
+                key = ("source", s, who)
+                held[key], auth._svcs[key] = auth._get(*key), Without(s)
+
+    def back():
+        auth._svcs.update(held)
+        held.clear()
+
+    def write(n):
+        """One thing of each kind, in whatever everybody still has."""
+        for who in PEOPLE:
+            for s in ALL:
+                svc = auth._get("source", s if s != "contacts" else "people", who)
+                if isinstance(svc, Without):
+                    continue
+                if s == "drive":
+                    svc.add_binary(f"{n}.pdf", data=n.encode())
+                elif s == "gmail":
+                    svc.add_message(f"Message-ID: <{n}@x>\r\nSubject: {n}\r\n\r\nhi".encode(), ["INBOX"])
+                elif s == "calendar":
+                    svc.add_event(n)
+                elif s == "contacts":
+                    svc.add_contact(n)
+                else:
+                    svc.add_task(next(iter(svc.task_store), None) or svc.add_list("Work"), n)
+
+    def go(*goes):
+        """What came, and what Bitport says to whoever runs the migration. `goes`: what ends between the run and its check."""
+        was = db.conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM id_mapping").fetchone()[0]
+        caplog.clear()
+        main._run_with_memory_pause(auth, db, settings, set(ALL), delta=True, delta_days=2)
+        gone(*goes)
+        verify_sample.run_and_save(auth, db, settings, base=str(tmp_path))
+        with cpdb.ro() as c:
+            said = [r["title"] for r in c.execute("SELECT title FROM incidents WHERE status='open'")]
+        came = [r[0] for r in db.conn.execute("SELECT type FROM id_mapping WHERE rowid>? AND type NOT IN ('task_list', 'thread')", (was,))]
+        assert {r["status"] for r in db.all_identities()} == {"DONE"}
+        assert {r[0] for r in db.conn.execute("SELECT verdict FROM user_verification")} == {"IDENTICAL"}
+        gate = parity_gate.assess(db.conn)
+        assert gate["verdict"] == "PARITY", (gate["unverified"], gate["differences"])
+        assert not [r.getMessage() for r in caplog.records if r.levelname in ("WARNING", "ERROR")]      # nothing a later day calls "keeps coming back"
+        return sorted(came), said
+    return SimpleNamespace(gone=gone, back=back, write=write, go=go, db=db)
+
+
+def test_what_it_still_gives_out_goes_on_being_migrated(ending):
+    """infinexcreation.com, 2 Jan 2027: the calendar and the to-dos went first, the email an hour and a half later, the files never.
+    Every catch-up of these hours was refused, because the administrator had no calendar; the emails of that time never came."""
+    k, both = ending, lambda *kinds: sorted([*kinds, *kinds])      # noqa: E731
+    k.write("before")
+    assert k.go() == (both("contact", "event", "file", "message", "task"), [])
+    k.gone("calendar", "tasks")
+    for who in PEOPLE:      # as the version before this one left them
+        k.db.log_audit(who, who, "calendar", "FAILED", "HTTP 403 (notACalendarUser)")
+        k.db.set_identity_status(who, "FAILED", "calendar: HTTP 403")
+    k.write("between")
+    assert k.go("gmail") == (both("contact", "file", "message"), ["Nobody has their calendar and tasks in the old Workspace any more"])
+    k.write("after")
+    assert k.go() == (both("contact", "file"), ["Nobody has their email, calendar and tasks in the old Workspace any more"])
+    k.gone("drive")
+    for _ in range(2):
+        assert k.go() == ([], ["Nobody has their Drive, email, calendar and tasks in the old Workspace any more"])
+    k.back()
+    k.write("again")
+    assert k.go() == (both("contact", "event", "file", "message", "task"), [])

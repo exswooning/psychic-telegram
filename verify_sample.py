@@ -58,7 +58,7 @@ from drive_engine import handed_to, shares_since
 from pagination import as_called_now
 from people_left import ended_there
 from tasks_engine import orders
-from verification_reads import error_detail, status_of
+from verification_reads import error_detail, off_there, status_of
 
 # The CLI and repair callbacks must share the same module and cancellation type.
 if __name__ == "__main__":
@@ -3472,6 +3472,15 @@ def run(auth, db, settings, users: list[str] | None = None, services=ALL_SERVICE
                 r = Verifier._blank()
                 r["errors"].append(f"{svc} could not be verified: {type(exc).__name__}: {str(exc)[:160]}")
                 per[svc] = r
+            if not service_complete(per[svc]) and off_there(auth, u, svc):
+                # Gone since the last run was told, or while this was read: as above, what was compared last stands. The next
+                # run records it. Written over, that verdict could never have been had again (lesson 325).
+                del per[svc]
+                mine = expected[u] = tuple(s for s in expected[u] if s != svc)
+                with lock:
+                    activity.pop(u, None)
+                emit(f"verify: {u} | {svc} is not in the old Workspace any more; the last comparison stands")
+                continue
             per[svc]["provenance"] = provenance.for_service(
                 {**run_provenance, "services": list(mine)}, u, ident[u], svc, service_started_at)
             elapsed = time.monotonic() - service_started

@@ -47,7 +47,7 @@ LONGEST = 90      # days a catch-up can look back
 DELETED = "was deleted"
 ACCOUNT = " Workspace"      # in every reason that is about an account; a sign-in's has none
 LICENCE = "has no licence"      # ... yet: main._say_who_has_no_licence says so to whoever runs the migration
-CALLED = {"drive": "Drive", "gmail": "email", "calendar": "calendar"}      # what an old account may not have (db.not_there)
+CALLED = {"drive": "Drive", "gmail": "email", "calendar": "calendar", "tasks": "tasks"}      # what an old account may not have (db.not_there)
 
 
 def look(auth, db, settings, only=None, services=frozenset(), delta=False) -> tuple:
@@ -197,7 +197,7 @@ def say_what_is_not_there(db, settings) -> None:
             return
         off, step = not_there(db.conn), f"domain-rename:{settings.account_id}:services"
         if not off:
-            return domain_rename._close(settings.account_id, ("services",), "every old account has its Drive, email and calendar again")
+            return domain_rename._close(settings.account_id, ("services",), f"every old account has its {listed([*CALLED.values()], 'and')} again")
         with cpdb.ro() as c:
             last = c.execute("SELECT status, last_seen_at FROM incidents WHERE fingerprint=? ORDER BY id DESC LIMIT 1", (step,)).fetchone()
         found = db.conn.execute("SELECT MAX(timestamp) FROM audit_log WHERE status=?", (NO_SERVICE,)).fetchone()[0]
@@ -234,7 +234,7 @@ def _what_is_not_there(db, settings, off: dict) -> tuple[str, str]:
             "order soon: Google may cancel a subscription that was suspended for more than 60 days, and what is in it can then be "
             "lost. Once it is back, the next catch-up goes on by itself and reads what came in between.",
             "" if since else "If it is switched off there for everybody and never was in use, nothing needs doing: close this problem.")))
-    return "Some people have no Drive, email or calendar in the old Workspace", " ".join(filter(None, (
+    return f"Some people have no {listed([*CALLED.values()])} in the old Workspace", " ".join(filter(None, (
         "; ".join(f"{names(whom)}: no {listed([CALLED[s] for s in which])} there" for which, whom in lack.items()) + ".",
         "Their account has no licence in the old Workspace, or this is switched off for them. Everything else of theirs is migrated.",
         stays, "If that is right, nothing needs doing: close this problem. If not, have the old Workspace's administrator give them a "

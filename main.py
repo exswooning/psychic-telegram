@@ -72,7 +72,7 @@ from tasks_engine import TasksMigrator
 from keep_engine import KeepMigrator
 from resilience import DailyQuotaGuard, QuotaExhausted
 from resources import cached_probe, pressure_severe
-from verification_reads import off_there, status_of
+from verification_reads import NO_TASKS, no_service, off_there, status_of
 
 log = logging.getLogger("migrate")
 
@@ -394,6 +394,7 @@ def is_blocked_externally(exc: Exception) -> bool:
     low = str(exc).lower()
     return (all(k in low for k in _NO_MAILBOX)
             or all(k in low for k in _NO_CALENDAR)
+            or NO_TASKS in low
             or all(k in low for k in _MAYBE_UNLICENSED)
             or all(k in low for k in _NO_TARGET_ACCOUNT))
 
@@ -1421,17 +1422,15 @@ def _gate_on_move(auth, settings) -> None:
     print("MOVE CHECK: the source lets files move to the target", flush=True)
 
 
-# A refusal for the whole tenant, not one user: Google answers a lapsed subscription or a
-# Drive switched off for the organisation this way, for every account and the admin alike.
-_SOURCE_DOWN = ("Active session is invalid", "HttpError 401", "returned 401")
+# A refusal for the whole tenant, not one user: the key's own access is refused.
+_SOURCE_DOWN = ("HttpError 401", "returned 401")
 
 
 def _gate_on_source(auth, settings) -> None:
-    """Before anything is written, one read of the source admin's Drive. Live: the source
-    tenant began answering every user, its admin included, with 401 "Active session is
-    invalid"; a full run then stamped 292 users BLOCKED and 238 FAILED in 37 minutes. A
-    refusal like that stops the run here; any other error is only logged -- a blip must
-    never cost a run its start."""
+    """Before anything is written, one read of the source admin's Drive. A refusal stops the run here; any other error is
+    only logged -- a blip must never cost a run its start. That this account has no Drive (any more) is neither: it is
+    recorded for each person whose it is, and the rest goes on (lesson 316). It refused every run until then, also while
+    Google still gave out everybody's email (lesson 325)."""
     admin = getattr(settings, "source_admin", "")
     if getattr(settings, "dry_run", False) or not admin:
         return
@@ -1439,6 +1438,9 @@ def _gate_on_source(auth, settings) -> None:
         auth.api("source", "drive", admin).about().get(fields="user(emailAddress)").execute()
     except Exception as exc:      # noqa: BLE001 - classified below
         text = f"{type(exc).__name__} {exc}"
+        if no_service(exc):
+            print(f"SOURCE CHECK: {admin} has no Drive in the old Workspace; each person is asked for their own", flush=True)
+            return
         if not any(s in text for s in _SOURCE_DOWN):
             log.warning("source check could not be made (%s); running anyway", text[:200])
             return
@@ -2292,7 +2294,9 @@ def _migrate_shared_drives(db, auth, settings, delta: bool = False) -> None:
         try:
             log.info("shared drives, as %s: %s", mig.admin_user, mig.migrate_all(all_drives=True))
         except Exception as exc:      # noqa: BLE001 - the per-user work is done, and one sign-in that ended is not the others'
-            log.warning("shared drives, as %s, failed: %s -- repair retries them", mig.admin_user, str(exc)[:200])
+            # An administrator without a Drive (any more) is on the record already: no warning in every catch-up.
+            (log.info if no_service(exc) else log.warning)("shared drives, as %s, failed: %s -- repair retries them",
+                                                           mig.admin_user, str(exc)[:200])
 
 
 def _auto_processes() -> int:
