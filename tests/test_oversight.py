@@ -406,6 +406,12 @@ def test_a_warning_on_two_days_still_happening_is_recurring(db, tmp_path):
                             "2026-11-03 06:00:00,000 WARNING [x] resilience: Google refused drive.files.copy: HTTP 403 userRateLimitExceeded\n"])
     [f] = O.watch_recurring(ctx(db, tmp_path))
     assert f["title"].startswith("1 warning(s)") and "comment thread remains unresolved" in f["summary"]
+    # Google's library says it to every question about somebody without a calendar; the run has its own line for it (lesson 329)
+    none = '{d} 06:28:00,030 WARNING [MainThread    ] googleapiclient.http: Encountered 403 Forbidden with reason "{why}"\n'
+    _migrate_log(tmp_path, [none.format(d=d, why="notACalendarUser") for d in ("2026-11-06", "2026-11-07")])
+    assert O.watch_recurring(ctx(db, tmp_path)) == []
+    _migrate_log(tmp_path, [none.format(d=d, why="forbidden") for d in ("2026-11-06", "2026-11-07")])
+    assert len(O.watch_recurring(ctx(db, tmp_path))) == 1
 
 
 def test_one_day_or_long_gone_is_not(db, tmp_path):

@@ -1458,6 +1458,22 @@ class TestStaleServiceMarkersAreReopened:
             mappings=[], failures={}, done={"a@x.com": {"tasks"}})
         assert main.reconcile_service_markers(db) == []
 
+    @pytest.mark.parametrize("failed, reopened", [("file", []), ("acl", []), ("task", ["tasks"]), ("tasks", ["tasks"]), ("user", ["tasks"])])
+    def test_only_a_failure_of_its_own_reopens_it(self, db, failed, reopened):
+        """One file that never comes re-opened their empty to-do lists, with a warning, in every catch-up; and who has nothing but
+        "other contacts" has contacts (lesson 329)."""
+        import main
+        from contacts_engine import KINDS
+        from db import bulk_seed_identities
+        from parity_gate import SERVICE_OF
+
+        bulk_seed_identities(db, [("a@x.com", "a@y.com")])
+        db.mark_services_done("a@x.com", ["contacts", "tasks"])
+        db.record_mapping("a@x.com", "otherContacts/c1", "people/c1", "other_contact")
+        db.log_audit("a@x.com", "a@x.com" if failed in ("tasks", "user") else "x1", failed, "FAILED", "HTTP 500 (backendError)")
+        assert main.reconcile_service_markers(db) == [("a@x.com", s) for s in reopened]
+        assert {SERVICE_OF.get(k) for k in KINDS} == {"contacts"}
+
     def test_a_broken_ledger_row_does_not_stop_the_run(self):
         import main
 

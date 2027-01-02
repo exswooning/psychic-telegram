@@ -44,7 +44,7 @@ SERVICE_OF = {**dict.fromkeys(("file", "file_edited_twice", "folder", "acl", "co
                                "vault_message", "mail_duplicate", "link_pending"), "gmail"),
               **dict.fromkeys(("event", "calendar", "calendar_acl", "calendar_subscription", "resource",
                                "calendar_guest_readd", "event_link_repair"), "calendar"),
-              **dict.fromkeys(("contact", "contact_group", "shared_contact"), "contacts"),
+              **dict.fromkeys(("contact", "other_contact", "contact_group", "shared_contact"), "contacts"),
               # Keep is not one of SERVICES (no one-to-one check yet): a note touches no checked service.
               "keep_note": "keep",
               **dict.fromkeys(("task", "tasklist", "task_list"), "tasks"),

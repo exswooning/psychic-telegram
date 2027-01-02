@@ -668,7 +668,8 @@ def watch_fallbacks(ctx: Context) -> list[dict]:
 
 RECUR_NOISE = re.compile(r"userRateLimitExceeded|rateLimitExceeded|pacing refusals|recovered .* after|heartbeat |"
                          r"acceptance: verify:|probing up|backing off|signal \d+ received|stopping mail migration early|"
-                         r"Still waiting for current services|Memory pressure|drain mode", re.IGNORECASE)
+                         r"Still waiting for current services|Memory pressure|drain mode|"
+                         r"with reason .notACalendarUser.", re.IGNORECASE)      # Google's library, where somebody has no calendar
 RECUR_TAIL = int(os.getenv("OVERSIGHT_RECUR_TAIL_BYTES", str(32 << 20)))
 
 

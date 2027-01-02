@@ -246,7 +246,7 @@ _SERVICE_ITEMS = {
     "gmail": ("message", "draft"),
     "drive": ("file", "folder"),
     "calendar": ("event", "calendar"),
-    "contacts": ("contact", "contact_group"),
+    "contacts": ("contact", "other_contact", "contact_group"),
     "tasks": ("task", "task_list"),
     "chat": ("space", "chat_message"),
     "keep": ("keep_note",),
@@ -263,14 +263,17 @@ def reconcile_service_markers(db, only=None) -> list[tuple]:
     carry the bad markers, and those users are stranded exactly as they were.
 
     This clears them: a service claiming completion with zero items of its
-    own types and at least one failure recorded did not complete. Both
+    own types and at least one failure of its own recorded did not complete. Both
     conditions together, deliberately -- zero items alone is the ordinary
     state of a user with no tasks, and clearing that would re-check every
-    empty mailbox on every run forever.
+    empty mailbox on every run forever. Another service's failure is no sign
+    either: one file that never came re-opened their empty to-do lists, with
+    a warning, in every catch-up (lesson 329).
 
     Returns what it re-opened, so a run says it rather than silently
     behaving differently from the last one.
     """
+    from parity_gate import SERVICE_OF
     reopened: list[tuple] = []
     try:
         rows = [r for r in db.all_identities() if r["entity_type"] == "user"]
@@ -297,9 +300,11 @@ def reconcile_service_markers(db, only=None) -> list[tuple]:
                     (user, *types)).fetchone()["n"]
                 if marks:
                     continue
+                own = [svc, "user", *(t for t, s in SERVICE_OF.items() if s == svc)]
                 fails = db.conn.execute(
                     "SELECT COUNT(*) n FROM audit_log WHERE source_user=? "
-                    "AND status='FAILED'", (user,)).fetchone()["n"]
+                    f"AND status='FAILED' AND item_type IN ({','.join('?' * len(own))})",
+                    (user, *own)).fetchone()["n"]
                 if fails:
                     keep.discard(svc)
                     reopened.append((user, svc))
@@ -1015,7 +1020,7 @@ SERVICE_EVIDENCE = {
     "gmail": ("message", "label", "draft"),
     "calendar": ("event", "calendar"),
     "chat": ("chat_space", "chat_message"),
-    "contacts": ("contact", "contact_group"),
+    "contacts": ("contact", "other_contact", "contact_group"),
     "tasks": ("task",),
     "keep": ("keep_note",),
 }
@@ -2575,7 +2580,8 @@ def _start_link_inventory(auth, db, settings, only) -> threading.Thread:
                 log.info("link inventory stopped; prior complete mailbox evidence retained")
                 return
             except Exception as exc:      # noqa: BLE001 - the mail pass re-reads anything missing
-                log.warning("link inventory for %s did not finish: %s", source, exc)
+                # No email there any more is no trouble, and the mail pass says it in words (lesson 329).
+                (log.info if no_service(exc) else log.warning)("link inventory for %s did not finish: %s", source, exc)
     t = threading.Thread(target=go, name="link-inventory", daemon=True)
     t.start()
     log.info("link-email inventory started beside the Drive pass (%d mailboxes)", len(users))
