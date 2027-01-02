@@ -564,7 +564,10 @@ def test_the_check_names_every_change_and_the_repair_undoes_it(drive, seed, auth
     only_read.source_read_only, only_read.transfer_mode = True, "download_upload"      # as every repair runs
 
     def check():
+        found.clear()
         found.update(verify_sample.run(auth, db, settings, [SRC_USER], ("drive",), progress=lambda *_: None)["users"][SRC_USER]["drive"])
+        for k, own in (found.get("theirs") or {}).items():      # what its versions call somebody's edit is named too (lesson 326)
+            found[k] += own
         out = [found[k] for k in ("differences", "missing", "extras", "duplicates", "notCopied", "errors")]
         out.append((found.get("sharing") or {}).get("external"))
         out.append(drive and tenant_verify.TenantCheck(auth, db, settings).shared_drives()["differences"])

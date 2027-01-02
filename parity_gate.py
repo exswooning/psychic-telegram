@@ -22,6 +22,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from account_in_use import THEIRS
 from config import NO_SERVICE
 from db import not_there
 
@@ -236,10 +237,12 @@ def assess(conn, accepted: list[dict] | None = None, dms_failed: int | None = No
                         "item": r["item_id"], "detail": f"{r['status']}: {r['error_message'] or ''}"[:300],
                         "name": (r["error_message"] or r["item_id"]).split(":")[0][:120]})
     verdict = ("UNVERIFIED" if unverified or not users else "NOT_PARITY" if differs else "PARITY")
+    theirs = _rows(conn, "SELECT COUNT(*) FROM (SELECT DISTINCT source_user, service, item_id FROM verification_repair_queue "
+                         "WHERE resolution_reason=?)", (THEIRS,)) or [(0,)]
     return {"verdict": verdict, "users": len(users),
             "usersAtParity": sum(1 for s in per_user.values() if s == "PARITY"),
             "perUser": per_user, "unverified": unverified, "differences": differs,
-            "accepted": accepted_out, "remainder": remainder}
+            "accepted": accepted_out, "theirs": theirs[0][0], "remainder": remainder}
 
 
 def _dms_failed(account_id) -> int | None:
@@ -267,6 +270,8 @@ def report(result: dict) -> str:
     if result["accepted"]:
         out.append(f"\nAccepted differences ({len(result['accepted'])}):")
         out += [f"  {a['user'].split('@')[0]} {a['service']} {a['kind']}: {a['why'][:120]}" for a in result["accepted"][:30]]
+    if result.get("theirs"):
+        out.append(f"\nChanged by people in their new accounts since, and left as it is: {result['theirs']} item(s)")
     if result["remainder"]:
         out.append("\nNot migrated, with the reason:")
         out += [f"  {r['count']:>6}  {r['status']}: {r['why']}" for r in result["remainder"]]

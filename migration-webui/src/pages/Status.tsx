@@ -63,6 +63,7 @@ const CheckPanel: React.FC<{ c: StatusCheck; onAccounts: () => void }> = ({ c, o
     <Typography variant="body2" color="text.secondary" sx={{ mb: c.left.length ? 1.5 : 0 }}>
       Every file, email, event, contact and task was opened on both sides.
       {c.accepted ? ` ${n(c.accepted)} difference${c.accepted === 1 ? '' : 's'} you accepted are counted as matching.` : ''}
+      {c.theirs ? ` ${n(c.theirs)} item${c.theirs === 1 ? ' was' : 's were'} changed by people in their new accounts since, and ${c.theirs === 1 ? 'stays as they left it' : 'stay as they left them'}.` : ''}
       {c.notChecked.length ? ` Not checked since their last change: ${c.notChecked.join(', ')}.` : ''}
       {!c.left.length && !c.notChecked.length ? ' Nothing is left.' : ''}
     </Typography>

@@ -49,12 +49,13 @@ from email.utils import parsedate_to_datetime
 from email.parser import BytesHeaderParser
 from googleapiclient.http import MediaIoBaseDownload
 import user_signin
-from account_in_use import GUEST_SINCE
+from account_in_use import GUEST_SINCE, Seen, remember, set_apart
 from config import HANDED_OVER, WITH_A_COLLEAGUE
-from contacts_engine import ALSO, PERSON_FIELDS, STARRED, _contact_write_body, _groups_of, _photo, _source
+from contacts_engine import ALSO, PERSON_FIELDS, STARRED, _contact_write_body, _groups_of, _photo, _source, _update_time
 from domain_guard import since_switch
 from db import DRIVE_ITEM_TYPES, not_there
 from drive_engine import handed_to, shares_since
+from link_rewrite import opens_old
 from pagination import as_called_now
 from people_left import ended_there
 from tasks_engine import orders
@@ -161,7 +162,7 @@ def _drive_file_workers() -> int:
         return max(1, min(16, int(os.getenv("VERIFY_DRIVE_WORKERS", "6"))))
     except ValueError:
         return 6
-DRIVE_META_FIELDS = ("id,name,mimeType,parents,size,md5Checksum,modifiedTime,trashed,ownedByMe,owners(emailAddress),version,"
+DRIVE_META_FIELDS = ("id,name,mimeType,parents,size,md5Checksum,createdTime,modifiedTime,trashed,ownedByMe,owners(emailAddress),version,"
                      "inheritedPermissionsDisabled,starred,description,folderColorRgb,copyRequiresWriterPermission,"
                      "downloadRestrictions(itemDownloadRestriction),writersCanShare,contentRestrictions(readOnly,reason),driveId,"
                      "permissions(id,type,role,emailAddress,domain,deleted,expirationTime,view)")
@@ -995,6 +996,20 @@ class Verifier:
     # or type.
     _EDIT_EXPLAINS = ("MD5 differs", "size differs", "modified time not preserved", "name differs", "setting not carried")
 
+    def carried(self, sid) -> str | None:
+        """The time of the newest version of an old file that the ledger says was carried."""
+        carried = self.__dict__.setdefault("_carried_versions", {})
+        if self.src_user not in carried:
+            carried[self.src_user] = dict(self.db.conn.execute(
+                "SELECT item_id, MAX(modified_time) FROM audit_log WHERE source_user=? AND item_type='file' "
+                "AND status='SUCCESS' AND modified_time IS NOT NULL GROUP BY item_id", (self.src_user,)).fetchall())
+        return carried[self.src_user].get(sid)
+
+    @functools.cached_property
+    def seen(self) -> Seen:
+        """What this check reads on its way, one service at a time (run), for set_apart."""
+        return Seen()
+
     def _edited_on_source(self, sid, sm, diffs, content) -> str | None:
         """While the client still works in the old Workspace, a file it edits after the copy reads as differing until
         the next catch-up copies it (infinexcreation.com's "Infinex Sales&Cost" Sheet, 27 Dec 2026, lesson 144).
@@ -1002,12 +1017,7 @@ class Verifier:
         difference is one an edit makes; a grant, a folder or a type that differs stays a finding of its own."""
         if not diffs or any(d not in content and not d.startswith(self._EDIT_EXPLAINS) for d in diffs):
             return None
-        carried = self.__dict__.setdefault("_carried_versions", {})
-        if self.src_user not in carried:
-            carried[self.src_user] = dict(self.db.conn.execute(
-                "SELECT item_id, MAX(modified_time) FROM audit_log WHERE source_user=? AND item_type='file' "
-                "AND status='SUCCESS' AND modified_time IS NOT NULL GROUP BY item_id", (self.src_user,)).fetchall())
-        was, now = carried[self.src_user].get(sid), sm.get("modifiedTime") or ""
+        was, now = self.carried(sid), sm.get("modifiedTime") or ""
         if not was or now[:19] <= was[:19]:
             return None
         return f"edited on the source after the copy: {now} > carried {was}; the next catch-up copies it"
@@ -1304,7 +1314,7 @@ class Verifier:
     def drive(self) -> dict:
         res = self._blank()
         tgt = self.auth.target_drive(self.tgt_user)
-        sc, tc = {}, {}
+        sc, tc = self.seen.old_items, self.seen.new_items = {}, {}
         self._top, self._theirs = self.at_top(), self._decided(WITH_A_COLLEAGUE)
         self._known_unverified = {r["source_id"] for r in self._unverified.pending(self.src_user, "drive")}
         # Every target the ledger knows -- not only the ones opened below -- so a sampled
@@ -1329,6 +1339,7 @@ class Verifier:
                     self._report_progress(operation, window_start + offset, len(pairs), f"item {sid}")
                     res["checked"] += 1
                     if sid == tid:
+                        res["onBothSides"] = res.get("onBothSides", 0) + 1
                         # MOVED, not copied (drive_engine._sync_move): the source no longer
                         # holds it, and what is on the target IS the file -- one id, its own
                         # history. So it is checked there: present, not binned, its name.
@@ -1374,6 +1385,7 @@ class Verifier:
                         res["missing"].append({"source": sid, "target": tid, "name": sm.get("name"), "why": "in the target's trash"})
                         continue
                     jobs.append((sid, tid, sm, tm))
+                res["onBothSides"] = res.get("onBothSides", 0) + len(jobs)
                 for (sid, tid, sm, tm), r in zip(jobs, v._drive_reads_all(kind, jobs, old, new, sc, tc)):
                     self._drive_merge(kind, sid, tid, sm, tm, r, res, target_keys)
             self._report_progress(operation, len(pairs), len(pairs))
@@ -1448,6 +1460,7 @@ class Verifier:
                                               "duplicateOf": target_keys[key]})
                 else:
                     res["extras"].append({"target": f["id"], "name": f.get("name"), "path": key[0]})
+                    self.seen.made[f["id"]] = tc[f["id"]].get("createdTime")
             self._report_progress(stray_op, scanned, item=f"complete after {scanned} file(s)")
             if linked:
                 res["notes"].append(f"{linked} shortcut(s) Bitport made, in \"Shared with you by others\" for outsiders' files this "
@@ -1578,6 +1591,7 @@ class Verifier:
                 self._drives[drive] = None
                 return None
             v.auth = self._shared.opened_as(was, now)
+            self.seen.was[drive], self.seen.looks[drive] = "", sorted(json.dumps(p, sort_keys=True) for p in old or ())
             if old is not None and new is not None:      # one of them was deleted: its files say so
                 g = compare_grants(old, new, self._translate, self.settings.source_domain, self.settings.target_domain,
                                    self._skipped_ids, drive, self._owed_ids)
@@ -2335,6 +2349,7 @@ class Verifier:
         except Exception as exc:      # noqa: BLE001
             res["errors"].append(f"could not read labels: {error_detail(exc)}")
             sl = tl = {}
+        self.seen.names = sorted(sl.items())
         rewritten = {r["item_id"] for r in self.db.conn.execute(
             "SELECT item_id FROM audit_log WHERE source_user=? AND item_type='link_rewrite' AND status='SUCCESS'",
             (self.src_user,))}
@@ -2344,6 +2359,7 @@ class Verifier:
         message_pairs = self._pairs("message", sample=True)
         from verification_cache import MailCache
         cache = MailCache(self, src, tgt, (sl, tl))
+        self.seen.mail_at = cache.starts.get("source")
         pending = []
         for sid, tid, name in message_pairs:
             cached = cache.get(sid, tid)
@@ -2366,6 +2382,7 @@ class Verifier:
             for index, (sid, tid, _) in enumerate(chunk):
                 res["checked"] += 1
                 if self._pair_unreadable(index, sid, tid, serr, terr, res):
+                    self.seen.was[sid] = (smeta.get(index) or (None, {}))[1].get("historyId")
                     continue
                 sm, tm = smeta[index][1], tmeta[index][1]
                 head = {h["name"].lower(): h["value"].strip()
@@ -2377,6 +2394,7 @@ class Verifier:
                                       "how": "content compared byte for byte when it was copied (receipt); "
                                              "labels, read state and date read now"})
                 if diffs:
+                    self.seen.was[sid] = sm.get("historyId")
                     res["differences"].append({"item": msgid or sid, "source": sid, "target": tid, "diffs": diffs})
                 else:
                     res["identical"] += 1
@@ -2393,6 +2411,7 @@ class Verifier:
             for index, (sid, tid, _) in enumerate(chunk):
                 res["checked"] += 1
                 if self._pair_unreadable(index, sid, tid, source_errors, target_errors, res):
+                    self.seen.was[sid] = (source_raw.get(index) or (None, {}))[1].get("historyId")
                     continue
                 sraw, sm = source_raw[index]
                 traw, tm = target_raw[index]
@@ -2428,6 +2447,7 @@ class Verifier:
                 if verdict in ("identical after rewrite", "equivalent"):
                     said[verdict] = said.get(verdict, 0) + 1
                 if diffs:
+                    self.seen.was[sid] = sm.get("historyId")
                     res["differences"].append({"item": msgid or sid, "source": sid, "target": tid, "diffs": diffs})
                 else:
                     res["identical"] += 1
@@ -2456,6 +2476,7 @@ class Verifier:
             "AND status='TRASHED') OR (item_type='dms_draft_duplicate' AND status='TRASHED') OR (item_type='link_repair' AND status='SUCCESS'))", (self.src_user,))
             for m in _re.finditer(r"trashed ([\w-]+)", msg or "")}
         kept_trash = 0
+        in_the_old = None if source_inventory is None else {r.get("messageId") for r in source_inventory.values()}
         try:
             scanned = 0
             target_messages = (
@@ -2509,6 +2530,9 @@ class Verifier:
                 (res["duplicates"] if mid in mapped_msgids else res["extras"]).append({
                     "target": m["id"], "messageId": mid, "labels": labels,
                     "classification": "UNMATCHED_DESTINATION"})
+                if mid and in_the_old is not None and mid not in in_the_old:
+                    came = int((hdr if metadata is None else metadata).get("internalDate") or 0) / 1000
+                    self.seen.made[m["id"]] = datetime.fromtimestamp(came, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         except Exception as exc:      # noqa: BLE001
             res["errors"].append(f"could not list the target's mailbox: {error_detail(exc)}")
         if kept_trash:
@@ -2655,12 +2679,12 @@ class Verifier:
             seen_tokens.add(next_token)
             token = next_token
 
-    def _draft_raw(self, svc, did) -> tuple[bytes, str]:
+    def _draft_raw(self, svc, did) -> tuple[bytes, str, str | None]:
         d = self._x(lambda: svc.users().drafts().get(userId="me", id=did, format="raw").execute())
         m = d.get("message") or {}
         raw = m.get("raw", "")
         raw = raw if isinstance(raw, str) else raw.decode()
-        return base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)), m.get("id", "")
+        return base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)), m.get("id", ""), m.get("historyId")
 
     def _drafts(self, src, tgt, res, mapped_ids) -> None:
         """Drafts are copied by a pass of their own, so they are opened and compared like messages.
@@ -2671,14 +2695,14 @@ class Verifier:
             self._report_progress("Gmail compare drafts", pair_index, len(pairs), f"draft {sid}")
             res["checked"] += 1
             try:
-                sraw, _m = self._draft_raw(src, sid)
+                sraw, _m, self.seen.was[sid] = self._draft_raw(src, sid)
             except Exception as exc:      # noqa: BLE001
                 if _gone_from_source(exc, res):
                     continue
                 res["errors"].append(f"draft {sid}: could not read the SOURCE: {error_detail(exc)}")
                 continue
             try:
-                traw, tmsg = self._draft_raw(tgt, tid)
+                traw, tmsg, _h = self._draft_raw(tgt, tid)
             except Exception as exc:      # noqa: BLE001
                 if _is_not_found(exc):
                     res["missing"].append({"source": sid, "target": tid,
@@ -2751,6 +2775,7 @@ class Verifier:
                     continue
                 res["errors"].append(f"event {eid}: could not read the SOURCE: {error_detail(exc)}")
                 continue
+            self.seen.was[eid] = max(sev.get("updated") or "9999", self.seen.was.get(eid, ""))      # one id on every calendar
             try:
                 tev = self._x(lambda: tgt.events().get(calendarId=tgt_cal, eventId=tid).execute())
             except Exception as exc:      # noqa: BLE001
@@ -2849,12 +2874,14 @@ class Verifier:
             if tid in target_errors:
                 code, message = target_errors[tid]
                 if code == 5:
+                    self._seen_contact(sid, source_people.get(sid))
                     res["missing"].append({"source": sid, "target": tid,
                                            "why": f"not on the target ({message[:80]})"})
                 else:
                     res["errors"].append(f"contact {tid}: could not read the TARGET: {message[:100]}")
                 continue
             sp, tp = source_people.get(sid), target_people.get(tid)
+            self._seen_contact(sid, sp)
             if sp is None or tp is None:
                 res["errors"].append(f"contact {sid}: People API batch response omitted a requested person")
                 continue
@@ -2877,6 +2904,13 @@ class Verifier:
         res["notCopied"] = self._failed(("contact", "contacts"))
         return res
 
+    def _seen_contact(self, sid, person) -> None:
+        """For set_apart: when the old contact last changed, and the labels on it, which move no time of its own."""
+        if person:
+            self.seen.was[sid] = _update_time(person) or "9999"
+            if on_it := sorted(_groups_of(person) - {"contactGroups/myContacts"}):
+                self.seen.looks[sid] = on_it
+
     def _contact_labels(self, src, tgt, res: dict) -> tuple[dict, dict]:
         """({old label: its copy}, {copy: its name}), the star among them; a label with no copy, or with another name, is
         a difference of its own. Until lesson 265 a contact without its labels or its star read as identical."""
@@ -2885,6 +2919,7 @@ class Verifier:
         except Exception as exc:      # noqa: BLE001 - unread is INCOMPLETE, never "nothing missed"
             res["errors"].append(f"the contact labels could not be read: {error_detail(exc)}")
             return {}, {}
+        self.seen.looks.update(here)
         copies = {s: t for s, t, _ in self._pairs("contact_group")}
         for g, name in sorted(here.items()):
             name, t = name or "Imported group", copies.get(g)
@@ -3043,8 +3078,10 @@ class Verifier:
             "AND status LIKE 'SKIPPED%'", (self.src_user,))}
         here: dict[str, str] = {}
         there: dict[str, str] = {}
+        known = False
         try:
             here, there = self._list_names(src), self._list_names(tgt)
+            known = True
         except Exception as exc:      # noqa: BLE001 - unread is INCOMPLETE, never "nothing missed"
             res["errors"].append(f"the task lists could not be read: {error_detail(exc)}")
         res["notCopied"] += [{"type": "task_list", "id": i, "status": "UNMAPPED_SOURCE",
@@ -3053,11 +3090,22 @@ class Verifier:
         self._report_progress("Tasks read lists", 0, len(task_lists))
         for list_index, (slist, tlist, title) in enumerate(task_lists):
             self._report_progress("Tasks read lists", list_index, len(task_lists), title)
+            sts = None
             try:
-                sts, tts = self._tasks_of(src, slist), self._tasks_of(tgt, tlist)
+                sts = self._tasks_of(src, slist)
+                tts = self._tasks_of(tgt, tlist)
             except Exception as exc:      # noqa: BLE001
+                if known and slist not in here:      # deleted in the old account since: until lesson 327 never finished for it
+                    res["goneFromSource"] = res.get("goneFromSource", 0) + 1
+                    continue
                 res["errors"].append(f"task list {title!r}: {error_detail(exc)}")
+                if known and tlist not in there:
+                    self.seen.lists_gone.append({"source": slist, "target": tlist, "name": title, "error": res["errors"][-1]})
+                    if sts is not None:      # looked at, as a file whose copy is gone
+                        lists, seen, res["checked"] = lists + 1, seen + len(sts), res["checked"] + len(sts.keys() & keep & task_map.keys())
                 continue
+            self.seen.looks[slist] = [here.get(slist), [[t["id"], t.get("parent")] for t in
+                                                        sorted(sts.values(), key=lambda t: t.get("position") or "")]]
             lists += 1
             seen += len(sts)
             name = here.get(slist) or "Imported list"
@@ -3084,6 +3132,7 @@ class Verifier:
                 if sid not in keep:
                     continue            # not in the sample
                 res["checked"] += 1
+                self.seen.was[sid], self.seen.looks[sid] = st.get("updated") or "9999", [slist, st.get("parent")]
                 at, tt = tlist, tts.get(tid)
                 if tt is None:
                     elsewhere = self._all_tasks(tgt) if elsewhere is None else elsewhere
@@ -3098,6 +3147,8 @@ class Verifier:
                     diffs.append("parent task differs")
                 self.evidence.append({"service": "tasks", "name": st.get("title"), "opened": True, "how": "fields compared"})
                 if diffs:
+                    if opens_old((tt.get("title"), tt.get("notes")), copy_lookup(self.db, json.dumps(tt).encode())):
+                        self.seen.owed.add(sid)
                     res["differences"].append({"item": st.get("title"), "source": sid, "target": tid, "diffs": diffs, "list": at})
                 else:
                     res["identical"] += 1
@@ -3107,7 +3158,7 @@ class Verifier:
         found = {i["id"] for i in res["notCopied"]}
         res["notCopied"] += [i for i in self._failed(("task", "task_list", "tasks")) if i.get("id") not in found]
         # Every list read and none held a task: nothing to copy is 1:1, not unchecked.
-        if lists and not seen and not res["errors"]:
+        if lists and not seen and not set(res["errors"]) - {i["error"] for i in self.seen.lists_gone}:
             res["emptySource"] = True
             res["notes"].append(f"the source's {lists} task list(s) hold no tasks")
         return res
@@ -3457,6 +3508,7 @@ def run(auth, db, settings, users: list[str] | None = None, services=ALL_SERVICE
             v._report_progress(f"{svc} initialising", 0, None)
             service_started = time.monotonic()
             service_started_at = provenance.utc()
+            v.seen = Seen()
             try:
                 per[svc] = getattr(v, svc)()
                 import verification_coverage as coverage
@@ -3464,6 +3516,11 @@ def run(auth, db, settings, users: list[str] | None = None, services=ALL_SERVICE
                     coverage.add(v, per[svc], svc + ".coverage", "Migration scope inventory",
                                  lambda: (getattr(coverage, svc)(v, per[svc]) or coverage.check(
                                      svc + ".inventoryRead", "Scope inventory read", "MATCHED")))
+                try:
+                    set_apart(v, svc, per[svc], service_started_at)
+                except Exception:      # noqa: BLE001 - everything stays a finding then, and the next check tells
+                    log.exception("[%s] %s: what they changed themselves could not be told from a fault", u, svc)
+                    per[svc].pop("stamp", None)
                 coverage.finish(per[svc], svc)
                 if per[svc].get("goneFromSource"):
                     per[svc]["notes"].append(f"{per[svc]['goneFromSource']} item(s) deleted from the source, or put in the "
@@ -3610,6 +3667,8 @@ def to_markdown(report: dict) -> str:
             for label in ("differences", "missing", "duplicates", "notCopied", "extras", "errors"):
                 for item in r[label][:25]:
                     L.append(f"- **{svc} / {label}**: {json.dumps(item, default=str)[:400]}")
+            for item in [i for found in (r.get("theirs") or {}).values() for i in found][:25]:
+                L.append(f"- **{svc} / changed in the new account**: {json.dumps(item, default=str)[:400]}")
             for n in r["notes"][:10]:
                 L.append(f"- {svc} note: {n}")
             if r.get("copyResolutions"):
@@ -3677,6 +3736,7 @@ def save_user_results(db, report: dict) -> None:
         from parity_diagnostics import diagnose
         verification_repairs.enqueue_findings(db, user, per)
         for svc, r in per.items():
+            remember(db, user, svc, r)
             verdict, _ = verdict_of({user: {svc: r}}, (svc,))
             if verdict == "IDENTICAL" and r["checked"] == 0 and not r.get("emptySource"):
                 verdict = "INCOMPLETE"          # nothing checked is not a pass (an empty source is)

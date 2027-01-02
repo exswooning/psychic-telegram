@@ -2486,6 +2486,8 @@ export interface StatusCheck {
   users: number
   atParity: number
   accepted: number
+  /** What people changed themselves in their new accounts since it was migrated: no fault, left as it is. */
+  theirs?: number
   notChecked: string[]
   /** `todo`: what a person does about it, in plain words; only when `who` is "Needs you". */
   left: { kind: string; title: string; items: number; accounts: string[]; who: string; todo?: string }[]

@@ -97,6 +97,8 @@ a. -> b. with p137@a (not an admin). Not deployed. Operator: work it only where 
   Google may cancel one that was suspended for more than 60 days, and its data can then be lost
   (https://knowledge.workspace.google.com/admin/billing/restore-a-suspended-subscription, read 2 Jan 2027). What was migrated
   stays, and once it is paid again the next catch-up reads what came in between (lessons 315, 316 and 325).
+- **Who already works in the new account** may change anything there, and it stays as they made it. The check counts that apart
+  from what the migration got wrong, so they read "Matches"; Status says how many items it was (lesson 326).
 - **The mirror** reads what changed as the old Workspace's administrator, so it is refused here; "Keep the new Workspace up to
   date" is what there is.
 - **The verdict** covers everything but the directory entry, which nobody can read there (`parity_gate.judged`, 273).

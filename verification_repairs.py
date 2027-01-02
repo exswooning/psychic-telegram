@@ -33,10 +33,11 @@ def ensure(db):
             source_user TEXT NOT NULL, service TEXT NOT NULL, finding_key TEXT NOT NULL,
             category TEXT NOT NULL, item_id TEXT, state TEXT NOT NULL,
             detail TEXT NOT NULL, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
-            resolved_at TEXT, resolution_reason TEXT, PRIMARY KEY(source_user,service,finding_key))""")
+            resolved_at TEXT, resolution_reason TEXT, matched TEXT, PRIMARY KEY(source_user,service,finding_key))""")
         queue_cols = {r[1] for r in conn.execute("PRAGMA table_info(verification_repair_queue)")}
-        if "resolution_reason" not in queue_cols:
-            conn.execute("ALTER TABLE verification_repair_queue ADD COLUMN resolution_reason TEXT")
+        for column in ("resolution_reason", "matched"):
+            if column not in queue_cols:
+                conn.execute(f"ALTER TABLE verification_repair_queue ADD COLUMN {column} TEXT")
         # Every verified DMS message looks up its own open findings by item (split_mail.resolve_findings), inside
         # the write lock: without this a 67,000-row scan, 83 ms each (account 3, 15 Nov 2026); with it 0.02 ms.
         conn.execute("CREATE INDEX IF NOT EXISTS ix_vrq_item ON verification_repair_queue"
@@ -71,11 +72,23 @@ def _blocking_ids(result) -> set | None:
     return ids
 
 
+def unread_in(result) -> set | None:
+    """The ids that a whole check could not read. None: it was not a whole one, or a shared drive or a to-do list could not
+    be read, which hides what lies in it."""
+    if result.get("sampled") or result.get("itemScope") or not (result.get("checked") or result.get("emptySource")) or any(
+            str(e).startswith(("what lies in the shared drive", "task list ")) for e in result.get("errors") or ()):
+        return None
+    return _blocking_ids(result)
+
+
 def enqueue_findings(db, user, per):
     """Durable item list, without truncating findings to the UI's 25 examples.
 
     This list schedules inspection; only fresh verification can authorize a
     supported target repair. The existing account admission prevents overlap.
+
+    What the person changed themselves (account_in_use.set_apart) is kept beside it, closed, for the reason THEIRS. `matched`:
+    the last whole check before a finding, which the next one goes by; "false" from a check that could tell nothing apart.
     """
     if not hasattr(db, "write"):
         return 0
@@ -84,27 +97,30 @@ def enqueue_findings(db, user, per):
     count, now = 0, utc_now()
     with db.write() as conn:
         for service, result in per.items():
-            seen = set()
+            seen, goes_by = set(), result.get("matched")
             for category in ("differences", "missing", "duplicates", "notCopied", "errors"):
                 for item in result.get(category) or []:
-                    detail = json.dumps(item, sort_keys=True, default=str)
-                    key = hashlib.sha256((category + ":" + detail).encode()).hexdigest()
+                    detail, key = _keyed(category, item)
                     seen.add(key)
                     # A duplicate names no source -- only the target copy (and the one it duplicates). Without
                     # an id here a duplicate row could never be tied to its file or its quarantine.
                     iid = (item.get("source") or item.get("id") or item.get("item")
                            or item.get("target")) if isinstance(item, dict) else None
                     conn.execute("""INSERT INTO verification_repair_queue
-                        (source_user,service,finding_key,category,item_id,state,detail,first_seen,last_seen,issue,issue_version)
-                        VALUES(?,?,?,?,?,'QUEUED',?,?,?,?,?)
+                        (source_user,service,finding_key,category,item_id,state,detail,first_seen,last_seen,issue,issue_version,matched)
+                        VALUES(?,?,?,?,?,'QUEUED',?,?,?,?,?,?)
                         ON CONFLICT(source_user,service,finding_key) DO UPDATE SET
                         last_seen=excluded.last_seen,issue=excluded.issue,issue_version=excluded.issue_version,
+                        matched=CASE WHEN verification_repair_queue.state IN ('RESOLVED','OUT_OF_SCOPE')
+                                          OR verification_repair_queue.matched='false' THEN excluded.matched
+                                     ELSE verification_repair_queue.matched END,
                         state=CASE WHEN verification_repair_queue.state IN ('RESOLVED','OUT_OF_SCOPE') THEN 'QUEUED'
                                    ELSE verification_repair_queue.state END,resolved_at=NULL,resolution_reason=NULL""",
                         (user, service, key, category, iid, detail, now, now,
                          known_issues.classify(service, item if category != "notCopied" else {"notCopied": item}),
-                         known_issues.CLASSIFIER_VERSION))
+                         known_issues.CLASSIFIER_VERSION, "false" if goes_by is None else goes_by.get(detail)))
                     count += 1
+            _keep_theirs(conn, user, service, result, seen, now)
             if result.get("sourceCoverage"):
                 # The source listing is exhaustive even when the comparison samples: an unmapped
                 # source item it no longer names is copied or gone. Only a complete, error-free
@@ -130,9 +146,41 @@ def enqueue_findings(db, user, per):
     return count
 
 
-def _resolve(conn, rows, now):
+def _keyed(category, item) -> tuple[str, str]:
+    detail = json.dumps(item, sort_keys=True, default=str)
+    return detail, hashlib.sha256((category + ":" + detail).encode()).hexdigest()
+
+
+def _keep_theirs(conn, user, service, result, seen, now):
+    """What the person changed themselves, as a closed row each; what reads otherwise by now is theirs no longer. A finding
+    that turned out to be theirs is closed without a word of a repair."""
+    from account_in_use import THEIRS
+    theirs, ids = set(), set()
+    for category, items in (result.get("theirs") or {}).items():
+        for item in items:
+            detail, key = _keyed(category, item)
+            theirs.add(key)
+            ids.add(item["source"])
+            conn.execute("INSERT INTO verification_repair_queue (source_user,service,finding_key,category,item_id,state,detail,"
+                         "first_seen,last_seen,resolved_at,resolution_reason) VALUES(?,?,?,?,?,'RESOLVED',?,?,?,?,?) "
+                         "ON CONFLICT(source_user,service,finding_key) DO UPDATE SET state='RESOLVED',last_seen=excluded.last_seen,"
+                         "resolved_at=excluded.resolved_at,resolution_reason=excluded.resolution_reason",
+                         (user, service, key, category, item["source"], detail, now, now, now, THEIRS))
+    rows = conn.execute("SELECT source_user,service,finding_key,item_id,state,resolution_reason FROM verification_repair_queue "
+                        "WHERE source_user=? AND service=? AND category IN ('differences','missing') "
+                        "AND (resolution_reason=? OR " + ACTIVE_QUEUE_SQL + ")", (user, service, THEIRS)).fetchall()
+    _resolve(conn, [r for r in rows if r["resolution_reason"] != THEIRS and r["item_id"] in ids and r["finding_key"] not in seen],
+             now, log=False)
+    unread = unread_in(result)
+    if unread is not None:
+        _resolve(conn, [r for r in rows if r["resolution_reason"] == THEIRS and r["finding_key"] not in theirs
+                        and r["item_id"] not in unread], now, log=False)
+
+
+def _resolve(conn, rows, now, log=True):
     import known_issues
-    known_issues.log_resolved(conn, rows, now)
+    if log:
+        known_issues.log_resolved(conn, rows, now)
     for row in rows:
         conn.execute("UPDATE verification_repair_queue SET state='RESOLVED',resolved_at=? "
                      ",resolution_reason=NULL WHERE source_user=? AND service=? AND finding_key=?",
@@ -557,8 +605,9 @@ def _claim(db, user, key, requested=False):
             return False
         prior = conn.execute("SELECT state,owner_pid,summary FROM verification_repairs "
                              "WHERE source_user=? AND fingerprint=?", (user, key)).fetchone()
-        if requested and prior and prior["state"] != "RUNNING" and '"leftToPerson": true' in (prior["summary"] or ""):
-            prior = None      # the automatic repair held back for this person; an operator's own request does not
+        if requested and prior and prior["state"] != "RUNNING" and (
+                prior["state"] == "VERIFIED" or '"leftToPerson": true' in (prior["summary"] or "")):
+            prior = None      # it was right after that one, or that one held back for this person: an operator's own request does not
         if prior and (prior["state"] not in ("RUNNING", "INTERRUPTED") or
                       (prior["state"] == "RUNNING" and _alive(prior["owner_pid"]))):
             return False
@@ -715,7 +764,7 @@ def finished_user(auth, db, settings, user, per, limit, retry, progress=print, r
         progress(f"repair: {user} could not check who owns the queued files: {type(exc).__name__}")
     queued = queued_repairable(db, user)
     verdict, _ = V.verdict_of(initial["users"], tuple(per))
-    if verdict == "IDENTICAL" and not queued:
+    if verdict == "IDENTICAL" and not queued and not (requested and any(r.get("theirs") for r in per.values())):
         return None
     if not requested and only_accepted(db.conn, user):
         # The rule the background dispatcher has had since lesson 134; the repair inside a check did not: ten in four
@@ -730,6 +779,11 @@ def finished_user(auth, db, settings, user, per, limit, retry, progress=print, r
     if requested:
         settings = copy.copy(settings)
         settings.unasked = False
+        for r in work.values():      # what they changed themselves goes back too: that is what was asked for
+            own = r.get("theirs") or {"differences": [], "missing": []}
+            r["differences"] += own["differences"]
+            r["missing"] += [i for i in own["missing"] if "error" not in i]
+            r["errors"] += [i["error"] for i in own["missing"] if "error" in i]
     else:
         row = db.conn.execute("SELECT target_email FROM identity_map WHERE source_email=?", (user,)).fetchone()
         theirs = bool(row and row[0]) and account_in_use.in_use(auth, db, user, row[0])

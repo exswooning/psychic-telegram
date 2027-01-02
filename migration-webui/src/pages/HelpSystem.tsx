@@ -29,7 +29,7 @@ const HOW: Topic[] = [
   { q: 'It says something needs me. What do I do?', go: ['Open Home', '/overview'],
     a: 'Open it from Home: it says what is in the way and what to do. Most often a person\'s account is switched off or has no licence, in the old or the new Workspace. Sort that out with the client: the next time Bitport brings over what is new, it goes on with them by itself. To have it at once, press Carry on migrating.' },
   { q: 'How do I know everything is really there?', go: ['Open Migrations', '/migrations'],
-    a: 'Once everyone is migrated, Bitport compares every item on both sides and repairs what it can by itself. The Checks tab of the migration says whether both sides match, and what is left for a person to do.' },
+    a: 'Once everyone is migrated, Bitport compares every item on both sides and repairs what it can by itself. The Checks tab of the migration says whether both sides match, and what is left for a person to do. What people change or delete themselves in their new accounts is no mistake: it is counted apart and stays as they made it.' },
   { q: 'Someone says an email or a file is missing.', go: ['Open People', '/users'],
     a: 'Find them under People. Their page says what is migrated and what is not. Press Look at everything again, then start the next run from the migration\'s page.' },
   { q: 'People still work in the old Workspace. How do I bring over what is new?', go: ['Open Migrations', '/migrations'],

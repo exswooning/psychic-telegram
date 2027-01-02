@@ -703,6 +703,20 @@ with a handler if one can be automatic. What the live kinds taught:
   check keeps to the same rule, one a person orders does not (`settings.unasked`). The mirror is another contract: there the
   source wins. After any change here, play more histories than the suite does: `HISTORIES=500 .venv/bin/python -m pytest
   tests/test_drive_histories.py -n 7`.
+- **What somebody changed themselves in the new account is no fault of the migration** (lesson 326). One email they read, or one file
+  they renamed, kept them at "Needs a look" for good, and every catch-up after it read as failed. `account_in_use.set_apart` takes
+  such differences out of a service's findings, between the comparison and its verdict (`verify_sample.run`), into
+  `result["theirs"]`. They are never hidden: the findings queue keeps each as a closed row with the reason `THEIRS`, the gate counts
+  them, the page says how many. `_Judge` tells them in two ways. Of a Drive copy the ledger knows the name, folder and content that
+  Bitport gave it. Everything else goes by elimination: the last whole check had it in order (the stamp `checked:<service>`, which
+  `remember` writes), the old item has not changed since, Bitport has written nothing about it since, and somebody signed in there.
+  What cannot be told stays a finding: an item changed in both accounts between two checks, what was wrong before anybody worked
+  there, more than ten things and a tenth of everything deleted at once. So does what Bitport owes: an old link (`Seen.owed`), a guest's old
+  address, access that ended in the old account and is still there (`_given`). What is gone from the new account leaves nothing to
+  read, so no row of the check waits for it. A repair that a person orders puts back what is theirs too. Limits: a check that
+  learns to compare something new must raise `verification_coverage.VERSION`, or what it finds first reads as theirs; what they
+  changed before the first whole check, or around such a raise, stays a finding, a Drive copy's name, folder and content aside; so
+  does something of their own that is called like a migrated thing (`duplicates`).
 - **An item gets what it was shared with itself, never again what its folder gives** (lesson 252; it reverses 2 August's
   "every document carries its own share access"). Google folds a share that says what the folder's says into the folder's, so
   those writes left nothing behind but Bitport's record of having given them, and by that record a later, better share read

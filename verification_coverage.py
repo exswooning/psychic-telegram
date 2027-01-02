@@ -118,9 +118,10 @@ def permissions_status(result: dict) -> str:
                 or result["externalSharing"].get("notChecked")))
         else "MATCHED"
         if sharing.get("filesCompared", 0)
-        # All they have is others', whose sharing is theirs: until lesson 302 such a person was never finished.
+        # Nothing to compare: what they have is others', whose sharing is theirs, or its copy is not there any more and is
+        # named for that. Until lessons 302 and 326 such a person was never finished.
         else "EMPTY"
-        if result.get("sharingTheirs") and result["sharingTheirs"] + result.get("carriedIn", 0) >= result.get("checked", 0)
+        if result.get("checked") and result.get("sharingTheirs", 0) + result.get("carriedIn", 0) >= result.get("onBothSides", result["checked"])
         else "NOT_VERIFIED"
     )
 
@@ -175,10 +176,12 @@ def drive(v, result):
                 includeItemsFromAllDrives=True,
                 supportsAllDrives=True,
                 fields="nextPageToken,files(id,name,mimeType,parents,shortcutDetails,starred,description,folderColorRgb,ownedByMe,owners(emailAddress),driveId,"
-                       "inheritedPermissionsDisabled,capabilities(canShare))",
+                       "modifiedTime,inheritedPermissionsDisabled,capabilities(canShare))",
             ),
             "files",
         )
+        for file in files:
+            v.seen.old_items.setdefault(file["id"], file)
         known = {
             s for kind in ("file", "folder", "shortcut") for s, _, _ in v._pairs(kind)
         }
@@ -234,7 +237,8 @@ def drive(v, result):
         # sharing are checked, but Google has no API that reads its content, so it is named, never counted as compared.
         result["nativeNoReadApi"] = sorted(f.get("name", f["id"]) for f in files
                                            if f["id"] in in_scope and f["id"] not in reasoned and f.get("mimeType") in NO_READ_API)
-        native_ids = [f["id"] for f in files if f["id"] in in_scope and f["id"] not in reasoned
+        named = reasoned | {i.get("source") for i in result["missing"]}      # its copy is gone: nothing of it is left to read
+        native_ids = [f["id"] for f in files if f["id"] in in_scope and f["id"] not in named
                       and f.get("mimeType", "").startswith("application/vnd.google-apps.")
                       and not f.get("mimeType", "").endswith((".folder", ".shortcut")) and f.get("mimeType") not in NO_READ_API]
         result["nativeSourceCount"], result["nativeSourceIds"] = len(native_ids), native_ids
@@ -274,6 +278,8 @@ def drive(v, result):
                     "files",
                 )
             }
+            for file in targets.values():
+                v.seen.new_items.setdefault(file["id"], file)
             source_root = v._x(
                 lambda: src.files().get(fileId="root", fields="id").execute()
             )["id"]
@@ -449,12 +455,15 @@ def drive(v, result):
                 if result.get("nativeNoReadApi") else "")))
     if getattr(v.settings,"migrate_comments",False):
         def comments():
+            from link_rewrite import opens_old
             from migration_comments import list_threads,differences,not_its_type
             compared=matched=0
             # One list call per side per file (~1 per second): ~50 minutes for 1,500 files, so say
             # where it is. Live (info@, 6 Nov 2026) it ran under the stale "Drive stray check" label
             # with no counter and read as stuck.
-            pairs,sampled,others=_comment_pairs(v,v._pairs("file",sample=True))
+            lost={i.get("source") for i in result["missing"]}      # named already: a copy that is gone has no comments to read
+            pairs,sampled,others=_comment_pairs(v,[p for p in v._pairs("file",sample=True) if p[0] not in lost])
+            v.seen.sampled={p[0] for p in pairs[len(pairs)-sampled:]}
             unread,google,gone=[],[],[]
             from resilience import RetryBudgetExceeded
             import copy
@@ -531,7 +540,10 @@ def drive(v, result):
                             result["errors"].append(f"Comment threads: {got[1]} ({sid})")
                             continue
                         a,b=got
-                        diffs=differences(a,b,copy_lookup(v.db,json.dumps(b).encode()))
+                        lookup=copy_lookup(v.db,json.dumps(b).encode())
+                        diffs=differences(a,b,lookup)
+                        if diffs and opens_old((x.get("content") for c in b for x in (c,*c.get("replies",[]))),lookup):
+                            v.seen.owed.add(sid)
                         compared+=len(a);matched+=len(a) if not diffs else 0
                         if diffs:result["differences"].append({"item":name,"source":sid,"target":tid,"scope":"drive-comments","diffs":diffs})
             v._publish_stats(currentDocument=None, currentMime=None, currentSince=None)
@@ -677,6 +689,7 @@ def calendar(v, result):
             continue
         # One that several people manage came over once, with its owner: the others follow it.
         if not entry.get("primary") and not own_calendar(v.db, v.src_user, entry):
+            v.seen.looks[cid] = list_settings(entry)[0]
             stats["followed"] += 1
             destination = mapping.get(cid) or v._translate(cid)
             found = target_entries.get(destination)
@@ -699,6 +712,7 @@ def calendar(v, result):
                 )
             continue
         stats["calendars"] += 1
+        v.seen.looks[cid] = [list_settings(entry)[0], *(entry.get(f) for f in ("summary", "description", "timeZone"))]
         destination = "primary" if cid == "primary" else mapping.get(cid)
         if not destination:
             result["notCopied"].append(
@@ -793,6 +807,7 @@ def calendar(v, result):
                     ),
                     "items",
                 )
+                v.seen.looks[cid].append(sorted(json.dumps([*whom(r), r.get("role")]) for r in source_rules))
                 want = {key for r in source_rules if (key := _calendar_key(v, r, cid))}
                 # Target principals must not be translated a second time.
                 have = {

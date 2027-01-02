@@ -201,6 +201,11 @@ def rewrite_fields(item: dict, fields, lookup: Callable[[str], str | None]) -> d
     return {**item, **{f: rewrite_text(item[f], lookup)[0] for f in fields if item.get(f)}}
 
 
+def opens_old(texts, lookup: Callable[[str], str | None]) -> bool:
+    """One of these texts of a copy still names an old file that has a copy by now."""
+    return any(rewrite_text(t, lookup)[0] != t for t in texts if t)
+
+
 def rewrite_raw(raw_b64: str, lookup: Callable[[str], str | None]) -> tuple[str, int]:
     """
     Rewrite the Drive links in a base64url RFC822 message.

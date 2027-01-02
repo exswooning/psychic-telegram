@@ -197,6 +197,10 @@ def reset_service_ledger(db: MigrationDB, source_email: str,
         side_deleted += conn.execute(
             f"DELETE FROM user_verification WHERE source_user=? AND service IN "
             f"({','.join('?' * len(services))})", (source_email, *services)).rowcount
+        # And what its last whole check goes by (account_in_use.remember).
+        side_deleted += conn.execute(
+            f"DELETE FROM event_stamps WHERE source_user=? AND event_key IN "
+            f"({','.join('?' * len(services))})", (source_email, *(f"checked:{s}" for s in services))).rowcount
         # These receipts/checkpoints describe the deleted target, not the next
         # migration. Optional tables may not exist in older ledgers. Preserve
         # other users/services and the rolling upload ledger (real Google quota).

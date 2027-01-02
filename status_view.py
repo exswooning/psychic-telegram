@@ -166,7 +166,7 @@ def _check(gate: dict | None) -> dict | None:
         k["accounts"].add(d.get("name") or (d.get("user") or "").split("@")[0])      # a shared drive is nobody's own
     unverified = {(u.get("user") or "").split("@")[0] for u in gate.get("unverified") or []}
     return {"verdict": gate.get("verdict"), "asOf": gate.get("asOf"), "users": gate.get("users"),
-            "atParity": gate.get("usersAtParity"), "accepted": len(gate.get("accepted") or []),
+            "atParity": gate.get("usersAtParity"), "accepted": len(gate.get("accepted") or []), "theirs": gate.get("theirs") or 0,
             "notChecked": sorted(unverified),
             "left": [{"kind": k["kind"], "title": _kind_title(k["kind"]), "items": k["items"], "accounts": sorted(k["accounts"]),
                       **({"who": "Bitport repairs it"} if k["who"] == "auto" else
@@ -250,7 +250,8 @@ def build(db, *, runs=(), approved_at: str | None = None, domains: tuple[str, st
                f"Contacts {svc['contacts']} of {total}, tasks {svc['tasks']} of {total}, calendar {svc['calendar']} of {total}"),
         (_stage("checks", "Checking that both sides match", check["atParity"], check["users"],
                 f"Every item is compared on both sides. {check['accepted']} difference(s) you accepted, "
-                f"{sum(k['items'] for k in check['left'])} left") if check else
+                + (f"{check['theirs']} item(s) that people changed in their new accounts, " if check["theirs"] else "")
+                + f"{sum(k['items'] for k in check['left'])} left") if check else
          _stage("checks", "Checking that both sides match", clean, total,
                 "Each person is checked as they finish; the full comparison follows")),
         *([_stage("switch", "Domain switch", int(switch == "done"), 1, "The domain changes over to the new Workspace")]

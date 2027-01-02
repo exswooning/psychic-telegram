@@ -1011,8 +1011,9 @@ def test_what_names_a_file_opens_its_copy_also_when_its_owner_signs_in_later(com
     assert [g["email"] for g in meeting["attendees"]] == [at("ann", NEW), at("ben", NEW), at("dan", OLD)]
     assert inbox["Both"]["labelIds"] == (["STARRED"] if at_work else ["INBOX", "UNREAD"])
     assert ("Deleted" in inbox) is not at_work      # what she deleted there stays deleted
-    left = {k["kind"] for k in b.get("status")["check"]["left"]}
-    assert left == ({"shared_drive.not_copied", "gmail.labels_added"} if at_work else {"shared_drive.not_copied"})
+    check = b.get("status")["check"]
+    assert {k["kind"] for k in check["left"]} == {"shared_drive.not_copied"}
+    assert check["theirs"] == (2 if at_work else 0)      # the email she read, and the one she deleted (lesson 326)
     assert b.needs_you() == {}
 
 

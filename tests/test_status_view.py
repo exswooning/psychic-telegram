@@ -178,6 +178,10 @@ def test_the_check_stage_and_each_account_come_from_the_parity_gate(sdb):
     out = S.build(sdb, gate=gate)
     st = {s["key"]: s for s in out["stages"]}["checks"]
     assert (st["title"], st["done"], st["total"]) == ("Checking that both sides match", 4, 5) and "3 difference(s) you accepted" in st["detail"]
+    assert out["check"]["theirs"] == 0 and "changed in their new accounts" not in st["detail"]
+    more = S.build(sdb, gate={**gate, "theirs": 7})
+    assert more["check"]["theirs"] == 7 and "7 item(s) that people changed in their new accounts" in next(
+        s for s in more["stages"] if s["key"] == "checks")["detail"]
     left = out["check"]["left"]
     assert left[0]["accounts"] == ["u2"] and left[0]["items"] == 2 and left[0]["who"] == "Needs you"
     assert left[0]["title"] != "drive.native_structure"                       # the plain title, not the id

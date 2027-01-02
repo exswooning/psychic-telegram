@@ -360,7 +360,7 @@ class FakeDrive(FakeService):
         fid = self._new_id("fld")
         self.store[fid] = {
             "id": fid, "name": name, "mimeType": FOLDER_MIME,
-            "parents": [parent or self.root_id], "trashed": False,
+            "parents": [parent or self.root_id], "trashed": False, "createdTime": mtime,
             "modifiedTime": mtime, "owners": [{"emailAddress": self.owner}],
             "capabilities": {"canDownload": True},
         }
@@ -376,7 +376,7 @@ class FakeDrive(FakeService):
         self.content[fid] = data
         self.store[fid] = {
             "id": fid, "name": name, "mimeType": mime,
-            "parents": [parent or self.root_id], "trashed": False,
+            "parents": [parent or self.root_id], "trashed": False, "createdTime": mtime,
             "modifiedTime": mtime, "size": str(len(data)),
             "md5Checksum": hashlib.md5(data).hexdigest(),
             "owners": [{"emailAddress": self.owner}],
@@ -394,7 +394,7 @@ class FakeDrive(FakeService):
         self.store[fid] = {
             "id": fid, "name": name,
             "mimeType": f"application/vnd.google-apps.{kind}",
-            "parents": [parent or self.root_id], "trashed": False,
+            "parents": [parent or self.root_id], "trashed": False, "createdTime": mtime,
             "modifiedTime": mtime, "owners": [{"emailAddress": self.owner}],
             "capabilities": {"canDownload": True},
         }
@@ -777,7 +777,7 @@ class _DriveFiles:
             "mimeType": body.get("mimeType"),
             "parents": parents,
             "modifiedTime": body.get("modifiedTime") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "createdTime": body.get("createdTime"),       # Drive keeps a createdTime it is given
+            "createdTime": body.get("createdTime") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),      # Drive keeps one it is given
             "description": body.get("description"),
             "starred": body.get("starred", False),
             "trashed": False,
@@ -865,8 +865,7 @@ class _DriveFiles:
         new_meta.update({k: body[k] for k in _SETTINGS if k in body})
         if body.get("appProperties"):
             new_meta["appProperties"] = dict(body["appProperties"])
-        if body.get("createdTime"):
-            new_meta["createdTime"] = body["createdTime"]
+        new_meta["createdTime"] = body.get("createdTime") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         result = {"id": new_id}
         if fileId in src.content:
             data = src.content[fileId]
@@ -1421,6 +1420,7 @@ class FakeGmail(FakeService):
         if labels is not None:
             entry["labelIds"] = list(labels)
         self.history.append({"id": str(self._hist), kind: [entry]})
+        m["historyId"] = str(self._hist)      # "the last history record that modified this message"
 
     def relabel(self, mid: str, add: tuple = (), remove: tuple = ()) -> None:
         labels = self.messages[mid]["labelIds"]
@@ -1441,7 +1441,8 @@ class FakeGmail(FakeService):
 
     def edit_draft(self, did: str, raw: bytes) -> None:
         """Gmail gives an edited draft a new message id and keeps the draft id."""
-        self.drafts[did]["message"] = {"id": self._new_id("dmsg"), "labelIds": ["DRAFT"],
+        self._hist += 1
+        self.drafts[did]["message"] = {"id": self._new_id("dmsg"), "labelIds": ["DRAFT"], "historyId": str(self._hist),
                                        "raw": base64.urlsafe_b64encode(raw).decode("ascii")}
 
     # -- seeding ---------------------------------------------------------
@@ -1459,9 +1460,10 @@ class FakeGmail(FakeService):
 
     def add_draft(self, raw: bytes, draft_id: Optional[str] = None) -> str:
         did = draft_id or self._new_id("draft")
+        self._hist += 1
         self.drafts[did] = {
             "id": did,
-            "message": {"id": did,
+            "message": {"id": did, "historyId": str(self._hist),
                        "raw": base64.urlsafe_b64encode(raw).decode("ascii"),
                        "labelIds": ["DRAFT"]},
         }
@@ -1598,7 +1600,7 @@ class _GmailMessages:
     def _get(self, id: str, format: str = "", **_):
         if id not in self.s.messages:
             raise http_error(404, "notFound", id)
-        out = copy.deepcopy(self.s.messages[id])
+        out = {"historyId": "0", **copy.deepcopy(self.s.messages[id])}
         if "sizeEstimate" not in out and out.get("raw"):      # the real API always reports it
             r = out["raw"]
             out["sizeEstimate"] = len(base64.urlsafe_b64decode(r + "=" * (-len(r) % 4)))
@@ -2005,8 +2007,8 @@ class FakeCalendar(FakeService):
         ev["updated"] = fields.get("updated") or "2030-01-01T00:00:00Z"
         self._emark(cal, eid)
 
-    def cancel_event(self, eid: str, cal: str = "primary") -> None:
-        self._events_of(cal)[eid]["status"] = "cancelled"
+    def cancel_event(self, eid: str, cal: str = "primary", updated: Optional[str] = None) -> None:
+        self._events_of(cal)[eid].update(status="cancelled", **({"updated": updated} if updated else {}))
         self._emark(cal, eid)
 
     def add_calendar(self, summary: str, cal_id: Optional[str] = None,
@@ -2949,7 +2951,7 @@ class FakePeople(FakeService):
         self._pmark(rid)
 
     def add_contact(self, given: str, email: Optional[str] = None,
-                    groups: Optional[list[str]] = None) -> str:
+                    groups: Optional[list[str]] = None, updated: str = "2024-01-01T00:00:00Z") -> str:
         rid = f"people/{self._new_id('c')}"
         self.contacts[rid] = {
             "resourceName": rid,
@@ -2958,6 +2960,7 @@ class FakePeople(FakeService):
             "memberships": [
                 {"contactGroupMembership": {"contactGroupResourceName": g}}
                 for g in (groups or [])],
+            "metadata": {"sources": [{"type": "CONTACT", "updateTime": updated}]},
         }
         self._pmark(rid)
         return rid

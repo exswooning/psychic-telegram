@@ -122,6 +122,16 @@ describe('the one-to-one check', () => {
     expect(screen.getAllByTestId('account-row')).toHaveLength(1)
   })
 
+  it.each([[1, '1 item was changed by people in their new accounts since, and stays as they left it.'],
+           [12, '12 items were changed by people in their new accounts since, and stay as they left them.']])(
+    'says what people changed themselves, which is no difference (%i)', async (theirs, says) => {
+      cp.view.mockResolvedValue(base({ check: { ...check, verdict: 'PARITY', atParity: 3, theirs, left: [] }, accountList: rows }))
+      show()
+      const panel = await screen.findByTestId('check-panel')
+      expect(panel).toHaveTextContent(says)
+      expect(panel).toHaveTextContent('Nothing is left.')
+    })
+
   it('shows 50 accounts until asked for all', async () => {
     const many = Array.from({ length: 120 }, (_, i) => ({ user: `p${i}`, status: 'Moved', note: '', check: 'Matches', checkNote: '' }))
     cp.view.mockResolvedValue(base({ check: { ...check, left: [] }, accountList: many }))
